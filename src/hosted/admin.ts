@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  filterAdminUsers,
+  normalizeAdminSearch,
+  readAdminUser,
+  readAdminUsers,
+  type UserRow,
+} from './admin-users';
 import { backfillDomainRoutes } from './public-domain-directory';
 import { onDemandSchemaReady } from './on-demand';
 import { readWorkspace } from './workspace-observation';
@@ -19,18 +26,6 @@ import { page, escapeHtml as e } from './views';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 
-type UserRow = {
-  id: string;
-  email: string;
-  workspace_id: string;
-  created_at: number;
-  enabled: number;
-  not_started?: number;
-  snapshot: string | null;
-  observed_at: number | null;
-  attempted_at?: number | null;
-  unavailable?: number;
-};
 const PAGE_SIZE = 25;
 const SNAPSHOT_AGE = 15 * 60_000;
 const timestamp = (n: number | null | undefined) =>
@@ -110,9 +105,6 @@ const shell = (body: string) =>
     'System administration',
     `${styles}<section class="admin"><nav aria-label="Admin navigation"><a href="/admin">Overview & users</a><a href="/admin/sync-monitor">Dynadot monitoring</a><a href="/account">Account security</a><a href="/app">My portfolio</a></nav>${body}</section>`,
   );
-const selectUsers = (env: HostedEnv) =>
-  `SELECT u.id,u.email,u.workspace_id,u.created_at,w.enabled,s.snapshot,s.observed_at,s.attempted_at,s.unavailable ${onDemandSchemaReady(env) ? ',EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL) not_started' : ''} FROM users u JOIN workspaces w ON w.id=u.workspace_id LEFT JOIN admin_snapshots s ON s.workspace_id=w.id`;
-
 export function adminRoutes(
   session: (request: Request, env: HostedEnv) => Promise<SessionUser | null>,
 ) {
@@ -150,22 +142,14 @@ export function adminRoutes(
     return c.json(await backfillDomainRoutes(c.env, workspace));
   });
   app.get('/', async (c) => {
-    const rows = (
-      await c.env.CONTROL_DB.prepare(
-        selectUsers(c.env) + ' ORDER BY u.created_at DESC,u.id',
-      ).all<UserRow>()
-    ).results;
+    const rows = await readAdminUsers(c.env);
     const totals = aggregateAdmin(rows);
-    const q = (c.req.query('q') ?? '').trim().slice(0, 120);
+    const q = normalizeAdminSearch(c.req.query('q') ?? '');
     const offset = Math.min(
       Math.max(0, Number.parseInt(c.req.query('offset') ?? '0') || 0),
       Math.max(0, rows.length - 1),
     );
-    const filtered = rows.filter((r) =>
-      `${r.email} ${r.id} ${r.workspace_id}`
-        .toLowerCase()
-        .includes(q.toLowerCase()),
-    );
+    const filtered = filterAdminUsers(rows, q);
     const shown = filtered.slice(offset, offset + PAGE_SIZE);
     const capacity = await c.env.CONTROL_DB.prepare(
       'SELECT COUNT(*) AS total FROM platform_workspaces p JOIN workspaces w ON w.id=p.workspace_id WHERE p.qualified_at>0 AND p.signup_enabled=1 AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM users u WHERE u.workspace_id=w.id)',
@@ -252,24 +236,15 @@ export function adminRoutes(
     if (!(await accounts.rateLimit(`admin-refresh:${c.get('admin').id}`, 12)))
       return c.text('Too many refreshes. Try again later.', 429);
     const body = await c.req.parseBody();
-    const q = String(body.q ?? '')
-      .trim()
-      .slice(0, 120);
+    const q = normalizeAdminSearch(String(body.q ?? ''));
     const offset = Math.max(
       0,
       Number.parseInt(String(body.offset ?? '0')) || 0,
     );
-    const rows = (
-      await c.env.CONTROL_DB.prepare(
-        selectUsers(c.env) + ' ORDER BY u.created_at DESC,u.id',
-      ).all<UserRow>()
-    ).results
-      .filter((r) =>
-        `${r.email} ${r.id} ${r.workspace_id}`
-          .toLowerCase()
-          .includes(q.toLowerCase()),
-      )
-      .slice(offset, offset + PAGE_SIZE);
+    const rows = filterAdminUsers(await readAdminUsers(c.env), q).slice(
+      offset,
+      offset + PAGE_SIZE,
+    );
     let available = 0,
       unavailable = 0;
     await audit(c.env, c.get('admin'), 'refresh');
@@ -337,11 +312,7 @@ export function adminRoutes(
     );
   });
   app.get('/users/:id/domains', async (c) => {
-    const row = await c.env.CONTROL_DB.prepare(
-      selectUsers(c.env) + ' WHERE u.id=?',
-    )
-      .bind(c.req.param('id'))
-      .first<UserRow>();
+    const row = await readAdminUser(c.env, c.req.param('id'));
     if (!row) return c.notFound();
     if (row.not_started) {
       await audit(c.env, c.get('admin'), 'view', row.id);
@@ -415,11 +386,7 @@ export function adminRoutes(
     }
   });
   app.get('/users/:id', async (c) => {
-    const row = await c.env.CONTROL_DB.prepare(
-      selectUsers(c.env) + ' WHERE u.id=?',
-    )
-      .bind(c.req.param('id'))
-      .first<UserRow>();
+    const row = await readAdminUser(c.env, c.req.param('id'));
     if (!row) return c.notFound();
     if (row.not_started) {
       await audit(c.env, c.get('admin'), 'view', row.id);

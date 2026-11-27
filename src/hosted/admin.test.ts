@@ -312,6 +312,21 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
         .first('unavailable'),
     ).toBe(1);
   });
+  it('uses the same case-insensitive account selection for the list and refresh', async () => {
+    const list = await call('/admin?q=%20ADMIN%40EXAMPLE.TEST%20');
+    expect(list.status).toBe(200);
+    const html = await list.text();
+    expect(html).toContain('href="/admin/users/admin"');
+    expect(html).not.toContain('href="/admin/users/user"');
+
+    const refresh = await call('/admin/refresh', 'admin', 'POST', {
+      q: ' ADMIN@EXAMPLE.TEST ',
+    });
+    expect(refresh.status).toBe(303);
+    expect(refresh.headers.get('Location')).toBe(
+      '/admin?q=ADMIN%40EXAMPLE.TEST&offset=0&refreshed=1&unavailable=0',
+    );
+  });
   it('escapes user content, supports search and returns 404 for missing users', async () => {
     await db
       .prepare('UPDATE users SET email=? WHERE id=?')

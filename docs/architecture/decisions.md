@@ -264,3 +264,14 @@ Scanning text alone attributed a shared query to its defining file and
 counted constant references as unresolved. Resolving the compiler symbol
 makes those reads and writes visible without executing application code
 or guessing the values of runtime fragments.
+
+## A20. The admin account projection owns ordered reads and search
+
+The profile and domain routes share one by-ID read. The list and refresh
+routes share the ordered projection, query normalization and case-insensitive
+selection. Pagination, permission checks, audit records and refresh job
+durability stay with the routes.
+
+Moving the query owner also moves the selected row type and on-demand
+projection into one place. The route fixture checks that the same input
+selects the same account for both rendering and refresh.

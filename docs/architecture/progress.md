@@ -184,3 +184,15 @@
   targeted cases passed after adjusting the fixtures. The repacked
   `2.2.2-hosted.32` Worker matches `.31` after normalizing the injected
   version and digest. Web assets and engine types match byte for byte.
+- The full serial run on the corrected storage revision passed 3,548
+  tests across 331 files, with two opt-in cases skipped by default.
+  The separate Chrome referral handoff passed. Security and relay suites
+  passed four tests each. Typecheck, lint, changelog, seven Worker dry-runs
+  and all three Web builds passed locally.
+- Audited the leading dynamic D1 call sites during that run. The admin
+  list, refresh and profile reads now use one account read model. The
+  isolated admin baseline passed all 18 cases, and the post-change admin
+  and lineage suites passed 20 cases. Hosted typecheck, targeted lint
+  and the final gateway bundle passed. The lineage report has 38 remaining
+  runtime-fragment locations, and the dependency graph covers 686 files,
+  2,909 edges and 40 namespace owners without static import cycles.
