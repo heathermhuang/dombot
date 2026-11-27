@@ -15,10 +15,11 @@ import {
   withoutAccountDetail,
 } from './portfolio-detail';
 import {
+  acceptsBulkSnapshot,
+  appendBulkResult,
   countSingleMutation,
   projectMutating,
   withKnownBulkTargets,
-  withoutRecordedTarget,
 } from './portfolio-writes';
 import type {
   ImportedDomain,
@@ -96,6 +97,7 @@ function withSyncTimeout<T>(p: Promise<T>): Promise<T> {
 const detailLoader = new PortfolioDetailLoader((...args) =>
   window.api.getDomainDetail(...args),
 );
+let bulkProgressRefresh: Promise<void> | null = null;
 
 interface AppState extends ReturnType<typeof projectPortfolio> {
   appInfo: AppInfo | null;
@@ -883,8 +885,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   bulk: null,
   startBulk: async (targets, op) => {
+    const observed = get().bulk;
     const job = await window.api.startBulk(targets, op);
     set((state) => {
+      if (!acceptsBulkSnapshot(observed, state.bulk, job)) return state;
       const bulk = withKnownBulkTargets(job, targets);
       return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
     });
@@ -895,8 +899,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (job && job.status === 'running') await window.api.cancelBulk(job.id);
   },
   attachBulk: async () => {
+    const observed = get().bulk;
     const job = await window.api.getBulkJob();
     set((state) => {
+      if (!acceptsBulkSnapshot(observed, state.bulk, job)) return state;
       const known = job && state.bulk?.id === job.id ? state.bulk : null;
       const bulk =
         job &&
@@ -908,7 +914,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
     });
   },
-  applyBulkProgress: ({ jobId, done, result }) =>
+  applyBulkProgress: ({ jobId, done, result }) => {
+    let needsSnapshot = false;
     set((state) => {
       const current = state.bulk?.id === jobId ? state.bulk : null;
       // A recent snapshot can already include a still-queued progress event.
@@ -929,28 +936,31 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (enriched) next.enriched = enriched;
       }
       if (current) {
-        const counts = { ...current.counts };
-        counts[result.status] = (counts[result.status] ?? 0) + 1;
-        const bulk: BulkJob = {
-          ...current,
-          results: [...current.results, result],
-          counts,
-          ...(current.outstandingTargets && {
-            outstandingTargets: withoutRecordedTarget(
-              current.outstandingTargets,
-              result.target,
-            ),
-          }),
-        };
-        next.bulk = bulk;
-        next.mutating = projectMutating(state.singleMutations, bulk);
+        if (done > current.results.length + 1) {
+          needsSnapshot = true;
+          return next;
+        }
+        next.bulk = appendBulkResult(current, result);
+        next.mutating = projectMutating(state.singleMutations, next.bulk);
       }
       return next;
-    }),
+    });
+    if (needsSnapshot && !bulkProgressRefresh) {
+      bulkProgressRefresh = get()
+        .attachBulk()
+        .catch(() => {
+          /* A later progress or completion event can reconcile. */
+        })
+        .finally(() => {
+          bulkProgressRefresh = null;
+        });
+    }
+  },
   applyBulkFinished: (job) =>
     set((state) => {
       if (state.bulk?.status === 'running' && state.bulk.id !== job.id)
         return state;
+      if (!acceptsBulkSnapshot(state.bulk, state.bulk, job)) return state;
       return {
         bulk: job,
         mutating: projectMutating(state.singleMutations, job),

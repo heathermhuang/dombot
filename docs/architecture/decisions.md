@@ -492,3 +492,12 @@ Rows are busy when a single write still owns them or a running bulk job
 lists them as outstanding. Sequential progress consumes one occurrence of
 the account-scoped target. Bulk completion leaves independent single writes
 intact. Stored jobs retain their existing format.
+
+## A40. Bulk views merge reads and ordered events without regressing progress
+
+The renderer captures its bulk view before a start or attach request. A
+response for another job applies only if no event or read has replaced the
+observed view. A response for the same job cannot lower the completed count
+or replace a terminal state with a running one. A replayed progress event
+is ignored. A gap triggers one shared read of the existing snapshot API
+while the renderer keeps the current ordered result prefix.

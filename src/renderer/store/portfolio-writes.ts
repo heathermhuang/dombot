@@ -1,7 +1,7 @@
 import { domainKey } from '../../shared/account-key';
-import type { BulkJob, DomainTarget } from '../../shared/ipc';
+import type { BulkJob, DomainOpResult, DomainTarget } from '../../shared/ipc';
 
-export function withoutRecordedTarget(
+function withoutRecordedTarget(
   outstanding: readonly DomainTarget[],
   target: DomainTarget,
 ): readonly DomainTarget[] {
@@ -57,5 +57,38 @@ export function countSingleMutation(
   return {
     singleMutations,
     mutating: projectMutating(singleMutations, state.bulk),
+  };
+}
+
+/** Fold a read into the view only if it has not been overtaken by events. */
+export function acceptsBulkSnapshot(
+  observed: BulkJob | null,
+  current: BulkJob | null,
+  incoming: BulkJob | null,
+): boolean {
+  if (!current || !incoming || current.id !== incoming.id)
+    return current === observed;
+  return (
+    incoming.results.length >= current.results.length &&
+    (current.status === 'running' || incoming.status !== 'running')
+  );
+}
+
+export function appendBulkResult(
+  job: BulkJob,
+  result: DomainOpResult,
+): BulkJob {
+  const counts = { ...job.counts };
+  counts[result.status] = (counts[result.status] ?? 0) + 1;
+  return {
+    ...job,
+    results: [...job.results, result],
+    counts,
+    ...(job.outstandingTargets && {
+      outstandingTargets: withoutRecordedTarget(
+        job.outstandingTargets,
+        result.target,
+      ),
+    }),
   };
 }

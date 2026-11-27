@@ -392,3 +392,8 @@
   busy sources. The 73 focused tests passed. The signed `.43` tenant read
   returned queued and claimed targets for a legacy D1 job with the legacy
   account mapping intact and its stored bytes unchanged.
+- Reproduced four delayed snapshot orderings and a skipped progress event.
+  The renderer preserves newer or terminal state, ignores duplicate
+  results and reconciles a gap by reading the authoritative snapshot once.
+  All 71 focused cases, typecheck, lint and architecture checks passed.
+  Engine `.44` passed admission.

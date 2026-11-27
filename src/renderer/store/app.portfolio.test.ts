@@ -444,25 +444,119 @@ describe('renderer bulk mutation ownership', () => {
       [firstKey]: true,
       [otherKey]: true,
     });
-    useAppStore
-      .getState()
-      .applyBulkProgress({
-        jobId: job.id,
-        done: 1,
-        total: 2,
-        result: firstResult,
-      });
-    useAppStore
-      .getState()
-      .applyBulkFinished({
-        ...job,
-        status: 'done',
-        results: [firstResult],
-        outstandingTargets: [],
-      });
+    useAppStore.getState().applyBulkProgress({
+      jobId: job.id,
+      done: 1,
+      total: 2,
+      result: firstResult,
+    });
+    useAppStore.getState().applyBulkFinished({
+      ...job,
+      status: 'done',
+      results: [firstResult],
+      outstandingTargets: [],
+    });
     expect(useAppStore.getState().mutating).toEqual({ [otherKey]: true });
     secondWrite.resolve({ target: otherTarget, status: 'ok', message: '' });
     await secondAction;
     expect(useAppStore.getState().mutating).toEqual({});
   });
+});
+
+describe('renderer bulk snapshot ordering', () => {
+  const result: DomainOpResult = { target, status: 'ok', message: '' };
+  const running = runningBulk({ outstandingTargets: [target, otherTarget] });
+  const finished = runningBulk({
+    id: running.id,
+    status: 'done',
+    results: [result],
+    outstandingTargets: [],
+  });
+
+  it.each(['attach', 'start'] as const)(
+    'keeps completion when it arrives before %s returns',
+    async (action) => {
+      const read = deferred<BulkJob>();
+      stubApi({
+        getBulkJob: () => read.promise,
+        startBulk: () => read.promise,
+      });
+      const store = useAppStore.getState();
+      const request =
+        action === 'attach'
+          ? store.attachBulk()
+          : store.startBulk([target, otherTarget], lock);
+      store.applyBulkFinished(finished);
+      read.resolve(running);
+      await request;
+      expect(useAppStore.getState().bulk).toEqual(finished);
+      expect(useAppStore.getState().mutating).toEqual({});
+    },
+  );
+
+  it('keeps a newer attach when a prior request for a different job returns last', async () => {
+    const read = deferred<BulkJob>();
+    const newer = runningBulk({
+      id: 'newer',
+      outstandingTargets: [otherTarget],
+    });
+    const getBulkJob = vi
+      .fn<DombotApi['getBulkJob']>()
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce(newer);
+    stubApi({ getBulkJob });
+    const older = useAppStore.getState().attachBulk();
+    await useAppStore.getState().attachBulk();
+    read.resolve(running);
+    await older;
+    expect(useAppStore.getState().bulk).toEqual(newer);
+    expect(useAppStore.getState().mutating).toEqual({ [otherKey]: true });
+  });
+
+  it('does not put already-recorded work back into the outstanding projection', async () => {
+    const read = deferred<BulkJob>();
+    stubApi({ getBulkJob: () => read.promise, startBulk: async () => running });
+    const store = useAppStore.getState();
+    await store.startBulk([target, otherTarget], lock);
+    const attaching = store.attachBulk();
+    const progress = { jobId: running.id, done: 1, total: 2, result };
+    store.applyBulkProgress(progress);
+    store.applyBulkProgress(progress);
+    read.resolve(running);
+    await attaching;
+    expect(useAppStore.getState().bulk?.results).toEqual([result]);
+    expect(useAppStore.getState().bulk?.counts.ok).toBe(1);
+    expect(useAppStore.getState().mutating).toEqual({ [otherKey]: true });
+  });
+});
+
+it('re-reads an authoritative bulk snapshot when a progress event skips an item', async () => {
+  const job = runningBulk({ outstandingTargets: [target, otherTarget] });
+  const firstResult: DomainOpResult = { target, status: 'ok', message: '' };
+  const secondResult: DomainOpResult = {
+    target: otherTarget,
+    status: 'ok',
+    message: '',
+  };
+  const snapshot = deferred<BulkJob>();
+  const getBulkJob = vi.fn<DombotApi['getBulkJob']>(() => snapshot.promise);
+  stubApi({ startBulk: async () => job, getBulkJob });
+  const store = useAppStore.getState();
+  await store.startBulk([target, otherTarget], lock);
+  const gap = { jobId: job.id, done: 2, total: 2, result: secondResult };
+  store.applyBulkProgress(gap);
+  store.applyBulkProgress(gap);
+  expect(getBulkJob).toHaveBeenCalledTimes(1);
+  expect(useAppStore.getState().bulk?.results).toEqual([]);
+  const authoritative = {
+    ...job,
+    results: [firstResult, secondResult],
+    counts: { ...job.counts, ok: 2 },
+    outstandingTargets: [],
+  };
+  snapshot.resolve(authoritative);
+  await vi.waitFor(() =>
+    expect(useAppStore.getState().bulk).toEqual(authoritative),
+  );
+  expect(useAppStore.getState().mutating).toEqual({});
 });
