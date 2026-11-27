@@ -1,0 +1,215 @@
+import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
+import { tokenHash } from './crypto';
+import {
+  hold,
+  qaIdSchema,
+  quoteQaIdentifier,
+  type QaRun,
+} from './production-import-qa-contract';
+
+export async function insertQaControlRows(
+  db: D1Database,
+  r: QaRun,
+  credential: string,
+): Promise<void> {
+  const fields = Object.keys(r),
+    values = Object.values(r);
+  await db.batch([
+    db
+      .prepare('INSERT INTO workspaces(id,label,enabled) VALUES(?,?,1)')
+      .bind(r.workspace_id, r.label),
+    db
+      .prepare(
+        'INSERT INTO users(id,email,workspace_id,password_hash,created_at) VALUES(?,?,?,?,?)',
+      )
+      .bind(r.user_id, r.email, r.workspace_id, credential, r.created_at),
+    db
+      .prepare(
+        'INSERT INTO pending_workspaces(workspace_id,created_at) VALUES(?,?)',
+      )
+      .bind(r.workspace_id, r.created_at),
+    db
+      .prepare(
+        `INSERT INTO production_import_qa_runs(${fields.join(',')}) VALUES(${fields.map(() => '?').join(',')})`,
+      )
+      .bind(...values),
+  ]);
+}
+
+export async function readQaRun(db: D1Database, id: string) {
+  qaIdSchema.parse(id);
+  return db
+    .prepare('SELECT * FROM production_import_qa_runs WHERE run_id=?')
+    .bind(id)
+    .first<QaRun>();
+}
+
+const referenceTables = [
+  'admin_snapshots',
+  'sync_monitor_checks',
+  'sync_monitor_events',
+  'sync_monitor_accounts',
+  'sync_monitor_alerts',
+  'renewal_pricing_checks',
+  'sales_dispatch_checkpoints',
+];
+const allowedReferences = new Set([
+  'users',
+  'sessions',
+  'pending_workspaces',
+  'platform_workspaces',
+  'production_import_qa_runs',
+  'retired_platform_workspaces',
+  ...referenceTables,
+]);
+export async function checkQaControl(db: D1Database, r: QaRun) {
+  const owner = await db
+    .prepare(
+      'SELECT id,workspace_id,email,password_hash FROM users WHERE id=? OR workspace_id=? OR email=?',
+    )
+    .bind(r.user_id, r.workspace_id, r.email)
+    .all<{
+      id: string;
+      workspace_id: string;
+      email: string;
+      password_hash: string;
+    }>();
+  if (owner.results.length) {
+    hold(owner.results.length === 1);
+    const u = owner.results[0];
+    hold(
+      u.id === r.user_id &&
+        u.workspace_id === r.workspace_id &&
+        u.email === r.email &&
+        (await tokenHash(u.password_hash)) === r.credential_sha256,
+    );
+  } else hold(r.cleanup_started_at !== null);
+  const w = await db
+    .prepare('SELECT label,enabled FROM workspaces WHERE id=?')
+    .bind(r.workspace_id)
+    .first<{ label: string; enabled: number }>();
+  hold(
+    w &&
+      (w.label === r.label ||
+        (r.cleanup_started_at !== null && w.enabled === 0)),
+  );
+  const tables = await db
+    .prepare(SQLITE_TABLE_NAMES_QUERY)
+    .all<{ name: string }>();
+  const names = tables.results
+    .map((t) => t.name)
+    .filter((name) => !allowedReferences.has(name));
+  const descriptions = await db.batch(
+    names.map((name) =>
+      db.prepare('PRAGMA table_info(' + quoteQaIdentifier(name) + ')'),
+    ),
+  );
+  const checks: D1PreparedStatement[] = [];
+  const identities = {
+    workspace_id: r.workspace_id,
+    user_id: r.user_id,
+    actor_id: r.user_id,
+    target_user_id: r.user_id,
+    email: r.email,
+  };
+  names.forEach((name, index) => {
+    const columns = descriptions[index].results as { name: string }[],
+      clauses: string[] = [],
+      params: string[] = [];
+    for (const [column, value] of Object.entries(identities))
+      if (columns.some((c) => c.name === column)) {
+        clauses.push(quoteQaIdentifier(column) + '=?');
+        params.push(value);
+      }
+    if (clauses.length)
+      checks.push(
+        db
+          .prepare(
+            'SELECT 1 FROM ' +
+              quoteQaIdentifier(name) +
+              ' WHERE ' +
+              clauses.join(' OR ') +
+              ' LIMIT 1',
+          )
+          .bind(...params),
+      );
+  });
+  if (checks.length) {
+    const references = await db.batch(checks);
+    hold(references.every((result) => result.results.length === 0));
+  }
+}
+export async function freezeQaControl(
+  db: D1Database,
+  r: QaRun,
+  trigger: 'finish' | 'expiry',
+) {
+  const result = await db.batch([
+    db
+      .prepare(
+        "UPDATE production_import_qa_runs SET cleanup_started_at=COALESCE(cleanup_started_at,?),cleanup_trigger=COALESCE(cleanup_trigger,?),state='cleaning',last_error=NULL WHERE run_id=? AND manifest_sha256=? AND state<>'complete' RETURNING run_id",
+      )
+      .bind(Date.now(), trigger, r.run_id, r.manifest_sha256),
+    db
+      .prepare(
+        'UPDATE workspaces SET enabled=0 WHERE id=? AND EXISTS(SELECT 1 FROM production_import_qa_runs WHERE run_id=? AND workspace_id=workspaces.id AND cleanup_started_at IS NOT NULL)',
+      )
+      .bind(r.workspace_id, r.run_id),
+    db.prepare('DELETE FROM sessions WHERE user_id=?').bind(r.user_id),
+  ]);
+  hold(result[0].results.length === 1);
+}
+export async function retireQaControl(
+  db: D1Database,
+  r: QaRun,
+  namespace: string,
+  registered: { database_id: string } | null,
+): Promise<void> {
+  await checkQaControl(db, r);
+  // Preserve the standard retirement audit for an allocated pair before routing is removed.
+  const priorRetirement = await db
+    .prepare(
+      'SELECT database_id,manifest_sha256 FROM retired_platform_workspaces WHERE workspace_id=?',
+    )
+    .bind(r.workspace_id)
+    .first<{ database_id: string; manifest_sha256: string }>();
+  if (priorRetirement)
+    hold(
+      priorRetirement.database_id === r.database_id &&
+        priorRetirement.manifest_sha256 === r.manifest_sha256,
+    );
+  const ops: D1PreparedStatement[] = [];
+  if (r.database_id)
+    ops.push(
+      db
+        .prepare(
+          'INSERT INTO retired_platform_workspaces(workspace_id,database_id,dispatch_namespace,manifest_sha256,registry_json,retired_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id) DO NOTHING',
+        )
+        .bind(
+          r.workspace_id,
+          r.database_id,
+          namespace,
+          r.manifest_sha256,
+          JSON.stringify(registered ?? {}),
+          Date.now(),
+        ),
+    );
+  for (const table of referenceTables)
+    ops.push(
+      db
+        .prepare('DELETE FROM ' + table + ' WHERE workspace_id=?')
+        .bind(r.workspace_id),
+    );
+  ops.push(
+    db
+      .prepare('DELETE FROM pending_workspaces WHERE workspace_id=?')
+      .bind(r.workspace_id),
+    db
+      .prepare('DELETE FROM platform_workspaces WHERE workspace_id=?')
+      .bind(r.workspace_id),
+    db
+      .prepare('DELETE FROM users WHERE id=? AND workspace_id=?')
+      .bind(r.user_id, r.workspace_id),
+  );
+  await db.batch(ops);
+}

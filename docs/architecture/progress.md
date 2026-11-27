@@ -205,3 +205,9 @@
   fixture, confirmed it on the previous implementation and passed all 98
   Sales, Lander and publication backup cases after migration. The pinned
   `2.2.2-hosted.33` artifact passed admission.
+- Extracted the QA identity contract and control-plane store. Creation,
+  scoped reference scanning, freeze and retirement retain their current
+  transactions. The five-column fixture independently verifies that
+  unknown references hold before provider removal. Both baseline and
+  refactored QA, alarm and RPC suites passed all 27 cases. Hosted typecheck,
+  targeted lint and the provisioner dry-run passed.

@@ -289,3 +289,17 @@ the replacement orders only the required direct deletions. Optional journey
 availability is captured once for both insertion and deletion. A trigger
 failure during replacement verifies the previous draft and publication
 survive together.
+
+## A22. QA lifecycle keeps identity and control-plane transactions together
+
+The QA record contract owns the immutable manifest hash, identity checks
+and hold errors. The control store owns row creation, the scoped reference
+scan, freeze and retirement. Provider inspection and resource reconciliation
+remain in the cleanup workflow and call those control boundaries in their
+previous order.
+
+The reference scan has one map of supported reference columns to trusted
+identity values. The same control store owns its allowed references and
+direct retirement list. Unknown matching references still hold the run
+before any provider removal. Re-exports preserve the existing callers of
+the QA entry module.

@@ -443,6 +443,39 @@ describe('managed production import QA', () => {
       .bind(run.workspace_id)
       .run();
   });
+  it.each(['workspace_id', 'user_id', 'actor_id', 'target_user_id', 'email'])(
+    'holds before provider removal when an unfamiliar table references %s',
+    async (column) => {
+      await db.exec(
+        `CREATE TABLE fixture_qa_reference (${column} TEXT NOT NULL)`,
+      );
+      try {
+        const match =
+          column === 'workspace_id'
+            ? run.workspace_id
+            : column === 'email'
+              ? run.email
+              : run.user_id;
+        await db
+          .prepare('INSERT INTO fixture_qa_reference VALUES(?)')
+          .bind(match)
+          .run();
+        await expect(
+          cleanupProductionImportQa(env, journal, run.run_id, transport),
+        ).rejects.toThrow('identity_or_data_changed');
+        expect(deletes).toEqual([]);
+        expect(clearCount).toBe(0);
+        expect(await readQaRun(db, run.run_id)).toMatchObject({
+          state: 'blocked',
+          cleanup_started_at: null,
+        });
+        await realPreserved();
+      } finally {
+        await db.exec('DROP TABLE fixture_qa_reference');
+      }
+    },
+  );
+
   it('deletes one exact pair and setup journal, revokes the account, and is idempotent', async () => {
     const result = await cleanupProductionImportQa(
       env,
