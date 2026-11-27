@@ -199,3 +199,8 @@ The portable [namespace store](../../src/core/storage/namespace.ts)
 publishes the batch after its storage adapter commits. D1 and encrypted
 storage preserve the transaction boundary. Regular single-row changes
 retain their existing optimistic publication.
+
+Renewal queue reconciliation recognizes fresh quote detail from the
+current inventory snapshot. A legacy pending entry with that evidence
+is removed as the job is reconstructed. Recorded failures keep their
+existing retry semantics.

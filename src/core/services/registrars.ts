@@ -327,32 +327,35 @@ function currentRenewalJob(
   const retryPriorFailures = Boolean(
     current && current.quoteStrategy !== RENEWAL_QUOTE_STRATEGY,
   );
-  const missing = entry.domains
-    .filter((domain) => {
-      if (current?.failures?.[domain.domainName]) return retryPriorFailures;
-      const detail = readEntry<DetailRecord>(
-        'detail',
-        detailKey(id, domain.domainName),
-      );
-      const quote = detail?.data.renewalQuote;
-      const at = detail?.data.renewalQuoteFetchedAt ?? 0;
-      return (
-        !quote ||
-        quote.renewal == null ||
-        !Number.isFinite(quote.renewal) ||
-        quote.renewal < 0 ||
-        !currencyInfo(quote.currency) ||
-        !Number.isFinite(at) ||
-        at > Date.now() ||
-        Date.now() - at >= 24 * 60 * 60_000
-      );
-    })
-    .map((d) => d.domainName);
+  const pending = new Set(current?.pending ?? []);
+  const now = Date.now();
+  for (const { domainName } of entry.domains) {
+    if (current?.failures?.[domainName]) {
+      if (retryPriorFailures) pending.add(domainName);
+      continue;
+    }
+    const detail = readEntry<DetailRecord>('detail', detailKey(id, domainName));
+    const quote = detail?.data.renewalQuote;
+    const at = detail?.data.renewalQuoteFetchedAt ?? 0;
+    const fresh =
+      quote?.renewal != null &&
+      Number.isFinite(quote.renewal) &&
+      quote.renewal >= 0 &&
+      currencyInfo(quote.currency) &&
+      Number.isFinite(at) &&
+      at <= now &&
+      now - at < 24 * 60 * 60_000;
+    if (!fresh) pending.add(domainName);
+    else if (current && at >= current.syncedAt) {
+      // Older two-write steps could durably save the quote before the queue.
+      pending.delete(domainName);
+    }
+  }
   return {
     ...current,
     syncedAt: entry.lastSyncedAt,
     quoteStrategy: RENEWAL_QUOTE_STRATEGY,
-    pending: [...new Set([...(current?.pending ?? []), ...missing])],
+    pending: [...pending],
     failed: current?.failed ?? 0,
     ...(saved?.notBefore ? { notBefore: saved.notBefore } : {}),
   };

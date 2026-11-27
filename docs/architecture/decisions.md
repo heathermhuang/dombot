@@ -813,3 +813,11 @@ before D1 submits it. D1 evaluates the existing guards and executes the
 row writes in one transaction. Namespace memory publishes after success
 and respects later optimistic writes. Desktop keeps its ordinary quote
 cache path using the same detail construction.
+
+## A78. Renewal queue repair reuses current-generation quote evidence
+
+A fresh durable quote recorded at or after the job's inventory snapshot
+can complete a pending name left by older two-write releases. Only the
+matching generation qualifies. Existing failure records retain their
+strategy-specific retry rules. Cooldown and attempt metadata remain
+with the job.

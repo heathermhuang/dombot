@@ -510,3 +510,69 @@ it('retries legacy-strategy failures once without losing cooldown, attempt count
   await stepRenewalPricing();
   expect(pricing).not.toHaveBeenCalled();
 });
+
+it.each([
+  [
+    'fresh quote in the current generation',
+    10,
+    false,
+    ['second.ai', 'third.ai'],
+  ],
+  [
+    'quote from before the inventory snapshot',
+    -10,
+    false,
+    ['first.ai', 'second.ai', 'third.ai'],
+  ],
+  ['recorded strategy retry', 10, true, ['first.ai', 'second.ai', 'third.ai']],
+] as const)(
+  'reconciles a pending name with %s',
+  async (_scenario, offset, strategyRetry, pending) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await getPortfolio(true);
+    const syncedAt = readEntry<RegistrarPortfolioEntry>('portfolio', 'dynadot')!
+      .data.lastSyncedAt!;
+    vi.setSystemTime(syncedAt + 30);
+    const notBefore = Date.now() + 60_000;
+    await flushWrites();
+    await raw.put('registrar-details', 'dynadot:first.ai', {
+      data: {
+        renewalQuote: { renewal: 70, currency: 'USD' },
+        renewalQuoteFetchedAt: syncedAt + offset,
+      },
+      fetchedAt: syncedAt + offset,
+    });
+    await raw.put('renewal-pricing-jobs', 'dynadot', {
+      syncedAt,
+      quoteStrategy: strategyRetry
+        ? 'previous-strategy'
+        : 'rest-single-search-v1',
+      pending: ['first.ai', 'second.ai', 'third.ai'],
+      failed: strategyRetry ? 1 : 0,
+      ...(strategyRetry && {
+        failures: { 'first.ai': { code: 'quote_unavailable', at: syncedAt } },
+      }),
+      notBefore,
+      attempts: 2,
+    });
+    configureStore(raw);
+    await hydrateStores();
+
+    expect(await stepRenewalPricing()).toEqual({
+      remaining: pending.length,
+      failed: 0,
+      nextAt: notBefore,
+    });
+    await flushWrites();
+    expect(await raw.get('renewal-pricing-jobs', 'dynadot')).toMatchObject({
+      pending,
+      attempts: 2,
+      notBefore,
+    });
+    expect(pricing).not.toHaveBeenCalled();
+
+    vi.setSystemTime(notBefore);
+    await stepRenewalPricing();
+    expect(pricing).toHaveBeenCalledExactlyOnceWith(pending[0], { retries: 0 });
+  },
+);

@@ -891,3 +891,19 @@
   a newer queued optimistic change and retain the old inventory and
   job when a restriction batch fails. All 48 targeted tests and engine
   `.81` admission passed.
+- The legacy-data baseline repeated a name whose quote had already
+  landed during the matching inventory generation. Reconciliation now
+  consumes that evidence. Pre-inventory quotes and recorded
+  strategy retries remain pending. The tests retain the original
+  cooldown and attempts through the repair, then verify the next
+  provider request. All 44 pricing and recovery cases passed.
+- Final Node 22 targeting passed 206 tests with one default skip.
+  Typecheck, lint, architecture, changelog, Web, Demo, site, seven
+  Worker dry-runs and engine `.82` admission passed. The four
+  packaged Web hashes match `.80` and both D1 migration streams
+  have an empty diff.
+- A temporary authenticated Worker probe succeeded at the provider
+  connection test and then failed account insertion and its compensating
+  credential deletion. The API returned 500 and D1 retained one encrypted
+  credential row without an account. The next scope is the verified
+  account publication transaction on atomic storage adapters.
