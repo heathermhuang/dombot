@@ -584,3 +584,10 @@ semantics. A departed row with cached evidence adds a registration
 observation with its current status, registrar, dates and observation
 time. Renderer Archive and MCP share that observation projection. Direct
 cache reads use normalized names and do not fetch RDAP.
+
+## A51. Direct and collection Archive reads share one historical row projection
+
+The direct lookup matches a normalized name in current inventory before
+falling back to Archive. Collection and direct lookups use the same
+historical row builder. MCP and Activity no longer allocate singleton
+collections to construct one row. Standing retains its existing rules.

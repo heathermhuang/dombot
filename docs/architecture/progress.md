@@ -508,3 +508,8 @@
   Renderer and MCP share the current-observation fields. The test also
   confirms that normalized cache reads do not generate requests. All 180
   targeted tests and `.54` engine admission passed.
+- Direct MCP and Activity standing now share the same historical row
+  projection as collection reads. The comparison fixture verifies that
+  current inventory wins and a missing name yields no row. All 175
+  targeted cases passed, with typecheck, lint, architecture and `.55`
+  engine admission.

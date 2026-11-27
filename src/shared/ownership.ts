@@ -293,31 +293,55 @@ export function archiveRows(
   const held = new Set(live.map((d) => toAscii(d.domainName)));
   const rows: Domain[] = [];
   for (const [name, o] of ownership) {
-    if (!(o.removal || o.sale) || held.has(name)) continue;
-    const meta = registrars?.find(
-      (r) => (r.accountId ?? r.name) === o.lastAccountId,
-    );
-    const left = o.removal ?? o.sale;
-    rows.push({
-      registrar: (meta?.name ?? '') as Domain['registrar'],
-      accountId: o.lastAccountId ?? undefined,
-      accountLabel: meta?.accountLabel,
-      domainName: toUnicode(name),
-      status: '',
-      createdDate: null,
-      expirationDate: o.removal?.expires
-        ? new Date(`${o.removal.expires}T00:00:00Z`)
-        : null,
-      renewalDate: null,
-      autoRenew: false,
-      locked: false,
-      privacy: false,
-      nameservers: [],
-      syncedAt: new Date(left?.createdAt ?? 0),
-      deleted: false,
-      source: 'registrar',
-      departed: true,
-    });
+    if (held.has(name)) continue;
+    const row = archivedRowFor(name, o, registrars);
+    if (row) rows.push(row);
   }
   return rows;
+}
+
+function archivedRowFor(
+  name: string,
+  o: Ownership | undefined,
+  registrars: RegistrarMeta[] | null,
+): Domain | undefined {
+  if (!o || !(o.removal || o.sale)) return undefined;
+  const meta = registrars?.find(
+    (r) => (r.accountId ?? r.name) === o.lastAccountId,
+  );
+  const left = o.removal ?? o.sale;
+  return {
+    registrar: (meta?.name ?? '') as Domain['registrar'],
+    accountId: o.lastAccountId ?? undefined,
+    accountLabel: meta?.accountLabel,
+    domainName: toUnicode(name),
+    status: '',
+    createdDate: null,
+    expirationDate: o.removal?.expires
+      ? new Date(`${o.removal.expires}T00:00:00Z`)
+      : null,
+    renewalDate: null,
+    autoRenew: false,
+    locked: false,
+    privacy: false,
+    nameservers: [],
+    syncedAt: new Date(left?.createdAt ?? 0),
+    deleted: false,
+    source: 'registrar',
+    departed: true,
+  };
+}
+
+/** A current inventory row takes precedence over its historical projection. */
+export function portfolioRowFor(
+  name: string,
+  inventory: readonly Domain[],
+  ownership: Ownership | undefined,
+  registrars: RegistrarMeta[] | null = null,
+): Domain | undefined {
+  const key = toAscii(name);
+  return (
+    inventory.find((row) => toAscii(row.domainName) === key) ??
+    archivedRowFor(key, ownership, registrars)
+  );
 }

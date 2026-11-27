@@ -87,6 +87,7 @@ import {
 import { importedRows } from '../../shared/imported-domains';
 import {
   archiveRows,
+  portfolioRowFor,
   ownershipByDomain,
   standingOf,
 } from '../../shared/ownership';
@@ -182,7 +183,7 @@ function resolveRegistrar(
     // A name that left your accounts is in Archive: syncing won't bring it
     // back, so say that instead.
     const o = ownershipByDomain(eventsFor(key), marketSales()).get(key);
-    const row = o && archiveRows(new Map([[key, o]]), [], null)[0];
+    const row = portfolioRowFor(key, [], o);
     const label =
       row &&
       standingOf(row, o, cachedRegistrationLookup(key)?.registered).label;
@@ -758,9 +759,7 @@ function ownershipOf(key: string) {
   const o = ownershipByDomain(eventsFor(key), marketSales()).get(key);
   const { domains } = getMergedPortfolio();
   const listed = [...domains, ...importedRows(getImportedDomains(), domains)];
-  const row =
-    listed.find((d) => toAscii(d.domainName) === key) ??
-    (o ? archiveRows(new Map([[key, o]]), listed, null)[0] : undefined);
+  const row = portfolioRowFor(key, listed, o);
   const s = row
     ? standingOf(row, o, cachedRegistrationLookup(key)?.registered)
     : { archived: false, label: null, salePending: false };

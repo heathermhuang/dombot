@@ -39,7 +39,7 @@ import type {
 } from '../../shared/ipc';
 import { DEFAULT_CURRENCY, DEFAULT_NUMBER_FORMAT } from '../../shared/money';
 import {
-  archiveRows,
+  portfolioRowFor,
   ownershipByDomain,
   standingOf,
   type Ownership,
@@ -519,9 +519,7 @@ export default function Activity() {
   /** Whether Domains shows the name in Archive (shared/ownership.ts). */
   const inArchive = (e: DomainEvent) => {
     const o = stateOf(e);
-    const row =
-      domains.find((d) => toAscii(d.domainName) === e.domain) ??
-      (o ? archiveRows(new Map([[e.domain, o]]), domains, null)[0] : undefined);
+    const row = portfolioRowFor(e.domain, domains, o);
     return !!row && standingOf(row, o, lookups[e.domain]?.registered).archived;
   };
   /** The alert a new state answers: the row's own, unless sync closed it. */
