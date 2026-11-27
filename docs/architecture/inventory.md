@@ -102,3 +102,8 @@ The [sealed bundle module](../../src/shared/bundle-seal.mjs) owns the
 passphrase envelope used by Settings export/import and the rotation
 CLI's two on-disk recovery snapshots. Its portable native ESM entry
 also works from Node without changing the project's TypeScript settings.
+
+The [root-key module](../../src/shared/root-key.mjs) owns the Worker
+root's binary derivation and the shared CLI/Worker generation handshake.
+Worker key policy chooses purpose-specific labels and salts. Worker
+retirement owns D1 lease state and validates requests at the HTTP boundary.

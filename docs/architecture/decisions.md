@@ -642,3 +642,13 @@ starts on the supported Node line without a transpiler or startup flag.
 The module owns envelope admission and keeps the existing format and
 work factor. The CLI owns backup staging, file permissions and rotation
 sequencing.
+
+## A59. The root rotation generation commitment is shared across runtimes
+
+The portable root-key module owns the generation derivation, its URL-safe
+encoding and the generation header used by CLI and Worker. Existing Worker
+derivations keep their individual purpose labels and salts and use the
+same raw-key primitive. The hosted Park.io pilot derives a non-exportable
+AES key from its actor-specific input using its existing contract. The
+rotation CLI generates the next secret; D1 remains the authority for
+admission, draining and retirement.

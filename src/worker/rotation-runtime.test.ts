@@ -2,7 +2,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { parseRootSecret, rootGeneration } from './keys';
+import { parseRootSecret } from './keys';
+import { rootGeneration } from '../shared/root-key.mjs';
 
 let mf: Miniflare;
 const oldSecret = btoa('old-synthetic-runtime-root-32byte!');

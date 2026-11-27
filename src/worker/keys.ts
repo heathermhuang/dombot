@@ -1,5 +1,6 @@
 import { sha256 } from '../shared/sha256';
 import { decodeBase64, encodeBase64Url } from '../shared/base64.mjs';
+import { deriveRootKey } from '../shared/root-key.mjs';
 import { aesGcmCipher } from '../core/storage/encrypted';
 
 // Key derivation for the web host. One operator secret (DOMBOT_SECRET, 32
@@ -32,25 +33,9 @@ export function parseRootSecret(secret: string | undefined): Uint8Array {
   return bytes;
 }
 
-async function hkdf(
-  root: Uint8Array,
-  info: string,
-  salt: Uint8Array = new Uint8Array(0),
-): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', root, 'HKDF', false, [
-    'deriveBits',
-  ]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode(info) },
-    key,
-    256,
-  );
-  return new Uint8Array(bits);
-}
-
 /** Raw 32-byte key for EncryptedDocStore. */
 export function deriveEncryptionKey(root: Uint8Array): Promise<Uint8Array> {
-  return hkdf(root, 'dombot/enc/v1');
+  return deriveRootKey(root, 'dombot/enc/v1');
 }
 
 /** The existing tenant data envelope. Other key purposes use their own derivation. */
@@ -58,20 +43,15 @@ export async function tenantDataCipher(root: Uint8Array) {
   return aesGcmCipher(await deriveEncryptionKey(root));
 }
 
-/** Public generation commitment; independent of the password and session key. */
-export async function rootGeneration(root: Uint8Array): Promise<string> {
-  return encodeBase64Url(await hkdf(root, 'dombot/root-generation/v1'));
-}
-
 /** Sales ingress never opens the registrar key/namespace. */
 export function deriveSalesKey(root: Uint8Array): Promise<Uint8Array> {
-  return hkdf(root, 'dombot/sales/enc/v1');
+  return deriveRootKey(root, 'dombot/sales/enc/v1');
 }
 export async function salesIndexer(
   root: Uint8Array,
   purpose: string,
 ): Promise<(value: string) => Promise<string>> {
-  const raw = await hkdf(root, `dombot/sales/index/${purpose}/v1`);
+  const raw = await deriveRootKey(root, `dombot/sales/index/${purpose}/v1`);
   const key = await crypto.subtle.importKey(
     'raw',
     raw,
@@ -101,7 +81,11 @@ export async function deriveSessionKey(
   root: Uint8Array,
   password: string,
 ): Promise<CryptoKey> {
-  const raw = await hkdf(root, 'dombot/session/v1', await sha256(password));
+  const raw = await deriveRootKey(
+    root,
+    'dombot/session/v1',
+    await sha256(password),
+  );
   return crypto.subtle.importKey(
     'raw',
     raw,
@@ -128,5 +112,5 @@ export function deriveParkioKey(
   root: Uint8Array,
   purpose: 'metadata' | 'inventory' | 'credentials' | 'index',
 ): Promise<Uint8Array> {
-  return hkdf(root, `dombot/parkio/${purpose}/v1`);
+  return deriveRootKey(root, `dombot/parkio/${purpose}/v1`);
 }

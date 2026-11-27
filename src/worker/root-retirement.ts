@@ -1,4 +1,5 @@
-import { parseRootSecret, rootGeneration } from './keys';
+import { ROOT_GENERATION_HEADER, rootGeneration } from '../shared/root-key.mjs';
+import { parseRootSecret } from './keys';
 import {
   buildAuthConfig,
   checkPassword,
@@ -11,7 +12,6 @@ import {
   reserveLoginAttempt,
 } from './login-rate-limit';
 
-const ROOT_HEADER = 'X-DomBot-Root-Generation';
 const unavailable = () =>
   Response.json(
     {
@@ -84,7 +84,7 @@ export async function withRootLease(
 ): Promise<Response> {
   if (env.DOMBOT_AUTH === 'gateway') return work();
   const root = await rootGeneration(parseRootSecret(env.DOMBOT_SECRET));
-  const required = request?.headers.get(ROOT_HEADER);
+  const required = request?.headers.get(ROOT_GENERATION_HEADER);
   if (required && required !== root)
     return Response.json(
       { error: 'Encryption root changed; no operation performed' },
@@ -95,7 +95,7 @@ export async function withRootLease(
   try {
     const response = await work();
     const headers = new Headers(response.headers);
-    headers.set(ROOT_HEADER, root);
+    headers.set(ROOT_GENERATION_HEADER, root);
     headers.set('Cache-Control', 'no-store');
     return new Response(response.body, {
       status: response.status,
@@ -123,7 +123,7 @@ export async function retireRootRequest(
   if (!sameOrigin(request)) return new Response(null, { status: 403 });
   const rootBytes = parseRootSecret(env.DOMBOT_SECRET);
   const root = await rootGeneration(rootBytes);
-  if (request.headers.get(ROOT_HEADER) !== root)
+  if (request.headers.get(ROOT_GENERATION_HEADER) !== root)
     return new Response(null, { status: 409 });
   const auth = await buildAuthConfig(env, rootBytes);
   if (!(await isAuthenticated(auth, request, env.DB)))
@@ -200,7 +200,10 @@ export async function retireRootRequest(
             bundle: exported.result,
           },
           {
-            headers: { [ROOT_HEADER]: root, 'Cache-Control': 'no-store' },
+            headers: {
+              [ROOT_GENERATION_HEADER]: root,
+              'Cache-Control': 'no-store',
+            },
           },
         );
       } finally {
@@ -217,7 +220,7 @@ export async function retireRootRequest(
     },
     {
       status: 202,
-      headers: { [ROOT_HEADER]: root, 'Cache-Control': 'no-store' },
+      headers: { [ROOT_GENERATION_HEADER]: root, 'Cache-Control': 'no-store' },
     },
   );
 }

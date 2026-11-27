@@ -44,7 +44,7 @@ cp.spawnSync=(_bin,args,options)=>{
 const originalTimeout=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...args)=>originalTimeout(fn,ms===2000?0:ms,...args);
 globalThis.fetch=async(input,init={})=>{
  const path=new URL(input).pathname,headers=new Headers(init.headers),body=init.body?JSON.parse(init.body):{};
- events.push({operation:path,generation:headers.get('X-DomBot-Root-Generation'),...(path==='/api/importData'?{imported:body.args[0]}:{})});save();
+ events.push({operation:path,generation:headers.get('X-DomBot-Root-Generation'),...(path==='/api/importData'?{imported:body.args[0]}:{}),...(path==='/auth/retire-root'?{nextRoot:body.nextRoot}:{})});save();
  const result=(value,status=200,extra={})=>Response.json(value,{status,headers:{'X-DomBot-Root-Generation':generation,...extra}});
  if(path==='/auth/status')return result({mode:'password',rootRetirement:mode!=='incompatible'});
  if(path==='/auth/login')return result({ok:true},200,{'Set-Cookie':'dombot_session=synthetic; Path=/'});
@@ -91,11 +91,13 @@ describe('rotation command fail-closed sequencing', () => {
     const { dir, result, events } = run('happy');
     expect(result.status, result.stderr).toBe(0);
     const secret = events.findIndex((e) => e.operation === 'secret-put');
-    expect(
-      events
-        .slice(0, secret)
-        .filter((e) => e.operation === '/auth/retire-root'),
-    ).toHaveLength(2);
+    const retirements = events
+      .slice(0, secret)
+      .filter((e) => e.operation === '/auth/retire-root');
+    expect(retirements.map((e) => e.nextRoot)).toEqual([
+      events[secret].next,
+      events[secret].next,
+    ]);
     const imported = events.find((e) => e.operation === '/api/importData');
     expect(imported.imported).toContain('final-after-drain');
     expect(imported.imported).not.toContain('initial');
@@ -103,6 +105,7 @@ describe('rotation command fail-closed sequencing', () => {
     const key = readdirSync(join(dir, '.wrangler')).find((f) =>
       f.startsWith('rotation-root-'),
     );
+    expect(key).toBe(`rotation-root-${events[secret].next}.txt`);
     const raw = readFileSync(join(dir, '.wrangler', key), 'utf8').trim();
     expect(result.stdout).not.toContain(raw);
     expect(statSync(join(dir, '.wrangler', key)).mode & 0o777).toBe(0o600);

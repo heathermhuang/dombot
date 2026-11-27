@@ -21,12 +21,16 @@
 // a passphrase to seal the on-disk bundle (or DOMBOT_BACKUP_PASSPHRASE). With
 // both in the environment the script runs unattended.
 
-import { randomBytes, hkdfSync } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { runWrangler } from './wrangler.mjs';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { sealBundle } from '../src/shared/bundle-seal.mjs';
+import {
+  ROOT_GENERATION_HEADER,
+  rootGeneration,
+} from '../src/shared/root-key.mjs';
 
 const url = (process.env.DOMBOT_URL || '').replace(/\/+$/, '');
 let validOrigin = false;
@@ -81,14 +85,13 @@ const request = (input, init = {}) =>
   fetch(input, { ...init, signal: AbortSignal.timeout(30_000) });
 let cookie = '';
 let generation = '';
-const rootHeader = 'X-DomBot-Root-Generation';
 async function login() {
   const res = await request(`${url}/auth/login`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       origin: url,
-      ...(generation ? { [rootHeader]: generation } : {}),
+      ...(generation ? { [ROOT_GENERATION_HEADER]: generation } : {}),
     },
     body: JSON.stringify({ password }),
   });
@@ -96,7 +99,7 @@ async function login() {
     const body = await res.json().catch(() => ({}));
     throw new Error(`login failed (${res.status}): ${body.error ?? ''}`);
   }
-  const observed = res.headers.get(rootHeader);
+  const observed = res.headers.get(ROOT_GENERATION_HEADER);
   if (!observed || (generation && observed !== generation))
     throw new Error('Login did not prove the required root generation');
   generation = observed;
@@ -110,7 +113,7 @@ async function api(method, args) {
       'content-type': 'application/json',
       origin: url,
       cookie,
-      [rootHeader]: generation,
+      [ROOT_GENERATION_HEADER]: generation,
     },
     body: JSON.stringify({ args }),
   });
@@ -131,7 +134,7 @@ if (status.mode !== 'password' || status.rootRetirement !== true) {
 // 1–2. Export, sealed, to disk.
 await login();
 const plain = await api('exportData', []);
-if ([2,3].includes(JSON.parse(plain).publicationDraft?.version)) {
+if ([2, 3].includes(JSON.parse(plain).publicationDraft?.version)) {
   const state = await request(`${url}/publishing/site`, {
     headers: { cookie },
   });
@@ -146,16 +149,9 @@ console.log(`Exported to ./${file} (sealed with your passphrase).`);
 
 // Freeze admission across isolates, then take the final export only after
 // every admitted old-root HTTP/cron request has finished and flushed.
-const next = randomBytes(32).toString('base64');
-const nextGeneration = Buffer.from(
-  hkdfSync(
-    'sha256',
-    Buffer.from(next, 'base64'),
-    Buffer.alloc(0),
-    'dombot/root-generation/v1',
-    32,
-  ),
-).toString('base64url');
+const nextRootBytes = randomBytes(32);
+const next = nextRootBytes.toString('base64');
+const nextGeneration = await rootGeneration(nextRootBytes);
 let finalBundle;
 for (let attempt = 0; attempt < 60; attempt++) {
   const res = await request(`${url}/auth/retire-root`, {
@@ -164,7 +160,7 @@ for (let attempt = 0; attempt < 60; attempt++) {
       'content-type': 'application/json',
       origin: url,
       cookie,
-      [rootHeader]: generation,
+      [ROOT_GENERATION_HEADER]: generation,
     },
     body: JSON.stringify({ password, nextRoot: nextGeneration }),
   });
@@ -207,9 +203,9 @@ generation = nextGeneration;
 let live = false;
 for (let attempt = 0; attempt < 60 && !live; attempt++) {
   const res = await request(`${url}/auth/status`, {
-    headers: { [rootHeader]: generation },
+    headers: { [ROOT_GENERATION_HEADER]: generation },
   });
-  live = res.ok && res.headers.get(rootHeader) === generation;
+  live = res.ok && res.headers.get(ROOT_GENERATION_HEADER) === generation;
   if (!live) await new Promise((resolve) => setTimeout(resolve, 2000));
 }
 if (!live)

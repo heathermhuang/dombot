@@ -591,3 +591,25 @@
   and the Worker retirement fixture. Typecheck, lint (including shared ESM),
   the architecture scan, Web build and engine `.62` admission passed.
   CLI requests and secret writes were fully stubbed.
+- Consolidated root generation, its HTTP header and the underlying raw
+  Worker derivation. The 96-test baseline passed before migration. The
+  Node 22.22.2 follow-up passed all 109 tests, including Park.io storage,
+  the two-isolate rotation runtime and independent Node HKDF references.
+  The CLI fixture asserts both retirement requests and the recovery
+  filename bind to the same generation as the subsequent import.
+  The graph checked 706 files, 3,033 edges and 40 namespace owners with
+  zero cycles. Typecheck, lint, changelog, Web, Demo and site builds,
+  seven Worker dry-runs and engine `.63` admission passed. Both migration
+  streams have an empty diff and D1 lineage retains 40 computed locations.
+- The full local suite passed 3,641 tests across 338 files, with two
+  default skips. The optional Chrome referral and Sales Inbox case passed
+  separately. Security and relay checks each passed four tests.
+- Chrome used the packaged Settings workflow against a disposable
+  synthetic tenant. The browser downloaded a sealed file that Node
+  opened to the exact export. A wrong passphrase sent no restore request.
+  The correct passphrase sent one successful restore. Readback preserved
+  the backed-up expiration date and removed a row created after export.
+- Traced repeated numeric Retry-After conversion to four market callers.
+  Similar headers in the renderer, hosted observations and the Dynadot
+  proxy also carry other deadline units or provider policies. The
+  first comparison will use the market clients and the paced transport.
