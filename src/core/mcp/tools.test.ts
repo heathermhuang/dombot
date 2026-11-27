@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { localDay, type DomainEvent } from '../../shared/domain-events';
-import type { ImportedDomain } from '../../shared/ipc';
+import type { ImportedDomain, RegistrationLookup } from '../../shared/ipc';
 import type { ParkioCacheStatus } from '../../shared/parkio';
 
 vi.mock('../services/registry-creation', () => ({
@@ -78,9 +78,9 @@ vi.mock('../services/domain-history', () => ({
   // Market sync hands over its names under sale when it loads.
   provideSellingNames: () => {},
 }));
-const cachedRegistered = vi.fn(() => new Map<string, boolean>());
+const cachedLookup = vi.fn<(name: string) => RegistrationLookup | undefined>();
 vi.mock('../services/registration-lookup', () => ({
-  cachedRegistered: () => cachedRegistered(),
+  cachedRegistrationLookup: (name: string) => cachedLookup(name),
 }));
 
 vi.mock('../services/registrars', () => ({
@@ -299,7 +299,7 @@ beforeEach(() => {
   getRegistrarMetadata.mockReturnValue([]);
   holdings.mockReturnValue(new Map());
   nameNote.mockReturnValue(undefined);
-  cachedRegistered.mockReturnValue(new Map());
+  cachedLookup.mockReturnValue(undefined);
   getMergedPortfolio.mockReturnValue({
     domains: [],
     fetchedAt: 0,
@@ -376,7 +376,17 @@ describe('resolveRegistrar (via domain_set_autorenew)', () => {
       call('domain_set_autorenew', { domain: 'gone.com', enabled: true }),
     ).rejects.toThrow(/is in Archive \(removed\)/);
     // The lookup's answer makes it Deleted.
-    cachedRegistered.mockReturnValue(new Map([['gone.com', false]]));
+    cachedLookup.mockImplementation((key) =>
+      key === 'gone.com'
+        ? {
+            registered: false,
+            registrar: null,
+            created: null,
+            expires: null,
+            checkedAt: '2026-11-27',
+          }
+        : undefined,
+    );
     await expect(
       call('domain_set_autorenew', { domain: 'gone.com', enabled: true }),
     ).rejects.toThrow(/is in Archive \(deleted\)/);
@@ -744,6 +754,76 @@ describe('end-to-end handlers', () => {
       ['a.com', 'registrar', null],
       ['b.com', 'imported', 'hi'],
     ]);
+  });
+
+  it('adds cached Archive observations while retaining historical registrar and dates', async () => {
+    const checkedAt = '2026-11-27T01:00:00Z';
+    const known = 'observed.test',
+      free = 'free.test',
+      unknown = 'unknown.test';
+    getRegistrarMetadata.mockReturnValue([
+      { name: 'dynadot', accountId: 'dynadot', accountLabel: 'Last account' },
+    ]);
+    listEvents.mockReturnValue(
+      [known, free, unknown].map((domain) =>
+        event({
+          domain,
+          type: 'removed',
+          accountId: 'dynadot',
+          expires: '2026-10-01',
+        }),
+      ),
+    );
+    cachedLookup.mockImplementation((domain) =>
+      domain === known
+        ? {
+            registered: true,
+            registrar: 'Current registrar, Inc.',
+            registrarLabel: 'Current registrar',
+            created: '2020-01-03T00:00:00Z',
+            expires: '2029-01-03T00:00:00Z',
+            checkedAt,
+          }
+        : domain === free
+          ? {
+              registered: false,
+              registrar: null,
+              created: null,
+              expires: null,
+              checkedAt,
+            }
+          : undefined,
+    );
+    const { rows } = await call('portfolio_query', { ownership: 'archive' });
+    const byName = Object.fromEntries(
+      (rows as Record<string, unknown>[]).map((row) => [row.domainName, row]),
+    );
+    expect(byName[known]).toMatchObject({
+      accountId: 'dynadot',
+      registrar: 'dynadot',
+      accountLabel: 'Last account',
+      createdDate: null,
+      expirationDate: '2026-10-01T00:00:00.000Z',
+      registrationObservation: {
+        registered: true,
+        registrar: 'Current registrar',
+        createdDate: '2020-01-03T00:00:00.000Z',
+        expirationDate: '2029-01-03T00:00:00.000Z',
+        checkedAt,
+      },
+    });
+    expect(byName[free]).toMatchObject({
+      archiveLabel: 'deleted',
+      expirationDate: '2026-10-01T00:00:00.000Z',
+      registrationObservation: {
+        registered: false,
+        registrar: null,
+        createdDate: null,
+        expirationDate: null,
+        checkedAt,
+      },
+    });
+    expect(byName[unknown]).not.toHaveProperty('registrationObservation');
   });
 
   it('portfolio_query keeps held names Owned and reads Archive from the event log', async () => {

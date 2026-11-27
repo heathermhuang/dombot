@@ -37,7 +37,7 @@ import { marketAdapter } from '../../core/services/markets/accounts';
 import { syncDomainTraffic } from '../../core/services/markets/traffic';
 import { localDay } from '../../shared/domain-events';
 import {
-  cachedRegistered,
+  cachedRegistrationLookup,
   rememberRegistrationLookups,
 } from '../../core/services/registration-lookup';
 import { toAscii } from '../../shared/domain-name';
@@ -566,12 +566,11 @@ export async function createDemoApi(
     lookupRegistrations: {
       ...coreMethods.lookupRegistrations,
       handler: async (names) => {
-        const registered = cachedRegistered();
         return Object.fromEntries(
           names.map((name) => [
             toAscii(name),
             {
-              registered: registered.get(toAscii(name)) ?? true,
+              registered: cachedRegistrationLookup(name)?.registered ?? true,
               registrar: null,
               created: null,
               expires: null,

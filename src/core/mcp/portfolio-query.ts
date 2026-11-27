@@ -16,10 +16,15 @@ import type {
   ListPrice,
   PriceSource,
   RegistrarMeta,
+  RegistrationLookup,
   RenewalPricing,
   RenewalPriceAge,
 } from '../../shared/ipc';
 import { toAscii } from '../../shared/domain-name';
+import {
+  registrationObservationOf,
+  type CurrentRegistrationObservation,
+} from '../../shared/registration-observation';
 import { reportsLock, reportsPrivacy } from '../../shared/domain-ops';
 import { STALE_AFTER_MS } from '../../shared/ipc';
 import {
@@ -141,8 +146,8 @@ export interface RowExtras {
   pricing?: Record<string, RenewalPricing>;
   /** Each listed name's markets, keyed by `toAscii(name)`. */
   listedMarkets?: Map<string, Set<string>>;
-  /** The registration lookup's cached answers (Archive's Deleted). */
-  registered?: Map<string, boolean>;
+  /** Cached evidence by normalized name. */
+  registration?: (name: string) => RegistrationLookup | undefined;
 }
 
 /** Only the fields an agent needs for a row — drops `syncedAt`/`deleted`, adds
@@ -185,6 +190,8 @@ export interface QueryRow {
   createdDateIssue?: Domain['createdDateIssue'];
   createdDateSource?: Domain['createdDateSource'];
   expirationDate: Date | null;
+  /** Current cached registration for a departed name. Historical fields stay above. */
+  registrationObservation?: CurrentRegistrationObservation;
   renewalDate: Date | null;
   /** null for a name no account reports. */
   autoRenew: boolean | null;
@@ -308,12 +315,23 @@ export function queryPortfolio(
   extras: RowExtras = {},
 ): QueryResult {
   const now = Date.now();
+  const observations = new Map<string, RegistrationLookup | undefined>();
+  const registrationFor = (key: string) => {
+    if (!observations.has(key))
+      observations.set(key, extras.registration?.(key));
+    return observations.get(key);
+  };
   const standing = new Map<Domain, Standing>();
   const standingFor = (d: Domain): Standing => {
     let s = standing.get(d);
     if (!s) {
       const key = toAscii(d.domainName);
-      s = standingOf(d, ownership.get(key), extras.registered?.get(key), now);
+      s = standingOf(
+        d,
+        ownership.get(key),
+        registrationFor(key)?.registered,
+        now,
+      );
       standing.set(d, s);
     }
     return s;
@@ -503,6 +521,7 @@ export function queryPortfolio(
     const key = toAscii(d.domainName);
     const purchase = extras.purchases?.[key];
     const asking = extras.listPrices?.[key];
+    const registration = d.departed ? registrationFor(key) : undefined;
     return {
       registrar,
       accountId: imported ? null : (d.accountId ?? registrar),
@@ -536,6 +555,9 @@ export function queryPortfolio(
         : {}),
       ...(d.createdDateIssue ? { createdDateIssue: d.createdDateIssue } : {}),
       expirationDate: d.expirationDate,
+      ...(registration && {
+        registrationObservation: registrationObservationOf(registration),
+      }),
       renewalDate: d.renewalDate,
       // An imported name's auto-renew is what you told DomBot, if anything.
       autoRenew:

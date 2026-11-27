@@ -576,3 +576,11 @@ with the requested name. Ordinary lookup still accepts legacy documents
 without an explicit name. Malformed payload translation returns no
 observation for that name and keeps the other responses in the batch.
 The existing negative-result and direct-registry criteria remain intact.
+
+## A50. MCP Archive exposes current evidence beside historical inventory
+
+The portfolio query keeps existing registrar, date, filter and sort
+semantics. A departed row with cached evidence adds a registration
+observation with its current status, registrar, dates and observation
+time. Renderer Archive and MCP share that observation projection. Direct
+cache reads use normalized names and do not fetch RDAP.

@@ -35,3 +35,28 @@ export function isFreshRegistrationObservation(
   const observed = Date.parse(checkedAt);
   return Number.isFinite(observed) && now - observed < 86_400_000;
 }
+
+export interface CurrentRegistrationObservation {
+  registered: boolean;
+  registrar: string | null;
+  createdDate: Date | null;
+  expirationDate: Date | null;
+  checkedAt: string;
+}
+
+/** Public, current registration fields derived from one cached observation. */
+export function registrationObservationOf(
+  lookup: RegistrationLookup,
+): CurrentRegistrationObservation {
+  return {
+    registered: lookup.registered,
+    registrar: lookup.registered
+      ? (lookup.registrarLabel ?? lookup.registrar)
+      : null,
+    createdDate:
+      lookup.registered && lookup.created ? new Date(lookup.created) : null,
+    expirationDate:
+      lookup.registered && lookup.expires ? new Date(lookup.expires) : null,
+    checkedAt: lookup.checkedAt,
+  };
+}

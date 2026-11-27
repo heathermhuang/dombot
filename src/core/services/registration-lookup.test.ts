@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryDocStore } from '../storage/doc-store';
 import { configureStore, hydrateStores } from '../storage/namespace';
-import { lookupRegistrations } from './registration-lookup';
+import {
+  cachedRegistrationLookup,
+  lookupRegistrations,
+} from './registration-lookup';
 
 const registered = {
   events: [
@@ -225,3 +228,12 @@ it.each([
     expect(rows['healthy.com'].registered).toBe(true);
   },
 );
+
+it('reads cached registration evidence by normalized name without fetching', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json(registered));
+  vi.stubGlobal('fetch', fetcher);
+  const fetched = await lookupRegistrations(['held.com']);
+  expect(cachedRegistrationLookup('HELD.COM')).toEqual(fetched['held.com']);
+  expect(cachedRegistrationLookup('unknown.com')).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});

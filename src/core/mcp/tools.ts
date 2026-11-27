@@ -90,7 +90,7 @@ import {
   ownershipByDomain,
   standingOf,
 } from '../../shared/ownership';
-import { cachedRegistered } from '../services/registration-lookup';
+import { cachedRegistrationLookup } from '../services/registration-lookup';
 import {
   DEFAULT_LIMIT,
   MAX_LIMIT,
@@ -183,7 +183,9 @@ function resolveRegistrar(
     // back, so say that instead.
     const o = ownershipByDomain(eventsFor(key), marketSales()).get(key);
     const row = o && archiveRows(new Map([[key, o]]), [], null)[0];
-    const label = row && standingOf(row, o, cachedRegistered().get(key)).label;
+    const label =
+      row &&
+      standingOf(row, o, cachedRegistrationLookup(key)?.registered).label;
     if (label) {
       throw new Error(
         `"${domainName}" is in Archive (${label}) and none of your accounts reports it, so there's no registrar to act on. Pass "registrar" if it's in an account Domains.Domains doesn't sync. If it just came back to one of your accounts, run portfolio_sync.`,
@@ -590,7 +592,7 @@ function runQuery(args: QueryArgs): QueryResult {
       purchases: getPurchases(),
       listPrices: getListPrices(),
       pricing: getPortfolioPricing(),
-      registered: cachedRegistered(),
+      registration: cachedRegistrationLookup,
       listedMarkets:
         args.listedOn || args.notListedOn ? listedMarkets() : undefined,
     },
@@ -760,7 +762,7 @@ function ownershipOf(key: string) {
     listed.find((d) => toAscii(d.domainName) === key) ??
     (o ? archiveRows(new Map([[key, o]]), listed, null)[0] : undefined);
   const s = row
-    ? standingOf(row, o, cachedRegistered().get(key))
+    ? standingOf(row, o, cachedRegistrationLookup(key)?.registered)
     : { archived: false, label: null, salePending: false };
   return {
     ownership: s.archived ? ('archive' as const) : ('owned' as const),

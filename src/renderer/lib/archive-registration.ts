@@ -1,5 +1,6 @@
 import { toAscii } from '../../shared/domain-name';
 import type { Domain, RegistrationLookup } from '../../shared/ipc';
+import { registrationObservationOf } from '../../shared/registration-observation';
 
 function registrarDetail(lookup: RegistrationLookup): string | undefined {
   const parts = [
@@ -19,27 +20,19 @@ export function projectArchivedRegistration(
   const lookup = lookups[toAscii(domain.domainName)];
   if (lookup === undefined) return { ...domain, registrationPending: true };
   if (lookup === null) return { ...domain, registrationPending: false };
-  if (!lookup.registered) {
-    return {
-      ...domain,
-      registrationPending: false,
-      unregistered: true,
-      registrationRegistrar: undefined,
-      registrationRegistrarDetail: undefined,
-      registrationRegistrarId: undefined,
-      createdDate: null,
-      expirationDate: null,
-    };
-  }
+  const observation = registrationObservationOf(lookup);
   return {
     ...domain,
     registrationPending: false,
-    unregistered: false,
-    registrationRegistrar:
-      lookup.registrarLabel ?? lookup.registrar ?? undefined,
-    registrationRegistrarDetail: registrarDetail(lookup),
-    registrationRegistrarId: lookup.mappedRegistrar ?? undefined,
-    createdDate: lookup.created ? new Date(lookup.created) : null,
-    expirationDate: lookup.expires ? new Date(lookup.expires) : null,
+    unregistered: !observation.registered,
+    registrationRegistrar: observation.registrar ?? undefined,
+    registrationRegistrarDetail: observation.registered
+      ? registrarDetail(lookup)
+      : undefined,
+    registrationRegistrarId: observation.registered
+      ? (lookup.mappedRegistrar ?? undefined)
+      : undefined,
+    createdDate: observation.createdDate,
+    expirationDate: observation.expirationDate,
   };
 }

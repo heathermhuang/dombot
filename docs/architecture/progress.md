@@ -499,3 +499,12 @@
   `.53` admission passed. The graph covers 701 files, 2,976 edges and 40
   namespace owners with no static cycles. Both migration streams have an
   empty diff and the D1 report retains 40 computed locations.
+
+## Portable Archive and direct name views
+
+- The MCP contract now projects cached registration evidence
+  alongside historical fields. Positive, free and absent observations
+  retain the documented meanings and the previous date and account values.
+  Renderer and MCP share the current-observation fields. The test also
+  confirms that normalized cache reads do not generate requests. All 180
+  targeted tests and `.54` engine admission passed.
