@@ -3,6 +3,7 @@ import { domainKey } from '../../shared/account-key';
 import type {
   BulkJob,
   CachedSnapshot,
+  DomainOp,
   DomainOpResult,
   DomainTarget,
   Domain,
@@ -11,6 +12,8 @@ import type {
 } from '../../shared/ipc';
 import { useAppStore } from './app';
 import { selectDisplayedDetail } from './portfolio-optimism';
+import { bucketSelection } from '../lib/bulk';
+import { confirmedBulkRows } from './portfolio-snapshot';
 
 const now = 500_000;
 const domain = (domainName: string, accountId: string): Domain =>
@@ -686,4 +689,65 @@ describe('optimistic field ownership', () => {
     await pending;
     expect(useAppStore.getState().enriched).toEqual({});
   });
+});
+
+describe('bulk eligibility uses confirmed row evidence', () => {
+  it('can skip a confirmed value without confusing the same name at another account', async () => {
+    const write = deferred<DomainOpResult>();
+    const duplicate = { ...first, accountId: 'other' };
+    stubApi({ applyDomainOp: () => write.promise });
+    useAppStore.setState({
+      portfolio: [first, duplicate],
+      enriched: { [firstKey]: { ...first, locked: true } },
+    });
+    const pending = useAppStore
+      .getState()
+      .applyDomainOp(
+        target,
+        { kind: 'lock', locked: false },
+        { locked: false },
+      );
+    const state = useAppStore.getState();
+    const visible = selectDisplayedDetail(state)[firstKey];
+    const result = bucketSelection(
+      [visible, duplicate],
+      lock,
+      null,
+      confirmedBulkRows(state.portfolio, state.enriched),
+    );
+    write.resolve({ target, status: 'failed', message: 'fixture' });
+    await pending;
+    expect(visible.locked).toBe(false);
+    expect(result.skipped.map(({ domain }) => domainKey(domain))).toEqual([
+      firstKey,
+    ]);
+    expect(result.eligible).toEqual([duplicate]);
+  });
+
+  const operations: [DomainOp, Partial<Domain>][] = [
+    [lock, { locked: true }],
+    [{ kind: 'privacy', enabled: true }, { privacy: true }],
+    [{ kind: 'autoRenew', enabled: false }, { autoRenew: false }],
+  ];
+  it.each(operations)(
+    'keeps %o eligible when the matching value is only optimistic',
+    async (op, patch) => {
+      const write = deferred<DomainOpResult>();
+      stubApi({ applyDomainOp: () => write.promise });
+      useAppStore.setState({ portfolio: [first] });
+      const pending = useAppStore.getState().applyDomainOp(target, op, patch);
+      const displayed = selectDisplayedDetail(useAppStore.getState());
+      const { portfolio, enriched } = useAppStore.getState();
+      const result = bucketSelection(
+        [displayed[firstKey]],
+        op,
+        null,
+        confirmedBulkRows(portfolio, enriched),
+      );
+      write.resolve({ target, status: 'failed', message: 'fixture' });
+      await pending;
+      expect(result.eligible).toEqual([displayed[firstKey]]);
+      expect(result.skipped).toEqual([]);
+    },
+  );
 });

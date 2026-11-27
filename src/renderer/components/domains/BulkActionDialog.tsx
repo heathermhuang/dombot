@@ -12,7 +12,7 @@ import type {
 } from '../../../shared/ipc';
 import { friendlyError } from '../../../shared/domain-ops';
 import { useAppStore } from '../../store/app';
-import { selectDisplayedDetail } from '../../store/portfolio-optimism';
+import { confirmedBulkRows } from '../../store/portfolio-snapshot';
 import { InlineWarning } from '../InlineWarning';
 import {
   authCodesToTsv,
@@ -106,7 +106,12 @@ export function BulkActionDialog({
 }) {
   const bulk = useAppStore((s) => s.bulk);
   const registrars = useAppStore((s) => s.registrars);
-  const enriched = useAppStore(selectDisplayedDetail);
+  const portfolio = useAppStore((s) => s.portfolio);
+  const enriched = useAppStore((s) => s.enriched);
+  const readConfirmed = useMemo(
+    () => confirmedBulkRows(portfolio, enriched),
+    [portfolio, enriched],
+  );
   const pricing = useAppStore((s) => s.pricing);
   const startBulk = useAppStore((s) => s.startBulk);
   const cancelBulk = useAppStore((s) => s.cancelBulk);
@@ -140,14 +145,8 @@ export function BulkActionDialog({
     [domains, retryPool, retryOf],
   );
   const buckets = useMemo(
-    () =>
-      bucketSelection(
-        candidates,
-        gateOp,
-        registrars,
-        (d) => domainKey(d) in enriched,
-      ),
-    [candidates, gateOp, registrars, enriched],
+    () => bucketSelection(candidates, gateOp, registrars, readConfirmed),
+    [candidates, gateOp, registrars, readConfirmed],
   );
 
   // Payload validation. Forwarding rules are checked registrar-agnostically

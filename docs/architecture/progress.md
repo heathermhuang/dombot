@@ -427,3 +427,8 @@
   account isolation, newer speculative layers, explicit reset and legacy
   acknowledgments. All 90 focused tests passed, with typecheck, lint,
   architecture and engine `.46` admission.
+- Reproduced three optimistic-only flag values being classified as
+  already applied. The two bulk dialogs now use the same confirmed row
+  evidence. A fourth case verifies that confirmed evidence can still
+  skip one account without skipping another account with the same name.
+  All 78 focused tests, typecheck, lint and architecture checks passed.

@@ -519,3 +519,12 @@ remaining layer disappears. An older host's success without a patch
 promotes the fields still held by that write. Account and full inventory
 resets discard speculative detail in their scope. Display consumers use a
 stable selector that composes the remaining layers with confirmed rows.
+
+## A43. Bulk eligibility uses confirmed account-scoped evidence
+
+The bulk preview keeps the selected row as its target and reads confirmed
+values to determine whether work is already applied. Lock and privacy
+require confirmed detail. List-accurate auto-renew can use the inventory
+summary. The shared evidence reader indexes the current inventory once
+and matches by account and domain so another account with the same name
+cannot supply the evidence.
