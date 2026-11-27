@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { z } from 'zod';
 import {
   anyPublishedSchema,
@@ -45,16 +46,14 @@ const manifestSchema = z
   .strict();
 type Manifest = z.infer<typeof manifestSchema>;
 const digest = async (v: unknown) =>
-  [
-    ...new Uint8Array(
+  encodeHex(
+    new Uint8Array(
       await crypto.subtle.digest(
         'SHA-256',
         new TextEncoder().encode(JSON.stringify(v)),
       ),
     ),
-  ]
-    .map((x) => x.toString(16).padStart(2, '0'))
-    .join('');
+  );
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 

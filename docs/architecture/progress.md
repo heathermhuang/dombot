@@ -556,3 +556,7 @@
   retain coverage. All 132 baseline and 135 migrated targeted cases
   passed. The local Cursor link fixture decoded the same catalog URL.
   Typecheck, lint, architecture and engine `.59` admission passed.
+- A structural scan found and migrated 23 equivalent hexadecimal sites
+  across 20 files. The byte fixture covers all 256 values and sliced
+  views. All 210 targeted cases passed with one opt-in browser skip,
+  along with typecheck, lint, architecture and engine `.60` admission.

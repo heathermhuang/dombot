@@ -1,3 +1,4 @@
+import { encodeHex } from './hex';
 import { z } from 'zod';
 import { hasStrictCsvQuoting, parseCsv } from './csv';
 import { assertDomainName, toAscii } from './domain-name';
@@ -297,15 +298,14 @@ export async function parkioContentHash(records: ParkioRecord[]) {
       missing: missingSince !== null,
     }),
   );
-  return Array.from(
+  return encodeHex(
     new Uint8Array(
       await crypto.subtle.digest(
         'SHA-256',
         new TextEncoder().encode(JSON.stringify(values)),
       ),
     ),
-    (b) => b.toString(16).padStart(2, '0'),
-  ).join('');
+  );
 }
 export function parkioRows(
   sources: { source: ParkioSource; records: ParkioRecord[] }[],

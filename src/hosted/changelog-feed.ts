@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import legacy from '../../site/public/changelog-legacy.json';
 import { changelogEntries } from './changelog-entries';
 import { changelogFeedLimit, parseChangelogFeed } from './changelog-schema';
@@ -117,9 +118,7 @@ async function readBytes(
 const json = (bytes: Uint8Array): unknown =>
   JSON.parse(new TextDecoder().decode(bytes));
 const hash = async (bytes: Uint8Array) =>
-  [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
-    .map((value) => value.toString(16).padStart(2, '0'))
-    .join('');
+  encodeHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 function fallback(archive: string | undefined): ChangelogSnapshot {
   if (archive)
     return { entries: [], stale: true, checkedAt: null, unavailable: true };

@@ -1,3 +1,4 @@
+import { encodeHex } from './hex';
 import type { MarketId, MarketListing, MarketSyncState } from './markets';
 import type { SaleDestination, SaleMoney } from './hosted-sales';
 import { saleMoneySchema } from './hosted-sales';
@@ -80,9 +81,7 @@ export async function marketOfferFingerprint(
     'SHA-256',
     new TextEncoder().encode(JSON.stringify(fields)),
   );
-  return Array.from(new Uint8Array(bytes), (b) =>
-    b.toString(16).padStart(2, '0'),
-  ).join('');
+  return encodeHex(new Uint8Array(bytes));
 }
 export async function publicMarketOffer(
   listing: MarketListing,

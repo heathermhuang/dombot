@@ -1,3 +1,4 @@
+import { encodeHex } from '../../shared/hex';
 import { verifyPkce } from '../../shared/pkce';
 import { MCP_NAMESPACE } from '../storage/names';
 import {
@@ -88,7 +89,7 @@ function entries<T extends Record_>(prefix: string): [string, T][] {
 
 function randomHex(bytes: number): string {
   const buf = crypto.getRandomValues(new Uint8Array(bytes));
-  return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return encodeHex(buf);
 }
 
 function displayCode(): string {

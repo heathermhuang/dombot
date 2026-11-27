@@ -620,3 +620,9 @@ whitespace behavior. The root-secret reader retains its own trimming.
 Both MCP authorization paths use one S256 digest comparison, and hosted
 verifier admission stays at the hosted boundary. Cursor setup serializes
 its normalized catalog URL with the same standard Base64 codec.
+
+## A56. Hexadecimal byte formatting is common across digest and proof callers
+
+The same lowercase byte codec serves random IDs, signatures, fingerprints
+and content digests. Each caller owns the bytes it supplies and how it
+uses the resulting text. The codec preserves zero padding and view bounds.

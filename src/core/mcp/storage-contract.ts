@@ -1,3 +1,4 @@
+import { encodeHex } from '../../shared/hex';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 
 export const MCP_ENABLED_KEY = 'mcpEnabled';
@@ -26,9 +27,7 @@ async function hashToken(token: string): Promise<string> {
     'SHA-256',
     new TextEncoder().encode(token),
   );
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return encodeHex(new Uint8Array(digest));
 }
 
 export async function mcpTokenKey(token: string): Promise<string> {

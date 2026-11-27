@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { readParkio } from './parkio-transport';
 import { hasParkio } from './parkio-backup';
 import { Hono } from 'hono';
@@ -124,9 +125,7 @@ export function createParkioRoutes(internal = false) {
                 new TextEncoder().encode(payload),
               ),
             );
-      const digest = bytes
-        ? Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-        : null;
+      const digest = bytes ? encodeHex(bytes) : null;
       return c.json({
         receipt: {
           passed: !read.error,

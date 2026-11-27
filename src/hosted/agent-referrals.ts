@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { timingSafeEqual } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
@@ -231,9 +232,7 @@ export async function bindReferralOffer(
   );
   digest[6] = (digest[6] & 0x0f) | 0x50;
   digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = Array.from(digest.slice(0, 16), (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
+  const hex = encodeHex(digest.slice(0, 16));
   form.set(
     'idempotencyKey',
     [

@@ -1,3 +1,4 @@
+import { encodeHex } from './hex';
 import { SignJWT, jwtVerify, decodeJwt } from 'jose';
 import { salesAdmissionSchema, type SalesAdmission } from './sales-admission';
 import { z } from 'zod';
@@ -23,7 +24,7 @@ async function fingerprint(request: Request): Promise<string> {
       ? new Uint8Array()
       : new Uint8Array(await request.clone().arrayBuffer());
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return `${request.method} ${url.pathname}${url.search} ${Array.from(digest, (x) => x.toString(16).padStart(2, '0')).join('')}`;
+  return `${request.method} ${url.pathname}${url.search} ${encodeHex(digest)}`;
 }
 
 export async function signGatewayRequest(

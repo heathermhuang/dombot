@@ -1,9 +1,10 @@
+import { encodeHex } from '../../shared/hex';
 import { isUniformTld, normalizeTld, tldOf } from '../../shared/tlds';
 
 function randomHex(bytes: number): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
-  return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return encodeHex(buf);
 }
 
 /** What to fetch from GoDaddy after we know which names are premium. */

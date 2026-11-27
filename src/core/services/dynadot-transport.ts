@@ -1,3 +1,4 @@
+import { encodeHex } from '../../shared/hex';
 import { tldOf } from '../../shared/tlds';
 import { collectBoundedBytes } from '../../shared/bounded-bytes';
 import {
@@ -70,9 +71,7 @@ async function pricingRequest(
       JSON.stringify([context.apiKey, context.routeKey, u.hostname]),
     ),
   );
-  const fingerprint = [...new Uint8Array(digest)]
-    .map((n) => n.toString(16).padStart(2, '0'))
-    .join('');
+  const fingerprint = encodeHex(new Uint8Array(digest));
   const name = match ? decodeURIComponent(match[1]) : '';
   return {
     fingerprint,

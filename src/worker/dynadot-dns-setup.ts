@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { z } from 'zod';
 import { LanderDynadot } from '../core/services/lander-dynadot';
 import { LanderDnsError } from '../core/services/lander-cloudflare';
@@ -27,13 +28,11 @@ const nsList = (v: unknown, allowEmpty = false) => {
   return list;
 };
 const sha = async (s: string) =>
-  [
-    ...new Uint8Array(
+  encodeHex(
+    new Uint8Array(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)),
     ),
-  ]
-    .map((n) => n.toString(16).padStart(2, '0'))
-    .join('');
+  );
 function scope(env: Env) {
   const s = dynadotDnsSetupScope(
     env.DYNDNS_SETUP_FIXTURE,

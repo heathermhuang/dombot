@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { aesGcmCipher } from '../core/storage/encrypted';
 import { deriveParkioKey, tenantDataCipher, parseRootSecret } from './keys';
 import { ParkioStore } from './parkio-store';
@@ -16,7 +17,7 @@ export async function parkioStore(env: Env) {
     ['sign'],
   );
   const indexer = async (value: string) =>
-    Array.from(
+    encodeHex(
       new Uint8Array(
         await crypto.subtle.sign(
           'HMAC',
@@ -24,8 +25,7 @@ export async function parkioStore(env: Env) {
           new TextEncoder().encode('account/' + value),
         ),
       ),
-      (b) => b.toString(16).padStart(2, '0'),
-    ).join('');
+    );
   return new ParkioStore(env.DB, { metadata, inventory, credentials }, indexer);
 }
 

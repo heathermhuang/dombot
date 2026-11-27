@@ -1,16 +1,14 @@
+import { encodeHex } from '../shared/hex';
 import { createHmac, scrypt, timingSafeEqual } from 'node:crypto';
 
 export const opaqueToken = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) =>
-    x.toString(16).padStart(2, '0'),
-  ).join('');
+  encodeHex(crypto.getRandomValues(new Uint8Array(32)));
 export async function tokenHash(value: string): Promise<string> {
-  return Array.from(
+  return encodeHex(
     new Uint8Array(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)),
     ),
-    (x) => x.toString(16).padStart(2, '0'),
-  ).join('');
+  );
 }
 async function derive(
   password: string,

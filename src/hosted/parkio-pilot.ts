@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { rotateParkioCookies } from '../shared/parkio-cookies';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
@@ -1052,15 +1053,14 @@ export class ParkioPilot {
         expiresAt <= Date.now()
       )
         throw new PilotError('sign_in_required');
-      const baselineDigest = Array.from(
+      const baselineDigest = encodeHex(
         new Uint8Array(
           await crypto.subtle.digest(
             'SHA-256',
             new TextEncoder().encode(JSON.stringify(a.baseline)),
           ),
         ),
-        (b) => b.toString(16).padStart(2, '0'),
-      ).join('');
+      );
       return {
         credential,
         nextCheckAt: a.nextCheckAt ?? null,
@@ -1163,7 +1163,7 @@ export class ParkioPilot {
         receipt.userIdCount = ids.size;
         if (ids.size === 1) {
           a.providerAccountId = [...ids][0];
-          receipt.accountIdentityHash = Array.from(
+          receipt.accountIdentityHash = encodeHex(
             new Uint8Array(
               await crypto.subtle.digest(
                 'SHA-256',
@@ -1172,8 +1172,7 @@ export class ParkioPilot {
                 ),
               ),
             ),
-            (b) => b.toString(16).padStart(2, '0'),
-          ).join('');
+          );
         }
         receipt.completedAt = Date.now();
         await this.#save(a);
@@ -1245,7 +1244,7 @@ export class ParkioPilot {
           ids.add(path.split('/').filter(Boolean).at(-1)!);
         if (ids.size === 1) a.providerAccountId = [...ids][0];
         const hash = a.providerAccountId
-          ? Array.from(
+          ? encodeHex(
               new Uint8Array(
                 await crypto.subtle.digest(
                   'SHA-256',
@@ -1254,8 +1253,7 @@ export class ParkioPilot {
                   ),
                 ),
               ),
-              (b) => b.toString(16).padStart(2, '0'),
-            ).join('')
+            )
           : null;
         const url = new URL(a.activeExport);
         a.qualification = {

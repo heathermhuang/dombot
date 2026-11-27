@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import {
   FOLDERS_NAMESPACE,
   MCP_NAMESPACE,
@@ -214,9 +215,7 @@ export async function readMaintenanceState(
       version: 1,
       state: 'empty',
       reason: 'no-maintenance-work',
-      revision: Array.from(new Uint8Array(bytes), (b) =>
-        b.toString(16).padStart(2, '0'),
-      ).join(''),
+      revision: encodeHex(new Uint8Array(bytes)),
     };
   } catch {
     return unknownMaintenance();

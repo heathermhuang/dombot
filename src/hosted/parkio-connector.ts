@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -37,12 +38,11 @@ export function parkioEnabled(env: HostedEnv, workspace: string) {
   }
 }
 async function sessionHash(token: string) {
-  return Array.from(
+  return encodeHex(
     new Uint8Array(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)),
     ),
-    (b) => b.toString(16).padStart(2, '0'),
-  ).join('');
+  );
 }
 async function broker(
   env: HostedEnv,

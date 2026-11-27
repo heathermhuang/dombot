@@ -1,3 +1,4 @@
+import { encodeHex } from '../shared/hex';
 import {
   buyerDetailsSchema,
   inquiryRequestSchema,
@@ -1161,13 +1162,11 @@ export class SalesInquiryStore {
     input = { ...input, body: redactRelaySecrets(input.body).trim() };
     for (let attempt = 0; attempt < 3; attempt++) {
       const { grant, lead, participantHash } = await this.relayAdmission(input);
-      const digest = [
-        ...(await sha256(
+      const digest = encodeHex(
+        await sha256(
           `${lead.id}:${grant.purpose}:${input.from.toLowerCase()}:${input.messageId}`,
-        )),
-      ]
-        .map((v) => v.toString(16).padStart(2, '0'))
-        .join('');
+        ),
+      );
       const key = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
       const buyer = grant.purpose === 'email-buyer';
       try {
