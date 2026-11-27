@@ -145,8 +145,6 @@ const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
   clearPortalQuotesForAccount: vi.fn(),
   usesPerNameQuote: () => false,
-  tldOf: (d: string) => d.slice(d.indexOf('.') + 1),
-  normalizeTld: (t: string) => t.trim().replace(/^\.+/, '').toLowerCase(),
   setTldRate: (...a: unknown[]) => setTldRate(...a),
   resolvePricing: (...a: unknown[]) => resolvePricing(...a),
 }));

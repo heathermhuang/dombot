@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import { Link } from 'react-router-dom';
 import RenewalReminderControls from '../components/RenewalReminderControls';
 import { multiAccountRegistrars } from '../lib/registrar-accounts';
@@ -34,7 +35,6 @@ import {
   leavesOut,
   pastRenewalDates,
   summarize,
-  tldOf,
   upcomingByMonth,
   type Group,
   type MonthBucket,

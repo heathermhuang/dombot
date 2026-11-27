@@ -1,5 +1,4 @@
-import { isUniformTld } from '../../shared/tlds';
-import { normalizeTld, tldOf } from './pricing';
+import { isUniformTld, normalizeTld, tldOf } from '../../shared/tlds';
 
 function randomHex(bytes: number): string {
   const buf = new Uint8Array(bytes);

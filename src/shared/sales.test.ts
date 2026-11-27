@@ -1,3 +1,4 @@
+import { domainSuffix } from './tlds';
 import { describe, expect, it } from 'vitest';
 import type { DomainEvent } from './domain-events';
 import { ExchangeRates } from './exchange-rates';
@@ -9,7 +10,6 @@ import {
   NO_SALE_FILTER,
   recordIn,
   saleRecordsCsv,
-  saleTld,
   saleTotals,
   saleTotalsIn,
   salesByMonth,
@@ -338,11 +338,9 @@ describe('totals and groups', () => {
 
   it('groups by TLD, one row per currency', () => {
     expect(
-      groupSaleRecords(build([sale, euro]), saleTld).map((g) => [
-        g.label,
-        g.currency,
-        g.sold,
-      ]),
+      groupSaleRecords(build([sale, euro]), (row) =>
+        domainSuffix(row.name),
+      ).map((g) => [g.label, g.currency, g.sold]),
     ).toEqual([
       ['com', 'USD', 1],
       ['io', 'EUR', 1],

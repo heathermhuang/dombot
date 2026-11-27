@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import {
   recoverCreationDates,
   withCachedRegistryCreation,
@@ -96,7 +97,6 @@ import {
   resolvePricing,
   clearPortalQuotesForAccount,
   setTldRate,
-  tldOf,
   usesPerNameQuote,
   supportsOwnedRenewalQuote,
   type RenewalQuote,

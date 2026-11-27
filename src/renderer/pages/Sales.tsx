@@ -1,3 +1,4 @@
+import { domainSuffix } from '../../shared/tlds';
 import { supportsPublishing } from '../lib/platform';
 import { DOWNLOAD_PREFIX } from '../../shared/product-brand';
 import { useEffect, useMemo, useState } from 'react';
@@ -33,7 +34,6 @@ import {
   filterSaleRecords,
   recordIn,
   saleRecordsCsv,
-  saleTld,
   type SaleRecord,
   type SaleSource,
 } from '../../shared/sales';
@@ -187,7 +187,7 @@ export default function Sales() {
       rows: byDate.records.filter(
         (r) =>
           (!currencies.length || currencies.includes(r.currency ?? '')) &&
-          (!tlds.length || tlds.includes(saleTld(r))) &&
+          (!tlds.length || tlds.includes(domainSuffix(r.name))) &&
           (!registrarIds.length ||
             registrarIds.includes(r.registrarAccountId ?? '')) &&
           (!q ||
@@ -311,7 +311,7 @@ export default function Sales() {
   const tldOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of records) {
-      const tld = saleTld(r);
+      const tld = domainSuffix(r.name);
       counts.set(tld, (counts.get(tld) ?? 0) + 1);
     }
     return [...counts]

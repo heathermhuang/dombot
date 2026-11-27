@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExchangeRates } from '../../shared/exchange-rates';
 import type { Domain, RenewalPricing } from '../../shared/ipc';
@@ -8,7 +9,6 @@ import {
   leavesOut,
   pastRenewalDates,
   summarize,
-  tldOf,
   upcomingByMonth,
   matchesRenewalMonth,
 } from './renewals';
@@ -68,15 +68,6 @@ describe('compactMoney', () => {
     expect(compactMoney(4210, 'CAD', 'USD', 'us')).toBe('$4.2k CAD');
     expect(compactMoney(42_000, 'JPY', 'USD', 'us')).toBe('¥42k JPY');
   });
-});
-
-describe('tldOf', () => {
-  it('takes everything after the first dot, lowercased', () => {
-    expect(tldOf('Example.CO.UK')).toBe('co.uk');
-    expect(tldOf('example.com')).toBe('com');
-  });
-  it('is empty when there is no dot', () =>
-    expect(tldOf('localhost')).toBe(''));
 });
 
 describe('summarize', () => {

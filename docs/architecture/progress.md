@@ -65,3 +65,10 @@
   local hosted MCP route verified compact JSON and unavailable-listing errors.
   Typecheck, lint and architecture checks passed. The engine was rebuilt and
   verified as `2.2.2-hosted.20`.
+- Consolidated portfolio suffix parsing in the existing shared TLD module.
+  Moved pricing, exports, publication workspace, sales, demo and renderer
+  callers, including handwritten inline extraction. The CSV baseline covered
+  compound and IDN suffixes before editing. Afterward, 226 focused cases
+  passed, including case-preserving display and explicit suffix
+  normalization. Architecture and the pinned `2.2.2-hosted.21` engine checks
+  passed.

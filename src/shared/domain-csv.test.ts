@@ -122,6 +122,22 @@ describe('domainsToCsv', () => {
     });
   });
 
+  it('exports full compound and IDN suffixes from the normalized row key', () => {
+    const rows = read(
+      domainsToCsv(
+        [
+          domain({ domainName: 'Example.CO.UK' }),
+          domain({ domainName: 'example.XN--P1AI' }),
+        ],
+        ctx(),
+      ),
+    );
+    expect(rows.map((row) => [row.Domain, row.TLD])).toEqual([
+      ['example.co.uk', 'co.uk'],
+      ['example.xn--p1ai', 'xn--p1ai'],
+    ]);
+  });
+
   it("writes the money: your prices, the latest holding, and the name's note", () => {
     const [row] = read(
       domainsToCsv(

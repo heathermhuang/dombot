@@ -588,12 +588,6 @@ export function groupSaleRecords(
     );
 }
 
-/** Everything after the first dot: "example.co.uk" → "co.uk". */
-export function saleTld(r: SaleRecord): string {
-  const dot = r.name.indexOf('.');
-  return dot === -1 ? '' : r.name.slice(dot + 1);
-}
-
 /** Completed sales by month in one currency, oldest first. */
 export interface SaleMonth {
   /** YYYY-MM. */

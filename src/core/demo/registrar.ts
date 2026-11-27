@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import {
   NotFoundError,
   NotImplementedError,
@@ -564,11 +565,6 @@ export class DemoRegistrar implements Registrar {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
-
-export function tldOf(domainName: string): string {
-  const dot = domainName.indexOf('.');
-  return dot === -1 ? '' : domainName.slice(dot + 1).toLowerCase();
-}
 
 /** The nameservers a registrar hands out by default. */
 export function defaultNameservers(registrar: RegistrarName): string[] {

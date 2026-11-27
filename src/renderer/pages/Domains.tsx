@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import {
   Collapsible,
   CollapsibleContent,
@@ -267,11 +268,6 @@ interface Column {
 /** Distinct names among rows (a name two accounts hold is one row in a CSV). */
 function nameCount(rows: Domain[]): number {
   return new Set(rows.map((d) => toAscii(d.domainName))).size;
-}
-
-function tldOf(domainName: string): string {
-  const dot = domainName.indexOf('.');
-  return dot === -1 ? '' : domainName.slice(dot + 1).toLowerCase();
 }
 
 /** A registrar's display name, falling back to its raw id. */

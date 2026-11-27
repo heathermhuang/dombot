@@ -2,7 +2,7 @@ import { assertDomainName, toAscii } from '../../shared/domain-name';
 import type { RegistrarName } from '@aoxborrow/registrar-client';
 import { getBaseRenewal } from './base-pricing';
 import { Namespace } from '../storage/namespace';
-import { isUniformTld } from '../../shared/tlds';
+import { isUniformTld, normalizeTld, tldOf } from '../../shared/tlds';
 import type { RenewalPriceInput, RenewalPricing } from '../../shared/ipc';
 import { toCurrencyCode, toEntryCurrency } from '../../shared/currencies';
 import { parseCanonicalAmount } from '../../shared/money';
@@ -137,17 +137,6 @@ export function cleanRenewalPrice(
 // Shopper annual renewal (USD) per account + TLD, keyed `${accountId ?? registrar}:${tld}`.
 // Fetched during Sync, so "Clear cache" may drop it; the next Sync refills it.
 const tldRates = new Namespace<number>('registrar-tld-rates', { cache: true });
-
-/** Everything after the first dot, lowercased. "example.co.uk" → "co.uk". */
-export function tldOf(domain: string): string {
-  const dot = domain.indexOf('.');
-  return dot === -1 ? '' : domain.slice(dot + 1).toLowerCase();
-}
-
-/** Strip a leading dot and lowercase. ".COM" → "com". */
-export function normalizeTld(raw: string): string {
-  return raw.trim().replace(/^\.+/, '').toLowerCase();
-}
 
 /**
  * Assemble a domain's renewal price with provenance from local data only:

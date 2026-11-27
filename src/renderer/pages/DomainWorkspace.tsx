@@ -1,3 +1,4 @@
+import { domainSuffix } from '../../shared/tlds';
 import { usePortfolioAddress } from '../components/owner-site/PortfolioAddress';
 import {
   pageMembership,
@@ -1379,9 +1380,7 @@ function PublicPortfolioWorkspace({ area }: { area: 'domains' | 'page' }) {
                     <option value="">All TLDs</option>
                     {[
                       ...new Set(
-                        draft.listings.map((i) =>
-                          i.domain.split('.').slice(1).join('.'),
-                        ),
+                        draft.listings.map((i) => domainSuffix(i.domain)),
                       ),
                     ]
                       .sort()

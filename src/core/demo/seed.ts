@@ -1,3 +1,4 @@
+import { domainSuffix } from '../../shared/tlds';
 import type {
   Contact,
   DnsRecord,
@@ -1056,7 +1057,7 @@ export function generateDemoSeed(
   // mix priced and unpriced names.
   const names = records.map((x) => x.domainName);
   const byTld = (tlds: string[]) =>
-    names.filter((n) => tlds.includes(n.slice(n.indexOf('.') + 1)));
+    names.filter((n) => tlds.includes(domainSuffix(n)));
   const personal = names.filter((_, i) => i % 13 === 0).slice(0, 12);
   const projects = byTld(['dev', 'app', 'sh', 'tech'])
     .filter((n) => !personal.includes(n))
@@ -1132,10 +1133,7 @@ export function generateDemoSeed(
   // Manual prices: the odd domain whose renewal the owner has overridden.
   const manualPrices: Record<string, number> = {};
   for (const rec of records.filter((_, i) => i % 23 === 5).slice(0, 6)) {
-    const base = getBaseRenewal(
-      rec.registrar,
-      rec.domainName.slice(rec.domainName.indexOf('.') + 1),
-    );
+    const base = getBaseRenewal(rec.registrar, domainSuffix(rec.domainName));
     manualPrices[`${rec.accountId}:${rec.domainName}`] =
       Math.round((base ?? 12) * (0.8 + r() * 0.5) * 100) / 100;
   }

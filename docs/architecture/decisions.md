@@ -87,3 +87,17 @@ classify provider errors, and conversions from provider responses can still
 carry observed listing state and partial outcomes. The bulk job separately
 owns its execution statuses. Using an adapter as the shared owner would
 couple the other providers and the demo to that adapter's policy.
+
+## A07. One first-dot rule for portfolio domain suffixes
+
+The portfolio groups a stored domain by everything after its first dot.
+Renewal lookup, CSV and general table filters use lowercase. Sales and
+publication workspace grouping use the stored case. An explicitly entered
+suffix is normalized without extracting a label. The Dynadot quote transport
+retains its fallback for bare suffixes. Each case uses the shared rule where
+it extracts the suffix, while the caller owns how the result is compared.
+
+Public-suffix resolution and match-by-ending searches have their own use
+cases. For example, a public-suffix parser can group a subdomain differently,
+and a marketplace search for `uk` can match a name ending in `.co.uk`.
+The canonical portfolio extraction does not change either contract.

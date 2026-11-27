@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import {
   RateLimitError,
   InvalidResponseError,
@@ -75,7 +76,9 @@ async function pricingRequest(
   return {
     fingerprint,
     classic,
-    ...(rest ? { tld: name.slice(name.indexOf('.') + 1).toLowerCase() } : {}),
+    ...(rest
+      ? { tld: name.includes('.') ? tldOf(name) : name.toLowerCase() }
+      : {}),
   };
 }
 function cachedCapability(

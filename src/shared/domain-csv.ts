@@ -1,3 +1,4 @@
+import { tldOf } from './tlds';
 import { DOWNLOAD_PREFIX } from './product-brand';
 import { domainKey } from './account-key';
 import { CURRENCIES, isCurrencyCode } from './currencies';
@@ -82,11 +83,6 @@ function isoDate(date: Date | string | null | undefined): string {
   if (!date) return '';
   const t = (date instanceof Date ? date : new Date(date)).getTime();
   return Number.isNaN(t) ? '' : new Date(t).toISOString().slice(0, 10);
-}
-
-function tldOf(name: string): string {
-  const dot = name.indexOf('.');
-  return dot === -1 ? '' : name.slice(dot + 1).toLowerCase();
 }
 
 /** A price as a stored decimal: the currency's decimal places, no grouping. */
