@@ -364,3 +364,22 @@
   then verified one publication with page one and empty selection. All
   34 focused cases passed. The `.41` and `.42` engine revisions
   independently passed admission.
+- Requalified selection through the packaged renderer in local Chrome.
+  The opt-in script now hides the cleared Registrar control through the
+  visible Filters menu and switches the touch viewport from cards to table
+  before using table selection. The complete 11-case run passed, including
+  cross-page selection, filtered pricing and notes writes to disposable
+  D1, CSV targets, delayed folder completion, Activity and touch selection.
+- The final local suite passed 3,592 cases across 335 files, with two
+  default skips. Security and relay passed four cases each, and the
+  separate desktop and mobile referral and Sales Inbox case passed.
+  Typecheck, lint, changelog, Web, Demo and site builds, seven Worker
+  dry-runs and engine `.42` admission passed. The architecture graph has
+  697 files, 2,954 edges and 40 namespace owners with zero static import
+  cycles. Both migration streams have an empty diff. The D1 report still
+  tracks 40 computed sites.
+- The next bulk-state review found that `getBulkJob` projects completed
+  results without the persisted pending or in-flight targets. On reattach
+  the renderer infers those targets from whichever inventory rows are in
+  view. Review the public snapshot contract and independent single-operation
+  busy flags before migrating that projection.
