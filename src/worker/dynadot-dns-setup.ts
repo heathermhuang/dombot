@@ -10,6 +10,7 @@ import { registrarHostsDns } from '../shared/market-verification';
 import { resolveNameservers } from '../core/dns';
 import { landerRecoverySchema } from './lander-backup';
 import { SalesStore } from './sales-store';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 const oldNameservers = ['a.dns.park.io', 'b.dns.park.io'];
 const normalize = (s: string) => s.toLowerCase().replace(/\.$/, '');
@@ -72,36 +73,24 @@ export class DynadotDnsSetup {
       },
     );
     if (!r.ok) throw Error('Public DNSSEC evidence is unavailable.');
-    const reader = r.body?.getReader(),
-      decoder = new TextDecoder();
-    let text = '',
-      bytes = 0;
-    try {
-      if (reader)
-        for (;;) {
-          const c = await reader.read();
-          if (c.done) break;
-          bytes += c.value.length;
-          if (bytes > 65536) throw Error('Oversized DNSSEC evidence.');
-          text += decoder.decode(c.value, { stream: true });
-        }
-      text += decoder.decode();
-      const value = z
-        .object({
-          Status: z.literal(0),
-          Answer: z
-            .array(z.object({ type: z.number() }))
-            .max(256)
-            .optional(),
-        })
-        .parse(JSON.parse(text));
-      if (value.Answer?.some((a) => a.type === 43))
-        throw Error('DNSSEC delegation needs a separate migration review.');
-    } catch (e) {
-      await reader?.cancel().catch(() => {});
-      throw e;
-    }
+    const text = await readBoundedUtf8(
+      r.body,
+      65536,
+      'Oversized DNSSEC evidence.',
+    );
+    const value = z
+      .object({
+        Status: z.literal(0),
+        Answer: z
+          .array(z.object({ type: z.number() }))
+          .max(256)
+          .optional(),
+      })
+      .parse(JSON.parse(text));
+    if (value.Answer?.some((a) => a.type === 43))
+      throw Error('DNSSEC delegation needs a separate migration review.');
   }
+
   /** Fixed-scope, read-only protocol diagnostics. Never returns credentials or
    * record contents, and never creates a receipt, lock or provider mutation. */
   async inspect() {

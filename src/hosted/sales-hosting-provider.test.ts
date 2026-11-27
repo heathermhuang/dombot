@@ -109,3 +109,26 @@ it('does not call a provider for mismatched or incomplete settings', async () =>
   ).toEqual({ configured: false, reason: 'incomplete-or-mismatched-provider' });
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('cancels the oversized inspection reply while still inspecting the fallback origin', async () => {
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(262145));
+    },
+    cancel,
+  });
+  const result = await inspectSalesHosting(existing, async (input) =>
+    String(input).endsWith('/fallback_origin')
+      ? Response.json({
+          success: true,
+          result: { origin: 'portfolio-origin.example', status: 'active' },
+        })
+      : new Response(body),
+  );
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({
+    hostnames: { reachable: false, status: 200, count: null },
+    fallback: { reachable: true, state: 'active' },
+  });
+});

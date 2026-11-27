@@ -270,3 +270,25 @@
   still passes both. All 33 focused cases passed before the change and all
   89 affected hosted cases passed afterward, with typecheck, lint and the
   architecture check.
+- Migrated the duplicated UTF-8 loops in scan, Sales inspection, Lander
+  hosting and DNS, RDAP and DNSSEC to one shared reader. Hosted referral
+  routes now import the reader directly. The baseline and post-change
+  suites each passed 186 cases with one opt-in case skipped. Split UTF-8,
+  exact limits, overflow, failed cancellation and Sales fallback on an
+  oversized reply were covered. Typecheck, lint and the architecture
+  check passed for the changed source.
+- The rebuilt `2.2.2-hosted.34` package passed engine admission. Its Web
+  assets matched `.33` byte for byte. Both D1 migration streams have an
+  empty diff against the start of this continuation.
+- Audited the next Park.io syntax migration. The current Active and pilot
+  validators returned identical outcomes for 19,608 inputs covering quotes,
+  commas, line breaks, spaces and byte-order marks. The workflows retain
+  distinct column and row policies. Publication imports also accept mixed
+  separators and have their own compatibility contract.
+- The final local suite passed 3,566 cases across 334 files, with two
+  default skips. The separate desktop and mobile Chrome referral and
+  Sales Inbox case passed. The security and relay suites passed four
+  cases each. Typecheck, lint, changelog, Web, Demo and site builds and
+  seven Worker dry-runs passed. The dependency graph covers 694 source
+  files, 2,940 edges and 40 namespace owners, with zero runtime or
+  type-only import cycles. The D1 report retains 40 computed sites.

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
-import { boundedText } from '../agent-readiness/scan';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { saleDomainSchema, saleMoneySchema } from '../shared/hosted-sales';
 import { agentCatalogEnabled, readAgentListing } from './agent-catalog';
 import { catalogHeaders } from './agent-projection';
@@ -262,7 +262,7 @@ export async function recordReferral(
 ) {
   if (response.status !== 202) return;
   const receipt = id.safeParse(
-    (await boundedText(response, 65536)).match(
+    (await readBoundedUtf8(response.body, 65536)).match(
       /<p class="receipt">Inquiry reference: ([a-f0-9-]{36})<\/p>/i,
     )?.[1],
   );

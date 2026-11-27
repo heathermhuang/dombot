@@ -11,6 +11,7 @@ import {
   dynadotDnsSetupScopeSchema,
 } from '../shared/dynadot-dns-setup';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 interface ConnectionHost extends HostBinding {
   connection_key: string | null;
@@ -130,25 +131,11 @@ export class LanderHosting {
       await r.body?.cancel();
       return { result: null, result_info: undefined, responseStatus: r.status };
     }
-    const reader = r.body?.getReader(),
-      decoder = new TextDecoder();
-    let text = '',
-      size = 0;
-    if (reader)
-      try {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.length;
-          if (size > 1000000)
-            throw Error('Hosting reply exceeded its safety limit.');
-          text += decoder.decode(chunk.value, { stream: true });
-        }
-        text += decoder.decode();
-      } catch (error) {
-        await reader.cancel().catch(() => {});
-        throw error;
-      }
+    const text = await readBoundedUtf8(
+      r.body,
+      1000000,
+      'Hosting reply exceeded its safety limit.',
+    );
     let decoded: unknown;
     try {
       decoded = JSON.parse(text);

@@ -8,7 +8,7 @@ import {
 } from './agent-connect';
 import { partnerListings } from './agent-referrals';
 import { agentOpenApi } from './agent-openapi';
-import { boundedText } from '../agent-readiness/scan';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -509,7 +509,7 @@ export async function trackBrowserOffer(
   if (!domain.success || response.status !== 202) return;
   const [form, body] = await Promise.all([
     request.formData(),
-    boundedText(response, 65536),
+    readBoundedUtf8(response.body, 65536),
   ]);
   const revision = form.get('observedRevision');
   if (form.get('intent') !== 'offer' || typeof revision !== 'string') return;

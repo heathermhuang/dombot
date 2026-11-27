@@ -2,6 +2,7 @@ import { canonicalDomain } from '../shared/publication';
 import { z } from 'zod';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 import { salesZoneCredentials } from './cloudflare-zone-credentials';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 type ProviderEnv = Pick<
   HostedEnv,
@@ -63,20 +64,8 @@ export async function inspectSalesHosting(
     } catch {
       return { ok: false as const, status: 0, reason: 'network' };
     }
-    const reader = response.body?.getReader(),
-      decoder = new TextDecoder();
-    let text = '',
-      size = 0;
     try {
-      if (reader)
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.length;
-          if (size > 262144) throw Error();
-          text += decoder.decode(chunk.value, { stream: true });
-        }
-      text += decoder.decode();
+      const text = await readBoundedUtf8(response.body, 262144);
       const value = z
         .object({
           success: z.boolean(),
@@ -94,7 +83,6 @@ export async function inspectSalesHosting(
         };
       return { ok: true as const, status: response.status, value };
     } catch {
-      await reader?.cancel().catch(() => {});
       return {
         ok: false as const,
         status: response.status,

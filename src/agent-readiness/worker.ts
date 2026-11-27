@@ -4,7 +4,8 @@ import {
   salesPage,
 } from '../shared/render-sales-lander';
 import { brandFontPath, brandFontResponse } from '../shared/brand-font';
-import { boundedText, scanDomain, scanReadiness } from './scan';
+import { scanDomain, scanReadiness } from './scan';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 type Result = Awaited<ReturnType<typeof scanReadiness>>;
 type ScanEnv = {
@@ -100,7 +101,7 @@ export default {
     let values = '';
     let domains: string[];
     try {
-      const raw = await boundedText(new Response(request.body), 4096);
+      const raw = await readBoundedUtf8(request.body, 4096);
       const list: unknown = json
         ? JSON.parse(raw)?.domains
         : new URLSearchParams(raw).get('domains');

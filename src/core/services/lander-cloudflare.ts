@@ -14,6 +14,7 @@ import {
   type DnsChange,
   type NativeDnsRecord,
 } from '../../shared/lander-connection';
+import { readBoundedUtf8 } from '../../shared/bounded-utf8';
 
 export class LanderDnsError extends Error {
   constructor(
@@ -109,23 +110,10 @@ export class LanderCloudflare {
       );
     }
     // Bound all provider replies, including error bodies. Never expose them.
-    const reader = response.body?.getReader();
-    let size = 0,
-      raw = '';
-    const decoder = new TextDecoder();
+    let raw: string;
     try {
-      if (reader) {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.length;
-          if (size > 4 * 1024 * 1024) throw Error();
-          raw += decoder.decode(value, { stream: true });
-        }
-        raw += decoder.decode();
-      }
+      raw = await readBoundedUtf8(response.body, 4 * 1024 * 1024);
     } catch {
-      await reader?.cancel().catch(() => {});
       throw new LanderDnsError(
         'DNS_REPLY',
         'DNS provider returned an unreadable reply.',

@@ -384,3 +384,17 @@ same validity check. Sales uses the same validity check for explicit Sales
 credentials or the portfolio fallback. An incomplete explicit pair still
 fails. Sales edge matching and portfolio origin, target and edge admission
 remain with their respective workflows.
+
+## A30. Byte-limited text uses one incremental UTF-8 decoder
+
+The shared body reader counts bytes before decoding, preserves characters
+across chunk boundaries, cancels failed reads and releases the reader lock.
+Scan, referral, hosted provider, Lander DNS, RDAP and DNSSEC callers supply
+their own size limits and keep their existing response classification.
+RDAP keeps its explicit empty-body error and parses the decoded text in
+place of an intermediate full-size byte copy.
+
+Provisioning assets have an independent deadline that can cancel, race and
+discard late binding responses. Incoming proxy commands have their own
+request cancellation contract. Raw bodies and strictly decoded Park.io
+exports are tracked as separate migrations.

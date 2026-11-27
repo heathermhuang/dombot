@@ -16,6 +16,7 @@ import {
   type NativeDnsRecord,
 } from '../../shared/lander-connection';
 import { LanderDnsError, sameRecord } from './lander-cloudflare';
+import { readBoundedUtf8 } from '../../shared/bounded-utf8';
 
 const hash = async (v: string) =>
   [
@@ -126,20 +127,8 @@ export class LanderDynadot {
         method !== 'GET',
       );
     }
-    const reader = response.body?.getReader();
-    let bytes = 0,
-      result = '';
-    const decoder = new TextDecoder();
     try {
-      if (reader)
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          bytes += chunk.value.length;
-          if (bytes > 500000) throw Error();
-          result += decoder.decode(chunk.value, { stream: true });
-        }
-      result += decoder.decode();
+      const result = await readBoundedUtf8(response.body, 500000);
       const value = z
         .object({ code: z.coerce.number().int(), data: z.unknown().optional() })
         .parse(JSON.parse(result));
@@ -154,7 +143,6 @@ export class LanderDynadot {
         );
       return value.data;
     } catch (e) {
-      await reader?.cancel().catch(() => {});
       if (e instanceof LanderDnsError) throw e;
       throw new LanderDnsError(
         'DNS_REPLY',
