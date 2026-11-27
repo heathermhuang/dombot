@@ -1040,6 +1040,20 @@ function assemblePortfolio(): Portfolio {
   };
 }
 
+function dynadotInventorySyncHeld(
+  recovery: NonNullable<RegistrarPortfolioEntry['recovery']>,
+  trigger: SyncTrigger,
+  now: number,
+): boolean {
+  const { restriction, retryAt, state } = recovery;
+  return (
+    (retryAt ?? 0) > now ||
+    (restriction?.notBefore ?? 0) > now ||
+    restriction?.state === 'attention_required' ||
+    (trigger === 'scheduled' && state === 'failed' && !restriction)
+  );
+}
+
 /**
  * Syncs one registrar's domains into the cache. On success we replace its slice
  * with the freshly-listed domains and stamp `lastSyncedAt`. On failure (missing
@@ -1056,19 +1070,15 @@ async function performInventorySync(
   const { registrar: name, id: accountId } = account;
   let generation = generations.get(accountId) ?? 0;
   const prev = readRegistrarEntry(accountId);
+  if (
+    name === 'dynadot' &&
+    prev?.recovery &&
+    dynadotInventorySyncHeld(prev.recovery, trigger, Date.now())
+  )
+    return;
   const previousByName = new Map(
     (prev?.domains ?? []).map((d) => [d.domainName.toLowerCase(), d]),
   );
-  if (name === 'dynadot' && prev?.recovery) {
-    if ((prev.recovery.retryAt ?? 0) > Date.now()) return;
-    if (prev.recovery.restriction?.state === 'attention_required') return;
-    if (
-      trigger === 'scheduled' &&
-      prev.recovery.state === 'failed' &&
-      !prev.recovery.restriction
-    )
-      return;
-  }
   let entry: RegistrarPortfolioEntry;
   try {
     const client = getRegistrarClient(name, accountId);
@@ -1287,6 +1297,7 @@ function syncRegistrarInto(
 /** Due inventory recovery bypasses aggregate portfolio freshness (a healthy
  * sibling must not hide a failed account). The ordinary host scheduler owns it. */
 export async function retryDeferredSyncs(): Promise<boolean> {
+  const now = Date.now();
   const due = getActiveAccounts().filter((account) => {
     if (account.registrar !== 'dynadot') return false;
     const entry = readRegistrarEntry(account.id);
@@ -1294,8 +1305,8 @@ export async function retryDeferredSyncs(): Promise<boolean> {
     if (!entry.recovery)
       return /429|rate.?limit|too many/i.test(entry.lastError);
     return (
-      entry.recovery.state === 'deferred' &&
-      (entry.recovery.retryAt ?? 0) <= Date.now()
+      entry.recovery.state !== 'recovered' &&
+      !dynadotInventorySyncHeld(entry.recovery, 'scheduled', now)
     );
   });
   if (!due.length) return false;

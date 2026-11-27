@@ -175,3 +175,8 @@ The [Dynadot circuit module](../../src/shared/dynadot-circuit.ts)
 projects scheduler status into retained account recovery state. Inventory
 sync, pricing and guarded rearm supply their own attempt counts. Admin
 reads the same circuit disposition when explaining an account's hold.
+
+Native Dynadot inventory scheduling and direct sync consult one hold
+decision. Either the account retry time or the retained circuit deadline
+can block dispatch. Scheduled recovery can pick due older records with an
+open circuit even when cached inventory is still fresh.

@@ -803,3 +803,27 @@
   Admin uses the same disposition and the scheduler and schema share
   its probe ceiling. The 80 targeted tests and engine `.77` admission
   passed.
+- Four failing fixtures exposed gaps between the fresh-cache scheduler
+  and direct inventory admission. A due legacy failed row with an open
+  circuit was skipped. Missing or older account retry dates could permit
+  a send before the circuit deadline, and a terminal old deferred row
+  could be reported as scheduled work. Both entry points now use one
+  hold decision. The 54 recovery and pricing tests and all 522 Node 22
+  targeted tests passed. Typecheck, lint, changelog, Web, Demo, site,
+  seven Worker dry-runs and engine `.78` admission passed. The four
+  Web assets match `.76` and both D1 streams have an empty diff.
+- The final full regression passed 3,721 tests in 340 files with two
+  default skips. Security and Relay checks passed four each. The graph
+  reports zero static cycles across 711 sources and 3,061 edges, with
+  40 durable namespace owners. The two D1 lineages still report 40
+  computed preparation sites.
+- Reproduced a separate in-flight renewal pricing gap with two synthetic
+  requests for the same account. Both selected the first name. After
+  the first saved its quote, the second returned a rate limit and
+  restored that name to the pending list. This establishes the next
+  shape of the core race. The normal Worker holds its request lock
+  around hydrate, handle and flush. Managed requests use one workspace
+  coordinator, and desktop leaves incremental pricing disabled. The
+  reproduction covers direct core invocation. The next check will
+  qualify self-hosted Worker isolates using a shared D1 fixture before
+  choosing an ownership change.

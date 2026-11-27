@@ -775,3 +775,11 @@ attempt counts and retain their message context. Guarded rearm keeps
 its exact incident checks and merges the projection into the existing
 record. Admin displays the same terminal reason and the scheduler still
 owns durable admission.
+
+## A74. Dynadot inventory scheduling and dispatch share their hold decision
+
+Account retry time and the retained circuit deadline both gate inventory
+dispatch. Terminal circuits hold all triggers. The existing failed-row
+rules still apply to accounts without circuit evidence. The host's
+fresh-cache scheduler admits due legacy rows with an open circuit and
+uses the same hold as direct synchronization.

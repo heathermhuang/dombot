@@ -209,6 +209,91 @@ describe('inventory recovery', () => {
       lastGoodAt: Date.now(),
     });
   });
+  it('runs due circuit recovery for a legacy failed row even when inventory is fresh', async () => {
+    const now = Date.now();
+    writeEntry('portfolio', 'dynadot', {
+      domains: [createDomain({ domainName: 'held.com', registrar: 'dynadot' })],
+      lastSyncedAt: now - 1000,
+      lastError: 'Dynadot rate limit',
+      recovery: {
+        state: 'failed',
+        attempts: 3,
+        retryAt: now - 10,
+        restriction: {
+          state: 'open',
+          reason: 'failed_request_ip',
+          scope: 'global',
+          probes: 0,
+          notBefore: now - 10,
+        },
+      },
+    });
+    expect(await syncAll(86400000)).toBe(true);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(
+      getRegistrarMetadata().find((m) => m.name === 'dynadot')!.sync,
+    ).toMatchObject({
+      lastSyncedAt: now,
+      lastError: null,
+      recovery: { state: 'recovered', attempts: 0 },
+    });
+  });
+
+  it.each([undefined, -1])(
+    'waits for the circuit deadline with account retry offset %s',
+    async (offset) => {
+      const now = Date.now();
+      const deadline = now + 60_000;
+      writeEntry('portfolio', 'dynadot', {
+        domains: [],
+        lastSyncedAt: now - 1000,
+        lastError: 'Dynadot rate limit',
+        recovery: {
+          state: 'deferred',
+          attempts: 1,
+          ...(offset === undefined ? {} : { retryAt: now + offset }),
+          restriction: {
+            state: 'open',
+            reason: 'failed_request_ip',
+            scope: 'global',
+            probes: 0,
+            notBefore: deadline,
+          },
+        },
+      });
+      expect(await syncAll(86400000)).toBe(false);
+      await syncRegistrar('dynadot');
+      expect(list).not.toHaveBeenCalled();
+
+      vi.setSystemTime(deadline);
+      expect(await syncAll(86400000)).toBe(true);
+      expect(list).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not report a scheduled recovery for a terminal circuit in an old deferred row', async () => {
+    const now = Date.now();
+    writeEntry('portfolio', 'dynadot', {
+      domains: [],
+      lastSyncedAt: now - 1000,
+      lastError: 'Dynadot rate limit',
+      recovery: {
+        state: 'deferred',
+        attempts: 3,
+        retryAt: now - 1,
+        restriction: {
+          state: 'attention_required',
+          reason: 'failed_request_ip',
+          scope: 'global',
+          probes: 3,
+          notBefore: now - 1,
+        },
+      },
+    });
+    expect(await syncAll(86400000)).toBe(false);
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it('does not send native recovery for disabled accounts or manually bypass exhausted recovery', async () => {
     const restriction = {
       state: 'attention_required' as const,
