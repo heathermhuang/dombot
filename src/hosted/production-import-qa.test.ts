@@ -632,18 +632,27 @@ describe('managed production import QA', () => {
     } as unknown as ProvisioningEnv['SETUPS'];
     await cleanupExpiredProductionImportQa(env);
     expect(dispatch).not.toHaveBeenCalled();
+    const dueAt = run.created_at + 1000;
     await db
       .prepare(
-        "UPDATE production_import_qa_runs SET cleanup_started_at=1,state='retry' WHERE run_id=?",
+        "UPDATE production_import_qa_runs SET cleanup_started_at=1,state='retry',attempts=2,next_cleanup_at=? WHERE run_id=?",
       )
-      .bind(run.run_id)
+      .bind(dueAt, run.run_id)
       .run();
-    await cleanupExpiredProductionImportQa(env);
+    await cleanupExpiredProductionImportQa(env, dueAt - 1);
+    expect(dispatch).not.toHaveBeenCalled();
+    await cleanupExpiredProductionImportQa(env, dueAt);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(run.run_id, 'expiry');
     dispatch.mockClear();
     await db
+      .prepare('UPDATE production_import_qa_runs SET attempts=3 WHERE run_id=?')
+      .bind(run.run_id)
+      .run();
+    await cleanupExpiredProductionImportQa(env, dueAt);
+    expect(dispatch).not.toHaveBeenCalled();
+    await db
       .prepare(
-        "UPDATE production_import_qa_runs SET cleanup_started_at=NULL,state='active' WHERE run_id=?",
+        "UPDATE production_import_qa_runs SET cleanup_started_at=NULL,state='active',attempts=0,next_cleanup_at=0 WHERE run_id=?",
       )
       .bind(run.run_id)
       .run();

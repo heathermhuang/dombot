@@ -46,6 +46,7 @@ export interface QaRun {
 }
 export class QaHold extends Error {}
 export const qaIdSchema = z.string().uuid();
+export const QA_CLEANUP_MAX_ATTEMPTS = 3;
 
 const immutable = (r: QaRun) => ({
   run: r.run_id,

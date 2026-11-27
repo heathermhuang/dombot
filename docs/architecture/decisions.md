@@ -350,3 +350,14 @@ errors distinct, rejecting either before tenant qualification.
 
 Cloudflare documents bearer authentication for account-scoped APIs in its
 [Workers infrastructure as code guide](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/).
+
+## A27. QA expiry and alarms share the persisted cleanup attempt budget
+
+The QA contract owns the three-attempt cap. Failure persistence uses it
+when recording `retry` or `blocked`. The expiry selector binds the same
+cap in SQL, and the Durable Object uses it before rearming a retry.
+
+The saved `next_cleanup_at` remains the scheduling handoff. The D1
+fixture exercises a due retry just before and at its timestamp and a row
+at the attempt cap. The native alarm fixture verifies the exact persisted
+retry time.

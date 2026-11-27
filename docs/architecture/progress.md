@@ -232,3 +232,8 @@
   provisioning, recovery, QA, RPC and transport cases passed after all
   three callers moved. The account endpoint and bearer construction now
   each have one source owner.
+- The QA run contract now owns the three-attempt limit used by failure
+  persistence, expiry selection and alarm rearming. The 28 D1 and native
+  alarm cases passed before and after the change. The expiry selector
+  respects the exact due time and attempt cutoff, and the alarm uses the
+  saved retry time. The affected provisioner bundle passed its dry-run.

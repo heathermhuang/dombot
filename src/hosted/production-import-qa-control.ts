@@ -2,6 +2,7 @@ import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
 import { tokenHash } from './crypto';
 import {
   hold,
+  QA_CLEANUP_MAX_ATTEMPTS,
   qaIdSchema,
   quoteQaIdentifier,
   type QaRun,
@@ -335,7 +336,7 @@ export async function recordQaCleanupFailure(
       "UPDATE production_import_qa_runs SET state=?,last_error=?,next_cleanup_at=? WHERE run_id=? AND state<>'complete'",
     )
     .bind(
-      blocked || r.attempts >= 3 ? 'blocked' : 'retry',
+      blocked || r.attempts >= QA_CLEANUP_MAX_ATTEMPTS ? 'blocked' : 'retry',
       blocked
         ? 'identity_or_data_changed'
         : 'provider_or_inspection_unavailable',
@@ -348,9 +349,9 @@ export async function recordQaCleanupFailure(
 export async function listDueQaRuns(db: D1Database, now: number) {
   const rows = await db
     .prepare(
-      "SELECT run_id,workspace_id FROM production_import_qa_runs WHERE state IN ('active','cleaning','retry') AND (expires_at<=? OR cleanup_started_at IS NOT NULL) AND next_cleanup_at<=? AND attempts<3 ORDER BY expires_at LIMIT 1",
+      "SELECT run_id,workspace_id FROM production_import_qa_runs WHERE state IN ('active','cleaning','retry') AND (expires_at<=? OR cleanup_started_at IS NOT NULL) AND next_cleanup_at<=? AND attempts<? ORDER BY expires_at LIMIT 1",
     )
-    .bind(now, now)
+    .bind(now, now, QA_CLEANUP_MAX_ATTEMPTS)
     .all<{ run_id: string; workspace_id: string }>();
   return rows.results;
 }
