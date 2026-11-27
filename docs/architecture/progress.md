@@ -337,3 +337,13 @@
   disabling an account first retains the prior load time. The projection
   can be centralized while each action keeps its source transition and
   detail invalidation behavior.
+
+## Renderer inventory state and detail lifecycle
+
+- Moved the five renderer inventory actions to one typed snapshot
+  projection. Startup hydration and cache updates share cached detail
+  merging, and initialization and explicit reset share an empty projection.
+  The 37 focused cases passed before and after migration. The added cases
+  exercise timestamp fallback, cache-versus-live completion, registrar
+  detail scope and the overlay order. All type, lint and architecture checks
+  passed for the touched files.

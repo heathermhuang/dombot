@@ -38,10 +38,9 @@ domain-by-domain review.
 - The renderer HTTP client derives ordinary request names from the shared
   registry. Its local overrides and the hosted gateway's authorization and
   response decoration remain explicit at their entry points.
-- The renderer store repeats the same portfolio field projection for
-  full and registrar sync, enable or disable, cache hydration and cache
-  refresh. Compare source precedence and detail invalidation during
-  consolidation.
+- The renderer projects inventory and merges cached detail in
+  `portfolio-snapshot.ts`. The store retains ownership of refresh timing,
+  optimistic operations and action-specific state transitions.
 - Renderer, public site and hosted pages have separate styling entry points.
   Trace shared typography and token values before consolidating authored
   styling. The versioned public font now has a shared asset response, and

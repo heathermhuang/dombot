@@ -1,11 +1,15 @@
 import { mergeDomainDetail } from '../../shared/creation-date';
 import { domainKey } from '../../shared/account-key';
-import type { ParkioCacheStatus } from '../../shared/parkio';
 import { toAscii } from '../../shared/domain-name';
 import { create } from 'zustand';
 import { ExchangeRates } from '../../shared/exchange-rates';
 import { DETAIL_PACE, DetailLane } from '../lib/detail-lane';
 import { isRateLimitMessage } from '../../shared/rate-limit';
+import {
+  emptyPortfolio,
+  mergeCachedPortfolioDetail,
+  projectPortfolio,
+} from './portfolio-snapshot';
 import type {
   ImportedDomain,
   ImportedDomainFields,
@@ -30,7 +34,6 @@ import type {
   FolderInput,
   FolderPatch,
   McpInfo,
-  PortfolioErrorInfo,
   RegistrarMeta,
   RegistrarName,
   RegistrarSync,
@@ -119,29 +122,14 @@ function resetEnrich(): void {
   for (const lane of detailLanes.values()) lane.clear();
 }
 
-interface AppState {
+interface AppState extends ReturnType<typeof projectPortfolio> {
   appInfo: AppInfo | null;
   mcpInfo: McpInfo | null;
   loadAppInfo: () => Promise<void>;
   loadMcpInfo: () => Promise<void>;
 
-  // Aggregated portfolio across every configured registrar.
-  portfolio: Domain[];
-  portfolioErrors: PortfolioErrorInfo[];
-  renewalPricing: {
-    remaining: number;
-    failed: number;
-    blocked?: number;
-  } | null;
-  portfolioRegistrars: string[];
-  /** Map of registrar id → nicely capitalized display name. */
-  portfolioRegistrarLabels: Record<string, string>;
-  parkioSources: ParkioCacheStatus[];
   portfolioLoading: boolean;
   portfolioError: string | null;
-  /** When the portfolio data was last fetched from the registrars (ms epoch),
-   * or null. Comes from the cache on launch, or Date.now() on a live refresh. */
-  portfolioLoadedAt: number | null;
   /** How the current portfolio arrived: restored from cache on launch, or a
    * live fetch. Gates work that should only follow an explicit refresh (e.g.
    * the Renewals page auto-fetching per-name prices). */
@@ -175,8 +163,8 @@ interface AppState {
   hydrateFromCache: () => Promise<void>;
   /** Re-read the portfolio + detail cache after an out-of-band write (an MCP
    * tool) and overlay the changes onto the current view, so an open Domains
-   * table reflects them without a manual Sync. Unlike hydrateFromCache, this
-   * runs regardless of `portfolioSource` and never blanks a live portfolio. */
+   * table reflects them without a manual Sync. Always re-read local settings
+   * and metadata, and overlay the cache once a portfolio is in view. */
   applyPortfolioCacheUpdate: () => Promise<void>;
   /** Drop every on-disk cache and reset the in-memory portfolio to empty, so
    * the app returns to its unloaded state and the next Load re-fetches fresh. */
@@ -372,7 +360,7 @@ interface AppState {
   applyBulkFinished: (job: BulkJob) => void;
 }
 
-/** Global renderer store. Kept intentionally small — grow it as needed. */
+/** Renderer state and transitions over the shared host API. */
 export const useAppStore = create<AppState>((set, get) => ({
   appInfo: null,
   mcpInfo: null,
@@ -385,15 +373,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ mcpInfo });
   },
 
-  portfolio: [],
-  parkioSources: [],
-  portfolioErrors: [],
-  renewalPricing: null,
-  portfolioRegistrars: [],
-  portfolioRegistrarLabels: {},
+  ...emptyPortfolio(),
   portfolioLoading: false,
   portfolioError: null,
-  portfolioLoadedAt: null,
   portfolioSource: null,
   refreshTick: 0,
   registrars: null,
@@ -419,13 +401,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // registrar:domain and remain valid). A full "Sync domains" is what clears
     // them.
     set((state) => ({
-      portfolio: result.domains,
-      portfolioErrors: result.errors,
-      renewalPricing: result.renewalPricing ?? null,
-      portfolioRegistrars: result.registrars,
-      portfolioRegistrarLabels: result.registrarLabels,
-      parkioSources: result.parkioSources ?? [],
-      portfolioLoadedAt: result.fetchedAt ?? Date.now(),
+      ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
       portfolioSource: state.portfolioSource ?? 'live',
       refreshTick: state.refreshTick + 1,
     }));
@@ -457,14 +433,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       window.api.setRegistrarEnabled(name, enabled, accountId),
     );
     set((state) => ({
-      portfolio: result.domains,
-      portfolioErrors: result.errors,
-      renewalPricing: result.renewalPricing ?? null,
-      portfolioRegistrars: result.registrars,
-      portfolioRegistrarLabels: result.registrarLabels,
-      parkioSources: result.parkioSources ?? [],
-      portfolioLoadedAt:
+      ...projectPortfolio(
+        result,
         result.fetchedAt ?? state.portfolioLoadedAt ?? Date.now(),
+      ),
       portfolioSource: state.portfolioSource ?? 'live',
     }));
     // Reflect the enabled flag + any new sync status in the Settings cards and
@@ -488,23 +460,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().portfolioSource !== null) return;
 
     const { portfolio, detail, pricing } = snapshot;
-    // Merge cached detail over its summary domain, matching enrichVisible's shape.
-    const enriched: Record<string, Domain> = {};
-    for (const d of portfolio.domains) {
-      const key = domainKey(d);
-      if (detail[key]) enriched[key] = mergeDomainDetail(d, detail[key]);
-    }
-
     set({
-      portfolio: portfolio.domains,
-      portfolioErrors: portfolio.errors,
-      renewalPricing: portfolio.renewalPricing ?? null,
-      portfolioRegistrars: portfolio.registrars,
-      portfolioRegistrarLabels: portfolio.registrarLabels,
-      parkioSources: portfolio.parkioSources ?? [],
-      portfolioLoadedAt: portfolio.fetchedAt,
+      ...projectPortfolio(portfolio),
       portfolioSource: 'cache',
-      enriched,
+      enriched: mergeCachedPortfolioDetail(portfolio.domains, detail),
       pricing,
     });
   },
@@ -542,33 +501,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return local;
     }
-    set((state) => {
-      // Overlay the freshly-cached summary + detail onto any existing enriched
-      // entry so a patched field (auto-renew, lock, privacy, nameservers, …)
-      // wins while previously-fetched detail is preserved.
-      const enriched = { ...state.enriched };
-      for (const d of portfolio.domains) {
-        const key = domainKey(d);
-        const detail = snapshot.detail[key];
-        const existing = enriched[key];
-        if (existing || detail) {
-          enriched[key] = mergeDomainDetail(
-            { ...(existing ?? {}), ...d },
-            detail ?? {},
-          );
-        }
-      }
-      return {
-        portfolio: portfolio.domains,
-        portfolioErrors: portfolio.errors,
-        renewalPricing: portfolio.renewalPricing ?? null,
-        portfolioRegistrars: portfolio.registrars,
-        portfolioRegistrarLabels: portfolio.registrarLabels,
-        parkioSources: portfolio.parkioSources ?? [],
-        portfolioLoadedAt: portfolio.fetchedAt,
-        enriched,
-      };
-    });
+    set((state) => ({
+      ...projectPortfolio(portfolio),
+      enriched: mergeCachedPortfolioDetail(
+        portfolio.domains,
+        snapshot.detail,
+        state.enriched,
+      ),
+    }));
     await local;
   },
 
@@ -576,13 +516,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await window.api.clearAllCaches();
     resetEnrich();
     set({
-      portfolio: [],
-      parkioSources: [],
-      portfolioErrors: [],
-      renewalPricing: null,
-      portfolioRegistrars: [],
-      portfolioRegistrarLabels: {},
-      portfolioLoadedAt: null,
+      ...emptyPortfolio(),
       portfolioSource: null,
       portfolioError: null,
       enriched: {},
@@ -602,14 +536,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Fresh summary data invalidates any prior per-domain detail.
       resetEnrich();
       set((state) => ({
-        portfolio: result.domains,
-        portfolioErrors: result.errors,
-        renewalPricing: result.renewalPricing ?? null,
-        portfolioRegistrars: result.registrars,
-        portfolioRegistrarLabels: result.registrarLabels,
-        parkioSources: result.parkioSources ?? [],
+        ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
         portfolioLoading: false,
-        portfolioLoadedAt: result.fetchedAt ?? Date.now(),
         portfolioSource: 'live',
         refreshTick: state.refreshTick + 1,
         enriched: {},

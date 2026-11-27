@@ -445,3 +445,12 @@ overrides and six subscriptions remain explicit. Worker handlers are
 checked against the same API type. A before and after test compares the
 visible method set and the HTTP path and positional arguments for every
 pass-through call.
+
+## A35. Renderer portfolio fields are projected by one snapshot module
+
+Full sync, registrar sync, account enablement, startup hydration and cache
+updates use the same seven-field projection. The caller owns timestamp
+fallbacks, source transitions and refresh ticks. Startup uses the cache's
+details, and subsequent cache events overlay the latest summary and detail
+on the existing view. An empty cache event retains prior display labels and
+timing, and explicit cache clearing resets the complete projection.
