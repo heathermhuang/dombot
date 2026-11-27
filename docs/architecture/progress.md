@@ -475,3 +475,7 @@
   The two paths share observation ordering. A failed request still preserves
   prior evidence. All 92 targeted tests passed, along with typecheck,
   lint, architecture and engine `.51` admission.
+- Reproduced a redundant authoritative lookup after a general observation
+  replaced the shared cache row. Authoritative reads now reuse fresh exact
+  evidence. The fixture verifies separate cache semantics, expiry at
+  exactly one day, and forced refresh. All 102 targeted tests passed.

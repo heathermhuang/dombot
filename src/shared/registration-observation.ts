@@ -3,7 +3,7 @@ import type { RegistrationLookup } from './ipc';
 export function hasExactRegistrationEvidence(
   row: RegistrationLookup | null | undefined,
   name: string,
-): row is RegistrationLookup {
+): row is RegistrationLookup & { domainName: string; rdapUrl: string } {
   return row?.domainName === name && Boolean(row.rdapUrl);
 }
 
@@ -25,4 +25,13 @@ export function preferRegistrationObservation(
   )
     return current;
   return incoming;
+}
+
+/** Whether the observation can be reused without another lookup. */
+export function isFreshRegistrationObservation(
+  checkedAt: string,
+  now = Date.now(),
+): boolean {
+  const observed = Date.parse(checkedAt);
+  return Number.isFinite(observed) && now - observed < 86_400_000;
 }

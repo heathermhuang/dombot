@@ -560,3 +560,11 @@ ordering rule. A later arrival cannot displace a newer observation. Exact
 registry provenance is preferred when timestamps tie. A failed lookup
 leaves earlier evidence intact. Exact and general cache entries retain
 their separate trust boundaries and existing storage shapes.
+
+## A48. Exact registry evidence has its own cache selection
+
+Authoritative lookups can reuse direct evidence even after a fresher
+non-authoritative observation updates the general cache. Only marked
+exact-name evidence satisfies an authoritative lookup. Recovery and lookup
+share the one-day freshness rule. Forced refresh and the exact expiry
+boundary still request the registry.

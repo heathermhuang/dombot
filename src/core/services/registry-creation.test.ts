@@ -10,6 +10,7 @@ import {
   withCachedRegistryCreation,
 } from './registry-creation';
 import { mergeDomainDetail } from '../../shared/creation-date';
+import { lookupRegistrations } from './registration-lookup';
 import type { Domain } from '../../shared/ipc';
 const registry = 'https://registry.example/rdap/';
 const created = '2025-12-28T21:22:06.214Z';
@@ -33,8 +34,9 @@ const doc = () => ({
 });
 const mockFetch = (body = doc()) =>
   vi.fn(async (url: string, init?: RequestInit) => {
-    if (init?.redirect === 'error') throw new TypeError('Unsupported by Workers');
-    return     new URL(String(url)).hostname === 'data.iana.org'
+    if (init?.redirect === 'error')
+      throw new TypeError('Unsupported by Workers');
+    return new URL(String(url)).hostname === 'data.iana.org'
       ? Response.json({ services: [[['ai'], [registry]]] })
       : Response.json(body);
   });
@@ -69,10 +71,14 @@ describe('verified registration creation recovery', () => {
     });
     expect(result).not.toHaveProperty('createdDateIssue');
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls.every(([, init]) => init?.redirect === 'manual')).toBe(true);
-    expect(send.mock.calls.every(([url]) => new URL(String(url)).hostname !== 'rdap.org')).toBe(
-      true,
-    );
+    expect(
+      send.mock.calls.every(([, init]) => init?.redirect === 'manual'),
+    ).toBe(true);
+    expect(
+      send.mock.calls.every(
+        ([url]) => new URL(String(url)).hostname !== 'rdap.org',
+      ),
+    ).toBe(true);
     expect(withCachedRegistryCreation(bad).createdDate).toEqual(
       new Date(created),
     );
@@ -191,4 +197,54 @@ describe('verified registration creation recovery', () => {
     expect(gone.createdDate).toBeNull();
     expect(gone).not.toHaveProperty('createdDateSource');
   });
+});
+
+it('reuses fresh exact evidence after a general lookup and rechecks at the freshness boundary', async () => {
+  let expires = '2027-12-28T21:22:06.214Z';
+  const send = vi.fn(async (input: RequestInfo | URL) => {
+    const host = new URL(String(input)).hostname;
+    if (host === 'data.iana.org')
+      return Response.json({ services: [[['ai'], [registry]]] });
+    if (host === 'rdap.org')
+      return Response.json({
+        ...doc(),
+        events: [
+          { eventAction: 'expiration', eventDate: '2028-01-01T00:00:00Z' },
+        ],
+      });
+    return Response.json({
+      ...doc(),
+      events: [
+        doc().events[0],
+        { eventAction: 'expiration', eventDate: expires },
+      ],
+    });
+  });
+  vi.stubGlobal('fetch', send);
+  const exact = await lookupRegistrations([name], { authoritative: true });
+  expect(exact[name].rdapUrl).toBe(registry + 'domain/' + name);
+  vi.setSystemTime(new Date('2026-11-09T12:00:01Z'));
+  const general = await lookupRegistrations([name], { refresh: true });
+  expect(general[name].rdapUrl).toBeUndefined();
+  expect(general[name].expires).toBe('2028-01-01T00:00:00Z');
+  expect(await lookupRegistrations([name], { authoritative: true })).toEqual(
+    exact,
+  );
+  expect(send).toHaveBeenCalledTimes(3);
+  vi.setSystemTime(new Date('2026-11-10T12:00:00Z'));
+  expires = '2028-12-28T21:22:06.214Z';
+  const recovered = await lookupRegistrations([name], { authoritative: true });
+  expect(recovered[name].expires).toBe(expires);
+  vi.setSystemTime(new Date('2026-11-10T12:00:01Z'));
+  expires = '2029-12-28T21:22:06.214Z';
+  const forced = await lookupRegistrations([name], {
+    authoritative: true,
+    refresh: true,
+  });
+  expect(forced[name].expires).toBe(expires);
+  expect(
+    send.mock.calls.filter(
+      ([url]) => new URL(String(url)).hostname === 'registry.example',
+    ),
+  ).toHaveLength(3);
 });

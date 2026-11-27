@@ -7,6 +7,7 @@ import { Namespace } from '../storage/namespace';
 import { resolveRegistrar } from '../../shared/registrar-mapping';
 import {
   hasExactRegistrationEvidence,
+  isFreshRegistrationObservation,
   preferRegistrationObservation,
 } from '../../shared/registration-observation';
 
@@ -23,12 +24,11 @@ const creationEvidence = new Namespace<RegistrationLookup>(
   'registry-creation-dates',
   { cache: true },
 );
-const FRESH_MS = 24 * 60 * 60 * 1000;
 const CONCURRENCY = 4;
 const TIMEOUT_MS = 10_000;
 const REDIRECTOR = 'rdap.org';
 
-function exactEvidenceFor(name: string): RegistrationLookup | undefined {
+function exactEvidenceFor(name: string) {
   const stored = creationEvidence.get(name);
   return hasExactRegistrationEvidence(stored, name) ? stored : undefined;
 }
@@ -49,10 +49,14 @@ interface RdapDoc {
   entities?: RdapEntity[];
 }
 
-function fresh(row: RegistrationLookup | undefined, now: number): boolean {
-  if (!row) return false;
-  const checked = Date.parse(row.checkedAt);
-  return Number.isFinite(checked) && now - checked < FRESH_MS;
+function observationFor(name: string, authoritative: boolean) {
+  const current = store.get(name);
+  if (!authoritative) return current;
+  const exact = exactEvidenceFor(name);
+  const usable = hasExactRegistrationEvidence(current, name)
+    ? current
+    : undefined;
+  return exact ? preferRegistrationObservation(name, usable, exact) : usable;
 }
 
 function eventDate(doc: RdapDoc, action: string): string | null {
@@ -266,12 +270,11 @@ export async function lookupRegistrations(
   const out: Record<string, RegistrationLookup> = {};
   const stale: string[] = [];
   for (const key of keys) {
-    const cached = store.get(key);
+    const cached = observationFor(key, options.authoritative === true);
     if (
       !options.refresh &&
-      fresh(cached, now) &&
       cached &&
-      (!options.authoritative || (cached.domainName === key && cached.rdapUrl))
+      isFreshRegistrationObservation(cached.checkedAt, now)
     )
       out[key] = withMappedRegistrar(cached);
     else stale.push(key);
@@ -335,11 +338,9 @@ export function cachedRegistryCreation(
 ): Pick<Domain, 'createdDate' | 'createdDateSource'> | null {
   if (!creationEvidence.loaded) return null;
   const key = toAscii(domain),
-    row = creationEvidence.get(key);
+    row = exactEvidenceFor(key);
   if (
     !row?.registered ||
-    row.domainName !== key ||
-    !row.rdapUrl ||
     !row.created ||
     !Number.isFinite(Date.parse(row.checkedAt)) ||
     Date.parse(row.checkedAt) > Date.now() + 86_400_000
