@@ -437,3 +437,28 @@
   inventory identity. The test also verifies that a stale creation-date
   diagnostic does not reappear when detail has superseded it. All 146
   targeted tests passed. Engines `.47` and `.48` passed admission.
+- Reproduced a Settings export serializing a pending auto-renew toggle.
+  Both CSV entry points now share one context and confirmed registrar
+  values while preserving the chosen row order and Archive observations.
+  The final CSV-focused suite passed 126 cases, with typecheck, lint,
+  architecture and `.49` engine admission.
+- The next Archive audit bundled the current Settings row enumerator with
+  a synthetic removal and an existing exact-name registration observation.
+  The CSV row retained the historical 2026 expiry and omitted creation
+  and registrar evidence despite an observed 2029 expiry. The Archive
+  page already applies the cached observation. The next batch can share
+  that projection without changing provider requests or history records.
+  A second probe saved the actual CSV through the existing exporter. A
+  registered observation omitted its registrar and current dates, and a
+  negative observation produced `Deleted` with the historical expiry
+  still present. These are distinct from no observation, which should
+  keep historical fields.
+- The final local suite passed 3,617 cases in 335 files with two default
+  skips. All 11 packaged desktop and touch selection cases passed,
+  including the actual selected-row CSV download. The separate referral
+  and Sales Inbox desktop/mobile case passed, and security and relay each
+  passed four tests. Typecheck, lint, changelog, engine `.49`, Web, Demo
+  and site builds and seven Worker dry-runs passed. The graph covers
+  699 files, 2,968 edges and 40 namespace owners with zero static cycles.
+  Both migration streams have an empty diff, and the D1 lineage report
+  retains 40 computed locations.

@@ -43,7 +43,8 @@ domain-by-domain review.
   settlement rights. The store owns refresh timing, optimistic operations
   and action-specific state transitions. The bulk runner owns queued and
   claimed targets. The renderer projects those and independent single-write
-  counts into row activity.
+  counts into row activity. Confirmed detail and optimistic row layers
+  remain separate. Bulk and CSV decisions use confirmed inventory values.
 - Renderer, public site and hosted pages have separate styling entry points.
   Trace shared typography and token values before consolidating authored
   styling. The versioned public font now has a shared asset response, and

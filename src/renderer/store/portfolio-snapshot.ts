@@ -70,8 +70,8 @@ export function overlayPortfolioPatch(
   if (row) return { ...enriched, [key]: { ...row, ...patch } };
 }
 
-/** Reconcile selected display rows against confirmed details and inventory. */
-export function confirmedBulkRows(
+/** Resolve selected identities against confirmed detail and inventory. */
+export function confirmedInventoryRows(
   portfolio: readonly Domain[],
   enriched: Record<string, Domain>,
 ) {
@@ -84,7 +84,7 @@ export function confirmedBulkRows(
     const key = domainKey(selected);
     const detail = enriched[key];
     return {
-      row: detail ?? summaries.get(key) ?? selected,
+      row: projectInventoryRow(summaries.get(key) ?? selected, detail),
       hasDetail: detail !== undefined,
     };
   };

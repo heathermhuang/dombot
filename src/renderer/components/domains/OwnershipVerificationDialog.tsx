@@ -13,7 +13,7 @@ import {
   txtValueOf,
 } from '../../lib/ownership-verification';
 import { useAppStore } from '../../store/app';
-import { confirmedBulkRows } from '../../store/portfolio-snapshot';
+import { confirmedInventoryRows } from '../../store/portfolio-snapshot';
 import { MarketLogo } from '../RegistrarLogo';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -132,7 +132,7 @@ export function VerificationTxtDialog({
   const portfolio = useAppStore((s) => s.portfolio);
   const enriched = useAppStore((s) => s.enriched);
   const readConfirmed = useMemo(
-    () => confirmedBulkRows(portfolio, enriched),
+    () => confirmedInventoryRows(portfolio, enriched),
     [portfolio, enriched],
   );
   const bulk = useAppStore((s) => s.bulk);

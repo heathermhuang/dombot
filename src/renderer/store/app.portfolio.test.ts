@@ -13,8 +13,13 @@ import type {
 import { useAppStore } from './app';
 import { selectDisplayedDetail } from './portfolio-optimism';
 import { bucketSelection } from '../lib/bulk';
-import { allDomainRows } from '../lib/domain-export';
-import { confirmedBulkRows } from './portfolio-snapshot';
+import {
+  allDomainRows,
+  exportAllDomains,
+  inventoryCsv,
+} from '../lib/domain-export';
+import { parseCsv } from '../../shared/csv';
+import { confirmedInventoryRows } from './portfolio-snapshot';
 
 const now = 500_000;
 const domain = (domainName: string, accountId: string): Domain =>
@@ -714,7 +719,7 @@ describe('bulk eligibility uses confirmed row evidence', () => {
       [visible, duplicate],
       lock,
       null,
-      confirmedBulkRows(state.portfolio, state.enriched),
+      confirmedInventoryRows(state.portfolio, state.enriched),
     );
     write.resolve({ target, status: 'failed', message: 'fixture' });
     await pending;
@@ -743,7 +748,7 @@ describe('bulk eligibility uses confirmed row evidence', () => {
         [displayed[firstKey]],
         op,
         null,
-        confirmedBulkRows(portfolio, enriched),
+        confirmedInventoryRows(portfolio, enriched),
       );
       write.resolve({ target, status: 'failed', message: 'fixture' });
       await pending;
@@ -783,4 +788,48 @@ it('keeps inventory identity in export when loaded detail carries stale identity
     createdDate: detail.createdDate,
   });
   expect(rows[0]).not.toHaveProperty('createdDateIssue');
+});
+
+it('writes confirmed registrar values to CSV while a speculative toggle remains visible', async () => {
+  const write = deferred<DomainOpResult>();
+  const saveTextFile = vi.fn<DombotApi['saveTextFile']>(async () => ({
+    saved: true,
+  }));
+  stubApi({
+    applyDomainOp: () => write.promise,
+    getManualPrices: async () => ({}),
+    saveTextFile,
+  });
+  useAppStore.setState({ portfolio: [first, other] });
+  const pending = useAppStore
+    .getState()
+    .applyDomainOp(
+      target,
+      { kind: 'autoRenew', enabled: false },
+      { autoRenew: false },
+    );
+  const displayed = selectDisplayedDetail(useAppStore.getState())[firstKey];
+  const count = await exportAllDomains();
+  const archive = {
+    ...other,
+    departed: true,
+    createdDate: new Date('2019-01-01T00:00:00Z'),
+  };
+  const [scopeHeader, ...scopeRows] = parseCsv(
+    await inventoryCsv([archive, displayed]),
+  );
+  expect(
+    scopeRows.map((record) => record[scopeHeader.indexOf('Domain')]),
+  ).toEqual([other.domainName, first.domainName]);
+  expect(scopeRows[0][scopeHeader.indexOf('Created')]).toBe('2019-01-01');
+  expect(scopeRows[1][scopeHeader.indexOf('Auto-renew')]).toBe('Yes');
+  write.resolve({ target, status: 'failed', message: 'fixture' });
+  await pending;
+  const [header, ...records] = parseCsv(saveTextFile.mock.calls[0][0]);
+  const firstExport = records.find(
+    (record) => record[header.indexOf('Domain')] === first.domainName,
+  );
+  expect(count).toBe(2);
+  expect(displayed.autoRenew).toBe(false);
+  expect(firstExport?.[header.indexOf('Auto-renew')]).toBe('Yes');
 });

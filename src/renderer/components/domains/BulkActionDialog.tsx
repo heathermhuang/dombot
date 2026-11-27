@@ -12,7 +12,7 @@ import type {
 } from '../../../shared/ipc';
 import { friendlyError } from '../../../shared/domain-ops';
 import { useAppStore } from '../../store/app';
-import { confirmedBulkRows } from '../../store/portfolio-snapshot';
+import { confirmedInventoryRows } from '../../store/portfolio-snapshot';
 import { InlineWarning } from '../InlineWarning';
 import {
   authCodesToTsv,
@@ -109,7 +109,7 @@ export function BulkActionDialog({
   const portfolio = useAppStore((s) => s.portfolio);
   const enriched = useAppStore((s) => s.enriched);
   const readConfirmed = useMemo(
-    () => confirmedBulkRows(portfolio, enriched),
+    () => confirmedInventoryRows(portfolio, enriched),
     [portfolio, enriched],
   );
   const pricing = useAppStore((s) => s.pricing);

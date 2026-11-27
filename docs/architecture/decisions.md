@@ -536,3 +536,11 @@ account label from the inventory. Complete detail supplies the remaining
 values, including deliberate absence of obsolete diagnostics. The Domains
 list, publication workspace, Sales, presets and CSV enumeration share the
 same rule. Sales keeps its original evidence requirement for lock controls.
+
+## A45. Inventory CSV uses one confirmed-value export context
+
+The Domains and Settings exports share column context, status and account
+labels. The caller supplies the ordered row scope. Active registrar values
+come from current confirmed inventory and detail. Imported, market and
+Archive observations supplied with the selection keep their existing
+meaning. The page retains its standing timestamp and file-save behavior.

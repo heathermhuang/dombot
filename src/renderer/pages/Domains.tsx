@@ -73,7 +73,7 @@ import {
   type Standing,
 } from '../../shared/ownership';
 import { isOpenAlert, resolvedIds } from '../../shared/sync-diff';
-import { ARCHIVE_LABEL, accountName } from '../lib/domain-history';
+import { ARCHIVE_LABEL } from '../lib/domain-history';
 import {
   ImportedRegistrarIcon,
   RegistrarLogo,
@@ -94,7 +94,8 @@ import {
 import { useAppStore } from '../store/app';
 import { selectDisplayedDetail } from '../store/portfolio-optimism';
 import { projectInventoryRows } from '../store/portfolio-snapshot';
-import { domainsCsvFilename, domainsToCsv } from '../../shared/domain-csv';
+import { domainsCsvFilename } from '../../shared/domain-csv';
+import { inventoryCsv } from '../lib/domain-export';
 import { importedRows } from '../../shared/imported-domains';
 import { SALE_STEP_LABEL, saleSourceLabel } from '../lib/sales';
 import { nameserverGroup } from '../lib/nameservers';
@@ -2418,22 +2419,7 @@ export default function Domains() {
   // native save dialog in main.
   async function exportCsv(rows: Domain[] = filtered) {
     try {
-      const csv = domainsToCsv(rows, {
-        registrarLabels: portfolioRegistrarLabels,
-        folders,
-        assignments: folderAssignments,
-        purchases,
-        listPrices,
-        pricing,
-        manualPrices: await window.api.getManualPrices(),
-        statusOf: (d) => {
-          const st = standingOfRow(d);
-          return st.label ?? (st.salePending ? 'sold' : null);
-        },
-        accountName: (d) =>
-          accountName(registrars, d.accountId ?? d.registrar) ??
-          registrarLabel(d.registrar, portfolioRegistrarLabels),
-      });
+      const csv = await inventoryCsv(rows, now);
       const result = await window.api.saveTextFile(csv, domainsCsvFilename());
       if (!result.saved) return; // user cancelled the dialog
       const name = result.path?.split(/[/\\]/).pop() ?? 'file';
