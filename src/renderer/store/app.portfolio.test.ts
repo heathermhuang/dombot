@@ -10,6 +10,7 @@ import type {
   Portfolio,
 } from '../../shared/ipc';
 import { useAppStore } from './app';
+import { selectDisplayedDetail } from './portfolio-optimism';
 
 const now = 500_000;
 const domain = (domainName: string, accountId: string): Domain =>
@@ -266,7 +267,9 @@ describe('renderer domain outcome overlays', () => {
       .getState()
       .applyDomainOp(target, lock, { locked: true });
     expect(useAppStore.getState().mutating).toEqual({ [firstKey]: true });
-    expect(useAppStore.getState().enriched[firstKey]).toMatchObject({
+    expect(
+      selectDisplayedDetail(useAppStore.getState())[firstKey],
+    ).toMatchObject({
       locked: true,
       privacy: true,
     });
@@ -559,4 +562,128 @@ it('re-reads an authoritative bulk snapshot when a progress event skips an item'
     expect(useAppStore.getState().bulk).toEqual(authoritative),
   );
   expect(useAppStore.getState().mutating).toEqual({});
+});
+
+describe('optimistic field ownership', () => {
+  it.each([{ nameservers: ['ns1.confirmed.example'] }, { locked: true }])(
+    'retains a later confirmed bulk patch %o after an earlier single write fails',
+    async (patch) => {
+      const write = deferred<DomainOpResult>();
+      const duplicate = { ...first, accountId: 'other' };
+      const duplicateKey = domainKey(duplicate);
+      const job = runningBulk({ outstandingTargets: [target] });
+      stubApi({
+        applyDomainOp: () => write.promise,
+        startBulk: async () => job,
+      });
+      useAppStore.setState({ portfolio: [first, duplicate] });
+      const store = useAppStore.getState();
+      const single = store.applyDomainOp(target, lock, { locked: true });
+      await store.startBulk([target], lock);
+      store.applyBulkProgress({
+        jobId: job.id,
+        done: 1,
+        total: 2,
+        result: { target, status: 'ok', message: '', patch },
+      });
+      write.resolve({ target, status: 'failed', message: 'fixture' });
+      await single;
+      expect(useAppStore.getState().enriched[firstKey]).toMatchObject({
+        ...first,
+        ...patch,
+      });
+      expect(useAppStore.getState().enriched[duplicateKey]).toBeUndefined();
+    },
+  );
+
+  it('keeps newer optimism above a prior success until the newer write settles', async () => {
+    const firstWrite = deferred<DomainOpResult>();
+    const laterWrite = deferred<DomainOpResult>();
+    const apply = vi
+      .fn<DombotApi['applyDomainOp']>()
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(laterWrite.promise);
+    stubApi({ applyDomainOp: apply });
+    useAppStore.setState({ portfolio: [first] });
+    const store = useAppStore.getState();
+    const earlier = store.applyDomainOp(target, lock, { locked: true });
+    const later = store.applyDomainOp(
+      target,
+      { kind: 'lock', locked: false },
+      { locked: false },
+    );
+    firstWrite.resolve({
+      target,
+      status: 'ok',
+      message: '',
+      patch: { locked: true },
+    });
+    await earlier;
+    const during = selectDisplayedDetail(useAppStore.getState())[firstKey]
+      ?.locked;
+    laterWrite.resolve({ target, status: 'failed', message: 'fixture' });
+    await later;
+    expect(during).toBe(false);
+    expect(useAppStore.getState().enriched[firstKey]?.locked).toBe(true);
+  });
+
+  it('preserves an acknowledged optimistic field on a legacy success without a patch', async () => {
+    const write = deferred<DomainOpResult>();
+    stubApi({ applyDomainOp: () => write.promise });
+    useAppStore.setState({ portfolio: [first] });
+    const pending = useAppStore
+      .getState()
+      .applyDomainOp(target, lock, { locked: true });
+    const visible = selectDisplayedDetail(useAppStore.getState());
+    useAppStore.setState({ refreshTick: 7 });
+    expect(selectDisplayedDetail(useAppStore.getState())).toBe(visible);
+    expect(visible[firstKey].locked).toBe(true);
+    expect(useAppStore.getState().enriched[firstKey]).toBeUndefined();
+    write.resolve({ target, status: 'ok', message: '' });
+    await pending;
+    expect(useAppStore.getState().enriched[firstKey].locked).toBe(true);
+    expect(useAppStore.getState().optimisticDetail).toEqual({});
+  });
+
+  it('keeps a confirmed field visible when the previous speculative write acknowledges without a patch', async () => {
+    const write = deferred<DomainOpResult>();
+    const job = runningBulk({ outstandingTargets: [target] });
+    stubApi({ applyDomainOp: () => write.promise, startBulk: async () => job });
+    useAppStore.setState({ portfolio: [first] });
+    const store = useAppStore.getState();
+    const pending = store.applyDomainOp(target, lock, { locked: true });
+    await store.startBulk([target], lock);
+    store.applyBulkProgress({
+      jobId: job.id,
+      done: 1,
+      total: 2,
+      result: { target, status: 'ok', message: '', patch: { locked: false } },
+    });
+    expect(selectDisplayedDetail(useAppStore.getState())[firstKey].locked).toBe(
+      false,
+    );
+    write.resolve({ target, status: 'ok', message: '' });
+    await pending;
+    expect(useAppStore.getState().enriched[firstKey].locked).toBe(false);
+  });
+
+  it('does not resurrect a row cleared while its write was in flight', async () => {
+    const write = deferred<DomainOpResult>();
+    stubApi({
+      applyDomainOp: () => write.promise,
+      clearAllCaches: async () => {},
+    });
+    useAppStore.setState({ portfolio: [first] });
+    const store = useAppStore.getState();
+    const pending = store.applyDomainOp(target, lock, { locked: true });
+    await store.clearAllCaches();
+    write.resolve({
+      target,
+      status: 'ok',
+      message: '',
+      patch: { locked: true },
+    });
+    await pending;
+    expect(useAppStore.getState().enriched).toEqual({});
+  });
 });

@@ -9,6 +9,7 @@ import {
   standingOf,
 } from '../../shared/ownership';
 import { useAppStore } from '../store/app';
+import { selectDisplayedDetail } from '../store/portfolio-optimism';
 import { accountName } from './domain-history';
 
 // "Export all domains" from outside the Domains page (Settings → Import/Export): the
@@ -17,10 +18,11 @@ import { accountName } from './domain-history';
 /** Every name DomBot lists: synced (with any loaded detail), imported, and Archive. */
 export function allDomainRows(): Domain[] {
   const s = useAppStore.getState();
+  const enriched = selectDisplayedDetail(s);
   const synced = s.portfolio.map((d) =>
-    s.enriched[domainKey(d)]
+    enriched[domainKey(d)]
       ? {
-          ...s.enriched[domainKey(d)],
+          ...enriched[domainKey(d)],
           accountId: d.accountId,
           accountLabel: d.accountLabel,
         }

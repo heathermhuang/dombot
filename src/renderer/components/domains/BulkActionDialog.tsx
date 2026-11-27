@@ -12,6 +12,7 @@ import type {
 } from '../../../shared/ipc';
 import { friendlyError } from '../../../shared/domain-ops';
 import { useAppStore } from '../../store/app';
+import { selectDisplayedDetail } from '../../store/portfolio-optimism';
 import { InlineWarning } from '../InlineWarning';
 import {
   authCodesToTsv,
@@ -105,7 +106,7 @@ export function BulkActionDialog({
 }) {
   const bulk = useAppStore((s) => s.bulk);
   const registrars = useAppStore((s) => s.registrars);
-  const enriched = useAppStore((s) => s.enriched);
+  const enriched = useAppStore(selectDisplayedDetail);
   const pricing = useAppStore((s) => s.pricing);
   const startBulk = useAppStore((s) => s.startBulk);
   const cancelBulk = useAppStore((s) => s.cancelBulk);

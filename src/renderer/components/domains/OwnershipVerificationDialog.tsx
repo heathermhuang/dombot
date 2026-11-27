@@ -14,6 +14,7 @@ import {
   txtValueOf,
 } from '../../lib/ownership-verification';
 import { useAppStore } from '../../store/app';
+import { selectDisplayedDetail } from '../../store/portfolio-optimism';
 import { MarketLogo } from '../RegistrarLogo';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -129,7 +130,7 @@ export function VerificationTxtDialog({
 }) {
   const accounts = txtAccounts(useAppStore((s) => s.marketAccounts) ?? []);
   const registrars = useAppStore((s) => s.registrars);
-  const enriched = useAppStore((s) => s.enriched);
+  const enriched = useAppStore(selectDisplayedDetail);
   const bulk = useAppStore((s) => s.bulk);
   const startBulk = useAppStore((s) => s.startBulk);
   const [ticked, onTick] = useTicks(() => accounts.map((a) => a.id));

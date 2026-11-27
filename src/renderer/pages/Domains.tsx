@@ -92,6 +92,7 @@ import {
   BulkSaleDialog,
 } from '../components/actions/OwnershipDialogs';
 import { useAppStore } from '../store/app';
+import { selectDisplayedDetail } from '../store/portfolio-optimism';
 import { domainsCsvFilename, domainsToCsv } from '../../shared/domain-csv';
 import { importedRows } from '../../shared/imported-domains';
 import { SALE_STEP_LABEL, saleSourceLabel } from '../lib/sales';
@@ -1037,7 +1038,6 @@ export default function Domains() {
     refreshTick,
     registrars,
     loadRegistrars,
-    enriched,
     enriching,
     enrichVisible,
     loadAllDetail,
@@ -1061,6 +1061,7 @@ export default function Domains() {
     registrationLookups,
     loadRegistrationLookups,
   } = useAppStore();
+  const enriched = useAppStore(selectDisplayedDetail);
 
   // Market columns, the Listings view and the Markets filter only appear once
   // a market account is connected.

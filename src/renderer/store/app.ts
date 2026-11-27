@@ -6,7 +6,6 @@ import {
   emptyPortfolio,
   findPortfolioRow,
   mergeCachedPortfolioDetail,
-  overlayPortfolioPatch,
   projectPortfolio,
 } from './portfolio-snapshot';
 import {
@@ -21,6 +20,12 @@ import {
   projectMutating,
   withKnownBulkTargets,
 } from './portfolio-writes';
+import {
+  confirmPortfolioPatch,
+  settlePortfolioPatch,
+  stagePortfolioPatch,
+  type PortfolioDetailState,
+} from './portfolio-optimism';
 import type {
   ImportedDomain,
   ImportedDomainFields,
@@ -98,6 +103,7 @@ const detailLoader = new PortfolioDetailLoader((...args) =>
   window.api.getDomainDetail(...args),
 );
 let bulkProgressRefresh: Promise<void> | null = null;
+let domainWriteOrder = 0;
 
 interface AppState extends ReturnType<typeof projectPortfolio> {
   appInfo: AppInfo | null;
@@ -152,6 +158,7 @@ interface AppState extends ReturnType<typeof projectPortfolio> {
   // Some registrars' list endpoints omit these; we fetch full detail only for
   // on-screen rows that the list left without nameservers. See `enrichVisible`.
   enriched: Record<string, Domain>;
+  optimisticDetail: PortfolioDetailState['optimisticDetail'];
   /** Domains whose detail fetch is currently in flight (for per-cell loading). */
   enriching: Record<string, boolean>;
   /** Fetch detail for on-screen rows. `force` re-fetches even cached rows and
@@ -366,6 +373,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const account = accountId ?? name;
     set((state) => ({
       enriched: withoutAccountDetail(state.enriched, account),
+      optimisticDetail: withoutAccountDetail(state.optimisticDetail, account),
     }));
     const result = await withSyncTimeout(
       window.api.syncRegistrar(name, accountId),
@@ -378,6 +386,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
       ...discardAccountDetails(state, account),
+      optimisticDetail: withoutAccountDetail(state.optimisticDetail, account),
       portfolioSource: state.portfolioSource ?? 'live',
       refreshTick: state.refreshTick + 1,
     }));
@@ -416,6 +425,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         result.fetchedAt ?? state.portfolioLoadedAt ?? Date.now(),
       ),
       ...discardAccountDetails(state, account),
+      optimisticDetail: withoutAccountDetail(state.optimisticDetail, account),
       portfolioSource: state.portfolioSource ?? 'live',
     }));
     // Reflect the enabled flag + any new sync status in the Settings cards and
@@ -475,6 +485,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         renewalPricing: null,
         portfolioRegistrars: [],
         enriched: {},
+        optimisticDetail: {},
         // Imported names keep their prices without registrar data.
         pricing: snapshot.pricing,
       });
@@ -499,6 +510,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       portfolioSource: null,
       portfolioError: null,
       enriched: {},
+      optimisticDetail: {},
       enriching: {},
       pricing: {},
       detailAllLoading: false,
@@ -520,6 +532,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         portfolioSource: 'live',
         refreshTick: state.refreshTick + 1,
         enriched: {},
+        optimisticDetail: {},
         enriching: {},
         pricing: {},
         detailAllLoading: false,
@@ -541,47 +554,37 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   enriched: {},
+
+  optimisticDetail: {},
   enriching: {},
   mutating: {},
   singleMutations: {},
   applyDomainOp: async (target, op, optimistic) => {
     const key = domainKey(target);
-    // Capture the rollback row before the write. A later confirmed patch
-    // may also use any detail that arrived while the write was pending.
-    const base = findPortfolioRow(get(), key);
-    const overlay = (patch: Partial<Domain>) =>
-      set((state) => {
-        const enriched = overlayPortfolioPatch(
-          state.enriched,
-          key,
-          patch,
-          base,
-        );
-        return enriched ? { enriched } : {};
-      });
-    const rollback = () => {
-      if (base) set((s) => ({ enriched: { ...s.enriched, [key]: base } }));
-    };
-
-    if (optimistic) overlay(optimistic);
-    set((state) => countSingleMutation(state, key, 1));
+    const order = ++domainWriteOrder;
+    const startedWithRow = Boolean(findPortfolioRow(get(), key));
+    set((state) => ({
+      ...countSingleMutation(state, key, 1),
+      ...(startedWithRow &&
+        optimistic && {
+          optimisticDetail: stagePortfolioPatch(state, key, order, optimistic),
+        }),
+    }));
+    let result: DomainOpResult | undefined;
     try {
-      const result = await window.api.applyDomainOp(target, op);
-      if (result.status === 'ok') {
-        if (result.patch) overlay(result.patch);
-      } else if (optimistic) {
-        rollback();
-      }
+      result = await window.api.applyDomainOp(target, op);
       return result;
     } catch (err) {
-      if (optimistic) rollback();
       return {
         target,
         status: 'failed',
         message: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      set((state) => countSingleMutation(state, key, -1));
+      set((state) => ({
+        ...countSingleMutation(state, key, -1),
+        ...settlePortfolioPatch(state, key, order, startedWithRow, result),
+      }));
     }
   },
   transfersOut: {},
@@ -927,13 +930,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const key = domainKey(result.target);
       const next: Partial<AppState> = {};
       if (result.status === 'ok' && result.patch) {
-        const enriched = overlayPortfolioPatch(
-          state.enriched,
-          key,
-          result.patch,
-          findPortfolioRow(state, key),
-        );
-        if (enriched) next.enriched = enriched;
+        Object.assign(next, confirmPortfolioPatch(state, key, result.patch));
       }
       if (current) {
         if (done > current.results.length + 1) {

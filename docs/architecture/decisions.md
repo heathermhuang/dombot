@@ -509,3 +509,13 @@ one update before emitting their ordered progress events. Each claimed
 outcome retires one occurrence. Normal results, canceled targets and
 restart reconciliation share status accounting. Worker requests still
 flush queued storage writes through their existing persistence boundary.
+
+## A42. Renderer optimism is a display projection over confirmed detail
+
+Confirmed detail remains the source for cache and write reconciliation.
+An optimistic write owns a separate ordered patch. Later confirmed fields
+retire earlier speculation for those fields. On failure only that write's
+remaining layer disappears. An older host's success without a patch
+promotes the fields still held by that write. Account and full inventory
+resets discard speculative detail in their scope. Display consumers use a
+stable selector that composes the remaining layers with confirmed rows.

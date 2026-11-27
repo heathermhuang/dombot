@@ -58,6 +58,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useAppStore } from '../store/app';
+import { selectDisplayedDetail } from '../store/portfolio-optimism';
 import { portfolioEditor, usePortfolioEditor } from '../lib/publication-client';
 import { hostPath } from '../lib/platform';
 import { importPublication } from '../../shared/publication-import';
@@ -109,7 +110,7 @@ function PublicPortfolioWorkspace({ area }: { area: 'domains' | 'page' }) {
     ],
     [syncedInventory, importedInventory],
   );
-  const enriched = useAppStore((s) => s.enriched);
+  const enriched = useAppStore(selectDisplayedDetail);
   const pricing = useAppStore((s) => s.pricing);
   const accounts = useAppStore((s) => s.registrars);
   const folders = useAppStore((s) => s.folders);

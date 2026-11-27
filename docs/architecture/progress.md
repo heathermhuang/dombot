@@ -418,3 +418,12 @@
   passed. The dependency graph covers 698 files, 2,957 edges and 40
   namespace owners with no static cycles. Both migration streams have an
   empty diff and the D1 lineage report retains 40 computed sites.
+
+## Confirmed renderer inventory and optimistic display
+
+- Reproduced four failing overlap or clear scenarios through store actions.
+  Confirmed detail and each write's speculative fields now have separate
+  state ownership. Verified same-field and unrelated confirmations,
+  account isolation, newer speculative layers, explicit reset and legacy
+  acknowledgments. All 90 focused tests passed, with typecheck, lint,
+  architecture and engine `.46` admission.
