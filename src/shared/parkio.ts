@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { parseCsv } from './csv';
+import { hasStrictCsvQuoting, parseCsv } from './csv';
 import { assertDomainName, toAscii } from './domain-name';
 import { importedRow } from './imported-domains';
 import type { Domain } from './domain';
@@ -179,32 +179,7 @@ export function parseParkioExport(
   if (new TextEncoder().encode(text).length > PARKIO_MAX_BYTES)
     throw new ParkioError('export_too_large');
   const clean = text.replace(/^\uFEFF/, '');
-  let quoted = false,
-    start = true,
-    after = false;
-  for (let i = 0; i < clean.length; i++) {
-    const c = clean[i];
-    if (quoted) {
-      if (c === '"') {
-        if (clean[i + 1] === '"') i++;
-        else {
-          quoted = false;
-          after = true;
-        }
-      }
-    } else if (c === ',' || c === '\r' || c === '\n') {
-      start = true;
-      after = false;
-    } else if (c === '"') {
-      if (!start || after) throw new ParkioError('invalid_csv');
-      quoted = true;
-      start = false;
-    } else {
-      if (after) throw new ParkioError('invalid_csv');
-      start = false;
-    }
-  }
-  if (quoted) throw new ParkioError('invalid_csv');
+  if (!hasStrictCsvQuoting(clean)) throw new ParkioError('invalid_csv');
   const [head, ...rows] = parseCsv(clean);
   if (JSON.stringify(head?.map((s) => s.trim())) !== JSON.stringify(headers))
     throw new ParkioError('schema_changed');

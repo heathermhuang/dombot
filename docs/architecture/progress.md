@@ -292,3 +292,12 @@
   seven Worker dry-runs passed. The dependency graph covers 694 source
   files, 2,940 edges and 40 namespace owners, with zero runtime or
   type-only import cycles. The D1 report retains 40 computed sites.
+
+## Park.io CSV and bounded body ownership
+
+- Merged the mirrored strict CSV quote scanner and duplicate Park.io
+  budgets. Pilot inspection now parses its input once and derives
+  counts from the validated rows. The comparison against the old
+  scanner matched on all 19,608 inputs. The local Park.io and CSV
+  baseline passed 136 cases. After migration, all 142 cases passed,
+  along with typecheck, lint and the architecture check.

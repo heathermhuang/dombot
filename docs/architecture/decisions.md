@@ -398,3 +398,13 @@ Provisioning assets have an independent deadline that can cancel, race and
 discard late binding responses. Incoming proxy commands have their own
 request cancellation contract. Raw bodies and strictly decoded Park.io
 exports are tracked as separate migrations.
+
+## A31. Park.io exports share quote validation and input budgets
+
+The Active export importer and pilot qualification use the same strict
+comma-separated quote validator and Park.io byte and row budgets. The
+Active import retains its paid and on-platform admission, and the pilot
+retains its header and date policy. Each translates quote violations to
+its existing `invalid_csv` error. The tolerant tokenizer remains available
+to spreadsheet imports. Pilot inspection uses the already validated rows
+and returns only counters and its existing safe header metadata.

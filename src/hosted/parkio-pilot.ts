@@ -5,6 +5,7 @@ import {
   parkioCredentialSchema,
   parkioCookieSchema,
   PARKIO_SESSION_RETENTION,
+  PARKIO_MAX_BYTES,
 } from '../shared/parkio';
 import { parkioExportUrl } from '../shared/parkio-account';
 import type { BrowserRun } from '../../hosted/browser-run-types';
@@ -38,7 +39,6 @@ import {
   PARKIO_ORIGIN,
   PILOT_LOGIN_MS,
   PILOT_RETENTION_MS,
-  PILOT_MAX_BYTES,
   PilotError,
   exportUrl,
   qualifiedCookies,
@@ -680,7 +680,7 @@ export class ParkioPilot {
                 for (const part of parts) { all.set(part, offset); offset += part.length; }
                 return { ok: r.ok, status: r.status, contentType: r.headers.get('content-type') || '', text: new TextDecoder('utf-8', {fatal: true}).decode(all) };
               }`,
-              [exportUrl(a.activeExport!), PILOT_MAX_BYTES],
+              [exportUrl(a.activeExport!), PARKIO_MAX_BYTES],
             );
             if (!download.ok || /text\/html/i.test(download.contentType))
               throw new PilotError('export_rejected');

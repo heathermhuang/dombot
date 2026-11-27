@@ -3,10 +3,27 @@ import {
   csvField,
   decodeText,
   detectDelimiter,
+  hasStrictCsvQuoting,
   parseCsv,
   toCsv,
   unguardCell,
 } from './csv';
+
+describe('hasStrictCsvQuoting', () => {
+  it('accepts escaped quotes and line breaks inside quoted fields', () => {
+    expect(hasStrictCsvQuoting('a,"b, c","say ""hi""","two\nlines"\r\n')).toBe(
+      true,
+    );
+  });
+
+  it.each(['a"b', ' "a"', '"a"suffix', '"a', '"""'])(
+    'rejects malformed quoting in %s while leaving tolerant parsing available',
+    (text) => {
+      expect(hasStrictCsvQuoting(text)).toBe(false);
+      expect(() => parseCsv(text)).not.toThrow();
+    },
+  );
+});
 
 describe('parseCsv', () => {
   it('reads quotes, doubled quotes, delimiters and line breaks in cells', () => {

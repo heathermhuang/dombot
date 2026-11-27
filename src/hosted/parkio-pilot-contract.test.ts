@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { PARKIO_MAX_BYTES } from '../shared/parkio';
 import {
   exportUrl,
   qualifiedCookies,
@@ -8,7 +9,6 @@ import {
   readBounded,
   sealPilot,
   openPilot,
-  PILOT_MAX_BYTES,
   type PilotCookie,
 } from './parkio-pilot-contract';
 
@@ -127,7 +127,7 @@ describe('Park.io pilot read contract', () => {
   });
   it('bounds actual streamed bytes and rejects redirects', async () => {
     await expect(
-      readBounded(new Response('x'.repeat(PILOT_MAX_BYTES + 1))),
+      readBounded(new Response('x'.repeat(PARKIO_MAX_BYTES + 1))),
     ).rejects.toThrow('export_too_large');
     await expect(
       readBounded(
