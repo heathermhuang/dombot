@@ -694,3 +694,12 @@ retries. A NaN budget does not admit another attempt.
 The existing busy-fault list is the authority on whether an ambiguous
 Sedo write may be replayed. Its read retry policy also considers the
 transport status. One fault decision supplies both paths.
+
+## A65. Market transport failure classification covers the complete response
+
+The shared request transport classifies failures from both fetch and
+response body consumption. Adapters keep their typed errors, messages,
+request IDs and endpoint logging. Dynadot keeps body consumption inside
+the same serial turn. Dynadot and Spaceship reads now reach their existing
+typed retry policy when the response body fails. Their writes remain
+one-shot with the provider's typed transport error.

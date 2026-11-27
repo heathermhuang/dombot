@@ -1,4 +1,8 @@
 import { retryMarketRequest } from '../request-retry';
+import {
+  requestMarketText,
+  type MarketTransportFailure,
+} from '../request-transport';
 import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
@@ -748,30 +752,22 @@ export class AfternicClient {
         : body !== undefined
           ? 'application/json'
           : undefined;
-    let response: Response;
-    try {
-      response = await this.fetchImpl(url.toString(), {
-        method,
-        headers: {
-          authorization: this.auth,
-          accept: options.text ? '*/*' : 'application/json',
-          'x-request-id': requestId,
-          ...this.userAgent,
-          ...(contentType ? { 'content-type': contentType } : {}),
-        },
-        body: csv ?? (body === undefined ? undefined : JSON.stringify(body)),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      throw transportError(error, requestId);
-    }
-    let text: string;
-    try {
-      // The timeout covers the body too: a big page can stall mid-download.
-      text = await response.text();
-    } catch (error) {
-      throw transportError(error, requestId);
-    }
+    const { response, text } = await requestMarketText(
+      () =>
+        this.fetchImpl(url.toString(), {
+          method,
+          headers: {
+            authorization: this.auth,
+            accept: options.text ? '*/*' : 'application/json',
+            'x-request-id': requestId,
+            ...this.userAgent,
+            ...(contentType ? { 'content-type': contentType } : {}),
+          },
+          body: csv ?? (body === undefined ? undefined : JSON.stringify(body)),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      (code) => transportError(code, requestId),
+    );
     if (!response.ok) {
       throw errorFromResponse(
         response.status,
@@ -796,13 +792,14 @@ export class AfternicClient {
 }
 
 /** No answer, or none in time: retryable, like a server error. */
-function transportError(error: unknown, requestId: string): AfternicError {
-  const timedOut =
-    error instanceof Error &&
-    (error.name === 'TimeoutError' || error.name === 'AbortError');
+function transportError(
+  code: MarketTransportFailure,
+  requestId: string,
+): AfternicError {
+  const timedOut = code === 'TIMEOUT';
   return new AfternicError({
     status: 0,
-    code: timedOut ? 'TIMEOUT' : 'NETWORK',
+    code,
     message: timedOut
       ? 'Afternic did not respond in time.'
       : 'Could not reach Afternic.',

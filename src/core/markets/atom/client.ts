@@ -1,4 +1,8 @@
 import { retryMarketRequest } from '../request-retry';
+import {
+  requestMarketText,
+  type MarketTransportFailure,
+} from '../request-transport';
 import { splitIntoBatches } from '../batches';
 import { wireString } from '../wire-values';
 import { API_TIMEOUT_MS } from '../../api-timeout';
@@ -512,24 +516,16 @@ export class AtomClient {
     }
     await this.limiter.take();
     const started = this.clock.now();
-    let response: Response;
-    try {
-      // The URL holds the token: it goes to fetch and nowhere else.
-      response = await this.fetchImpl(`${this.baseUrl}${path}?${query}`, {
-        method,
-        headers: { accept: 'application/json', ...this.userAgent },
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      throw transportError(error, method, path);
-    }
-    let raw: string;
-    try {
-      // The timeout covers the body too: a big page can stall mid-download.
-      raw = await response.text();
-    } catch (error) {
-      throw transportError(error, method, path);
-    }
+    // The URL holds the token: it goes to fetch and nowhere else.
+    const { response, text: raw } = await requestMarketText(
+      () =>
+        this.fetchImpl(`${this.baseUrl}${path}?${query}`, {
+          method,
+          headers: { accept: 'application/json', ...this.userAgent },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      (code) => transportError(code, method, path),
+    );
     // Atom usually answers in well under a second; log the slow ones by
     // endpoint (never the URL, which holds the token) to see what stalls.
     const took = this.clock.now() - started;
@@ -583,16 +579,14 @@ export class AtomClient {
 
 /** No answer, or none in time. Logs the endpoint, never the URL (the token). */
 function transportError(
-  error: unknown,
+  code: MarketTransportFailure,
   method: string,
   path: string,
 ): AtomError {
-  const timedOut =
-    error instanceof Error &&
-    (error.name === 'TimeoutError' || error.name === 'AbortError');
+  const timedOut = code === 'TIMEOUT';
   if (timedOut) console.warn(`[atom] ${method} ${path} timed out`);
   return new AtomError(
-    timedOut ? 'TIMEOUT' : 'NETWORK',
+    code,
     timedOut ? 'Atom did not respond in time.' : 'Could not reach Atom.',
     0,
   );

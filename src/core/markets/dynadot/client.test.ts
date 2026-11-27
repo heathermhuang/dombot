@@ -49,7 +49,7 @@ interface Call {
   bodyText: string;
 }
 
-type Reply = { status?: number; body: unknown } | Error;
+type Reply = { status?: number; body: unknown } | Response | Error;
 
 function client(respond: (call: Call) => Reply) {
   const { clock, sleeps } = fakeClock();
@@ -68,6 +68,7 @@ function client(respond: (call: Call) => Reply) {
     calls.push(call);
     const reply = respond(call);
     if (reply instanceof Error) throw reply;
+    if (reply instanceof Response) return reply;
     return new Response(JSON.stringify(reply.body), {
       status: reply.status ?? 200,
       headers: { 'content-type': 'application/json' },
@@ -129,6 +130,40 @@ describe('transport', () => {
     expect(error.code).toBe('AUTH');
     expect(error.message).toBe('The provided API key is invalid.');
   });
+
+  it.each(['read', 'write'] as const)(
+    'handles a body timeout on a %s',
+    async (operation) => {
+      let attempt = 0;
+      const { dynadot, calls, sleeps } = client(() =>
+        attempt++ === 0
+          ? new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(
+                    new DOMException('Body timed out', 'TimeoutError'),
+                  );
+                },
+              }),
+            )
+          : { body: fx.accountInfo },
+      );
+      if (operation === 'read') {
+        await dynadot.accountInfo();
+        expect(calls).toHaveLength(2);
+        expect(sleeps).toEqual([2000]);
+      } else {
+        await expect(
+          dynadot.addExternal(['domanio.com']),
+        ).rejects.toMatchObject({
+          code: 'TIMEOUT',
+          status: 0,
+        });
+        expect(calls).toHaveLength(1);
+        expect(sleeps).toEqual([]);
+      }
+    },
+  );
 
   it('counts a paced retry toward the next exponential delay', async () => {
     const replies = [

@@ -1,4 +1,5 @@
 import { retryMarketRequest } from '../request-retry';
+import { requestMarketText } from '../request-transport';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName, toUnicode } from '../../../shared/domain-name';
 import {
@@ -349,34 +350,33 @@ export class SellerHubClient {
     await this.limiter.take();
     const started = this.clock.now();
     const endpoint = path.split('?')[0];
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method,
-        headers: {
-          accept: 'application/json',
-          ...(body !== undefined && { 'content-type': 'application/json' }),
-          'x-api-key': this.apiKey,
-          'x-api-secret': this.apiSecret,
-          ...this.userAgent,
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const timedOut =
-        error instanceof Error &&
-        (error.name === 'TimeoutError' || error.name === 'AbortError');
-      if (timedOut) console.warn(`[spaceship] ${method} ${endpoint} timed out`);
-      throw new SpaceshipError(
-        timedOut ? 'TIMEOUT' : 'NETWORK',
-        timedOut
-          ? 'Spaceship did not respond in time.'
-          : 'Could not reach Spaceship.',
-        0,
-      );
-    }
-    const raw = await response.text();
+    const { response, text: raw } = await requestMarketText(
+      () =>
+        this.fetchImpl(`${this.baseUrl}${path}`, {
+          method,
+          headers: {
+            accept: 'application/json',
+            ...(body !== undefined && { 'content-type': 'application/json' }),
+            'x-api-key': this.apiKey,
+            'x-api-secret': this.apiSecret,
+            ...this.userAgent,
+          },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      (code) => {
+        const timedOut = code === 'TIMEOUT';
+        if (timedOut)
+          console.warn(`[spaceship] ${method} ${endpoint} timed out`);
+        return new SpaceshipError(
+          code,
+          timedOut
+            ? 'Spaceship did not respond in time.'
+            : 'Could not reach Spaceship.',
+          0,
+        );
+      },
+    );
     const took = this.clock.now() - started;
     if (took > SLOW_CALL_MS) {
       console.warn(

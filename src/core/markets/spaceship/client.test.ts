@@ -30,7 +30,9 @@ interface Call {
 }
 
 type Reply =
-  { status?: number; body?: unknown; headers?: Record<string, string> } | Error;
+  | { status?: number; body?: unknown; headers?: Record<string, string> }
+  | Response
+  | Error;
 
 function client(respond: (call: Call) => Reply) {
   const { clock, sleeps } = fakeClock();
@@ -47,6 +49,7 @@ function client(respond: (call: Call) => Reply) {
     calls.push(call);
     const reply = respond(call);
     if (reply instanceof Error) throw reply;
+    if (reply instanceof Response) return reply;
     const status = reply.status ?? 200;
     return new Response(
       reply.body === undefined ? null : JSON.stringify(reply.body),
@@ -192,6 +195,40 @@ describe('SellerHub client', () => {
     await c.deleteListing('gone.com');
     expect(calls.map((x) => x.method)).toEqual(['DELETE', 'DELETE']);
   });
+
+  it.each(['read', 'write'] as const)(
+    'handles a body timeout on a %s',
+    async (operation) => {
+      let attempt = 0;
+      const { c, calls, sleeps } = client(() =>
+        attempt++ === 0
+          ? new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(
+                    new DOMException('Body timed out', 'TimeoutError'),
+                  );
+                },
+              }),
+            )
+          : { body: fx.listingsPage([], 0) },
+      );
+      if (operation === 'read') {
+        await c.listingsPage();
+        expect(calls).toHaveLength(2);
+        expect(sleeps).toEqual([2000]);
+      } else {
+        await expect(
+          c.updateListing('example.com', { binPriceEnabled: true }),
+        ).rejects.toMatchObject({
+          code: 'TIMEOUT',
+          status: 0,
+        });
+        expect(calls).toHaveLength(1);
+        expect(sleeps).toEqual([]);
+      }
+    },
+  );
 
   it('never retries a write, even on a network error', async () => {
     const { c, calls } = client(() => new TypeError('fetch failed'));

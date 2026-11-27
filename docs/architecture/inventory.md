@@ -132,3 +132,9 @@ provider protocols permit writes to be replayed.
 The [Sedo error contract](../../src/core/markets/sedo/errors.ts) owns
 the busy-fault set that permits a write retry. Sedo reads also use the
 typed transport status.
+
+The [market request transport](../../src/core/markets/request-transport.ts)
+owns fetch and text-body failure classification for five adapters.
+Adapters supply typed errors and retain wire parsing and provider status
+rules. The transport feeds the retry runner through each adapter's
+existing eligibility policy.

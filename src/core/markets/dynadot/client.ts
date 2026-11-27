@@ -1,4 +1,5 @@
 import { retryMarketRequest } from '../request-retry';
+import { requestMarketText } from '../request-transport';
 import { encodeBase64 } from '../../../shared/base64.mjs';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -472,36 +473,33 @@ export class DynadotClient {
     const { response, parsed, status, took } = await this.limiter.run(
       async () => {
         const started = this.clock.now();
-        let response: Response;
-        try {
-          response = await this.fetchImpl(`${this.baseUrl}${pathAndQuery}`, {
-            method,
-            headers: {
-              accept: 'application/json',
-              'content-type': 'application/json',
-              authorization: `Bearer ${this.apiKey}`,
-              'x-signature': signature,
-              ...this.userAgent,
-            },
-            ...(body === undefined ? {} : { body: bodyText }),
-            signal: AbortSignal.timeout(this.timeoutMs),
-          });
-        } catch (error) {
-          const timedOut =
-            error instanceof Error &&
-            (error.name === 'TimeoutError' || error.name === 'AbortError');
-          if (timedOut) {
-            console.warn(`[dynadot] ${method} ${endpoint} timed out`);
-          }
-          throw new DynadotError(
-            timedOut ? 'TIMEOUT' : 'NETWORK',
-            timedOut
-              ? 'Dynadot did not respond in time.'
-              : 'Could not reach Dynadot.',
-            0,
-          );
-        }
-        const raw = await response.text();
+        const { response, text: raw } = await requestMarketText(
+          () =>
+            this.fetchImpl(`${this.baseUrl}${pathAndQuery}`, {
+              method,
+              headers: {
+                accept: 'application/json',
+                'content-type': 'application/json',
+                authorization: `Bearer ${this.apiKey}`,
+                'x-signature': signature,
+                ...this.userAgent,
+              },
+              ...(body === undefined ? {} : { body: bodyText }),
+              signal: AbortSignal.timeout(this.timeoutMs),
+            }),
+          (code) => {
+            const timedOut = code === 'TIMEOUT';
+            if (timedOut)
+              console.warn(`[dynadot] ${method} ${endpoint} timed out`);
+            return new DynadotError(
+              code,
+              timedOut
+                ? 'Dynadot did not respond in time.'
+                : 'Could not reach Dynadot.',
+              0,
+            );
+          },
+        );
         const took = this.clock.now() - started;
         let parsed: unknown;
         try {

@@ -660,3 +660,17 @@
   busy-fault list now owns write admission. Both refusals send once.
   Busy writes and the existing idempotent-read policies remain covered.
   All 210 market tests, the Web build and engine `.68` admission passed.
+- Unified fetch and response-body error classification across all five
+  adapters. Four failing fixtures reproduced raw body timeouts escaping
+  from Dynadot and Spaceship. The same fixtures now prove one backoff
+  and successful retry for reads, and one send with a typed timeout for
+  writes. All 214 market tests and 289 Node 22 market, write-coordinator
+  and scheduler tests passed. Typecheck, lint, architecture, changelog,
+  Web, Demo, site and seven Worker dry-runs passed. Engine `.69` passed
+  admission and all four packaged Web asset hashes match `.66`.
+  D1 lineage reports 40 computed locations and both migration streams
+  have an empty diff.
+- Traced the next classification boundary. The five error classes share
+  a no-response or 5xx check. Atom, Dynadot and Spaceship add the same
+  typed rate-limit code, Afternic uses its HTTP status, and Sedo consults
+  the provider busy-fault set.
