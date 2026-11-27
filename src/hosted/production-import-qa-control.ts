@@ -213,3 +213,156 @@ export async function retireQaControl(
   );
   await db.batch(ops);
 }
+
+export async function markQaCleanupAttempt(
+  db: D1Database,
+  r: QaRun,
+): Promise<void> {
+  await db
+    .prepare(
+      'UPDATE production_import_qa_runs SET attempts=attempts+1 WHERE run_id=?',
+    )
+    .bind(r.run_id)
+    .run();
+  r.attempts++;
+}
+
+export async function assertQaDatabaseUnclaimed(
+  db: D1Database,
+  database: string,
+  workspace: string,
+): Promise<void> {
+  hold(
+    !(await db
+      .prepare(
+        'SELECT 1 FROM platform_workspaces WHERE database_id=? AND workspace_id<>?',
+      )
+      .bind(database, workspace)
+      .first()),
+  );
+}
+
+export async function readQaPlatformRegistration(
+  db: D1Database,
+  workspace: string,
+) {
+  return db
+    .prepare('SELECT * FROM platform_workspaces WHERE workspace_id=?')
+    .bind(workspace)
+    .first<{ database_id: string }>();
+}
+
+export async function saveQaResourceIds(
+  db: D1Database,
+  r: QaRun,
+): Promise<void> {
+  await db
+    .prepare(
+      'UPDATE production_import_qa_runs SET database_id=?,coordinator_id=? WHERE run_id=?',
+    )
+    .bind(r.database_id, r.coordinator_id, r.run_id)
+    .run();
+}
+
+const removalQueries = {
+  worker: {
+    attempt:
+      'UPDATE production_import_qa_runs SET worker_delete_attempted_at=? WHERE run_id=?',
+    absent:
+      'UPDATE production_import_qa_runs SET worker_absent=1 WHERE run_id=?',
+  },
+  database: {
+    attempt:
+      'UPDATE production_import_qa_runs SET database_delete_attempted_at=? WHERE run_id=?',
+    absent:
+      'UPDATE production_import_qa_runs SET database_absent=1 WHERE run_id=?',
+  },
+} as const;
+
+type QaResource = keyof typeof removalQueries;
+
+export async function markQaRemovalAttempt(
+  db: D1Database,
+  id: string,
+  resource: QaResource,
+): Promise<void> {
+  await db.prepare(removalQueries[resource].attempt).bind(Date.now(), id).run();
+}
+
+export async function markQaResourceAbsent(
+  db: D1Database,
+  id: string,
+  resource: QaResource,
+): Promise<void> {
+  await db.prepare(removalQueries[resource].absent).bind(id).run();
+}
+
+export async function completeQaControl(
+  db: D1Database,
+  r: QaRun,
+): Promise<void> {
+  const now = Date.now();
+  await db.batch([
+    db
+      .prepare(
+        'UPDATE retired_platform_workspaces SET worker_deleted_at=?,database_deleted_at=? WHERE workspace_id=? AND manifest_sha256=?',
+      )
+      .bind(now, now, r.workspace_id, r.manifest_sha256),
+    db
+      .prepare(
+        "UPDATE production_import_qa_runs SET state='complete',setup_erased=1,completed_at=?,last_error=NULL WHERE run_id=?",
+      )
+      .bind(now, r.run_id),
+  ]);
+  for (const key of [
+    'email:' + r.email,
+    'provision:' + r.workspace_id,
+    'api:' + r.workspace_id,
+  ])
+    await db
+      .prepare('DELETE FROM rate_limits WHERE substr(key,1,65)=?')
+      .bind((await tokenHash(key)) + ':')
+      .run();
+}
+
+export async function recordQaCleanupFailure(
+  db: D1Database,
+  r: QaRun,
+  blocked: boolean,
+): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE production_import_qa_runs SET state=?,last_error=?,next_cleanup_at=? WHERE run_id=? AND state<>'complete'",
+    )
+    .bind(
+      blocked || r.attempts >= 3 ? 'blocked' : 'retry',
+      blocked
+        ? 'identity_or_data_changed'
+        : 'provider_or_inspection_unavailable',
+      Date.now() + 120000,
+      r.run_id,
+    )
+    .run();
+}
+
+export async function listDueQaRuns(db: D1Database, now: number) {
+  const rows = await db
+    .prepare(
+      "SELECT run_id,workspace_id FROM production_import_qa_runs WHERE state IN ('active','cleaning','retry') AND (expires_at<=? OR cleanup_started_at IS NOT NULL) AND next_cleanup_at<=? AND attempts<3 ORDER BY expires_at LIMIT 1",
+    )
+    .bind(now, now)
+    .all<{ run_id: string; workspace_id: string }>();
+  return rows.results;
+}
+
+export async function blockInvalidQaMarker(
+  db: D1Database,
+  id: string,
+): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE production_import_qa_runs SET state='blocked',last_error='invalid_run_marker' WHERE run_id=?",
+    )
+    .bind(id)
+    .run();
+}

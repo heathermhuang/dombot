@@ -315,3 +315,15 @@ The lease loop still refreshes the schema after waiting. The old route
 fixture and the extracted path both demonstrate that inspection waits for
 a lease to drain before provider removal. Native method order and
 readback requirements remain under the same tenant contract.
+
+## A24. QA cleanup persists its checkpoints through the control store
+
+The cleanup workflow orchestrates provider operations and passes their
+checkpoints to the control store. The store owns attempt counting, resource
+IDs, prior registration, absence markers, completion, failure and expiry
+selection. Provider calls remain in workflow order, with the attempt
+persisted before each delete and absence noted after its confirmation.
+
+A test reads the control row from inside the simulated transport. It proves
+the relevant attempt was already persisted and that worker absence is
+confirmed before database removal.

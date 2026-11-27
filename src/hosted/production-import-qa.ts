@@ -8,7 +8,17 @@ import {
   type QaTemplate,
 } from './production-import-qa-contract';
 import {
+  assertQaDatabaseUnclaimed,
+  blockInvalidQaMarker,
   checkQaControl,
+  completeQaControl,
+  listDueQaRuns,
+  markQaCleanupAttempt,
+  markQaRemovalAttempt,
+  markQaResourceAbsent,
+  readQaPlatformRegistration,
+  recordQaCleanupFailure,
+  saveQaResourceIds,
   freezeQaControl,
   insertQaControlRows,
   readQaRun,
@@ -160,12 +170,7 @@ export async function cleanupProductionImportQa(
       r.account_id === env.CF_ACCOUNT_ID &&
         r.dispatch_namespace === env.CF_DISPATCH_NAMESPACE,
     );
-    await env.CONTROL_DB.prepare(
-      'UPDATE production_import_qa_runs SET attempts=attempts+1 WHERE run_id=?',
-    )
-      .bind(id)
-      .run();
-    r.attempts++;
+    await markQaCleanupAttempt(env.CONTROL_DB, r);
     await checkQaControl(env.CONTROL_DB, r);
     const state = await journal.get();
     if (state)
@@ -247,12 +252,10 @@ export async function cleanupProductionImportQa(
         databaseMetadata?.name === name &&
           Date.parse(databaseMetadata.created_at) >= r.created_at - 5000,
       );
-      hold(
-        !(await env.CONTROL_DB.prepare(
-          'SELECT 1 FROM platform_workspaces WHERE database_id=? AND workspace_id<>?',
-        )
-          .bind(r.database_id, r.workspace_id)
-          .first()),
+      await assertQaDatabaseUnclaimed(
+        env.CONTROL_DB,
+        r.database_id,
+        r.workspace_id,
       );
     }
     const content = await api(prefix + '/content');
@@ -297,11 +300,10 @@ export async function cleanupProductionImportQa(
       hold(ns && (!r.coordinator_id || r.coordinator_id === ns));
       r.coordinator_id = ns!;
     }
-    const registered = await env.CONTROL_DB.prepare(
-      'SELECT * FROM platform_workspaces WHERE workspace_id=?',
-    )
-      .bind(r.workspace_id)
-      .first<{ database_id: string }>();
+    const registered = await readQaPlatformRegistration(
+      env.CONTROL_DB,
+      r.workspace_id,
+    );
     if (registered) hold(registered.database_id === r.database_id);
     if (
       !registered &&
@@ -316,11 +318,7 @@ export async function cleanupProductionImportQa(
       Date.now() - r.cleanup_started_at! < 120000
     )
       throw Error('provider_still_settling');
-    await env.CONTROL_DB.prepare(
-      'UPDATE production_import_qa_runs SET database_id=?,coordinator_id=? WHERE run_id=?',
-    )
-      .bind(r.database_id, r.coordinator_id, id)
-      .run();
+    await saveQaResourceIds(env.CONTROL_DB, r);
     if (found.length) {
       const sql = async (query: string) => {
         const value = await json<{ results: Record<string, unknown>[] }[]>(
@@ -374,11 +372,7 @@ export async function cleanupProductionImportQa(
       registered,
     );
     if (content) {
-      await env.CONTROL_DB.prepare(
-        'UPDATE production_import_qa_runs SET worker_delete_attempted_at=? WHERE run_id=?',
-      )
-        .bind(Date.now(), id)
-        .run();
+      await markQaRemovalAttempt(env.CONTROL_DB, id, 'worker');
       await json(prefix, { method: 'DELETE' });
       const remaining = await api(prefix + '/content');
       if (remaining) {
@@ -391,47 +385,17 @@ export async function cleanupProductionImportQa(
       (await json('/workers/durable_objects/namespaces/' + r.coordinator_id))
     )
       throw Error('namespace_delete_unconfirmed');
-    await env.CONTROL_DB.prepare(
-      'UPDATE production_import_qa_runs SET worker_absent=1 WHERE run_id=?',
-    )
-      .bind(id)
-      .run();
+    await markQaResourceAbsent(env.CONTROL_DB, id, 'worker');
     if (found.length) {
-      await env.CONTROL_DB.prepare(
-        'UPDATE production_import_qa_runs SET database_delete_attempted_at=? WHERE run_id=?',
-      )
-        .bind(Date.now(), id)
-        .run();
+      await markQaRemovalAttempt(env.CONTROL_DB, id, 'database');
       await json('/d1/database/' + r.database_id, { method: 'DELETE' });
       if (await json('/d1/database/' + r.database_id))
         throw Error('database_delete_unconfirmed');
     }
-    await env.CONTROL_DB.prepare(
-      'UPDATE production_import_qa_runs SET database_absent=1 WHERE run_id=?',
-    )
-      .bind(id)
-      .run();
+    await markQaResourceAbsent(env.CONTROL_DB, id, 'database');
     await journal.clear();
     if (!(await journal.empty())) throw Error('setup_not_empty');
-    const now = Date.now();
-    await env.CONTROL_DB.batch([
-      env.CONTROL_DB.prepare(
-        'UPDATE retired_platform_workspaces SET worker_deleted_at=?,database_deleted_at=? WHERE workspace_id=? AND manifest_sha256=?',
-      ).bind(now, now, r.workspace_id, r.manifest_sha256),
-      env.CONTROL_DB.prepare(
-        "UPDATE production_import_qa_runs SET state='complete',setup_erased=1,completed_at=?,last_error=NULL WHERE run_id=?",
-      ).bind(now, id),
-    ]);
-    for (const key of [
-      'email:' + r.email,
-      'provision:' + r.workspace_id,
-      'api:' + r.workspace_id,
-    ])
-      await env.CONTROL_DB.prepare(
-        'DELETE FROM rate_limits WHERE substr(key,1,65)=?',
-      )
-        .bind((await tokenHash(key)) + ':')
-        .run();
+    await completeQaControl(env.CONTROL_DB, r);
     return {
       complete: true,
       runId: id,
@@ -441,18 +405,7 @@ export async function cleanupProductionImportQa(
     };
   } catch (error) {
     const blocked = error instanceof QaHold || error instanceof z.ZodError;
-    await env.CONTROL_DB.prepare(
-      "UPDATE production_import_qa_runs SET state=?,last_error=?,next_cleanup_at=? WHERE run_id=? AND state<>'complete'",
-    )
-      .bind(
-        blocked || r.attempts >= 3 ? 'blocked' : 'retry',
-        blocked
-          ? 'identity_or_data_changed'
-          : 'provider_or_inspection_unavailable',
-        Date.now() + 120000,
-        id,
-      )
-      .run();
+    await recordQaCleanupFailure(env.CONTROL_DB, r, blocked);
     throw error;
   }
 }
@@ -460,18 +413,9 @@ export async function cleanupExpiredProductionImportQa(
   env: ProvisioningEnv,
   now = Date.now(),
 ) {
-  const rows = await env.CONTROL_DB.prepare(
-    "SELECT run_id,workspace_id FROM production_import_qa_runs WHERE state IN ('active','cleaning','retry') AND (expires_at<=? OR cleanup_started_at IS NOT NULL) AND next_cleanup_at<=? AND attempts<3 ORDER BY expires_at LIMIT 1",
-  )
-    .bind(now, now)
-    .all<{ run_id: string; workspace_id: string }>();
-  for (const r of rows.results) {
+  for (const r of await listDueQaRuns(env.CONTROL_DB, now)) {
     if (!qaIdSchema.safeParse(r.run_id).success) {
-      await env.CONTROL_DB.prepare(
-        "UPDATE production_import_qa_runs SET state='blocked',last_error='invalid_run_marker' WHERE run_id=?",
-      )
-        .bind(r.run_id)
-        .run();
+      await blockInvalidQaMarker(env.CONTROL_DB, r.run_id);
       continue;
     }
     try {

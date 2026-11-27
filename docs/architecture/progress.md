@@ -216,3 +216,8 @@
   read again after the first drain wait. The refactored QA, alarm and
   provisioning RPC suites passed all 28 cases. Hosted typecheck,
   targeted lint and architecture checks passed.
+- Moved the remaining direct D1 queries and checkpoint writes out of the
+  QA workflow. The transport fixture observes the durable attempt and
+  absence records before each simulated provider delete. The baseline
+  proved the order and all 29 QA, alarm and provisioning RPC cases passed
+  after the change, with hosted typecheck and targeted lint.

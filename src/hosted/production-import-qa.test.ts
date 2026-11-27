@@ -501,6 +501,37 @@ describe('managed production import QA', () => {
     expect(deletes).toHaveLength(2);
   });
 
+  it('persists each provider attempt before its removal and confirms the worker first', async () => {
+    const observing: typeof fetch = async (input, init = {}) => {
+      if (init.method === 'DELETE') {
+        const persisted = await readQaRun(db, run.run_id);
+        expect(persisted?.state).toBe('cleaning');
+        if (String(input).includes('/scripts/')) {
+          expect(persisted?.worker_delete_attempted_at).toEqual(
+            expect.any(Number),
+          );
+          expect(persisted?.worker_absent).toBe(0);
+        } else {
+          expect(persisted?.worker_absent).toBe(1);
+          expect(persisted?.database_delete_attempted_at).toEqual(
+            expect.any(Number),
+          );
+          expect(persisted?.database_absent).toBe(0);
+        }
+      }
+      return transport(input, init);
+    };
+    expect(
+      await cleanupProductionImportQa(env, journal, run.run_id, observing),
+    ).toMatchObject({ complete: true });
+    expect(deletes).toHaveLength(2);
+    expect(await readQaRun(db, run.run_id)).toMatchObject({
+      worker_absent: 1,
+      database_absent: 1,
+      setup_erased: 1,
+    });
+  });
+
   it('deletes one exact pair and setup journal, revokes the account, and is idempotent', async () => {
     const result = await cleanupProductionImportQa(
       env,
