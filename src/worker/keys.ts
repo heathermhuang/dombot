@@ -1,3 +1,4 @@
+import { decodeBase64, encodeBase64Url } from '../shared/base64';
 import { aesGcmCipher } from '../core/storage/encrypted';
 
 // Key derivation for the web host. One operator secret (DOMBOT_SECRET, 32
@@ -16,24 +17,6 @@ import { aesGcmCipher } from '../core/storage/encrypted';
 
 const enc = new TextEncoder();
 
-function fromBase64(s: string): Uint8Array {
-  const bin = atob(s.trim());
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-export function toBase64Url(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-export function fromBase64Url(s: string): Uint8Array {
-  const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
-  return fromBase64(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-}
-
 /** Parses DOMBOT_SECRET; throws a clear error if it's missing or too short. */
 export function parseRootSecret(secret: string | undefined): Uint8Array {
   if (!secret) {
@@ -41,7 +24,7 @@ export function parseRootSecret(secret: string | undefined): Uint8Array {
       'DOMBOT_SECRET is not set. Run `npm run web:secrets` (see docs/self-hosting.md).',
     );
   }
-  const bytes = fromBase64(secret);
+  const bytes = decodeBase64(secret.trim());
   if (bytes.byteLength < 32) {
     throw new Error('DOMBOT_SECRET must be at least 32 random bytes (base64).');
   }
@@ -82,7 +65,7 @@ export async function tenantDataCipher(root: Uint8Array) {
 
 /** Public generation commitment; independent of the password and session key. */
 export async function rootGeneration(root: Uint8Array): Promise<string> {
-  return toBase64Url(await hkdf(root, 'dombot/root-generation/v1'));
+  return encodeBase64Url(await hkdf(root, 'dombot/root-generation/v1'));
 }
 
 /** Sales ingress never opens the registrar key/namespace. */
@@ -102,7 +85,7 @@ export async function salesIndexer(
     ['sign'],
   );
   return async (value) =>
-    toBase64Url(
+    encodeBase64Url(
       new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(value))),
     );
 }

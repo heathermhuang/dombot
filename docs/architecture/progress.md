@@ -551,3 +551,8 @@
   independent encoding, and the font payload retains its exact SHA-256.
   The 108 baseline tests and all 110 migrated tests passed, with typecheck,
   lint, architecture and `.58` engine admission.
+- Migrated URL-safe byte conversion and S256 proof comparison. The
+  existing Worker root-secret trimming and hosted verifier validation
+  retain coverage. All 132 baseline and 135 migrated targeted cases
+  passed. The local Cursor link fixture decoded the same catalog URL.
+  Typecheck, lint, architecture and engine `.59` admission passed.

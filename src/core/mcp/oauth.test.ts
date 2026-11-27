@@ -1,3 +1,4 @@
+import { verifyPkce } from '../../shared/pkce';
 import { legacyTokenEntry, mcpTokenKey } from './storage-contract';
 import { MCP_NAMESPACE } from '../storage/names';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +24,6 @@ import {
   revokeMcpClient,
   revokeToken,
   verifyAccessToken,
-  verifyPkce,
 } from './oauth';
 
 let store: MemoryDocStore;

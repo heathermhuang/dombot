@@ -1,3 +1,4 @@
+import { verifyPkce } from '../shared/pkce';
 import { readSessionCookie } from './account-session';
 import { PRODUCT_NAME } from '../shared/product-brand';
 import { Hono, type Context } from 'hono';
@@ -134,15 +135,7 @@ function redirectMatches(requested: string, registered: string) {
 }
 async function pkce(verifier: string, challenge: string) {
   if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
-  );
-  return (
-    btoa(String.fromCharCode(...bytes))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '') === challenge
-  );
+  return verifyPkce(verifier, challenge);
 }
 async function clientFor(env: HostedEnv, id: string) {
   return env.CONTROL_DB.prepare(

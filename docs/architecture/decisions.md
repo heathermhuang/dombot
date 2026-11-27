@@ -612,3 +612,11 @@ Encrypted storage, exported bundles, Park.io pilot envelopes, provider
 signatures, provisioning and the static font use the portable byte codec.
 Their framing, KDF and envelope validation remain with the existing
 owners. The decoder retains native padding and whitespace behavior.
+
+## A55. URL-safe byte conversion and S256 proof use portable primitives
+
+Worker tokens use the shared URL-safe codec with the existing padding and
+whitespace behavior. The root-secret reader retains its own trimming.
+Both MCP authorization paths use one S256 digest comparison, and hosted
+verifier admission stays at the hosted boundary. Cursor setup serializes
+its normalized catalog URL with the same standard Base64 codec.

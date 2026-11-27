@@ -11,3 +11,16 @@ export function decodeBase64(text: string): Uint8Array {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+
+export function encodeBase64Url(bytes: Uint8Array): string {
+  return encodeBase64(bytes)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+export function decodeBase64Url(text: string): Uint8Array {
+  const standard = text.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = '='.repeat((4 - (standard.length % 4)) % 4);
+  return decodeBase64((standard + padding).trim());
+}

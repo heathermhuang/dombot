@@ -26,7 +26,8 @@ import {
 import { conflict, SalesError } from '../shared/sales-review';
 import { saleOutcomeSchema, SALE_RETENTION } from '../shared/sales-events';
 import { SalesStore } from './sales-store';
-import { sha256, toBase64Url, fromBase64Url } from './keys';
+import { sha256 } from './keys';
+import { decodeBase64Url, encodeBase64Url } from '../shared/base64';
 import { salesEmailContextSchema } from '../shared/sales-email';
 import {
   type EmailRelayGrant,
@@ -60,8 +61,8 @@ const mailSchema = z
   })
   .strict();
 export type SalesMail = z.infer<typeof mailSchema>;
-export const tokenHash = async (s: string) => toBase64Url(await sha256(s));
-const token = () => toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+export const tokenHash = async (s: string) => encodeBase64Url(await sha256(s));
+const token = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 const confirmationThreadGrant = 'confirmation-thread';
 type LeadRow = {
   id: string;
@@ -431,7 +432,7 @@ export class SalesInquiryStore {
       try {
         position = z
           .tuple([z.number().int().nonnegative(), z.string().uuid()])
-          .parse(JSON.parse(new TextDecoder().decode(fromBase64Url(cursor))));
+          .parse(JSON.parse(new TextDecoder().decode(decodeBase64Url(cursor))));
       } catch {
         throw new SalesError('CURSOR_INVALID', 'Invalid inbox cursor.');
       }
@@ -471,7 +472,7 @@ export class SalesInquiryStore {
       items: page,
       cursor:
         rows.results.length > 100
-          ? toBase64Url(
+          ? encodeBase64Url(
               new TextEncoder().encode(
                 JSON.stringify([page.at(-1)!.updatedAt, page.at(-1)!.id]),
               ),

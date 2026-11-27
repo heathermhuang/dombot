@@ -1,3 +1,4 @@
+import { encodeBase64 } from '../shared/base64';
 import { escapeHtml as e, page } from './views';
 
 export const agentConnectPath = '/connect-agent';
@@ -25,7 +26,10 @@ export function agentConnectPage(origin: string) {
   const mcp = new URL('/mcp/catalog', origin).href;
   const cursor = new URL('cursor://anysphere.cursor-deeplink/mcp/install');
   cursor.searchParams.set('name', 'domains-domains-catalog');
-  cursor.searchParams.set('config', btoa(JSON.stringify({ url: mcp })));
+  cursor.searchParams.set(
+    'config',
+    encodeBase64(new TextEncoder().encode(JSON.stringify({ url: mcp }))),
+  );
   const copy = (id: string, label: string, value: string) =>
     `<div class="agent-copy"><input id="${id}" aria-label="${label}" readonly spellcheck="false" value="${e(value)}"><button type="button" data-copy="${id}" aria-label="Copy ${label}" hidden>Copy</button></div><span class="agent-copy-status" role="status"></span>`;
 

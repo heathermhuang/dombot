@@ -1,12 +1,7 @@
+import { decodeBase64Url, encodeBase64Url } from '../shared/base64';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
-import {
-  deriveSessionKey,
-  fromBase64Url,
-  sha256,
-  timingSafeEqualStrings,
-  toBase64Url,
-} from './keys';
+import { deriveSessionKey, sha256, timingSafeEqualStrings } from './keys';
 
 // Authentication for the web host. Three modes, chosen by DOMBOT_AUTH
 // (docs/web-deployment.md → Auth modes):
@@ -122,7 +117,7 @@ const dec = new TextDecoder();
 // Identity follows the signed claims, not the textual signature encoding:
 // base64 padding/aliases must not provide a second spelling of a revoked cookie.
 const sessionFingerprint = async (token: string) =>
-  toBase64Url(await sha256(token.slice(0, token.indexOf('.'))));
+  encodeBase64Url(await sha256(token.slice(0, token.indexOf('.'))));
 
 /** Mints a signed session token: base64url(claims).base64url(hmac). */
 export async function createSession(
@@ -134,11 +129,11 @@ export async function createSession(
     exp: now + SESSION_TTL_MS,
     jti: crypto.randomUUID(),
   };
-  const body = toBase64Url(enc.encode(JSON.stringify(claims)));
+  const body = encodeBase64Url(enc.encode(JSON.stringify(claims)));
   const sig = new Uint8Array(
     await crypto.subtle.sign('HMAC', key, enc.encode(body)),
   );
-  return `${body}.${toBase64Url(sig)}`;
+  return `${body}.${encodeBase64Url(sig)}`;
 }
 
 /** Verifies a session token's signature and expiry. */
@@ -157,7 +152,7 @@ export async function verifySession(
     ok = await crypto.subtle.verify(
       'HMAC',
       key,
-      fromBase64Url(sig),
+      decodeBase64Url(sig),
       enc.encode(body),
     );
   } catch {
@@ -165,7 +160,9 @@ export async function verifySession(
   }
   if (!ok) return false;
   try {
-    const claims = JSON.parse(dec.decode(fromBase64Url(body))) as SessionClaims;
+    const claims = JSON.parse(
+      dec.decode(decodeBase64Url(body)),
+    ) as SessionClaims;
     return (
       typeof claims.exp === 'number' &&
       Number.isFinite(claims.exp) &&
@@ -185,7 +182,7 @@ export async function revokeSession(
 ): Promise<void> {
   if (!token || !(await verifySession(key, token, now))) return;
   const claims = JSON.parse(
-    dec.decode(fromBase64Url(token.split('.')[0])),
+    dec.decode(decodeBase64Url(token.split('.')[0])),
   ) as SessionClaims;
   await db
     .prepare('DELETE FROM session_revocations WHERE expires_at <= ?1')

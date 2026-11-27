@@ -10,7 +10,8 @@ import {
   loginSource,
   reserveLoginAttempt,
 } from './login-rate-limit';
-import { deriveSessionKey, toBase64Url } from './keys';
+import { deriveSessionKey, parseRootSecret } from './keys';
+import { encodeBase64Url } from '../shared/base64';
 vi.mock('cloudflare:sockets', () => ({ connect: vi.fn() }));
 import worker from './index';
 
@@ -186,12 +187,12 @@ it('revokes legacy cookies and fails closed when durable revocation storage is u
     new Uint8Array(32).fill('l'.charCodeAt(0)),
     env.DOMBOT_PASSWORD!,
   );
-  const body = toBase64Url(
+  const body = encodeBase64Url(
     new TextEncoder().encode(
       JSON.stringify({ iat: Date.now(), exp: Date.now() + 60_000 }),
     ),
   );
-  const signature = toBase64Url(
+  const signature = encodeBase64Url(
     new Uint8Array(
       await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)),
     ),
@@ -286,4 +287,11 @@ it('uses the Cloudflare source header and fails closed without it outside local 
   expect(
     await loginSource(new Request('http://localhost/'), key),
   ).not.toBeNull();
+});
+
+it('keeps Unicode edge trimming at the root-secret boundary', () => {
+  const bytes = new Uint8Array(32).fill(19);
+  expect(
+    parseRootSecret(`\u00a0${Buffer.from(bytes).toString('base64')}\u00a0`),
+  ).toEqual(bytes);
 });

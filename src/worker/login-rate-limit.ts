@@ -1,4 +1,4 @@
-import { toBase64Url } from './keys';
+import { encodeBase64Url } from '../shared/base64';
 
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 export const LOGIN_ATTEMPTS = 10;
@@ -15,7 +15,7 @@ export async function loginSource(
     if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) return null;
     source = 'local-development';
   }
-  return toBase64Url(
+  return encodeBase64Url(
     new Uint8Array(
       await crypto.subtle.sign(
         'HMAC',
