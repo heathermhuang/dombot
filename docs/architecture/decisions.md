@@ -626,3 +626,10 @@ its normalized catalog URL with the same standard Base64 codec.
 The same lowercase byte codec serves random IDs, signatures, fingerprints
 and content digests. Each caller owns the bytes it supplies and how it
 uses the resulting text. The codec preserves zero padding and view bounds.
+
+## A57. Web Crypto SHA-256 and its hexadecimal form share one digest owner
+
+The portable digest accepts UTF-8 text or a byte source. Proof callers
+keep their existing framed bytes and output encodings. The duplicate
+provisioning hash module is removed. Hosted token hashing preserves its
+text role and provisioning bootstrap consumes the same primitive.

@@ -1,4 +1,4 @@
-import { encodeHex } from '../shared/hex';
+import { sha256Hex } from '../shared/sha256';
 import { rotateParkioCookies } from '../shared/parkio-cookies';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
@@ -1053,14 +1053,7 @@ export class ParkioPilot {
         expiresAt <= Date.now()
       )
         throw new PilotError('sign_in_required');
-      const baselineDigest = encodeHex(
-        new Uint8Array(
-          await crypto.subtle.digest(
-            'SHA-256',
-            new TextEncoder().encode(JSON.stringify(a.baseline)),
-          ),
-        ),
-      );
+      const baselineDigest = await sha256Hex(JSON.stringify(a.baseline));
       return {
         credential,
         nextCheckAt: a.nextCheckAt ?? null,
@@ -1163,15 +1156,8 @@ export class ParkioPilot {
         receipt.userIdCount = ids.size;
         if (ids.size === 1) {
           a.providerAccountId = [...ids][0];
-          receipt.accountIdentityHash = encodeHex(
-            new Uint8Array(
-              await crypto.subtle.digest(
-                'SHA-256',
-                new TextEncoder().encode(
-                  'parkio-account/v1/' + a.providerAccountId,
-                ),
-              ),
-            ),
+          receipt.accountIdentityHash = await sha256Hex(
+            'parkio-account/v1/' + a.providerAccountId,
           );
         }
         receipt.completedAt = Date.now();
@@ -1244,16 +1230,7 @@ export class ParkioPilot {
           ids.add(path.split('/').filter(Boolean).at(-1)!);
         if (ids.size === 1) a.providerAccountId = [...ids][0];
         const hash = a.providerAccountId
-          ? encodeHex(
-              new Uint8Array(
-                await crypto.subtle.digest(
-                  'SHA-256',
-                  new TextEncoder().encode(
-                    'parkio-account/v1/' + a.providerAccountId,
-                  ),
-                ),
-              ),
-            )
+          ? await sha256Hex('parkio-account/v1/' + a.providerAccountId)
           : null;
         const url = new URL(a.activeExport);
         a.qualification = {

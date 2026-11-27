@@ -1,4 +1,4 @@
-import { encodeHex } from '../shared/hex';
+import { sha256Hex } from '../shared/sha256';
 import legacy from '../../site/public/changelog-legacy.json';
 import { changelogEntries } from './changelog-entries';
 import { changelogFeedLimit, parseChangelogFeed } from './changelog-schema';
@@ -117,8 +117,7 @@ async function readBytes(
 }
 const json = (bytes: Uint8Array): unknown =>
   JSON.parse(new TextDecoder().decode(bytes));
-const hash = async (bytes: Uint8Array) =>
-  encodeHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+const hash = async (bytes: Uint8Array) => await sha256Hex(bytes);
 function fallback(archive: string | undefined): ChangelogSnapshot {
   if (archive)
     return { entries: [], stale: true, checkedAt: null, unavailable: true };

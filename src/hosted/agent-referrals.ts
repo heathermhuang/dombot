@@ -1,3 +1,4 @@
+import { sha256 } from '../shared/sha256';
 import { encodeHex } from '../shared/hex';
 import { timingSafeEqual } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
@@ -224,12 +225,7 @@ export async function bindReferralOffer(
   )
     return null;
   // Bind retries to this verified partner grant, independently of a direct offer.
-  const digest = new Uint8Array(
-    await crypto.subtle.digest(
-      'SHA-256',
-      encoder.encode(grant.grant + ':' + key.data),
-    ),
-  );
+  const digest = await sha256(encoder.encode(grant.grant + ':' + key.data));
   digest[6] = (digest[6] & 0x0f) | 0x50;
   digest[8] = (digest[8] & 0x3f) | 0x80;
   const hex = encodeHex(digest.slice(0, 16));

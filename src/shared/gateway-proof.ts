@@ -1,3 +1,4 @@
+import { sha256 } from './sha256';
 import { encodeHex } from './hex';
 import { SignJWT, jwtVerify, decodeJwt } from 'jose';
 import { salesAdmissionSchema, type SalesAdmission } from './sales-admission';
@@ -23,7 +24,7 @@ async function fingerprint(request: Request): Promise<string> {
     request.method === 'GET' || request.method === 'HEAD'
       ? new Uint8Array()
       : new Uint8Array(await request.clone().arrayBuffer());
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const digest = await sha256(bytes);
   return `${request.method} ${url.pathname}${url.search} ${encodeHex(digest)}`;
 }
 

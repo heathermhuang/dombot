@@ -1,3 +1,4 @@
+import { sha256 } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 
@@ -23,11 +24,8 @@ export interface StoredToken {
 
 /** SHA-256 of a token, hex — the key a token is stored under. */
 async function hashToken(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(token),
-  );
-  return encodeHex(new Uint8Array(digest));
+  const digest = await sha256(token);
+  return encodeHex(digest);
 }
 
 export async function mcpTokenKey(token: string): Promise<string> {

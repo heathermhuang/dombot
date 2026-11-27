@@ -1,3 +1,4 @@
+import { sha256 } from '../shared/sha256';
 import { decodeBase64, encodeBase64Url } from '../shared/base64';
 import { aesGcmCipher } from '../core/storage/encrypted';
 
@@ -45,12 +46,6 @@ async function hkdf(
     256,
   );
   return new Uint8Array(bits);
-}
-
-export async function sha256(input: string): Promise<Uint8Array> {
-  return new Uint8Array(
-    await crypto.subtle.digest('SHA-256', enc.encode(input)),
-  );
 }
 
 /** Raw 32-byte key for EncryptedDocStore. */

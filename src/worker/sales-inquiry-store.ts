@@ -27,7 +27,7 @@ import {
 import { conflict, SalesError } from '../shared/sales-review';
 import { saleOutcomeSchema, SALE_RETENTION } from '../shared/sales-events';
 import { SalesStore } from './sales-store';
-import { sha256 } from './keys';
+import { sha256 } from '../shared/sha256';
 import { decodeBase64Url, encodeBase64Url } from '../shared/base64';
 import { salesEmailContextSchema } from '../shared/sales-email';
 import {

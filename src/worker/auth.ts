@@ -1,7 +1,8 @@
+import { sha256 } from '../shared/sha256';
 import { decodeBase64Url, encodeBase64Url } from '../shared/base64';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
-import { deriveSessionKey, sha256, timingSafeEqualStrings } from './keys';
+import { deriveSessionKey, timingSafeEqualStrings } from './keys';
 
 // Authentication for the web host. Three modes, chosen by DOMBOT_AUTH
 // (docs/web-deployment.md → Auth modes):

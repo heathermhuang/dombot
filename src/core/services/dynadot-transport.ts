@@ -1,3 +1,4 @@
+import { sha256 } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import { tldOf } from '../../shared/tlds';
 import { collectBoundedBytes } from '../../shared/bounded-bytes';
@@ -65,13 +66,10 @@ async function pricingRequest(
     headers.get('Authorization') === `Bearer ${context.apiKey}`,
   );
   if (!classic && !rest) return null;
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(
-      JSON.stringify([context.apiKey, context.routeKey, u.hostname]),
-    ),
+  const digest = await sha256(
+    JSON.stringify([context.apiKey, context.routeKey, u.hostname]),
   );
-  const fingerprint = encodeHex(new Uint8Array(digest));
+  const fingerprint = encodeHex(digest);
   const name = match ? decodeURIComponent(match[1]) : '';
   return {
     fingerprint,

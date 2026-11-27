@@ -1,4 +1,4 @@
-import { encodeHex } from '../../shared/hex';
+import { sha256Hex } from '../../shared/sha256';
 import { encodeBase64 } from '../../shared/base64';
 import { z } from 'zod';
 import { accountById } from './accounts';
@@ -20,12 +20,7 @@ import {
 import { LanderDnsError, sameRecord } from './lander-cloudflare';
 import { readBoundedUtf8 } from '../../shared/bounded-utf8';
 
-const hash = async (v: string) =>
-  encodeHex(
-    new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)),
-    ),
-  );
+const hash = async (v: string) => await sha256Hex(v);
 const record = z
   .object({
     sub_host: z.string().max(253).optional(),

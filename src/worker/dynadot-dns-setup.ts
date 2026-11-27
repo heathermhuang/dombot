@@ -1,4 +1,4 @@
-import { encodeHex } from '../shared/hex';
+import { sha256Hex } from '../shared/sha256';
 import { z } from 'zod';
 import { LanderDynadot } from '../core/services/lander-dynadot';
 import { LanderDnsError } from '../core/services/lander-cloudflare';
@@ -27,12 +27,7 @@ const nsList = (v: unknown, allowEmpty = false) => {
     throw Error('The registrar did not report the current delegation.');
   return list;
 };
-const sha = async (s: string) =>
-  encodeHex(
-    new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)),
-    ),
-  );
+const sha = async (s: string) => await sha256Hex(s);
 function scope(env: Env) {
   const s = dynadotDnsSetupScope(
     env.DYNDNS_SETUP_FIXTURE,

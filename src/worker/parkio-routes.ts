@@ -1,3 +1,4 @@
+import { sha256 } from '../shared/sha256';
 import { encodeHex } from '../shared/hex';
 import { readParkio } from './parkio-transport';
 import { hasParkio } from './parkio-backup';
@@ -116,15 +117,7 @@ export function createParkioRoutes(internal = false) {
             })),
           )
         : null;
-      const bytes =
-        payload === null
-          ? null
-          : new Uint8Array(
-              await crypto.subtle.digest(
-                'SHA-256',
-                new TextEncoder().encode(payload),
-              ),
-            );
+      const bytes = payload === null ? null : await sha256(payload);
       const digest = bytes ? encodeHex(bytes) : null;
       return c.json({
         receipt: {

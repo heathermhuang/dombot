@@ -1,4 +1,4 @@
-import { encodeHex } from '../shared/hex';
+import { sha256Hex } from '../shared/sha256';
 import { z } from 'zod';
 import {
   anyPublishedSchema,
@@ -45,15 +45,7 @@ const manifestSchema = z
   })
   .strict();
 type Manifest = z.infer<typeof manifestSchema>;
-const digest = async (v: unknown) =>
-  encodeHex(
-    new Uint8Array(
-      await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(JSON.stringify(v)),
-      ),
-    ),
-  );
+const digest = async (v: unknown) => await sha256Hex(JSON.stringify(v));
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 

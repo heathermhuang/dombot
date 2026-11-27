@@ -89,3 +89,11 @@ imported and history-only rows. Direct name resolution uses the same
 Archive row constructor. The browser, MCP and admin retain their consumer
 specific projections. MCP adds current cached registration evidence beside
 historical inventory. Admin ownership and freshness use the snapshot time.
+
+## Portable byte and digest formats
+
+Standard Base64, URL-safe Base64, lowercase hexadecimal and Web Crypto
+SHA-256 have shared byte primitives. Token parsing, envelope framing,
+input restrictions and provider signing messages remain with their
+owning contracts. MCP S256 verification uses one digest comparison with
+admission still at each endpoint.

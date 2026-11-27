@@ -560,3 +560,23 @@
   across 20 files. The byte fixture covers all 256 values and sliced
   views. All 210 targeted cases passed with one opt-in browser skip,
   along with typecheck, lint, architecture and engine `.60` admission.
+- Migrated 21 SHA-256 call sites and removed the parallel provisioning
+  hash module. UTF-8 and sliced-byte fixtures agree with independent
+  vectors. All 217 targeted tests passed with one opt-in skip, with
+  typecheck, lint, architecture and `.61` engine admission.
+- Audited the next binary-format handoff without running key rotation.
+  The rotation CLI's pure sealing routine and the shared reader
+  interoperate on synthetic data. Direct Node import of the shared
+  TypeScript sealer currently fails at its extensionless codec import;
+  the next batch should verify the CLI runtime boundary before migrating.
+- A fixed-clock differential probe signed a synthetic UTF-8 request
+  through the prior and current gateway modules. The complete signed
+  bytes matched. No request was sent.
+- The final local suite passed 3,640 tests across 338 files, with two
+  default skips. All 11 packaged desktop and touch selection cases
+  passed, as did the separate desktop/mobile referral and Sales Inbox
+  case. Security and relay each passed four tests. Typecheck, lint,
+  changelog, Web, Demo and site builds, seven Worker dry-runs and engine
+  `.61` admission passed. The graph covers 705 files, 3,028 edges and 40
+  namespace owners with zero static cycles. Both migration streams have
+  an empty diff and the D1 report retains 40 computed locations.

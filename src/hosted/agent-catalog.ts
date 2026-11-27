@@ -1,3 +1,4 @@
+import { sha256 } from '../shared/sha256';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import { Buffer } from 'node:buffer';
@@ -162,10 +163,7 @@ export class AgentCursorError extends Error {
   }
 }
 async function cursorKey(pepper: string) {
-  const raw = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode('domains-agent-catalog-cursor:v1:' + pepper),
-  );
+  const raw = await sha256('domains-agent-catalog-cursor:v1:' + pepper);
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, [
     'encrypt',
     'decrypt',

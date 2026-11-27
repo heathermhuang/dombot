@@ -1,3 +1,4 @@
+import { sha256 } from '../shared/sha256';
 import { encodeHex } from '../shared/hex';
 import {
   FOLDERS_NAMESPACE,
@@ -207,15 +208,12 @@ export async function readMaintenanceState(
       } else if (workNamespaces.has(row.ns)) return state('stored-work');
       else if (!noMaintenance.includes(row.ns)) return unknownMaintenance();
     }
-    const bytes = await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(JSON.stringify(digest)),
-    );
+    const bytes = await sha256(JSON.stringify(digest));
     return {
       version: 1,
       state: 'empty',
       reason: 'no-maintenance-work',
-      revision: encodeHex(new Uint8Array(bytes)),
+      revision: encodeHex(bytes),
     };
   } catch {
     return unknownMaintenance();
