@@ -82,7 +82,13 @@ it('attributes an imported constant query to its caller and preserves dynamic ho
       "import { READ as statement } from '../shared/query';\n" +
         'declare const db: { prepare(sql: string): void };\n' +
         'db.prepare(statement);\n' +
-        "export const dynamic = (table: string) => db.prepare('SELECT id FROM ' + table);\n",
+        "export const dynamic = (table: string) => db.prepare('SELECT id FROM ' + table);\n" +
+        "export const bounded = <T extends 'fixture' | 'audit_fixture'>(table: T) => db.prepare(`DELETE FROM ${table}`);\n",
+    );
+    await write(
+      'src/worker/suffix.ts',
+      'declare const db: { prepare(sql: string): void };\n' +
+        "export const change = (table: 'fixture') => db.prepare(`UPDATE ${table}_archive SET id=0`);\n",
     );
     execFileSync('git', ['add', 'src', 'hosted'], { cwd: directory });
     const report = JSON.parse(
@@ -95,7 +101,18 @@ it('attributes an imported constant query to its caller and preserves dynamic ho
       'src/shared/query.ts',
       'src/worker/fixture.ts',
     ]);
-    expect(report.computedPrepareSites).toEqual(['src/worker/fixture.ts:4']);
+    expect(report.databases.migrations.tables[0].writers).toEqual([]);
+    expect(report.databases.migrations.tables[0].possibleWriters).toEqual([
+      'src/worker/fixture.ts',
+    ]);
+    expect(
+      report.databases['hosted/migrations'].tables[0].possibleWriters,
+    ).toEqual(['src/worker/fixture.ts']);
+    expect(report.computedPrepareSites).toEqual([
+      'src/worker/fixture.ts:4',
+      'src/worker/fixture.ts:5',
+      'src/worker/suffix.ts:2',
+    ]);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

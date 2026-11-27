@@ -327,3 +327,14 @@ persisted before each delete and absence noted after its confirmation.
 A test reads the control row from inside the simulated transport. It proves
 the relevant attempt was already persisted and that worker absence is
 confirmed before database removal.
+
+## A25. Report bounded table candidates separately from literal SQL
+
+The lineage audit can now record possible table readers and writers when
+TypeScript limits an unresolved whole table identifier to a finite set of
+string literals. It preserves the computed call site and the separate
+literal reference report. Partial identifier concatenations stay unresolved.
+
+The Sales restore insert codec demonstrates why this matters. The source
+does not place every table directly in the SQL template, and its typed
+target set is still available for ownership review.

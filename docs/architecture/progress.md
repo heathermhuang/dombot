@@ -221,3 +221,8 @@
   absence records before each simulated provider delete. The baseline
   proved the order and all 29 QA, alarm and provisioning RPC cases passed
   after the change, with hosted typecheck and targeted lint.
+- Extended D1 lineage with finite type-constrained template table targets.
+  The report identifies seven possible Sales restore insert targets and
+  retains all 40 computed sites. The fixture distinguishes a finite target
+  set from an arbitrary string and an identifier joined with a suffix.
+  Both architecture and lineage suites passed five tests.

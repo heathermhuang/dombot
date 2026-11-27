@@ -35,7 +35,10 @@ The executable report is a source audit. Static references establish the
 files containing SQL, while ownership depends on the transaction and its
 callers. TypeScript resolution attributes local and imported constant SQL
 to its prepare calls. Templates retain their known parts and leave a
-location for any runtime fragment. The current report still has 38 such
-locations, with the greatest concentration in Sales restore and QA cleanup. The
+location for any runtime fragment. The current report still has 40 such
+locations. It reports finite candidate table names separately when a
+whole template identifier has a bounded TypeScript type. The Sales restore
+insert codec contributes possible writers for seven tenant tables. These
+are static candidates and the original computed locations remain visible. The
 report queries the schema after each ordered migration so replaced table
 definitions and live trigger writers are visible.

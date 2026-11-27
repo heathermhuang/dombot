@@ -117,11 +117,45 @@ function* tableReferences(sql) {
     ];
 }
 
+/** Infer only finite table names at SQL template positions. Keep them separate
+ * from literal references because this does not execute the statement. */
+function* possibleTableReferences(node, checker) {
+  const template = ts.skipOuterExpressions(node);
+  if (!ts.isTemplateExpression(template)) return;
+  const marker = 'd1_audit_table_slot';
+  let prefix = template.head.text;
+  for (const span of template.templateSpans) {
+    const part = sqlText(span.expression, checker);
+    const nextCharacter = span.literal.text[0];
+    const completeIdentifier = nextCharacter
+      ? /\s/.test(nextCharacter) || '"`](),;'.includes(nextCharacter)
+      : span === template.templateSpans.at(-1);
+    if (!part?.complete && completeIdentifier) {
+      const position = [...tableReferences(prefix + marker)].at(-1);
+      if (position?.[0] === marker) {
+        const type = checker.getTypeAtLocation(span.expression);
+        const constraint = checker.getBaseConstraintOfType(type) ?? type;
+        const members = constraint.isUnion() ? constraint.types : [constraint];
+        if (members.every((member) => member.isStringLiteral())) {
+          for (const member of members)
+            yield [member.value.toLowerCase(), position[1]];
+        }
+      }
+    }
+    prefix += (part?.text ?? ' ? ') + span.literal.text;
+  }
+}
+
 function scanReferences(knownNames) {
   const references = new Map(
     [...knownNames].map((name) => [
       name,
-      { read: new Set(), write: new Set() },
+      {
+        read: new Set(),
+        write: new Set(),
+        possibleRead: new Set(),
+        possibleWrite: new Set(),
+      },
     ]),
   );
   const computedPrepareSites = new Set();
@@ -156,6 +190,15 @@ function scanReferences(knownNames) {
         const sql = sqlText(node.arguments[0], checker);
         record(sql?.text);
         if (!sql?.complete) {
+          for (const [table, access] of possibleTableReferences(
+            node.arguments[0],
+            checker,
+          ))
+            references
+              .get(table)
+              ?.[access === 'read' ? 'possibleRead' : 'possibleWrite'].add(
+                file,
+              );
           const line =
             source.getLineAndCharacterOfPosition(node.getStart(source)).line +
             1;
@@ -199,6 +242,8 @@ console.log(
                 lastDefinition,
                 readers: [...references.get(name).read].sort(),
                 writers: [...references.get(name).write].sort(),
+                possibleReaders: [...references.get(name).possibleRead].sort(),
+                possibleWriters: [...references.get(name).possibleWrite].sort(),
                 triggerWriters: triggers
                   .filter(({ sql }) =>
                     [...tableReferences(sql)].some(
