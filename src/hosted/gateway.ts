@@ -111,7 +111,11 @@ import {
   withAuthScript,
 } from './auth-views';
 import { Accounts } from './accounts';
-import { brandFontBytes, brandFontPath } from './brand-font';
+import {
+  brandFontBytes,
+  brandFontHeaders,
+  brandFontPath,
+} from '../shared/brand-font';
 import {
   productImages,
   productImageVariants,
@@ -393,11 +397,7 @@ for (const [path, script] of [
       'Cache-Control': 'public, max-age=31536000, immutable',
     }),
   );
-app.get(brandFontPath, (c) => {
-  c.header('Content-Type', 'font/woff2');
-  c.header('Cache-Control', 'public, max-age=31536000, immutable');
-  return c.body(brandFontBytes);
-});
+app.get(brandFontPath, (c) => c.body(brandFontBytes, 200, brandFontHeaders));
 app.get('/product/:image', async (c) => {
   const image = [
     ...Object.values(productImages),

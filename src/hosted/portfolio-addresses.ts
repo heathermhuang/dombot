@@ -2,7 +2,7 @@ import { activePortfolioHostname } from './portfolio-domains';
 import { z } from 'zod';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
-import { brandFontBytes, brandFontPath } from './brand-font';
+import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 
 import { reservedPortfolioHandles } from './reserved-portfolio-handles';
 
@@ -99,12 +99,7 @@ export async function publicAddressRequest(
     handle = incoming.hostname.slice(0, -(canonical.hostname.length + 1));
     if (!publicHandleSchema.safeParse(handle).success) return null;
     if (incoming.pathname === brandFontPath && request.method === 'GET')
-      return new Response(brandFontBytes, {
-        headers: {
-          'Content-Type': 'font/woff2',
-          'Cache-Control': 'public,max-age=31536000,immutable',
-        },
-      });
+      return brandFontResponse();
     if (!/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(incoming.pathname))
       return new Response('Page not found', {
         status: 404,

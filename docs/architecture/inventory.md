@@ -37,10 +37,27 @@ domain-by-domain review.
   extensions and wire names before deriving one from another.
 - Renderer, public site and hosted pages have separate styling entry points.
   Trace shared typography and token values before consolidating authored
-  styling. The hosted font forwarding file has three production importers.
+  styling. The versioned public font now has a shared asset response, and
+  its hosted forwarding file has been removed.
 - Account and tenant persistence use separate migration streams. Changes to
   backup formats, routing identities, provider retries, or trust boundaries
   require an explicit compatibility and staged verification plan.
 - The AST guard covers local module dependencies. It does not trace
   cross-runtime HTTP calls, JSONC service bindings, SQL reads, or visual
   parity. Use source owners and contract suites to track those relationships.
+
+## Follow-up scan
+
+At the end of the second batch series, the same top-level name-and-body
+scan of production source identified three remaining groups. They are
+`chunks` in Atom and Sedo, and `isRecord` and `str` in Atom, Dynadot and
+Spaceship. The earlier tenant coordinator duplicate is in a test fixture
+outside this production scan. The result does not cover duplicate logic
+that uses different names, structures or languages.
+
+The desktop bridge was also bundled and executed against synthetic
+Electron transport stubs. All 104 request wrappers use the named channel
+and forward values in order. Fixed and variadic wrappers differ in their
+handling of omitted and surplus arguments. The six event wrappers strip
+the Electron event, pass their declared payload and unsubscribe the same
+listener. This is the compatibility baseline for the IPC work.

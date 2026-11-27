@@ -3,7 +3,7 @@ import {
   salesHeaders,
   salesPage,
 } from '../shared/render-sales-lander';
-import { brandFontBytes, brandFontPath } from '../shared/brand-font';
+import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 import { boundedText, scanDomain, scanReadiness } from './scan';
 
 type Result = Awaited<ReturnType<typeof scanReadiness>>;
@@ -81,12 +81,7 @@ export default {
   async fetch(request: Request, env: ScanEnv) {
     const url = new URL(request.url);
     if (url.pathname === brandFontPath && request.method === 'GET')
-      return new Response(brandFontBytes, {
-        headers: {
-          'Content-Type': 'font/woff2',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        },
-      });
+      return brandFontResponse();
     if (url.pathname !== '/' && url.pathname !== '/api/scan')
       return new Response('Not found', { status: 404, headers });
     const json = url.pathname === '/api/scan';

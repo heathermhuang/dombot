@@ -1,5 +1,5 @@
 import { landingContent, landingHeader, landingStyles } from './landing';
-import { brandFontPath } from './brand-font';
+import { brandFontPath } from '../shared/brand-font';
 import { softwareCredit } from './attribution';
 import { accountStyles } from './account-styles';
 

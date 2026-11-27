@@ -6,3 +6,13 @@ export const brandFontBytes = Uint8Array.from(
   ),
   (c) => c.charCodeAt(0),
 );
+
+export const brandFontHeaders = {
+  'Content-Type': 'font/woff2',
+  'Cache-Control': 'public, max-age=31536000, immutable',
+} as const;
+
+/** Serve the content-addressed font from runtimes with a standalone Response. */
+export function brandFontResponse(): Response {
+  return new Response(brandFontBytes, { headers: brandFontHeaders });
+}

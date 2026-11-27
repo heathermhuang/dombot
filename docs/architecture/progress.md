@@ -78,3 +78,19 @@
   Independently extracted the `2.2.2-hosted.22` source, installed from its
   lock offline and rebuilt it. The version, source hash, Worker hash and
   engine contract version matched the original artifact.
+- Established the five public font responses before migration. The shared
+  asset now supplies every versioned response and the hosted forwarding
+  file is gone. The same five-entry test confirmed the font hash and cache
+  directives. It also caught a lost gateway middleware header during the
+  refactor, so the gateway retains Hono's context-aware response. Engine
+  `2.2.2-hosted.23` includes the new asset handling.
+- Rebuilt the final `2.2.2-hosted.23` artifact from its extracted source
+  with the same dependency lock. The source and Worker hashes matched.
+  The dependency graph still has zero runtime and type import cycles across
+  677 source files and 2,872 resolved imports. An independent topological
+  check also visited all 677 files.
+- The full local run passed 3,526 cases across 326 files with two opt-in
+  browser cases skipped by default. The separate desktop/mobile referral
+  case passed, and the manual account QA server remains opt-in. Typecheck,
+  ESLint, changelog, engine admission, seven Worker dry-runs, three web
+  builds, and the security and relay suites passed locally.

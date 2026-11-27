@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -30,6 +31,11 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
 import { publicDomainRequest } from './public-domain-routes';
+import readiness from '../agent-readiness/worker';
+import { brandFontPath } from '../shared/brand-font';
+import { createPublicSalesRoutes } from '../worker/public-sales';
+import landerEdge from './lander-edge';
+import { publicAddressRequest } from './portfolio-addresses';
 import gateway from './gateway';
 import {
   verifyGatewayRequest,
@@ -767,6 +773,47 @@ it('signs original public inquiry context and strips forged internal headers bef
     country: 'SG',
     city: 'Singapore',
   });
+});
+
+it('serves the immutable brand font across the public runtimes', async () => {
+  const request = new Request(origin + brandFontPath);
+  const gatewayFont = await gateway.fetch(request, env);
+  const sources = {
+    gateway: gatewayFont,
+    portfolio: await publicAddressRequest(
+      new Request('https://showcase.localhost' + brandFontPath),
+      {
+        ...env,
+        PUBLIC_SITE_ADDRESSES_ENABLED: 'true',
+        PUBLIC_SITE_SUBDOMAINS_ENABLED: 'true',
+      },
+    ),
+    lander: await landerEdge.fetch(request, env),
+    readiness: await readiness.fetch(request, {
+      SCAN_LIMIT: { limit: async () => ({ success: true }) },
+    }),
+    tenantSales: await createPublicSalesRoutes().request(request),
+  };
+  for (const [site, response] of Object.entries(sources)) {
+    expect(response?.status, site).toBe(200);
+    expect(response?.headers.get('Content-Type'), site).toBe('font/woff2');
+    expect(
+      response?.headers
+        .get('Cache-Control')
+        ?.split(',')
+        .map((part) => part.trim()),
+      site,
+    ).toEqual(['public', 'max-age=31536000', 'immutable']);
+    const bytes = await response!.arrayBuffer();
+    expect(
+      createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
+      site,
+    ).toBe('7150c0ec5ad356453013d11affec1fbab95de0dd2dcecb043b4f1cb7f87c4ba4');
+  }
+  expect(gatewayFont.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  expect(gatewayFont.headers.get('Content-Security-Policy')).toContain(
+    "font-src 'self'",
+  );
 });
 
 describe('public agent catalog', () => {

@@ -116,3 +116,17 @@ impossible to pack the new version before installation. The repository pin
 can name the next artifact before it exists, while the extracted snapshot
 can rebuild independently. The resolved version enters the source digest;
 the verifier checks the pin, provenance record and installed manifest.
+
+## A09. The versioned font owns its response policy
+
+The font module owns the content-addressed path, WOFF2 bytes, media type
+and cache directives. Tenant sales, hosted public portfolios, the lander
+edge and the agent-readiness Worker use its standalone response. The main
+gateway sends those same bytes and headers through Hono so its middleware
+headers stay attached. Existing route, host and method admission stays
+with each runtime.
+
+A separate hosted export offered no additional behavior. The public
+contract test covers all five entry points, compares the asset's complete
+hash and checks gateway security headers. Cache directives now share the
+same serialization and the same one-year immutable behavior.
