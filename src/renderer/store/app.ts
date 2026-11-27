@@ -1,4 +1,5 @@
 import { domainKey } from '../../shared/account-key';
+import { preferRegistrationObservation } from '../../shared/registration-observation';
 import { toAscii } from '../../shared/domain-name';
 import { create } from 'zustand';
 import { ExchangeRates } from '../../shared/exchange-rates';
@@ -825,7 +826,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       .lookupRegistrations(domainNames)
       .catch(() => ({}) as Record<string, RegistrationLookup>);
     set((state) => {
-      const next = { ...state.registrationLookups, ...found };
+      const next = { ...state.registrationLookups };
+      for (const [key, row] of Object.entries(found)) {
+        next[key] = preferRegistrationObservation(key, next[key], row);
+      }
       // A name left out couldn't be looked up, so Archive stops waiting on it.
       // An earlier answer for it stands.
       for (const name of domainNames) {

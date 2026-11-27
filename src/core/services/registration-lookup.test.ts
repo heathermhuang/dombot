@@ -135,3 +135,51 @@ describe('lookupRegistrations', () => {
     expect(await lookupRegistrations(['a.com'])).toEqual({});
   });
 });
+
+it('keeps the newer observation when an older response body finishes later', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-11-27T00:00:00.000Z'));
+    let deliver!: () => void;
+    let noteRead!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      noteRead = resolve;
+    });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        deliver = () => {
+          controller.enqueue(
+            new TextEncoder().encode(JSON.stringify(registered)),
+          );
+          controller.close();
+        };
+      },
+    });
+    const old = new Response();
+    Object.defineProperty(old, 'body', {
+      get: () => {
+        noteRead();
+        return body;
+      },
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(old)
+      .mockResolvedValueOnce(fromRegistry('', 404));
+    vi.stubGlobal('fetch', fetchMock);
+    const slow = lookupRegistrations(['overlap.com'], { refresh: true });
+    await reading;
+    vi.setSystemTime(new Date('2026-11-27T00:00:01.000Z'));
+    const recent = await lookupRegistrations(['overlap.com'], {
+      refresh: true,
+    });
+    deliver();
+    const finished = await slow;
+    expect(recent['overlap.com'].registered).toBe(false);
+    expect(finished).toEqual(recent);
+    expect(await lookupRegistrations(['overlap.com'])).toEqual(recent);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

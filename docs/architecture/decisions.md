@@ -552,3 +552,11 @@ A confirmed registration supplies its registrar and dates. A confirmed
 free name clears those fields. Missing and unresolved observations retain
 historical values and differ only in their pending state. Exports remain
 cache readers and keep historical events intact.
+
+## A47. Registration cache merges follow observation time
+
+The loaded lookup and exact-evidence namespaces and the renderer share one
+ordering rule. A later arrival cannot displace a newer observation. Exact
+registry provenance is preferred when timestamps tie. A failed lookup
+leaves earlier evidence intact. Exact and general cache entries retain
+their separate trust boundaries and existing storage shapes.

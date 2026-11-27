@@ -470,3 +470,8 @@
   export paths now share the same projection. The fixture checks positive,
   free, unresolved and unchecked cases. All 74 targeted tests passed,
   along with typecheck, lint and engine `.50` admission.
+- Reproduced a slow response body overwriting a newer negative result in
+  the core cache and a late browser response doing the same in the view.
+  The two paths share observation ordering. A failed request still preserves
+  prior evidence. All 92 targeted tests passed, along with typecheck,
+  lint, architecture and engine `.51` admission.

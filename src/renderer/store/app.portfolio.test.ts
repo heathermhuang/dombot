@@ -921,3 +921,40 @@ it('writes cached Archive evidence consistently for registered, free and unresol
   expect(selectedRows).toHaveLength(1);
   expect(selectedRows[0][selectedHeader.indexOf('Expires')]).toBe('2029-01-03');
 });
+
+it('keeps newer registration evidence when an earlier request settles afterward', async () => {
+  const name = first.domainName;
+  const earlier = deferred<Record<string, RegistrationLookup>>();
+  const lookupRegistrations = vi
+    .fn<DombotApi['lookupRegistrations']>()
+    .mockReturnValueOnce(earlier.promise)
+    .mockResolvedValueOnce({
+      [name]: {
+        registered: false,
+        registrar: null,
+        created: null,
+        expires: null,
+        checkedAt: '2026-11-27T00:00:01.000Z',
+      },
+    })
+    .mockRejectedValueOnce(new Error('fixture provider absent'));
+  stubApi({ lookupRegistrations });
+  const store = useAppStore.getState();
+  const pending = store.loadRegistrationLookups([name]);
+  await store.loadRegistrationLookups([name]);
+  earlier.resolve({
+    [name]: {
+      registered: true,
+      registrar: 'Old provider',
+      created: null,
+      expires: '2027-01-01',
+      checkedAt: '2026-11-27T00:00:00.000Z',
+    },
+  });
+  await pending;
+  await store.loadRegistrationLookups([name, other.domainName]);
+  expect(useAppStore.getState().registrationLookups).toMatchObject({
+    [name]: { registered: false, checkedAt: '2026-11-27T00:00:01.000Z' },
+    [other.domainName]: null,
+  });
+});

@@ -5,6 +5,10 @@ import { assertDomainName, toAscii } from '../../shared/domain-name';
 import { userAgentHeaders } from '../app-info';
 import { Namespace } from '../storage/namespace';
 import { resolveRegistrar } from '../../shared/registrar-mapping';
+import {
+  hasExactRegistrationEvidence,
+  preferRegistrationObservation,
+} from '../../shared/registration-observation';
 
 // Public registration data for names that have left your accounts. Archive
 // uses it so created and expires keep moving after you no longer hold the
@@ -23,6 +27,11 @@ const FRESH_MS = 24 * 60 * 60 * 1000;
 const CONCURRENCY = 4;
 const TIMEOUT_MS = 10_000;
 const REDIRECTOR = 'rdap.org';
+
+function exactEvidenceFor(name: string): RegistrationLookup | undefined {
+  const stored = creationEvidence.get(name);
+  return hasExactRegistrationEvidence(stored, name) ? stored : undefined;
+}
 
 interface RdapEvent {
   eventAction?: string;
@@ -282,9 +291,17 @@ export async function lookupRegistrations(
     }
     const row = await queryRdap(key, authority);
     if (!row) return;
-    await store.set(key, row);
-    if (options.authoritative) await creationEvidence.set(key, row);
-    out[key] = withMappedRegistrar(row);
+    if (preferRegistrationObservation(key, store.get(key), row) === row)
+      await store.set(key, row);
+    if (options.authoritative) {
+      if (
+        preferRegistrationObservation(key, exactEvidenceFor(key), row) === row
+      )
+        await creationEvidence.set(key, row);
+      out[key] = withMappedRegistrar(exactEvidenceFor(key) ?? row);
+    } else {
+      out[key] = withMappedRegistrar(store.get(key) ?? row);
+    }
   });
   return out;
 }
