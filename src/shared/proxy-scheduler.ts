@@ -1,4 +1,7 @@
-import type { DynadotCircuitStatus } from './dynadot-rate-limit';
+import {
+  DYNADOT_MAX_RECOVERY_PROBES,
+  type DynadotCircuitStatus,
+} from './dynadot-circuit';
 import type { DynadotEndpoint } from './dynadot-request';
 
 /** Queue time is separate from the transport's unchanged 30-second deadline. */
@@ -47,7 +50,7 @@ function reopenCircuit(
   const jitter = 1 + ((now % 101) + 1) / 1020;
   state.dynadotCircuit = {
     state:
-      probes >= 3 || recoveryScope !== 'managed'
+      probes >= DYNADOT_MAX_RECOVERY_PROBES || recoveryScope !== 'managed'
         ? 'attention_required'
         : 'open',
     recoveryScope,

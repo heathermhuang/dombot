@@ -28,6 +28,7 @@ import {
   getRenewalPricingStatus,
   resetRegistrarClients,
   saveRegistrarCredentials,
+  type RegistrarPortfolioEntry,
 } from './registrars';
 
 const domains = ['first.ai', 'second.ai', 'third.ai'].map((domainName) =>
@@ -135,9 +136,18 @@ describe('hosted renewal pricing', () => {
       notBefore: restriction.notBefore,
     });
     expect(
-      readEntry<{ lastSyncedAt: number }>('portfolio', 'dynadot')!.data
-        .lastSyncedAt,
-    ).toBe(lastGood);
+      readEntry<RegistrarPortfolioEntry>('portfolio', 'dynadot')!.data,
+    ).toMatchObject({
+      lastSyncedAt: lastGood,
+      lastError:
+        'Dynadot failed-request IP restriction. Cached domains are retained; renewal pricing is blocked with pending work retained.',
+      recovery: {
+        state: 'deferred',
+        attempts: 0,
+        retryAt: restriction.notBefore,
+        restriction,
+      },
+    });
     await stepRenewalPricing();
     expect(pricing).toHaveBeenCalledTimes(1);
     vi.setSystemTime(restriction.notBefore + 1);

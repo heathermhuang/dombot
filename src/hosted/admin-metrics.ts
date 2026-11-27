@@ -1,4 +1,4 @@
-import { dynadotCircuitSchema } from '../shared/dynadot-rate-limit';
+import { dynadotCircuitSchema } from '../shared/dynadot-circuit';
 import { z } from 'zod';
 import { buildPortfolioInventory } from '../shared/portfolio-inventory';
 import { ownershipByDomain, standingOf } from '../shared/ownership';

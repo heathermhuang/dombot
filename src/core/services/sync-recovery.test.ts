@@ -94,6 +94,52 @@ describe('inventory recovery', () => {
     await syncRegistrar('dynadot');
     expect(list).toHaveBeenCalledTimes(1);
   });
+  it('records one actual restricted inventory attempt and its circuit deadline', async () => {
+    const previous = Date.now() - 1000;
+    writeEntry('portfolio', 'dynadot', {
+      domains: [createDomain({ domainName: 'held.com', registrar: 'dynadot' })],
+      lastSyncedAt: previous,
+      lastError: 'Dynadot rate limit',
+      recovery: { state: 'deferred', attempts: 2, retryAt: previous },
+    });
+    const restriction = {
+      state: 'attention_required' as const,
+      reason: 'failed_request_ip' as const,
+      scope: 'global' as const,
+      probes: 3,
+      notBefore: Date.now() + 1800_000,
+    };
+    list.mockRejectedValueOnce(
+      new RateLimitError(
+        'HTTP 429 ' +
+          encodeDynadotRateLimit({
+            reason: 'failed_request_ip',
+            endpoint: 'inventory',
+            format: 'json',
+            retryAfterSeconds: 1800,
+            retryAfterSource: 'fallback',
+            circuit: restriction,
+          }),
+        1800,
+      ),
+    );
+    await syncRegistrar('dynadot');
+    expect(
+      getRegistrarMetadata().find((m) => m.name === 'dynadot')!.sync,
+    ).toMatchObject({
+      lastSyncedAt: previous,
+      domainCount: 1,
+      lastError: expect.stringContaining('three unsuccessful probes'),
+      recovery: {
+        state: 'failed',
+        attempts: 3,
+        retryAt: restriction.notBefore,
+        restriction,
+      },
+    });
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers a previously stopped restricted account natively and preserves local holds without failure events', async () => {
     const lastGood = Date.now() - 86400000;
     const restriction = {

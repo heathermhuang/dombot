@@ -170,3 +170,8 @@ registrar applies provider credential and capability checks.
 The recovery wire module also identifies local and shared queue
 cooldowns. Inventory and renewal pricing use the shared recognition
 before recording an upstream failure or spending another retry attempt.
+
+The [Dynadot circuit module](../../src/shared/dynadot-circuit.ts)
+projects scheduler status into retained account recovery state. Inventory
+sync, pricing and guarded rearm supply their own attempt counts. Admin
+reads the same circuit disposition when explaining an account's hold.

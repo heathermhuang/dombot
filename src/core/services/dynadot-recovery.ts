@@ -1,5 +1,8 @@
 import type { SyncEvent } from '../../shared/sync-monitor';
-import type { DynadotCircuitStatus } from '../../shared/dynadot-rate-limit';
+import {
+  projectDynadotRestriction,
+  type DynadotCircuitStatus,
+} from '../../shared/dynadot-circuit';
 import type { RegistrarPortfolioEntry } from './registrars';
 
 /** Exact stopped-incident migration, used only by the guarded release operation.
@@ -35,15 +38,14 @@ export function rearmDynadotRestriction(
     restriction.probes !== 0
   )
     return null;
+  const projection = projectDynadotRestriction(
+    restriction,
+    entry.recovery.attempts,
+    'rearm',
+  );
   return {
     ...entry,
-    lastError:
-      'Dynadot failed-request IP restriction. Cached domains are retained; renewal pricing is blocked with pending work retained. One inventory recovery probe is eligible after the application quiet period; provider clearance is not guaranteed.',
-    recovery: {
-      ...entry.recovery,
-      state: 'deferred',
-      retryAt: restriction.notBefore,
-      restriction,
-    },
+    ...projection,
+    recovery: { ...entry.recovery, ...projection.recovery },
   };
 }

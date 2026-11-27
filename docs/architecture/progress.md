@@ -792,3 +792,14 @@
   All three derive the local state and retry time from the retained
   circuit. Their caller-specific attempt and checkpoint rules need to
   survive a shared projection.
+
+## Dynadot circuit projection and inventory admission
+
+- Established a 32-test account recovery baseline. A genuine inventory
+  refusal spends one prior attempt and retains the circuit's deadline.
+  Renewal pricing carries the inventory count forward. Guarded rearm
+  keeps the original checkpoints and updates the deadline only after
+  the incident guards pass. All three use one circuit projection.
+  Admin uses the same disposition and the scheduler and schema share
+  its probe ceiling. The 80 targeted tests and engine `.77` admission
+  passed.

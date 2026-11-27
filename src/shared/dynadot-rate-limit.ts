@@ -1,14 +1,9 @@
 import { z } from 'zod';
 import { DYNADOT_ENDPOINTS, type DynadotEndpoint } from './dynadot-request';
-export const dynadotCircuitSchema = z.object({
-  state: z.enum(['open', 'half_open', 'attention_required']),
-  reason: z.literal('failed_request_ip'),
-  scope: z.literal('global'),
-  probes: z.number().int().min(0).max(3),
-  notBefore: z.number().int().nonnegative().safe(),
-});
-
-export type DynadotCircuitStatus = z.infer<typeof dynadotCircuitSchema>;
+import {
+  dynadotCircuitSchema,
+  type DynadotCircuitStatus,
+} from './dynadot-circuit';
 
 const CIRCUIT_HEADER = 'X-DomBot-Dynadot-Circuit';
 export const DYNADOT_SHARED_COOLDOWN_MARKER = '[dynadot:shared-cooldown]';

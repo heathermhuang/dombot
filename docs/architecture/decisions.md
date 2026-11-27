@@ -766,3 +766,12 @@ accounting for provider failures. The SDK retains its cooldown body
 and the Worker forwards diagnostic metadata only when the shared decoder
 accepts it. A plain scheduler deferral still returns its cooldown marker
 and Retry-After.
+
+## A73. One Dynadot circuit contract projects retained recovery state
+
+The circuit module owns the schema, probe ceiling, disposition and
+account recovery projection. Inventory and pricing supply their own
+attempt counts and retain their message context. Guarded rearm keeps
+its exact incident checks and merges the projection into the existing
+record. Admin displays the same terminal reason and the scheduler still
+owns durable admission.
