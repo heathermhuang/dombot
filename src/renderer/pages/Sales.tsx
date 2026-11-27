@@ -39,6 +39,7 @@ import {
 } from '../../shared/sales';
 import { useAppStore } from '../store/app';
 import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRow } from '../store/portfolio-snapshot';
 import { accountName } from '../lib/domain-history';
 import {
   PAST_DATE_PRESETS,
@@ -229,7 +230,11 @@ export default function Sales() {
     if (!d) return undefined;
     // A list with nameservers reports the lock too (enrichVisible's rule).
     const detail = enriched[domainKey(d)];
-    return detail ?? (d.nameservers.length > 0 ? d : undefined);
+    return detail
+      ? projectInventoryRow(d, detail)
+      : d.nameservers.length > 0
+        ? d
+        : undefined;
   };
 
   const pendingCount = useMemo(() => rows.filter(isPending).length, [rows]);

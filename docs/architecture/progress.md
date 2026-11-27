@@ -432,3 +432,8 @@
   evidence. A fourth case verifies that confirmed evidence can still
   skip one account without skipping another account with the same name.
   All 78 focused tests, typecheck, lint and architecture checks passed.
+- Reproduced a CSV row carrying stale provider identity from loaded
+  detail. Five renderer consumers now use one row projection with
+  inventory identity. The test also verifies that a stale creation-date
+  diagnostic does not reappear when detail has superseded it. All 146
+  targeted tests passed. Engines `.47` and `.48` passed admission.

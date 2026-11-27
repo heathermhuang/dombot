@@ -1,7 +1,7 @@
-import { domainKey } from '../../../shared/account-key';
 import { useEffect, useMemo } from 'react';
 import { useAppStore } from '../../store/app';
 import { selectDisplayedDetail } from '../../store/portfolio-optimism';
+import { projectInventoryRows } from '../../store/portfolio-snapshot';
 import {
   marketNameserverPresets,
   nameserverPresets,
@@ -32,7 +32,7 @@ export function useNameserverPresets(): NameserverPreset[] {
       withMarketPresets(
         marketNameserverPresets(marketAccounts ?? [], marketCatalog),
         nameserverPresets(
-          portfolio.map((d) => enriched[domainKey(d)] ?? d),
+          projectInventoryRows(portfolio, enriched),
           settings?.recentNameservers ?? [],
           8,
           marketCatalog,

@@ -93,6 +93,7 @@ import {
 } from '../components/actions/OwnershipDialogs';
 import { useAppStore } from '../store/app';
 import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRows } from '../store/portfolio-snapshot';
 import { domainsCsvFilename, domainsToCsv } from '../../shared/domain-csv';
 import { importedRows } from '../../shared/imported-domains';
 import { SALE_STEP_LABEL, saleSourceLabel } from '../lib/sales';
@@ -1324,15 +1325,7 @@ export default function Domains() {
   );
   const merged = useMemo(
     () => [
-      ...portfolio.map((d) =>
-        enriched[domainKey(d)]
-          ? {
-              ...enriched[domainKey(d)],
-              accountId: d.accountId,
-              accountLabel: d.accountLabel,
-            }
-          : d,
-      ),
+      ...projectInventoryRows(portfolio, enriched),
       ...importedList,
       ...(listingsView
         ? marketObservationRows(marketListings, [...portfolio, ...importedList])

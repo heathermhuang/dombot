@@ -13,6 +13,7 @@ import type {
 import { useAppStore } from './app';
 import { selectDisplayedDetail } from './portfolio-optimism';
 import { bucketSelection } from '../lib/bulk';
+import { allDomainRows } from '../lib/domain-export';
 import { confirmedBulkRows } from './portfolio-snapshot';
 
 const now = 500_000;
@@ -750,4 +751,36 @@ describe('bulk eligibility uses confirmed row evidence', () => {
       expect(result.skipped).toEqual([]);
     },
   );
+});
+
+it('keeps inventory identity in export when loaded detail carries stale identity fields', () => {
+  const summary: Domain = {
+    ...first,
+    accountLabel: 'Current account',
+    createdDateIssue: 'invalid',
+  };
+  const detail: Domain = {
+    ...first,
+    registrar: 'namecheap',
+    accountId: 'old-account',
+    accountLabel: 'Old account',
+    domainName: 'provider-alias.example',
+    locked: true,
+    createdDate: new Date(0),
+  };
+  useAppStore.setState({
+    portfolio: [summary],
+    enriched: { [firstKey]: detail },
+  });
+  const rows = allDomainRows();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    registrar: summary.registrar,
+    accountId: summary.accountId,
+    accountLabel: summary.accountLabel,
+    domainName: summary.domainName,
+    locked: true,
+    createdDate: detail.createdDate,
+  });
+  expect(rows[0]).not.toHaveProperty('createdDateIssue');
 });

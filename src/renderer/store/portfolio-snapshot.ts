@@ -89,3 +89,19 @@ export function confirmedBulkRows(
     };
   };
 }
+
+/** Full detail supplies values. The inventory supplies the row's identity. */
+export function projectInventoryRow(summary: Domain, detail?: Domain): Domain {
+  if (!detail) return summary;
+  const { accountId, accountLabel, registrar, domainName } = summary;
+  return { ...detail, accountId, accountLabel, registrar, domainName };
+}
+
+export function projectInventoryRows(
+  inventory: readonly Domain[],
+  details: Record<string, Domain>,
+): Domain[] {
+  return inventory.map((row) =>
+    projectInventoryRow(row, details[domainKey(row)]),
+  );
+}

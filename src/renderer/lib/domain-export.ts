@@ -1,4 +1,3 @@
-import { domainKey } from '../../shared/account-key';
 import { toAscii } from '../../shared/domain-name';
 import { domainsCsvFilename, domainsToCsv } from '../../shared/domain-csv';
 import type { Domain } from '../../shared/ipc';
@@ -10,6 +9,7 @@ import {
 } from '../../shared/ownership';
 import { useAppStore } from '../store/app';
 import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRows } from '../store/portfolio-snapshot';
 import { accountName } from './domain-history';
 
 // "Export all domains" from outside the Domains page (Settings → Import/Export): the
@@ -19,15 +19,7 @@ import { accountName } from './domain-history';
 export function allDomainRows(): Domain[] {
   const s = useAppStore.getState();
   const enriched = selectDisplayedDetail(s);
-  const synced = s.portfolio.map((d) =>
-    enriched[domainKey(d)]
-      ? {
-          ...enriched[domainKey(d)],
-          accountId: d.accountId,
-          accountLabel: d.accountLabel,
-        }
-      : d,
-  );
+  const synced = projectInventoryRows(s.portfolio, enriched);
   const imported = importedRows(s.importedDomains, s.portfolio);
   const ownership = ownershipByDomain(s.domainEvents, s.marketSales);
   return [

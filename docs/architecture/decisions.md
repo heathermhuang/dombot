@@ -528,3 +528,11 @@ require confirmed detail. List-accurate auto-renew can use the inventory
 summary. The shared evidence reader indexes the current inventory once
 and matches by account and domain so another account with the same name
 cannot supply the evidence.
+
+## A44. Inventory identity survives detail projection across renderer views
+
+The shared row projection keeps domain name, registrar, account ID and
+account label from the inventory. Complete detail supplies the remaining
+values, including deliberate absence of obsolete diagnostics. The Domains
+list, publication workspace, Sales, presets and CSV enumeration share the
+same rule. Sales keeps its original evidence requirement for lock controls.

@@ -15,7 +15,6 @@ import {
   matchesRegistrarFilters,
   sortManagementRows,
 } from '../../shared/domain-catalog';
-import { domainKey } from '../../shared/account-key';
 import { importedRows } from '../../shared/imported-domains';
 const HIDDEN_FOLDER_ID = '__hidden__';
 import LegacyDomains from './Domains';
@@ -59,6 +58,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useAppStore } from '../store/app';
 import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRows } from '../store/portfolio-snapshot';
 import { portfolioEditor, usePortfolioEditor } from '../lib/publication-client';
 import { hostPath } from '../lib/platform';
 import { importPublication } from '../../shared/publication-import';
@@ -117,19 +117,7 @@ function PublicPortfolioWorkspace({ area }: { area: 'domains' | 'page' }) {
   const assignments = useAppStore((s) => s.folderAssignments);
   const loadRegistrars = useAppStore((s) => s.loadRegistrars);
   const effectiveInventory = useMemo(
-    () =>
-      inventory.map((record) =>
-        enriched[domainKey(record)]
-          ? {
-              ...record,
-              ...enriched[domainKey(record)],
-              accountId: record.accountId,
-              accountLabel: record.accountLabel,
-              registrar: record.registrar,
-              domainName: record.domainName,
-            }
-          : record,
-      ),
+    () => projectInventoryRows(inventory, enriched),
     [inventory, enriched],
   );
   const draft = useMemo(
