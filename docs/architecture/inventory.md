@@ -51,9 +51,10 @@ domain-by-domain review.
 The second batch series identified three matching groups still present
 in production source. The next provider pass consolidated all three and
 also migrated Afternic's structurally equivalent partitioner. The earlier
-tenant coordinator duplicate is in a test fixture. The name-and-body scan
-does not cover duplicate logic that uses different names, structures or
-languages.
+tenant coordinator duplicate is in a test fixture. The latest production scan
+found zero same-name-and-body groups among top-level declarations with
+printed bodies longer than 65 characters. Logic with different names,
+structures or languages remains in the domain-by-domain review.
 
 The desktop bridge was also bundled and executed against synthetic
 Electron transport stubs. All 104 request wrappers use the named channel

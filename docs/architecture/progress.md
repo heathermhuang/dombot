@@ -119,3 +119,19 @@
   regression, and real successful packaging left no engine staging
   directory. All seven packaging tests passed and `2.2.2-hosted.27` passed
   engine admission.
+- Mapped all 40 portable namespace owners and their cache and local flags.
+  An independent TypeScript scan matched the executable inventory exactly.
+  Added CI checks for unique stable names and fixtures that exercise alias
+  resolution, duplicate owners and computed names.
+- The first full run hit local `EADDRNOTAVAIL` while Miniflare opened
+  loopback connections. The two affected hosted files passed all 40
+  cases when isolated. The complete serial rerun then passed 3,539 cases
+  across 329 files, with two opt-in browser cases skipped. No runtime
+  change was needed to obtain that result.
+- Security and relay suites passed four cases each. Typecheck, lint,
+  changelog validation, seven Worker dry-runs, three web builds and the
+  Vite preload build passed locally. The final graph resolved 681 source
+  files and 2,884 imports with no static runtime or type cycles.
+- Removed three staging copies matching this worktree's package
+  provenance, reclaiming 57,599,392 bytes. The durable package receipts
+  remain in the corresponding Git commits.

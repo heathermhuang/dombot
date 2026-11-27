@@ -183,3 +183,17 @@ A thrown bundling error retains its failure status and diagnostic.
 Cleaning on success alone would still accumulate working copies after
 failed builds. The regression runs a real detached pack with a missing
 Worker entrypoint, then checks that its staging directory is gone.
+
+## A14. Check durable namespace ownership before runtime
+
+The portable namespace inventory resolves actual TypeScript declarations,
+including aliases and exported name constants. CI requires each constructor
+to resolve to a stable name and each name to have one owner. The storage
+report includes the declaration location and cache and local flags.
+
+The live namespace registry stores objects while exports use names as
+keys. Checking declarations during architecture verification catches
+collisions before an export can overwrite another owner's state. It keeps
+the runtime registry and its hydration and backup behavior intact. The
+guard covers the portable namespace class; direct D1 table lineage is a
+separate audit.

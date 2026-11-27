@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { scanNamespaceOwnership } from './namespace-ownership.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const tracked = execFileSync(
@@ -136,27 +137,33 @@ function cyclicEdges(edges) {
   );
 }
 
-const edges = files.flatMap(dependencies);
-const cyclesWithTypes = cyclicEdges(edges);
-if (process.argv[2] === '--graph') {
-  console.log(
-    JSON.stringify(
-      {
-        files,
-        edges,
-        runtimeCycles: cyclicEdges(edges.filter((edge) => !edge.typeOnly)),
-        cyclesWithTypes,
-      },
-      null,
-      2,
-    ),
-  );
+if (process.argv[2] === '--storage') {
+  const storage = scanNamespaceOwnership(root, files, options);
+  console.log(JSON.stringify(storage, null, 2));
+  if (storage.violations.length) process.exitCode = 1;
 } else {
-  checkArchitecture();
+  const edges = files.flatMap(dependencies);
+  const cyclesWithTypes = cyclicEdges(edges);
+  if (process.argv[2] === '--graph') {
+    console.log(
+      JSON.stringify(
+        {
+          files,
+          edges,
+          runtimeCycles: cyclicEdges(edges.filter((edge) => !edge.typeOnly)),
+          cyclesWithTypes,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    checkArchitecture(edges, cyclesWithTypes);
+  }
 }
 
-function checkArchitecture() {
-  const violations = [];
+function checkArchitecture(edges, cyclesWithTypes) {
+  const { owners, violations } = scanNamespaceOwnership(root, files, options);
   for (const { file, target, line } of edges) {
     const isShared = file.startsWith('src/shared/');
     const isCore = file.startsWith('src/core/');
@@ -179,7 +186,7 @@ function checkArchitecture() {
     process.exitCode = 1;
   } else {
     console.log(
-      `Architecture checked ${files.length} source files and ${edges.length} import edges.`,
+      `Architecture checked ${files.length} source files, ${edges.length} import edges and ${owners.length} namespace owners.`,
     );
   }
 }
