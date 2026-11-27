@@ -1,3 +1,4 @@
+import { decodeBase64, encodeBase64 } from '../../shared/base64';
 import { storageLogKey } from './names';
 import type { DocStore } from './doc-store';
 
@@ -153,19 +154,6 @@ export class EncryptedDocStore implements DocStore {
 
 const IV_BYTES = 12;
 
-function toBase64(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
-
-function fromBase64(s: string): Uint8Array {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
 /** An AES-256-GCM cipher over a raw 32-byte key. */
 export async function aesGcmCipher(rawKey: Uint8Array): Promise<Cipher> {
   if (rawKey.byteLength !== 32) {
@@ -194,10 +182,10 @@ export async function aesGcmCipher(rawKey: Uint8Array): Promise<Cipher> {
       const out = new Uint8Array(iv.length + ct.length);
       out.set(iv);
       out.set(ct, iv.length);
-      return toBase64(out);
+      return encodeBase64(out);
     },
     async open(sealed) {
-      const bytes = fromBase64(sealed);
+      const bytes = decodeBase64(sealed);
       const iv = bytes.subarray(0, IV_BYTES);
       const ct = bytes.subarray(IV_BYTES);
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);

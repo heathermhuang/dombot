@@ -1,3 +1,4 @@
+import { decodeBase64, encodeBase64 } from '../shared/base64';
 import { hasStrictCsvQuoting, parseCsv } from '../shared/csv';
 import {
   PARKIO_MAX_BYTES,
@@ -278,7 +279,7 @@ export async function sealPilot(
   return JSON.stringify({
     v: 1,
     iv: [...iv],
-    ct: btoa(Array.from(ct, (b) => String.fromCharCode(b)).join('')),
+    ct: encodeBase64(ct),
   });
 }
 
@@ -298,7 +299,7 @@ export async function openPilot<T>(
           additionalData: new TextEncoder().encode(actor),
         },
         await key(secret, actor),
-        Uint8Array.from(atob(data.ct), (c) => c.charCodeAt(0)),
+        decodeBase64(data.ct),
       ),
     ),
   ) as T;

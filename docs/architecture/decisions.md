@@ -605,3 +605,10 @@ The detailed snapshot and metric summary use the supplied time when
 classifying imported rows. Detailed totals and row flags reuse the same
 classification. History-only rows produced by the shared inventory
 builder supply the summary Archive count.
+
+## A54. Standard Base64 byte conversion has one portable implementation
+
+Encrypted storage, exported bundles, Park.io pilot envelopes, provider
+signatures, provisioning and the static font use the portable byte codec.
+Their framing, KDF and envelope validation remain with the existing
+owners. The decoder retains native padding and whitespace behavior.

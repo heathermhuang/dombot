@@ -1,3 +1,4 @@
+import { encodeBase64 } from '../shared/base64';
 import { z } from 'zod';
 import { opaqueToken, tokenHash } from './crypto';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
@@ -173,9 +174,7 @@ export async function provisionPortfolio(
       workspace,
       user,
       template: env.TEMPLATE_SHA256,
-      root: btoa(
-        String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))),
-      ),
+      root: encodeBase64(crypto.getRandomValues(new Uint8Array(32))),
       gateway: opaqueToken(),
     };
     await journal.put(state);

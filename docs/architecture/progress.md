@@ -542,3 +542,12 @@
   2,981 edges and 40 namespace owners with no static cycles. Both
   migration streams have an empty diff, and the D1 report retains 40
   computed locations.
+
+## Portable byte codecs and proof encoding
+
+- Extracted the standard Base64 byte conversion across storage, sealed
+  export, hosted envelopes, signatures, provisioning and the static font.
+  Prior-engine ciphertext fixtures still open, a large payload matches
+  independent encoding, and the font payload retains its exact SHA-256.
+  The 108 baseline tests and all 110 migrated tests passed, with typecheck,
+  lint, architecture and `.58` engine admission.

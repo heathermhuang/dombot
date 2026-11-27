@@ -1,3 +1,4 @@
+import { encodeBase64 } from '../../shared/base64';
 import { z } from 'zod';
 import { accountById } from './accounts';
 import { getStoredCredentials } from './credentials';
@@ -104,7 +105,7 @@ export class LanderDynadot {
         new TextEncoder().encode(`${c.apiKey}\n${p}\n\n${text}`),
       ),
     );
-    const signature = btoa(String.fromCharCode(...signed));
+    const signature = encodeBase64(signed);
     let response: Response;
     try {
       response = await this.send('https://api.dynadot.com' + p, {

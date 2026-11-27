@@ -14,6 +14,26 @@ const PLAIN = JSON.stringify({
 });
 
 describe('bundle sealing', () => {
+  it('opens a prior sealed export without changing its envelope', async () => {
+    const format = 'dombot-data';
+    const version = 1;
+    const fixture = JSON.stringify({
+      format,
+      version,
+      encrypted: {
+        kdf: 'PBKDF2-SHA256',
+        iterations: 600_000,
+        alg: 'AES-256-GCM',
+        salt: 'THPuNVL9BK9XqtUQyaN8Lw==',
+        iv: '6Mj7yrvpsMb0loU7',
+        ct: '6vDVa4U3+Bj0hNeYJZPWcFhCasThPLaVGIWANxvC3A0CAXzSVvvtMfe1OAVGoQqmwyR7m+a6yLva3yzBzDztmDRzYA8=',
+      },
+    });
+    expect(await openBundle(fixture, 'fixture-only')).toBe(
+      JSON.stringify({ format, version, namespaces: {} }),
+    );
+  });
+
   it('rejects excessive work and malformed envelopes before starting PBKDF2', async () => {
     const derive = vi.spyOn(crypto.subtle, 'deriveKey');
     try {

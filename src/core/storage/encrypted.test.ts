@@ -5,6 +5,13 @@ import { EncryptedDocStore, aesGcmCipher, type Cipher } from './encrypted';
 const key = () => crypto.getRandomValues(new Uint8Array(32));
 
 describe('aesGcmCipher', () => {
+  it('opens a prior storage envelope with its original byte framing', async () => {
+    const cipher = await aesGcmCipher(new Uint8Array(32).fill(7));
+    const sealed =
+      'HgJ8hnZfdKgFebSXORXQfscUJ0dTSd16Vvt4MryOjJwYDJhlmR+nRV6jii1WJGYnUOgl/w==';
+    expect(await cipher.open(sealed)).toBe('fixture bytes – 測試');
+  });
+
   it('round-trips and uses a fresh IV per seal', async () => {
     const c = await aesGcmCipher(key());
     const a = await c.seal('hello');

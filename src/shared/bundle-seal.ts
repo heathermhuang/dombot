@@ -11,6 +11,8 @@
 // browser is already TLS + the session. WebCrypto only, so the same code
 // runs in a browser, Electron's renderer, and Node.
 
+import { decodeBase64, encodeBase64 } from './base64';
+
 export const SEAL_KDF = 'PBKDF2-SHA256';
 export const SEAL_ALG = 'AES-256-GCM';
 export const SEAL_ITERATIONS = 600_000;
@@ -34,21 +36,6 @@ interface SealedBundle {
 }
 
 export class SealError extends Error {}
-
-// ── base64 helpers ───────────────────────────────────────────────────────────
-
-function toB64(bytes: Uint8Array): string {
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin);
-}
-
-function fromB64(s: string): Uint8Array {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 
 async function deriveKey(
   passphrase: string,
@@ -110,10 +97,10 @@ export async function sealBundle(
     encrypted: {
       kdf: SEAL_KDF,
       iterations: SEAL_ITERATIONS,
-      salt: toB64(salt),
+      salt: encodeBase64(salt),
       alg: SEAL_ALG,
-      iv: toB64(iv),
-      ct: toB64(new Uint8Array(ct)),
+      iv: encodeBase64(iv),
+      ct: encodeBase64(new Uint8Array(ct)),
     },
   };
   return JSON.stringify(sealed, null, 2);
@@ -145,9 +132,9 @@ export async function openBundle(
   try {
     if (![e.salt, e.iv, e.ct].every((v) => typeof v === 'string'))
       throw new Error();
-    salt = fromB64(e.salt);
-    iv = fromB64(e.iv);
-    ct = fromB64(e.ct);
+    salt = decodeBase64(e.salt);
+    iv = decodeBase64(e.iv);
+    ct = decodeBase64(e.ct);
     if (salt.length !== 16 || iv.length !== 12 || ct.length < 16)
       throw new Error();
   } catch {

@@ -1,3 +1,4 @@
+import { encodeBase64 } from '../../../shared/base64';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
 import {
@@ -134,9 +135,7 @@ async function hmacBase64(key: CryptoKey, message: string): Promise<string> {
     key,
     new TextEncoder().encode(message),
   );
-  let binary = '';
-  for (const byte of new Uint8Array(sig)) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return encodeBase64(new Uint8Array(sig));
 }
 
 export class DynadotClient {
