@@ -29,6 +29,7 @@ export const dynadotRateLimitSchema = z.object({
     .optional(),
 });
 export type DynadotRateLimit = z.infer<typeof dynadotRateLimitSchema>;
+export const DYNADOT_RETRY_FALLBACK_SECONDS = 60;
 const MARKER = '[dynadot429:';
 
 /** Reject malformed/out-of-range delays while retaining valid long cooldowns. */
@@ -50,7 +51,7 @@ export function dynadotRetryAfter(
     if (Number.isFinite(date) && date > now)
       return { seconds: Math.ceil((date - now) / 1000), source: 'date' };
   }
-  return { seconds: 60, source: 'fallback' };
+  return { seconds: DYNADOT_RETRY_FALLBACK_SECONDS, source: 'fallback' };
 }
 
 /** Inspect a bounded prefix in memory; persist only allowlisted categories.

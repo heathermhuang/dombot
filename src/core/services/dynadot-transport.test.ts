@@ -2,6 +2,7 @@ import { createAccount } from './accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRegistrar } from '@aoxborrow/registrar-client';
 import { createDynadotFetch } from './dynadot-transport';
+import { DynadotClient, dynadotLimiter } from '../markets/dynadot';
 import { MemoryDocStore } from '../storage/doc-store';
 import { configureStore, hydrateStores } from '../storage/namespace';
 import { getRegistrarClient, resetRegistrarClients } from './registrars';
@@ -61,6 +62,79 @@ describe('Dynadot request pacing', () => {
     expect(await calls).toHaveLength(2);
     expect(starts[1] - starts[0]).toBe(1100);
   });
+
+  it.each(['readable', 'failed'] as const)(
+    'shares the original HTTP cooldown when the registrar body is %s',
+    async (body) => {
+      const startedAt = Date.now();
+      const starts: Array<{ path: string; at: number }> = [];
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      const send = vi.fn(async (input: RequestInfo | URL) => {
+        const path = new URL(input instanceof Request ? input.url : input)
+          .pathname;
+        starts.push({ path, at: Date.now() - startedAt });
+        if (path.endsWith('/accounts/info')) {
+          return Response.json({
+            code: 200,
+            data: { username: 'market-fixture', price_level: 'Bulk Account' },
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              stream = controller;
+            },
+          }),
+          { status: 429, headers: { 'Retry-After': '8' } },
+        );
+      });
+      vi.stubGlobal('fetch', send);
+      const account = await createAccount(
+        'dynadot',
+        'Shared-key fixture',
+        creds,
+      );
+      const turns = vi.spyOn(dynadotLimiter(account.id), 'run');
+      const registrar = getRegistrarClient('dynadot', account.id)
+        .listDomains({ retries: 0 })
+        .catch((error: unknown) => error);
+      await signed(() => starts.length === 1);
+      const market = new DynadotClient({
+        ...creds,
+        limiterKey: account.id,
+        fetch: send,
+      });
+      const read = market.accountInfo();
+
+      try {
+        await signed(() => turns.mock.calls.length === 2);
+        await vi.advanceTimersByTimeAsync(3000);
+        if (body === 'readable') {
+          stream.enqueue(new TextEncoder().encode('Too many requests'));
+          stream.close();
+        } else {
+          stream.error(
+            new DOMException('Synthetic body timeout', 'TimeoutError'),
+          );
+        }
+        const error = await registrar;
+        await vi.advanceTimersByTimeAsync(8000);
+        await read;
+        expect({ error, starts }).toMatchObject({
+          error: {
+            name: body === 'readable' ? 'RateLimitError' : 'ConnectionError',
+          },
+          starts: [
+            { path: '/restful/v2/domains', at: 0 },
+            { path: '/restful/v2/accounts/info', at: 8000 },
+          ],
+        });
+        expect(starts).toHaveLength(2);
+      } finally {
+        turns.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ['direct', 30_000],

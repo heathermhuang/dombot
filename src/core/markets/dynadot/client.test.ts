@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RateLimiter, type Clock } from '../rate-limit';
-import { DynadotClient, dynadotLimiter, dynadotPacedFetch } from './client';
+import { createDynadotFetch } from '../../services/dynadot-transport';
+import { DynadotClient, dynadotLimiter } from './client';
 import { DynadotError } from './errors';
 import * as fx from './fixtures';
 import { amount, cents, listingTypeOf } from './wire';
@@ -546,7 +547,7 @@ describe('wire', () => {
   });
 });
 
-describe('dynadotPacedFetch', () => {
+describe('the shared registrar limiter', () => {
   it('applies the registrar cooldown before a queued marketplace read', async () => {
     const { clock, sleeps } = fakeClock();
     const start = clock.now();
@@ -556,10 +557,14 @@ describe('dynadotPacedFetch', () => {
     const response = Promise.withResolvers<Response>();
     const queued = Promise.withResolvers<void>();
     let marketStarted: number | undefined;
-    const registrarFetch = dynadotPacedFetch(key, () => {
-      queued.resolve();
-      return response.promise;
-    });
+    const registrarFetch = createDynadotFetch(
+      () => {
+        queued.resolve();
+        return response.promise;
+      },
+      undefined,
+      limiter,
+    );
     const market = new DynadotClient({
       apiKey: KEY,
       apiSecret: SECRET,
@@ -598,13 +603,14 @@ describe('dynadotPacedFetch', () => {
     const { clock, sleeps } = fakeClock();
     // The market client's limiter for this key, first made with a fake clock.
     const limiter = dynadotLimiter(`paced-test-${header}`, clock);
-    const fetch = dynadotPacedFetch(
-      `paced-test-${header}`,
+    const fetch = createDynadotFetch(
       async () =>
         new Response(JSON.stringify({ code: 429, message: 'Too many' }), {
           status: 200,
           headers: header === undefined ? {} : { 'Retry-After': header },
         }),
+      undefined,
+      limiter,
     );
     const response = await fetch('https://api.dynadot.com/restful/v2/x');
     // registrar-client still reads the body.

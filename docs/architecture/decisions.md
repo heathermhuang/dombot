@@ -711,3 +711,12 @@ status and headers through their existing rejection paths. That keeps an
 authentication refusal terminal and applies a confirmed 429's cooldown.
 A successful HTTP response whose body fails still uses the typed
 transport failure. Other adapters retain their body-failure policy.
+
+## A67. One local limiter owns a linked Dynadot account's cooldown
+
+The linked registrar transport enters the market account limiter directly.
+A confirmed HTTP 429 records the normalized deadline when its headers
+arrive. Response buffering, decoding and any successful-envelope 429
+classification remain inside the serial turn. Response failures still
+reach the SDK. Unlinked transports use their private queue and local
+cooldown. Hosted admission remains with the durable scheduler.

@@ -6,8 +6,11 @@ import {
   RateLimitError,
   InvalidResponseError,
 } from '@aoxborrow/registrar-client';
+import { dynadotResponseStatus } from '../markets/dynadot/wire';
+import type { RateLimiter } from '../markets/rate-limit';
 import { Namespace } from '../storage/namespace';
 import {
+  DYNADOT_RETRY_FALLBACK_SECONDS,
   dynadotRetryAfter,
   dynadotCircuitSchema,
   dynadotPurpose,
@@ -136,10 +139,13 @@ async function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
 
 /** Keep Dynadot's regular-account limit across all calls on this provider.
  * Buffer the bounded JSON body before releasing the lane: fetch itself resolves
- * at the headers, while Dynadot permits only one request in flight. */
+ * at the headers, while Dynadot permits only one request in flight.
+ * Linked registrar and market clients use the account limiter for both
+ * admission and cooldown. Standalone transports own a private lane. */
 export function createDynadotFetch(
   send: typeof globalThis.fetch,
   pricingContext?: DynadotPricingContext,
+  limiter?: RateLimiter,
 ): typeof globalThis.fetch {
   let pending: Promise<Response> | null = null;
   let nextAt = 0;
@@ -158,7 +164,7 @@ export function createDynadotFetch(
       }
       // Let registrar-client wait outside its per-request timeout. Queued calls
       // share the cooldown without sending another request to Dynadot.
-      if (limitedUntil > Date.now())
+      if (!limiter && limitedUntil > Date.now())
         return new Response('[dynadot:local-cooldown]', {
           status: 429,
           headers: {
@@ -173,7 +179,8 @@ export function createDynadotFetch(
       const headers = new Headers(response.headers);
       if (response.status === 429) {
         const seconds = dynadotRetrySeconds(headers.get('Retry-After'));
-        limitedUntil = Date.now() + seconds * 1000;
+        if (limiter) limiter.pause(seconds * 1000);
+        else limitedUntil = Date.now() + seconds * 1000;
         // The library converts a missing header with Number(null), yielding 0.
         // Supply a positive delay, including for dates and invalid headers.
         headers.set('Retry-After', String(seconds));
@@ -192,6 +199,20 @@ export function createDynadotFetch(
           reader.releaseLock();
         }
       }
+      const responseText = new TextDecoder().decode(body);
+      if (limiter && response.ok) {
+        let envelope: unknown;
+        try {
+          envelope = JSON.parse(responseText);
+        } catch {
+          // Successful HTTP responses can carry a non-JSON body.
+        }
+        if (dynadotResponseStatus(response, envelope) === 429)
+          limiter.pauseForRetryAfter(
+            headers,
+            DYNADOT_RETRY_FALLBACK_SECONDS * 1000,
+          );
+      }
       if (request && pricingContext) {
         let parsed:
           | {
@@ -202,7 +223,7 @@ export function createDynadotFetch(
             }
           | undefined;
         try {
-          parsed = JSON.parse(new TextDecoder().decode(body)) as typeof parsed;
+          parsed = JSON.parse(responseText) as typeof parsed;
         } catch {
           /* no capability evidence in a non-JSON body */
         }
@@ -237,9 +258,7 @@ export function createDynadotFetch(
           await pricingCapabilities.set(pricingContext.accountId, next);
         }
       }
-      const localCooldown = new TextDecoder()
-        .decode(body)
-        .includes('[dynadot:shared-cooldown]');
+      const localCooldown = responseText.includes('[dynadot:shared-cooldown]');
       let circuit;
       try {
         circuit = dynadotCircuitSchema.parse(
@@ -279,7 +298,7 @@ export function createDynadotFetch(
         if (response.ok) {
           let code;
           try {
-            code = JSON.parse(new TextDecoder().decode(body))?.code;
+            code = JSON.parse(responseText)?.code;
           } catch {
             /* malformed */
           }
@@ -324,6 +343,7 @@ export function createDynadotFetch(
         },
       );
     };
+    if (limiter) return limiter.run(run);
     const result = pending ? pending.catch(() => undefined).then(run) : run();
     pending = result;
     const clear = () => {

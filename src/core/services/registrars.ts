@@ -70,7 +70,7 @@ import { recordSyncAttempt } from './sync-diagnostics';
 import type { SyncTrigger } from '../../shared/sync-monitor';
 import { broadcastPortfolioChanged } from '../events';
 import { errorSummary } from './error-summary';
-import { dynadotPacedFetch } from '../markets/dynadot';
+import { dynadotLimiter } from '../markets/dynadot';
 import { removeMarketAccountsOf } from './markets/accounts';
 
 import { consentIp } from './consent-ip';
@@ -568,13 +568,14 @@ function buildProvider(
   const wrapFetch =
     name === 'dynadot'
       ? (send: typeof globalThis.fetch) =>
-          dynadotPacedFetch(
-            accountId,
-            createDynadotFetch(send, {
+          createDynadotFetch(
+            send,
+            {
               accountId,
               apiKey: credentials.apiKey ?? '',
               routeKey: JSON.stringify(proxy),
-            }),
+            },
+            dynadotLimiter(accountId),
           )
       : undefined;
   return proxy

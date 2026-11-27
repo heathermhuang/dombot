@@ -142,3 +142,8 @@ existing eligibility policy.
 Dynadot and Spaceship classify a known unsuccessful HTTP response using
 its received status and headers when its body is unreadable. The caller's
 existing retry decision and limiter then govern the next attempt.
+
+A Dynadot registrar linked to a market account enters that account's
+limiter from the bounded registrar transport. The limiter holds one
+local cooldown deadline for both caller paths. Standalone uses such as
+lander DNS still use an independent transport queue.

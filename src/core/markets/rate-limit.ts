@@ -31,7 +31,7 @@ export interface RateLimiterOptions {
  * minute, so a burst can use the whole budget and steady use stays under it.
  */
 export class RateLimiter {
-  readonly serial: boolean;
+  private readonly serial: boolean;
   private tokens: number;
   private last: number;
   private queue: Promise<void> = Promise.resolve();
@@ -119,50 +119,6 @@ export class RateLimiter {
       );
     }
   }
-}
-
-/**
- * `fetch` that waits its turn on `limiter` first, for a library that takes a
- * fetch (registrar-client) to share a market client's budget. A response
- * that says to back off pauses the limiter for everyone on it, the market
- * client included: for `Retry-After`'s seconds, else `pauseMs`.
- */
-export function pacedFetch(
-  limiter: RateLimiter,
-  inner: typeof fetch = (...args) => fetch(...args),
-  options: {
-    pauseMs: number;
-    /** Whether a response is a rate-limit answer (default: HTTP 429). */
-    rateLimited?: (response: Response) => boolean | Promise<boolean>;
-  } = { pauseMs: 60_000 },
-): typeof fetch {
-  const rateLimited =
-    options.rateLimited ?? ((response: Response) => response.status === 429);
-  return (input, init) =>
-    limiter.run(async () => {
-      const received = await inner(input, init);
-      // A serial turn includes the body and any cooldown, so an admitted
-      // request cannot slip past a rate-limit decision on the previous one.
-      const response = limiter.serial ? await buffered(received) : received;
-      if (await rateLimited(response))
-        limiter.pauseForRetryAfter(response.headers, options.pauseMs);
-      return response;
-    });
-}
-
-/** Statuses whose responses can't carry a body. */
-const NULL_BODY = new Set([204, 205, 304]);
-
-/** The same response with its body read to the end. */
-async function buffered(response: Response): Promise<Response> {
-  const body = NULL_BODY.has(response.status)
-    ? null
-    : await response.arrayBuffer();
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
 }
 
 const shared = new Map<string, RateLimiter>();

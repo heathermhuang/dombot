@@ -697,3 +697,13 @@
   cooldown handoff. The same probe reproduced on the pre-batch commit
   `3595c467`. Hosted scheduler and circuit behavior have their own
   existing admission contract.
+
+## Linked Dynadot cooldown and market response ownership
+
+- Added a real registrar SDK and linked market fixture. A 3 s body
+  failure let the market request leave at 3 s. A readable body delayed
+  to the same point pushed its start to 11 s because two layers applied
+  one header. Both now start at the original 8 s deadline. The SDK
+  still emits RateLimitError for a readable 429 and ConnectionError
+  for a failed stream. Removed both superseded paced fetch wrappers.
+  The 79 targeted tests and engine `.71` admission passed.

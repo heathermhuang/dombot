@@ -108,6 +108,15 @@ export function envelopeCode(body: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+export function dynadotResponseStatus(
+  response: Response,
+  body: unknown,
+): number {
+  return response.ok
+    ? (envelopeCode(body) ?? response.status)
+    : response.status;
+}
+
 /** A name as DomBot keys it (lowercase punycode); null if it isn't one. */
 export function asciiName(v: unknown): string | null {
   const s = wireString(v);

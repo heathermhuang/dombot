@@ -1,11 +1,11 @@
 import { retryMarketRequest } from '../request-retry';
 import { requestMarketText } from '../request-transport';
+import { DYNADOT_RETRY_FALLBACK_SECONDS } from '../../../shared/dynadot-rate-limit';
 import { encodeBase64 } from '../../../shared/base64.mjs';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
 import {
   RateLimiter,
-  pacedFetch,
   realClock,
   sharedLimiter,
   type Clock,
@@ -24,7 +24,7 @@ import {
   asciiName,
   cents,
   dataOf,
-  envelopeCode,
+  dynadotResponseStatus,
   listingTypeParam,
   listOf,
   messageOf,
@@ -75,39 +75,6 @@ export function dynadotLimiter(
   );
 }
 
-/** The envelope can supply the status of a successful HTTP response. */
-function responseStatus(response: Response, body: unknown): number {
-  return response.ok
-    ? (envelopeCode(body) ?? response.status)
-    : response.status;
-}
-
-/**
- * A fetch for the registrar side's calls on a Dynadot key (registrar-client
- * takes one): it waits its turn on the key's limiter, and a 429, as the
- * status or Dynadot's envelope code, pauses the limiter for the market
- * client too.
- */
-export function dynadotPacedFetch(
-  key: string,
-  inner: typeof fetch = (...args) => fetch(...args),
-): typeof fetch {
-  return pacedFetch(dynadotLimiter(key), inner, {
-    pauseMs: RATE_LIMIT_PAUSE_MS,
-    rateLimited: async (response) => {
-      if (!response.ok) return response.status === 429;
-      try {
-        const body: unknown = JSON.parse(await response.clone().text());
-        return responseStatus(response, body) === 429;
-      } catch {
-        return false;
-      }
-    },
-  });
-}
-
-/** How long to hold off after a 429 that doesn't say: Dynadot's message says 60 seconds. */
-const RATE_LIMIT_PAUSE_MS = 60_000;
 /** A call slower than this is logged (by endpoint only). */
 const SLOW_CALL_MS = 5_000;
 /** A walk stops here whatever Dynadot says, in case it ignores `page`. */
@@ -508,11 +475,11 @@ export class DynadotClient {
         } catch {
           parsed = undefined;
         }
-        const status = responseStatus(response, parsed);
+        const status = dynadotResponseStatus(response, parsed);
         if (status === 429)
           this.limiter.pauseForRetryAfter(
             response.headers,
-            RATE_LIMIT_PAUSE_MS,
+            DYNADOT_RETRY_FALLBACK_SECONDS * 1000,
           );
         return { response, parsed, status, took };
       },
