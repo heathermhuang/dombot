@@ -29,3 +29,11 @@
 - The new source and engine passed 65 focused core and artifact tests.
   The current graph contains zero runtime cyclic edges without an
   allowance, and reports the remaining type-only edges separately.
+- Verified six cookie-selection cases on the old gateway, including local
+  HTTP with no configured canonical origin, and exact-name and duplicate
+  precedence on HTTPS. Moved hosted cookie policy and new-session expiry
+  into one module and migrated all production readers and issuers. A lint
+  probe confirmed a hard-coded hosted cookie outside its owner is rejected.
+- Hosted typecheck and lint passed. The gateway dry-run and seven focused
+  hosted suites passed after migration, covering 143 cases across session
+  handling, tenant isolation, notifications, Park.io and hosted MCP.

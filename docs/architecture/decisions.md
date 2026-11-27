@@ -45,3 +45,18 @@ configuration and boot-order requirements. An explicit decision passed by
 the existing orchestrator keeps the job state with the runner. It is evaluated
 only after the existing incremental pricing gate. The 15-second delay is
 still measured after reading the current pricing status.
+
+## A04. Hosted session policy has one owner
+
+Gateway, notification settings and hosted MCP routes read the same browser
+session. Password, email and passkey sign-in use the same new-session
+lifetime. `account-session.ts` owns cookie naming, wire attributes, parsing,
+and deadline calculation. `Accounts` still owns validation and expiry
+checks; each proof flow keeps its transaction and token rotation policy.
+Email fresh-auth continues to carry forward the prior database expiry.
+Self-hosted authentication defines a separate cookie and storage contract.
+
+Moving cookie helpers into the gateway would couple its route modules to
+their caller. A small browser-session module contains one policy and keeps
+the routes independent. ESLint reserves references to the cookie name for
+this module in hosted production sources.

@@ -1,3 +1,4 @@
+import { newSessionExpiresAt } from './account-session';
 import { opaqueToken, passwordHash, tokenHash, verifyPassword } from './crypto';
 
 export interface SessionUser {
@@ -96,7 +97,7 @@ export class Accounts {
       .bind(
         await tokenHash(token),
         user.id,
-        Date.now() + 7 * 86400_000,
+        newSessionExpiresAt(Date.now()),
         user.credentialHash,
         Date.now(),
         user.authMethod ?? 'password',

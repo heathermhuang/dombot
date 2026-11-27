@@ -36,6 +36,23 @@
   "ignorePatterns": [".vite", "out", "dist", "node_modules", "temp"],
   "overrides": [
     {
+      "files": ["src/hosted/**/*.ts"],
+      "excludedFiles": [
+        "src/hosted/account-session.ts",
+        "**/*.test.ts",
+        "**/test-fixtures/**"
+      ],
+      "rules": {
+        "no-restricted-syntax": [
+          "error",
+          {
+            "selector": "Literal[value=/dd_session/], TemplateElement[value.raw=/dd_session/]",
+            "message": "Use the hosted account session contract in account-session.ts."
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/core/**/*.ts", "src/shared/**/*.ts"],
       "rules": {
         "no-restricted-imports": [

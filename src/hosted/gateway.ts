@@ -1,3 +1,4 @@
+import { readSessionCookie, sessionCookie } from './account-session';
 import { offMarketIntake } from './off-market-intake';
 import {
   bindReferralOffer,
@@ -183,18 +184,6 @@ const account = (env: HostedEnv) =>
     env.AUTH_PEPPER,
     env.NOTIFICATION_SECURITY_ENABLED === 'true',
   );
-const secure = (url: string) => new URL(url).protocol === 'https:';
-const cookieName = (url: string) =>
-  secure(url) ? '__Host-dd_session' : 'dd_session';
-const readSession = (r: Request) =>
-  r.headers
-    .get('cookie')
-    ?.split(';')
-    .map((x) => x.trim())
-    .find((x) => x.startsWith(`${cookieName(r.url)}=`))
-    ?.split('=')[1];
-const sessionCookie = (url: string, token: string) =>
-  `${cookieName(url)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${token ? 604800 : 0}${secure(url) ? '; Secure' : ''}`;
 const sameOrigin = (r: Request) =>
   r.headers.get('origin') === new URL(r.url).origin;
 const safeNext = (value: unknown) =>
@@ -527,7 +516,7 @@ app.get('/auth/parkio-native.js', (c) =>
 // Retrying an email proof must not take a signed-in, stale session through
 // /login: that route intentionally returns existing sessions to the app.
 app.get('/auth/email/retry', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return c.redirect(
     (user ? '/account/reauth' : '/login') +
       '?next=' +
@@ -548,7 +537,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
     form = await c.req.parseBody();
   const sessionUser =
     form.intent === 'reauth'
-      ? await accounts.session(readSession(c.req.raw))
+      ? await accounts.session(readSessionCookie(c.req.raw))
       : null;
   const email = z
     .string()
@@ -560,7 +549,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!email.success) return c.text('Enter a valid email address.', 400);
   const user =
     form.intent === 'reauth'
-      ? await accounts.session(readSession(c.req.raw))
+      ? await accounts.session(readSessionCookie(c.req.raw))
       : undefined;
   if (form.intent === 'reauth' && !user) return c.redirect('/login', 303);
   if (user && (await new Passkeys(c.env).list(user)).length)
@@ -602,7 +591,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
       user?.email ?? email.data,
       safeNext(form.next),
       user ?? undefined,
-      readSession(c.req.raw),
+      readSessionCookie(c.req.raw),
       waitUntil,
     );
     return c.html(emailCode(id, '', safeNext(form.next)), 202);
@@ -649,7 +638,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
             proof,
             link,
             form.accept === 'yes' && form.legalVersion === legalVersion,
-            readSession(c.req.raw),
+            readSessionCookie(c.req.raw),
           )
         : null;
   } catch (error) {
@@ -702,7 +691,7 @@ app.post('/internal/notifications/:workspace/wake', async (c) => {
 app.route('/', notificationPreferenceRoutes());
 
 app.get('/account/reauth', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
   const credential = await c.env.CONTROL_DB.prepare(
     'SELECT password_hash FROM users WHERE id=?1',
@@ -722,7 +711,7 @@ app.get('/account/reauth', async (c) => {
 app.post('/auth/password/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
   const accounts = account(c.env),
-    old = readSession(c.req.raw),
+    old = readSessionCookie(c.req.raw),
     user = await accounts.session(old);
   if (!user) return c.redirect('/login', 303);
   if ((await new Passkeys(c.env).list(user)).length)
@@ -750,7 +739,7 @@ app.post('/auth/password/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
 app.post('/auth/passkeys/:action', bodyLimit({ maxSize: 32768 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env),
-    session = readSession(c.req.raw),
+    session = readSessionCookie(c.req.raw),
     user = await accounts.session(session),
     keys = new Passkeys(c.env);
   if (
@@ -1060,7 +1049,7 @@ app.post('/recover/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   return c.html(checkEmail('recovery'), 202);
 });
 app.get('/account/close', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount%2Fclose', 303);
@@ -1074,7 +1063,7 @@ app.get('/account/close', async (c) => {
 app.post('/account/close', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env),
-    user = await accounts.session(readSession(c.req.raw));
+    user = await accounts.session(readSessionCookie(c.req.raw));
   if (!user) return c.json({ error: 'Not signed in' }, 401);
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount%2Fclose', 303);
@@ -1188,22 +1177,24 @@ app.get('/health', async (c) => {
 app.route(
   '/connectors/parkio',
   parkioConnectorRoutes(
-    (request, env) => account(env).session(readSession(request)),
-    readSession,
+    (request, env) => account(env).session(readSessionCookie(request)),
+    readSessionCookie,
   ),
 );
 app.route(
   '/admin/parkio-pilot',
   parkioPilotRoutes((request, env) =>
-    account(env).session(readSession(request)),
+    account(env).session(readSessionCookie(request)),
   ),
 );
 app.route(
   '/admin',
-  adminRoutes((request, env) => account(env).session(readSession(request))),
+  adminRoutes((request, env) =>
+    account(env).session(readSessionCookie(request)),
+  ),
 );
 app.get('/login', async (c) => {
-  if (await account(c.env).session(readSession(c.req.raw)))
+  if (await account(c.env).session(readSessionCookie(c.req.raw)))
     return c.redirect(safeNext(c.req.query('next')), 303);
   return c.html(
     emailStart(
@@ -1286,9 +1277,9 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   // Signing out must remain available after login throttling, including when
   // several customers share a public IP. Revoke durably before clearing cookies.
   if (kind === 'logout') {
-    const token = readSession(c.req.raw);
+    const token = readSessionCookie(c.req.raw);
     const user = token ? await accounts.session(token) : null;
-    await accounts.logout(readSession(c.req.raw));
+    await accounts.logout(readSessionCookie(c.req.raw));
     if (user && token && c.env.PARKIO_LOGIN) {
       try {
         c.executionCtx.waitUntil(
@@ -1384,13 +1375,13 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   return c.redirect(safeNext(parsed.data.next), 303);
 });
 app.get('/app', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return user
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
     : c.redirect('/login', 303);
 });
 app.get('/session', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return user
     ? c.json({
         email: user.email,
@@ -1401,7 +1392,7 @@ app.get('/session', async (c) => {
 });
 
 app.get('/account', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
   const keys = await new Passkeys(c.env).list(user);
   const credential = await c.env.CONTROL_DB.prepare(
@@ -1436,7 +1427,7 @@ app.get('/account', async (c) => {
 });
 app.get('/account/agent-listings', async (c) => {
   if (!agentCatalogEnabled(c.env)) return c.notFound();
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login?next=%2Faccount%2Fagent-listings', 303);
   const cursor = c.req.query('cursor');
   const dns = c.req.query('dns');
@@ -1456,7 +1447,7 @@ app.post(
   bodyLimit({ maxSize: 4096 }),
   async (c) => {
     if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
-    const user = await account(c.env).session(readSession(c.req.raw));
+    const user = await account(c.env).session(readSessionCookie(c.req.raw));
     if (!user)
       return c.redirect('/login?next=%2Faccount%2Fagent-listings', 303);
     const input = z
@@ -1482,7 +1473,7 @@ app.post(
 app.post('/account/sessions/logout', async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env);
-  const user = await accounts.session(readSession(c.req.raw));
+  const user = await accounts.session(readSessionCookie(c.req.raw));
   if (!user) return c.json({ error: 'Not signed in' }, 401);
   // Derive the affected identity from the session, never a posted user/workspace.
   await accounts.logoutAll(user);
@@ -1492,7 +1483,7 @@ app.post('/account/sessions/logout', async (c) => {
 app.post('/account/password', bodyLimit({ maxSize: 16384 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env);
-  const user = await accounts.session(readSession(c.req.raw));
+  const user = await accounts.session(readSessionCookie(c.req.raw));
   if (!user) return c.json({ error: 'Not signed in' }, 401);
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount', 303);
@@ -1562,7 +1553,7 @@ app.all('/w/:workspace/*', async (c) => {
   const id = c.req.param('workspace');
   let configured = await workspaceFor(c.env, id);
   if (!configured && (await pendingWorkspace(c.env, id))) {
-    const user = await account(c.env).session(readSession(c.req.raw));
+    const user = await account(c.env).session(readSessionCookie(c.req.raw));
     if (!user)
       return c.req.method === 'GET'
         ? c.redirect('/login?next=' + encodeURIComponent(`/w/${id}/`), 303)
@@ -1718,7 +1709,7 @@ app.all('/w/:workspace/*', async (c) => {
     ))
   )
     return c.json({ error: 'Too many authorization requests' }, 429);
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!publicRequest && (!user || user.workspace_id !== id)) {
     if (
       !user &&
@@ -2062,8 +2053,8 @@ app.all('/w/:workspace/*', async (c) => {
   }
   if (path === '/auth/logout' && c.req.method === 'POST') {
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
-    const token = readSession(c.req.raw);
-    await account(c.env).logout(readSession(c.req.raw));
+    const token = readSessionCookie(c.req.raw);
+    await account(c.env).logout(readSessionCookie(c.req.raw));
     if (user && token && c.env.PARKIO_LOGIN) {
       try {
         c.executionCtx.waitUntil(

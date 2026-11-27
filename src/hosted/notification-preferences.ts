@@ -2,19 +2,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { Accounts, type SessionUser } from './accounts';
-const readSession = (r: Request) =>
-  r.headers
-    .get('cookie')
-    ?.split(';')
-    .map((s) => s.trim())
-    .find((s) =>
-      s.startsWith(
-        (new URL(r.url).protocol === 'https:'
-          ? '__Host-dd_session'
-          : 'dd_session') + '=',
-      ),
-    )
-    ?.split('=')[1];
+import { readSessionCookie } from './account-session';
 import { opaqueToken, tokenHash } from './crypto';
 import {
   notificationDefaults,
@@ -119,7 +107,7 @@ export function notificationPreferenceRoutes() {
     const user = await new Accounts(
       c.env.CONTROL_DB,
       c.env.AUTH_PEPPER,
-    ).session(readSession(c.req.raw));
+    ).session(readSessionCookie(c.req.raw));
     if (!user) return c.json({ error: 'Sign in first.' }, 401);
     const saved = await getNotificationPreferences(c.env, user.workspace_id);
     const deliveries = (
@@ -158,7 +146,7 @@ export function notificationPreferenceRoutes() {
       if (c.req.header('origin') !== new URL(c.req.url).origin)
         return c.json({ error: 'Bad origin' }, 403);
       const accounts = new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER);
-      const user = await accounts.session(readSession(c.req.raw));
+      const user = await accounts.session(readSessionCookie(c.req.raw));
       if (!user) return c.json({ error: 'Sign in first.' }, 401);
       if (!(await accounts.rateLimit(`notification-settings:${user.id}`, 30)))
         return c.json({ error: 'Please try again later.' }, 429);

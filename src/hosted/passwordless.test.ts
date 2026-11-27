@@ -241,6 +241,47 @@ beforeEach(async () => {
     } as unknown as SendEmail,
   } as HostedEnv;
 });
+it('selects the hosted session cookie by request scheme and preserves first exact match', async () => {
+  const { token } = await owner();
+  const invalid = 'fe'.repeat(32);
+  const cases = [
+    [
+      'https://domains.domains',
+      `dd_session=${invalid}; __Host-dd_session=${token}`,
+      200,
+    ],
+    ['https://domains.domains', `dd_session=${token}`, 401],
+    ['https://domains.domains', `__Host-dd_session_extra=${token}`, 401],
+    [
+      'https://domains.domains',
+      `__Host-dd_session=${invalid}; __Host-dd_session=${token}`,
+      401,
+    ],
+    [
+      'http://localhost',
+      `__Host-dd_session=${invalid}; dd_session=${token}`,
+      200,
+    ],
+    ['http://localhost', `__Host-dd_session=${token}`, 401],
+  ] as const;
+  for (const [canonicalOrigin, cookie, status] of cases) {
+    const result = await gateway.fetch(
+      new Request(canonicalOrigin + '/session', {
+        headers: { Cookie: cookie },
+      }),
+      {
+        ...env,
+        CANONICAL_ORIGIN: canonicalOrigin.startsWith('https:')
+          ? canonicalOrigin
+          : '',
+      },
+    );
+    expect(result.status, `session cookie mismatch on ${canonicalOrigin}`).toBe(
+      status,
+    );
+  }
+});
+
 describe('one email flow for sign-in and signup', () => {
   it.each(['login', 'signup', 'reauth'])(
     'returns the committed %s session even when a subsequent session read fails',

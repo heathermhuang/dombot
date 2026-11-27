@@ -1,3 +1,4 @@
+import { newSessionExpiresAt } from './account-session';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { ON_DEMAND, accountLimit } from './on-demand';
 import { opaqueToken, tokenHash } from './crypto';
@@ -268,7 +269,7 @@ export class EmailAuth {
           )
           .bind(
             await tokenHash(token),
-            now + 7 * 86400_000,
+            newSessionExpiresAt(now),
             now,
             newId,
             consumption,
