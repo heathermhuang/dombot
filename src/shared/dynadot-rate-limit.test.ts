@@ -3,6 +3,9 @@ import {
   dynadotRetryAfter,
   inspectDynadotRateLimit,
   encodeDynadotRateLimit,
+  encodeDynadotUncertainRecovery,
+  setDynadotCircuitHeader,
+  takeDynadotCircuitHeader,
   readDynadotRateLimit,
 } from './dynadot-rate-limit';
 const bytes = (value: string) => new TextEncoder().encode(value);
@@ -97,3 +100,50 @@ it('keeps malformed and out-of-range retry headers bounded', () => {
   });
   expect(dynadotRetryAfter('1.5')).toEqual({ seconds: 2, source: 'seconds' });
 });
+
+it('consumes a circuit header and discards invalid metadata', () => {
+  const wireName = 'X-DomBot-Dynadot-Circuit';
+  const circuit = {
+    state: 'open',
+    reason: 'failed_request_ip',
+    scope: 'global',
+    probes: 1,
+    notBefore: 8501,
+  } as const;
+  const headers = new Headers({ [wireName]: 'not JSON' });
+  expect(takeDynadotCircuitHeader(headers)).toBeUndefined();
+  expect(headers.has(wireName)).toBe(false);
+  setDynadotCircuitHeader(headers, circuit);
+  expect(takeDynadotCircuitHeader(headers)).toEqual(circuit);
+  expect(headers.has(wireName)).toBe(false);
+  setDynadotCircuitHeader(headers, circuit);
+  setDynadotCircuitHeader(headers);
+  expect(headers.has(wireName)).toBe(false);
+});
+
+it.each([
+  [5000, 4],
+  [9000, 1],
+])(
+  'rounds the uncertain recovery deadline at %i to %i seconds',
+  (now, seconds) => {
+    const marker = encodeDynadotUncertainRecovery(
+      {
+        state: 'open',
+        reason: 'failed_request_ip',
+        scope: 'global',
+        probes: 1,
+        notBefore: 8501,
+      },
+      'json',
+      now,
+    );
+    expect(readDynadotRateLimit(new Error(marker))).toMatchObject({
+      endpoint: 'inventory',
+      format: 'json',
+      outcome: 'uncertain',
+      retryAfterSeconds: seconds,
+      retryAfterSource: 'fallback',
+    });
+  },
+);

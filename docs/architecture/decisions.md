@@ -738,3 +738,12 @@ SDK. Invalid inventory preserves cached holdings. The Worker requires
 the accepted verdict to record recovery success. It keeps its own
 lease and circuit outcome policy. The registrar reuses the same decoded
 envelope for pricing evidence and cooldown classification.
+
+## A70. One wire module owns Dynadot circuit metadata
+
+The shared rate-limit module owns the circuit schema and type, response
+header handling, shared cooldown marker and uncertain recovery encoding.
+The Worker attaches only the scheduler's circuit status. The registrar
+validates and consumes the internal header before SDK delivery. Each
+caller retains its error message and format. The Worker reads Retry-After
+from the shared parser directly.

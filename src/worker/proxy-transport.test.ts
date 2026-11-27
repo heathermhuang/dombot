@@ -36,40 +36,57 @@ beforeEach(() => {
 });
 
 describe('Worker proxy transport lifecycle', () => {
-  it('preserves another registrar network error while the Dynadot circuit is open', async () => {
-    const error = new Error('Namecheap connection failed');
-    const service = {
-      fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
-        const c = JSON.parse(String(init?.body));
-        return Response.json(
-          c.action === 'acquire'
-            ? {
-                status: 'granted',
-                token: crypto.randomUUID(),
-                expiresAt: Date.now() + 60000,
-              }
-            : {
-                status: 'released',
-                circuit: {
-                  state: 'open',
-                  reason: 'failed_request_ip',
-                  scope: 'global',
-                  probes: 0,
-                  notBefore: Date.now() + 1800000,
-                },
-              },
-        );
-      }),
-    };
-    mock.fetch.mockRejectedValue(error);
-    await expect(
-      createWorkerProxyFetch({
+  it.each(['namecheap', 'dynadot'] as const)(
+    'handles a %s network error with a Dynadot circuit record',
+    async (provider) => {
+      const error = new Error('Synthetic connection failure');
+      const circuit = {
+        state: 'open',
+        reason: 'failed_request_ip',
+        scope: 'global',
+        probes: 0,
+        notBefore: Date.now() + 1_800_000,
+      };
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const command = JSON.parse(String(init?.body));
+          return Response.json(
+            command.action === 'acquire'
+              ? {
+                  status: 'granted',
+                  token: crypto.randomUUID(),
+                  expiresAt: Date.now() + 60_000,
+                }
+              : { status: 'released', circuit },
+          );
+        }),
+      };
+      mock.fetch.mockRejectedValue(error);
+      const transport = createWorkerProxyFetch({
         ip: proxy.ip,
         tenant: crypto.randomUUID(),
         service,
-      })(proxy, 'https://api.namecheap.com/xml.response', {}),
-    ).rejects.toBe(error);
-  });
+      });
+      const result = await transport(
+        proxy,
+        provider === 'dynadot'
+          ? 'https://api.dynadot.com/restful/v2/domains'
+          : 'https://api.namecheap.com/xml.response',
+        {},
+      ).catch((failure: unknown) => failure);
+      if (provider === 'namecheap') {
+        expect(result).toBe(error);
+      } else {
+        expect(result).toMatchObject({ name: 'RateLimitError' });
+        expect(readDynadotRateLimit(result)).toMatchObject({
+          endpoint: 'inventory',
+          outcome: 'uncertain',
+          format: 'empty',
+          circuit,
+        });
+      }
+    },
+  );
   it.each([
     [{ code: 200, data: { domain_info_list: [] } }, true],
     [{ code: 400, error: { description: 'bad command' } }, false],
@@ -133,6 +150,7 @@ describe('Worker proxy transport lifecycle', () => {
         const error = await registrar.listDomains().catch((e) => e);
         expect(readDynadotRateLimit(error)).toMatchObject({
           outcome: 'uncertain',
+          format: 'json',
           circuit: { state: 'open', probes: 1 },
         });
         expect(state.dynadotCircuit).toMatchObject({

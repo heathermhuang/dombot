@@ -2,11 +2,13 @@ import {
   RateLimitError,
   type RegistrarName,
 } from '@aoxborrow/registrar-client';
-import { dynadotRetrySeconds } from '../core/services/dynadot-transport';
 import {
   dynadotPurpose,
   inspectDynadotRateLimit,
-  encodeDynadotRateLimit,
+  DYNADOT_SHARED_COOLDOWN_MARKER,
+  dynadotRetryAfter,
+  encodeDynadotUncertainRecovery,
+  setDynadotCircuitHeader,
 } from '../shared/dynadot-rate-limit';
 import { readDynadotResponse } from '../shared/dynadot-response';
 import type {
@@ -85,7 +87,7 @@ export function createWorkerProxyFetch(
       return new Response(
         release.message.includes('[dynadot429:')
           ? release.message
-          : '[dynadot:shared-cooldown]',
+          : DYNADOT_SHARED_COOLDOWN_MARKER,
         {
           status: 429,
           headers: { 'Retry-After': String(release.retryAfter ?? 60) },
@@ -111,7 +113,7 @@ export function createWorkerProxyFetch(
       });
       if (dynadot && response.status === 429)
         retryAfterMs =
-          dynadotRetrySeconds(response.headers.get('Retry-After')) * 1000;
+          dynadotRetryAfter(response.headers.get('Retry-After')).seconds * 1000;
       if (dynadot && (response.status === 429 || purpose === 'inventory')) {
         const bytes = new Uint8Array(await response.clone().arrayBuffer());
         if (
@@ -139,28 +141,15 @@ export function createWorkerProxyFetch(
       if (dynadot && report?.circuit)
         throw new RateLimitError(
           'Dynadot recovery probe outcome uncertain. ' +
-            encodeDynadotRateLimit({
-              reason: 'failed_request_ip',
-              endpoint: 'inventory',
-              format: 'empty',
-              outcome: 'uncertain',
-              retryAfterSeconds: Math.max(
-                1,
-                Math.ceil((report.circuit.notBefore - Date.now()) / 1000),
-              ),
-              retryAfterSource: 'fallback',
-              circuit: report.circuit,
-            }),
+            encodeDynadotUncertainRecovery(report.circuit, 'empty'),
         );
       throw failure;
     }
     if (!response) throw new Error('Missing proxy response');
-    response.headers.delete('X-DomBot-Dynadot-Circuit');
-    if (dynadot && report?.circuit)
-      response.headers.set(
-        'X-DomBot-Dynadot-Circuit',
-        JSON.stringify(report.circuit),
-      );
+    setDynadotCircuitHeader(
+      response.headers,
+      dynadot ? report?.circuit : undefined,
+    );
     return response;
   };
 }

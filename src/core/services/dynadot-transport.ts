@@ -12,9 +12,11 @@ import { Namespace } from '../storage/namespace';
 import {
   DYNADOT_RETRY_FALLBACK_SECONDS,
   dynadotRetryAfter,
-  dynadotCircuitSchema,
+  DYNADOT_SHARED_COOLDOWN_MARKER,
+  takeDynadotCircuitHeader,
   dynadotPurpose,
   encodeDynadotRateLimit,
+  encodeDynadotUncertainRecovery,
   inspectDynadotRateLimit,
 } from '../../shared/dynadot-rate-limit';
 import {
@@ -116,10 +118,6 @@ function cachedCapability(
 
 const SPACING_MS = 1100;
 
-export function dynadotRetrySeconds(value: string | null): number {
-  return dynadotRetryAfter(value).seconds;
-}
-
 async function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
   signal?.throwIfAborted();
   if (ms <= 0) return;
@@ -180,7 +178,7 @@ export function createDynadotFetch(
       const response = await send(input, init);
       const headers = new Headers(response.headers);
       if (response.status === 429) {
-        const seconds = dynadotRetrySeconds(headers.get('Retry-After'));
+        const { seconds } = dynadotRetryAfter(headers.get('Retry-After'));
         if (limiter) limiter.pause(seconds * 1000);
         else limitedUntil = Date.now() + seconds * 1000;
         // The library converts a missing header with Number(null), yielding 0.
@@ -250,16 +248,10 @@ export function createDynadotFetch(
           await pricingCapabilities.set(pricingContext.accountId, next);
         }
       }
-      const localCooldown = responseText.includes('[dynadot:shared-cooldown]');
-      let circuit;
-      try {
-        circuit = dynadotCircuitSchema.parse(
-          JSON.parse(headers.get('X-DomBot-Dynadot-Circuit') ?? 'null'),
-        );
-      } catch {
-        /* no host circuit metadata */
-      }
-      headers.delete('X-DomBot-Dynadot-Circuit');
+      const localCooldown = responseText.includes(
+        DYNADOT_SHARED_COOLDOWN_MARKER,
+      );
+      const circuit = takeDynadotCircuitHeader(headers);
       const purpose = dynadotPurpose(
         new URL(input instanceof Request ? input.url : input),
         init?.method ?? (input instanceof Request ? input.method : 'GET'),
@@ -273,18 +265,7 @@ export function createDynadotFetch(
         if (circuit)
           throw new RateLimitError(
             'Dynadot inventory recovery outcome uncertain. ' +
-              encodeDynadotRateLimit({
-                reason: 'failed_request_ip',
-                endpoint: 'inventory',
-                format: 'json',
-                outcome: 'uncertain',
-                circuit,
-                retryAfterSeconds: Math.max(
-                  1,
-                  Math.ceil((circuit.notBefore - Date.now()) / 1000),
-                ),
-                retryAfterSource: 'fallback',
-              }),
+              encodeDynadotUncertainRecovery(circuit, 'json'),
           );
         if (inventory === 'invalid')
           throw new InvalidResponseError(

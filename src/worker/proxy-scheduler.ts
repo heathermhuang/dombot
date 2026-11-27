@@ -1,5 +1,8 @@
 import { RateLimitError } from '@aoxborrow/registrar-client';
-import { encodeDynadotRateLimit } from '../shared/dynadot-rate-limit';
+import {
+  DYNADOT_SHARED_COOLDOWN_MARKER,
+  encodeDynadotRateLimit,
+} from '../shared/dynadot-rate-limit';
 import type { ProxyRoute } from '../shared/proxy';
 import {
   PROXY_NETWORK_MS,
@@ -159,7 +162,7 @@ export async function acquireProxyLease(
       if (reply.status === 'deferred') {
         const seconds = Math.max(1, Math.ceil(reply.retryAfterMs / 1000));
         throw new RateLimitError(
-          '[dynadot:shared-cooldown]' +
+          DYNADOT_SHARED_COOLDOWN_MARKER +
             (reply.circuit
               ? encodeDynadotRateLimit({
                   reason: 'failed_request_ip',

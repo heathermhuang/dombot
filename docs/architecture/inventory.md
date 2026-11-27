@@ -156,3 +156,8 @@ The [bounded Dynadot decoder](../../src/shared/dynadot-response.ts) owns
 the inventory response verdict and the registrar's response byte limit.
 The SDK transport maps invalid responses to its typed error. The Worker
 maps only accepted inventory to a successful recovery probe.
+
+The [Dynadot recovery wire module](../../src/shared/dynadot-rate-limit.ts)
+owns shared cooldown encoding, circuit header handling and the typed
+status used by the Worker, SDK and admin readers. The scheduler remains
+the source of durable circuit state.

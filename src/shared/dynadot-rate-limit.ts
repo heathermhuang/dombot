@@ -7,6 +7,35 @@ export const dynadotCircuitSchema = z.object({
   notBefore: z.number().int().nonnegative().safe(),
 });
 
+export type DynadotCircuitStatus = z.infer<typeof dynadotCircuitSchema>;
+
+const CIRCUIT_HEADER = 'X-DomBot-Dynadot-Circuit';
+export const DYNADOT_SHARED_COOLDOWN_MARKER = '[dynadot:shared-cooldown]';
+
+/** Replace upstream circuit metadata with the scheduler's sanitized status. */
+export function setDynadotCircuitHeader(
+  headers: Headers,
+  circuit?: DynadotCircuitStatus,
+): void {
+  if (circuit) headers.set(CIRCUIT_HEADER, JSON.stringify(circuit));
+  else headers.delete(CIRCUIT_HEADER);
+}
+
+/** Consume the internal circuit header before passing the response to the SDK. */
+export function takeDynadotCircuitHeader(
+  headers: Headers,
+): DynadotCircuitStatus | undefined {
+  const raw = headers.get(CIRCUIT_HEADER);
+  headers.delete(CIRCUIT_HEADER);
+  if (!raw) return;
+  try {
+    const parsed = dynadotCircuitSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return;
+  }
+}
+
 export const dynadotRateLimitSchema = z.object({
   reason: z.enum([
     'failed_request_ip',
@@ -137,6 +166,22 @@ export function inspectDynadotRateLimit(
 export function encodeDynadotRateLimit(value: DynadotRateLimit): string {
   return MARKER + JSON.stringify(dynadotRateLimitSchema.parse(value)) + ']';
 }
+export function encodeDynadotUncertainRecovery(
+  circuit: DynadotCircuitStatus,
+  format: 'empty' | 'json',
+  now = Date.now(),
+): string {
+  return encodeDynadotRateLimit({
+    reason: 'failed_request_ip',
+    endpoint: 'inventory',
+    format,
+    outcome: 'uncertain',
+    circuit,
+    retryAfterSeconds: Math.max(1, Math.ceil((circuit.notBefore - now) / 1000)),
+    retryAfterSource: 'fallback',
+  });
+}
+
 export function readDynadotRateLimit(
   error: unknown,
 ): DynadotRateLimit | undefined {

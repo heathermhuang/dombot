@@ -444,7 +444,7 @@ export interface ListPriceInput {
 export interface RegistrarSync {
   recovery?: {
     state: 'deferred' | 'failed' | 'recovered';
-    restriction?: import('./proxy-scheduler').DynadotCircuitStatus;
+    restriction?: import('./dynadot-rate-limit').DynadotCircuitStatus;
     retryAt?: number;
     attempts: number;
   };

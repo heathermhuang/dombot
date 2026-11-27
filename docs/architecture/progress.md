@@ -741,3 +741,23 @@
   cannot close recovery. A multibyte fixture admits exactly 2 MiB and
   rejects one byte more. All 99 targeted tests, typecheck, lint,
   architecture and engine `.73` admission passed.
+- Consolidated circuit header handling, status schema type, cooldown
+  marker text and uncertain recovery deadline encoding. Removed the
+  Worker import of the registrar transport for Retry-After conversion.
+  The 68-test baseline pinned error and header handoff. The new
+  exact-time fixtures cover rounding and the one-second minimum. All
+  433 Node 22 market, registrar, proxy and scheduler tests passed.
+  Typecheck, lint, architecture, changelog, Web, Demo, site and seven
+  Worker dry-runs passed with engine `.74`. All four packaged Web
+  hashes match `.72`. Both D1 streams have an empty diff.
+- The final full regression passed 3,697 tests across 340 files with
+  two default skips. Security and relay checks passed four tests each.
+  The graph reports zero static cycles across 709 sources and 3,054
+  edges. D1 lineage still records 40 computed locations. The Worker
+  now depends directly on the two shared Dynadot modules for response
+  admission and rate-limit metadata.
+- Compared nine real classifier inputs locally. The scheduler requires
+  GET and exact pricing routes. The diagnostic path also labels POST
+  inventory, non-pricing classic commands and unrelated bulk-search
+  paths as inventory or pricing. The account read deliberately has a
+  diagnostic label without inventory or pricing lease admission.

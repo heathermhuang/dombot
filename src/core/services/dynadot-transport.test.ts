@@ -318,6 +318,31 @@ describe('inventory response admission', () => {
 });
 
 describe('safe rejection propagation', () => {
+  it('consumes circuit metadata before returning a successful SDK response', async () => {
+    const fetch = createDynadotFetch(async () =>
+      Response.json(
+        { code: 200, data: { domain_info_list: [] } },
+        {
+          headers: {
+            'X-DomBot-Dynadot-Circuit': JSON.stringify({
+              state: 'open',
+              reason: 'failed_request_ip',
+              scope: 'global',
+              probes: 1,
+              notBefore: Date.now() + 8000,
+            }),
+          },
+        },
+      ),
+    );
+    const response = await fetch('https://api.dynadot.com/restful/v2/domains');
+    expect(response.headers.has('X-DomBot-Dynadot-Circuit')).toBe(false);
+    expect(await response.json()).toEqual({
+      code: 200,
+      data: { domain_info_list: [] },
+    });
+  });
+
   it('retains typed safe diagnostics through the real SDK without leaking the raw response', async () => {
     const send = vi.fn(
       async () =>

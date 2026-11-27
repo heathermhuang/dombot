@@ -1,5 +1,5 @@
 import type { SyncEvent } from '../../shared/sync-monitor';
-import type { DynadotCircuitStatus } from '../../shared/proxy-scheduler';
+import type { DynadotCircuitStatus } from '../../shared/dynadot-rate-limit';
 import type { RegistrarPortfolioEntry } from './registrars';
 
 /** Exact stopped-incident migration, used only by the guarded release operation.

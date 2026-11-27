@@ -1,3 +1,5 @@
+import type { DynadotCircuitStatus } from './dynadot-rate-limit';
+
 /** Queue time is separate from the transport's unchanged 30-second deadline. */
 export const PROXY_QUEUE_WAIT_MS = 120_000;
 export const PROXY_NETWORK_MS = 30_000;
@@ -10,13 +12,6 @@ export type DynadotPurpose = 'inventory' | 'pricing' | 'other';
 export type DynadotScope = 'managed' | 'unknown';
 export type DynadotOutcome =
   'failed_request_ip' | 'inventory_success' | 'uncertain';
-export interface DynadotCircuitStatus {
-  state: 'open' | 'half_open' | 'attention_required';
-  reason: 'failed_request_ip';
-  scope: 'global';
-  probes: number;
-  notBefore: number;
-}
 interface DynadotCircuit extends DynadotCircuitStatus {
   recoveryScope?: DynadotScope;
   observedAt: number;
