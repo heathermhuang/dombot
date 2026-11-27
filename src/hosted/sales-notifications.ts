@@ -1,7 +1,8 @@
 import { ownerInquiryEmails } from './notification-preferences';
+import { recipientStatus } from './verified-recipient';
 import { z } from 'zod';
 import { reserveCampaignEmail } from './email-campaign';
-import { createHmac, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { newReplyAddress, relayDisplayName } from './sales-relay-address';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import {
@@ -41,23 +42,6 @@ const leasedSchema = z
       .max(10),
   })
   .strict();
-export const salesRecipientHash = (env: HostedEnv, email: string) =>
-  createHmac('sha256', env.AUTH_PEPPER)
-    .update(`sales-recipient:v1:${email.toLowerCase()}`)
-    .digest('hex');
-export async function salesRecipient(
-  env: HostedEnv,
-  workspace: string,
-  email: string,
-) {
-  const verified = await env.CONTROL_DB.prepare(
-    'SELECT verified_at FROM sales_verified_recipients WHERE workspace_id=? AND email_hash=?',
-  )
-    .bind(workspace, salesRecipientHash(env, email))
-    .first();
-  const [local, domain] = email.split('@');
-  return { address: `${local.slice(0, 2)}…@${domain}`, verified: !!verified };
-}
 export async function salesInternal(
   env: HostedEnv,
   workspace: string,
@@ -151,7 +135,7 @@ export async function drainSalesWorkspace(
     .bind(workspace)
     .first<{ email: string }>();
   if (!owner) return;
-  if (!(await salesRecipient(env, workspace, owner.email)).verified) return;
+  if (!(await recipientStatus(env, workspace, owner.email)).verified) return;
   const due = await salesInternal(env, workspace, 'due');
   if (!due.ok) return;
   const dueAt = ((await due.json()) as { dueAt: number | null }).dueAt;

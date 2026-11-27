@@ -1,7 +1,7 @@
 import { reserveAuthEmail } from './registration';
 import { notificationFailure } from './notification-dispatch';
 import { renderEmail } from '../shared/email-layout';
-import { salesRecipient } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 
 export const SECURITY_NOTICE_LABELS: Record<string, string> = {
   'password-changed': 'Your password was changed',
@@ -47,7 +47,7 @@ export async function drainSecurityNotifications(env: HostedEnv) {
     if (
       user &&
       SECURITY_NOTICE_LABELS[item.kind] &&
-      (await salesRecipient(env, user.workspace_id, user.email)).verified
+      (await recipientStatus(env, user.workspace_id, user.email)).verified
     ) {
       try {
         await reserveAuthEmail(env);

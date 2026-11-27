@@ -23,6 +23,7 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "publish": "electron-forge publish",
+    "architecture:check": "node scripts/check-architecture.mjs",
     "lint": "eslint --ext .ts,.tsx .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json && tsc -p tsconfig.hosted.json",

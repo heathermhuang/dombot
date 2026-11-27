@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
-import { salesRecipient, salesRecipientHash } from './sales-notifications';
+import { recipientStatus, recipientEmailHash } from './verified-recipient';
 import {
   notificationPreferencesSchema,
   nextDailySlot,
@@ -180,8 +180,8 @@ export async function drainNotificationWorkspace(
     .first<{ email: string }>();
   if (
     !owner ||
-    salesRecipientHash(env, owner.email) !== saved.email_hash ||
-    !(await salesRecipient(env, workspace, owner.email)).verified
+    recipientEmailHash(env, owner.email) !== saved.email_hash ||
+    !(await recipientStatus(env, workspace, owner.email)).verified
   )
     return;
   // Recover an accepted provider receipt by replaying only its acknowledgement.

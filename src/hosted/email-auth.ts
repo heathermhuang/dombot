@@ -12,7 +12,7 @@ import {
 } from './registration';
 import { legalVersion } from './legal';
 import { renderEmail } from '../shared/email-layout';
-import { salesRecipientHash } from './sales-notifications';
+import { recordVerifiedRecipient } from './verified-recipient';
 
 interface EmailProof {
   id: string;
@@ -295,16 +295,12 @@ export class EmailAuth {
             this.env.AUTH_PEPPER,
           ).session(token);
           if (verifiedUser)
-            await db
-              .prepare(
-                'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET email_hash=excluded.email_hash,verified_at=excluded.verified_at',
-              )
-              .bind(
-                verifiedUser.workspace_id,
-                salesRecipientHash(this.env, verifiedUser.email),
-                now,
-              )
-              .run();
+            await recordVerifiedRecipient(
+              this.env,
+              verifiedUser.workspace_id,
+              verifiedUser.email,
+              now,
+            );
         } catch {
           /* Keep auth independent; the seller can verify again. */
         }

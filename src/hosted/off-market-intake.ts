@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { captureInquiryRequest } from '../shared/inquiry-identity';
-import { salesMailReady, salesRecipient } from './sales-notifications';
+import { salesMailReady } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 
 export async function offMarketIntake(request: Request, env: HostedEnv) {
@@ -58,7 +59,7 @@ export async function offMarketIntake(request: Request, env: HostedEnv) {
     .first<{ email: string; workspace_id: string }>();
   if (
     !owner ||
-    !(await salesRecipient(env, owner.workspace_id, owner.email)).verified
+    !(await recipientStatus(env, owner.workspace_id, owner.email)).verified
   )
     return closed();
   const id = owner.workspace_id;

@@ -6,7 +6,7 @@ import {
   runReferralQualification,
 } from '../../scripts/referral-browser-qualification.mjs';
 import { Accounts } from './accounts';
-import { salesRecipientHash } from './sales-notifications';
+import { recipientEmailHash } from './verified-recipient';
 import { tokenHash } from './crypto';
 import { ownerReferralActivity, saveReferralConsent } from './agent-referrals';
 import { agentListingSchema } from './agent-openapi';
@@ -1364,7 +1364,7 @@ it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS)(
               .prepare(
                 'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
               )
-              .bind(workspace, salesRecipientHash(env, email), Date.now())
+              .bind(workspace, recipientEmailHash(env, email), Date.now())
               .run();
             const token = await accounts.newSession({
               id: reviewer,

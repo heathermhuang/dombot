@@ -21,7 +21,7 @@ import {
   notificationPreferencesSchema,
   type NotificationPreferences,
 } from '../shared/notification-policy';
-import { salesRecipientHash, salesRecipient } from './sales-notifications';
+import { recipientEmailHash, recipientStatus } from './verified-recipient';
 import { page } from './views';
 
 export interface SavedNotificationPreferences {
@@ -70,7 +70,7 @@ export async function saveNotificationPreferences(
   preferences: NotificationPreferences,
   revision: string | null,
 ) {
-  const hash = salesRecipientHash(env, user.email),
+  const hash = recipientEmailHash(env, user.email),
     nextRevision = crypto.randomUUID();
   if (revision === null) {
     return env.CONTROL_DB.prepare(
@@ -143,7 +143,7 @@ export function notificationPreferenceRoutes() {
       revision: saved?.revision ?? null,
       address: user.email,
       workspaceId: user.workspace_id,
-      verified: (await salesRecipient(c.env, user.workspace_id, user.email))
+      verified: (await recipientStatus(c.env, user.workspace_id, user.email))
         .verified,
       deliveryEnabled: c.env.NOTIFICATION_MAIL_ENABLED === 'true',
       deliveries: [...deliveries, ...security],
@@ -177,7 +177,7 @@ export function notificationPreferenceRoutes() {
       const { preferences, revision } = parsed.data;
       if (
         (preferences.renewalReminders || preferences.weeklyOverview) &&
-        !(await salesRecipient(c.env, user.workspace_id, user.email)).verified
+        !(await recipientStatus(c.env, user.workspace_id, user.email)).verified
       )
         return c.json(
           {

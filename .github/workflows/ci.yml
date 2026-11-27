@@ -44,6 +44,8 @@ jobs:
         env:
           CHANGELOG_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: npm run changelog:check
+      - name: Check architecture boundaries
+        run: npm run architecture:check
       - name: Typecheck
         run: npm run typecheck
       - name: Verify pinned DomBot engine

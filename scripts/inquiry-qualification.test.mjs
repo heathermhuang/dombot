@@ -18,10 +18,8 @@ import { emptySale } from '../src/shared/hosted-sales';
 import { sourcePriceFingerprint } from '../src/core/publication/sales';
 import { MemoryDocStore } from '../src/core/storage/doc-store';
 import { configureStore, hydrateStores } from '../src/core/storage/namespace';
-import {
-  drainSalesWorkspace,
-  salesRecipientHash,
-} from '../src/hosted/sales-notifications';
+import { drainSalesWorkspace } from '../src/hosted/sales-notifications';
+import { recipientEmailHash } from '../src/hosted/verified-recipient';
 let mf, db, control, unlisted;
 beforeAll(async () => {
   mf = new Miniflare(
@@ -143,7 +141,7 @@ it('qualifies submit, captured confirmation mail, conversation/reply, replay, ra
     )
     .bind(
       workspace,
-      salesRecipientHash(env, 'owner@fixture.invalid'),
+      recipientEmailHash(env, 'owner@fixture.invalid'),
       Date.now(),
     )
     .run();
@@ -387,7 +385,7 @@ async function qualifyUnlisted(environment) {
       .prepare(
         'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
       )
-      .bind(workspace, salesRecipientHash(env, owner), Date.now()),
+      .bind(workspace, recipientEmailHash(env, owner), Date.now()),
   ]);
   vi.stubGlobal('fetch', async (url) => {
     expect(String(url)).toBe(

@@ -153,11 +153,8 @@ import {
 import { canonicalRedirect, portfolioAlias } from './launch';
 import { workspaceKey, workspaceFor, workspaceService } from './workspaces';
 import { salesPublicPath } from '../shared/sales-admission';
-import {
-  drainSales,
-  drainSalesWorkspace,
-  salesRecipient,
-} from './sales-notifications';
+import { drainSales, drainSalesWorkspace } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 import { salesHostRequest } from './sales-host-routes';
 import { refreshSalesHostnames } from './sales-hostnames';
 import { landerRequest, drainLanderConnections } from './lander-connections';
@@ -1812,7 +1809,7 @@ app.all('/w/:workspace/*', async (c) => {
     c.req.method === 'GET' &&
     user?.workspace_id === id
   )
-    return c.json(await salesRecipient(c.env, id, user.email));
+    return c.json(await recipientStatus(c.env, id, user.email));
   if (
     path.startsWith('/sales/lander/') ||
     path === '/sales/hosts' ||
@@ -2165,7 +2162,7 @@ app.all('/w/:workspace/*', async (c) => {
               purpose: 'sales-owner',
               recipientVerified:
                 c.env.SALES_MAIL_ENABLED === 'true' &&
-                (await salesRecipient(c.env, id, user.email)).verified,
+                (await recipientStatus(c.env, id, user.email)).verified,
             }
           : undefined,
     ),

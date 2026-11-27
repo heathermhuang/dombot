@@ -1,11 +1,7 @@
 import { z } from 'zod';
 import { Accounts } from './accounts';
-import {
-  salesInternal,
-  salesMailReady,
-  salesRecipient,
-  drainSalesWorkspace,
-} from './sales-notifications';
+import { salesInternal, salesMailReady, drainSalesWorkspace } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 import { parseRelayEmail, RelayInputError } from '../../hosted/email';
 import { relayMessageSchema } from '../shared/sales-relay';
 import { relaySettings, relayWorkspaceForPrefix } from './sales-relay-address';
@@ -62,7 +58,7 @@ export async function receiveSalesReply(
   )
     .bind(workspace)
     .first<{ email: string }>();
-  if (!owner || !(await salesRecipient(env, workspace, owner.email)).verified) {
+  if (!owner || !(await recipientStatus(env, workspace, owner.email)).verified) {
     message.setReject('Conversation reply address unavailable.');
     return;
   }

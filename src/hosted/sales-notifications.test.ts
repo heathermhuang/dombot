@@ -9,11 +9,12 @@ import {
 } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readdirSync, readFileSync } from 'node:fs';
+import { drainSalesWorkspace, drainSales } from './sales-notifications';
 import {
-  drainSalesWorkspace,
-  drainSales,
-  salesRecipientHash,
-} from './sales-notifications';
+  recipientEmailHash,
+  recipientStatus,
+  recordVerifiedRecipient,
+} from './verified-recipient';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { createHash } from 'node:crypto';
 import { receiveSalesReply } from './sales-relay';
@@ -140,10 +141,39 @@ async function verified() {
     .prepare(
       'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
     )
-    .bind(workspace, salesRecipientHash(e, 'seller@example.com'), Date.now())
+    .bind(workspace, recipientEmailHash(e, 'seller@example.com'), Date.now())
     .run();
   return e;
 }
+it('honors a stored v1 recipient hash and replaces it only within its workspace', async () => {
+  const e = env();
+  await db
+    .prepare(
+      'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,1)',
+    )
+    .bind(
+      workspace,
+      '5d0929ed84d2505d151b1d02c841437e3f6818b20d4452ef680b6bab95272e22',
+    )
+    .run();
+
+  expect(await recipientStatus(e, workspace, 'SELLER@example.com')).toEqual({
+    address: 'SE…@example.com',
+    verified: true,
+  });
+  const other = '77777777-7777-4777-8777-777777777777';
+  expect((await recipientStatus(e, other, 'seller@example.com')).verified).toBe(
+    false,
+  );
+
+  await recordVerifiedRecipient(e, workspace, 'replacement@example.com', 2);
+  expect(
+    (await recipientStatus(e, workspace, 'seller@example.com')).verified,
+  ).toBe(false);
+  expect(
+    (await recipientStatus(e, workspace, 'replacement@example.com')).verified,
+  ).toBe(true);
+});
 it('shares the auth campaign ceiling before sending inquiry mail', async () => {
   const e = await verified();
   e.EMAIL_CAMPAIGN_ID = 'conference-test';
@@ -549,7 +579,7 @@ it('keeps healthy account delivery moving when another dispatcher fails', async 
     .prepare(
       'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
     )
-    .bind(broken, salesRecipientHash(e, 'broken@example.com'), Date.now())
+    .bind(broken, recipientEmailHash(e, 'broken@example.com'), Date.now())
     .run();
   e.WORKSPACES = JSON.stringify([
     { id: broken, binding: 'WORKSPACE_1', label: 'Broken' },
@@ -596,7 +626,7 @@ it('leases failed platform dispatchers so the next due batch reaches healthy acc
           .prepare(
             'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,1)',
           )
-          .bind(id, salesRecipientHash(e, `unavailable-${n}@example.test`)),
+          .bind(id, recipientEmailHash(e, `unavailable-${n}@example.test`)),
       ]);
     }
     await expect(drainSales(e)).rejects.toThrow('dispatchers need attention');
@@ -642,7 +672,7 @@ it('turns off only owner alerts while verification and buyer replies continue', 
     )
     .bind(
       workspace,
-      salesRecipientHash(e, 'seller@example.com'),
+      recipientEmailHash(e, 'seller@example.com'),
       crypto.randomUUID(),
       JSON.stringify({
         renewalReminders: false,

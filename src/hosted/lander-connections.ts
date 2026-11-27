@@ -13,7 +13,7 @@ import {
   LanderPreparationPending,
   LanderCertificatePlanChanged,
 } from './lander-hosting';
-import { salesRecipient } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 import {
   dynadotDnsSetupScope,
   dynadotDnsSetupScopeSchema,
@@ -160,7 +160,7 @@ export async function landerRequest(
     !/^jobs(?:\/[0-9a-f-]{36}(?:\/(?:approve|cancel|restore))?)?$/.test(suffix)
   )
     return Response.json({ error: 'Not found' }, { status: 404 });
-  const recipient = (await salesRecipient(env, workspace, email)).verified;
+  const recipient = (await recipientStatus(env, workspace, email)).verified;
   let body: unknown;
   if (request.method === 'POST') {
     if (suffix === 'jobs') {

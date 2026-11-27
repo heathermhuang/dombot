@@ -23,7 +23,7 @@ import {
 } from './notification-dispatch';
 import { notificationDefaults } from '../shared/notification-policy';
 import { tokenHash, passwordHash } from './crypto';
-import { salesRecipientHash } from './sales-notifications';
+import { recipientEmailHash } from './verified-recipient';
 import { Accounts } from './accounts';
 import { Passkeys } from './passkeys';
 import { issueRecovery } from './registration';
@@ -164,7 +164,7 @@ describe('hosted notification preferences and admission', () => {
       .prepare(
         'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
       )
-      .bind(workspace, salesRecipientHash(env, email), Date.now())
+      .bind(workspace, recipientEmailHash(env, email), Date.now())
       .run();
     expect(
       (await request('/account/notifications', 'PATCH', body)).status,
@@ -185,7 +185,7 @@ describe('hosted notification preferences and admission', () => {
       )
       .bind(
         workspace,
-        salesRecipientHash(env, email),
+        recipientEmailHash(env, email),
         crypto.randomUUID(),
         JSON.stringify(prefs),
         Date.now(),
@@ -194,7 +194,7 @@ describe('hosted notification preferences and admission', () => {
     const url = await notificationUnsubscribeUrl(
       env,
       workspace,
-      salesRecipientHash(env, email),
+      recipientEmailHash(env, email),
     );
     await app.fetch(new Request(url), env);
     let saved = await db
@@ -234,7 +234,7 @@ describe('hosted notification preferences and admission', () => {
       )
       .bind(
         workspace,
-        salesRecipientHash(env, email),
+        recipientEmailHash(env, email),
         crypto.randomUUID(),
         JSON.stringify(prefs),
         Date.now(),
@@ -284,7 +284,7 @@ describe('hosted notification preferences and admission', () => {
       .prepare(
         'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
       )
-      .bind(workspace, salesRecipientHash(env, email), Date.now())
+      .bind(workspace, recipientEmailHash(env, email), Date.now())
       .run();
     await db
       .prepare(
@@ -292,7 +292,7 @@ describe('hosted notification preferences and admission', () => {
       )
       .bind(
         workspace,
-        salesRecipientHash(env, email),
+        recipientEmailHash(env, email),
         crypto.randomUUID(),
         JSON.stringify(preferences),
         Date.now(),
@@ -426,7 +426,7 @@ describe('hosted notification preferences and admission', () => {
       .prepare(
         'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
       )
-      .bind(workspace, salesRecipientHash(env, email), Date.now())
+      .bind(workspace, recipientEmailHash(env, email), Date.now())
       .run();
     await db
       .prepare(
@@ -495,7 +495,7 @@ it('persists a late import wake and lets the scheduler retain a provider retry c
       .prepare(
         'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
       )
-      .bind(workspace, salesRecipientHash(env, email), now)
+      .bind(workspace, recipientEmailHash(env, email), now)
       .run();
     await db
       .prepare(
@@ -503,7 +503,7 @@ it('persists a late import wake and lets the scheduler retain a provider retry c
       )
       .bind(
         workspace,
-        salesRecipientHash(env, email),
+        recipientEmailHash(env, email),
         crypto.randomUUID(),
         JSON.stringify(preferences),
         laterDailyCheck,
