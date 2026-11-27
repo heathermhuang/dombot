@@ -171,3 +171,15 @@ Afternic, Atom and Sedo use the same contiguous list partitioning. A
 market-owned batching function replaces the three implementations. The
 clients still choose their limits and issue their own requests. The market
 write service continues to own its sequential execution and result assembly.
+
+## A13. The engine pack command owns its staging lifetime
+
+The CLI creates its private temporary directory after the renderer builds
+and releases it in a finally block around packaging. The package builder
+writes the artifact and provenance lock at their existing destinations.
+The CLI emits its success receipt after releasing the staging directory.
+A thrown bundling error retains its failure status and diagnostic.
+
+Cleaning on success alone would still accumulate working copies after
+failed builds. The regression runs a real detached pack with a missing
+Worker entrypoint, then checks that its staging directory is gone.

@@ -113,3 +113,9 @@
   provider clients to one ordered batch partitioner. The baseline passed
   283 client and adapter cases. After migration, those and two focused
   wire-value cases passed, including the existing provider batching checks.
+- Reproduced staging retention on an isolated failed engine pack. The
+  missing Worker entrypoint produced its normal error and left an engine
+  directory under the fixture's temp root. The new cleanup passed the
+  regression, and real successful packaging left no engine staging
+  directory. All seven packaging tests passed and `2.2.2-hosted.27` passed
+  engine admission.

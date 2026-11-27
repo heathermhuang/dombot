@@ -157,3 +157,44 @@ it('embeds the active SDK archive and its matching provenance for standalone sou
       patch.sha256,
     );
 });
+
+it('removes the staging workspace after a Worker bundle failure', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'engine-cleanup-test-'));
+  const source = path.join(dir, 'source');
+  const staging = path.join(dir, 'staging');
+  try {
+    const snapshot = path.join(
+      root,
+      'node_modules/@domains-domains/dombot-engine/source',
+    );
+    await fs.cp(snapshot, source, { recursive: true });
+    await fs.mkdir(staging);
+    await fs.symlink(
+      path.join(root, 'node_modules'),
+      path.join(source, 'node_modules'),
+      'junction',
+    );
+    // The renderer still builds. Esbuild then fails inside the staging phase.
+    await fs.unlink(path.join(source, 'src/worker/engine.ts'));
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/dombot-engine.mjs', 'pack'],
+      {
+        cwd: source,
+        env: { ...process.env, TMPDIR: staging, TMP: staging, TEMP: staging },
+        encoding: 'utf8',
+        timeout: 40_000,
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Could not resolve "src/worker/engine.ts"');
+    expect(
+      (await fs.readdir(staging)).filter((item) =>
+        item.startsWith('dombot-engine-'),
+      ),
+    ).toEqual([]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 45_000);

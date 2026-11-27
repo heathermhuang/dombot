@@ -202,6 +202,16 @@ if (process.argv[2] === 'verify') {
 } else if (process.argv[2] === 'pack') {
   execFileSync('npm', ['run', 'web:build'], { cwd: root, stdio: 'inherit' });
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dombot-engine-'));
+  let receipt;
+  try {
+    receipt = await packEngine(temp);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+  console.log(JSON.stringify(receipt));
+} else throw Error('Usage: node scripts/dombot-engine.mjs pack|verify');
+
+async function packEngine(temp) {
   await fs.mkdir(path.join(root, 'vendor'), { recursive: true });
   await fs.mkdir(path.join(root, 'hosted'), { recursive: true });
   await fs.mkdir(path.join(temp, 'web'), { recursive: true });
@@ -359,12 +369,10 @@ if (process.argv[2] === 'verify') {
       2,
     ) + '\n',
   );
-  console.log(
-    JSON.stringify({
-      archive: archivePath,
-      version,
-      sourceSha256,
-      integrity: packed.integrity,
-    }),
-  );
-} else throw Error('Usage: node scripts/dombot-engine.mjs pack|verify');
+  return {
+    archive: archivePath,
+    version,
+    sourceSha256,
+    integrity: packed.integrity,
+  };
+}
