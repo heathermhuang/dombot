@@ -472,3 +472,10 @@ enablement changes retire the affected account's reads and its row overlays.
 Other accounts keep their pending work and pacing. The old request identity
 cannot overwrite newer detail or turn off its loading flag. A completed
 cache probe checks its identity before scheduling a registrar fallback.
+
+## A38. Inventory selection resets with its page and filter context
+
+Startup and explicit inventory tasks use the same filter defaults. Filter
+changes and page-size preferences publish page one and empty selection
+atomically. Ordinary pagination and Manage or Publish mode changes keep
+their existing context and selection behavior.

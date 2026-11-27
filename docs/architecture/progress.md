@@ -359,3 +359,8 @@
   settlement and queue invalidation. An additional case proves that a
   late result cannot turn off a newer same-row loading flag. All 50 focused
   cases passed after the change, including the pacing and rate-limit suite.
+- Consolidated inventory filter defaults and selection resets. Two
+  subscriber-level cases first reproduced intermediate preference states,
+  then verified one publication with page one and empty selection. All
+  34 focused cases passed. The `.41` and `.42` engine revisions
+  independently passed admission.
