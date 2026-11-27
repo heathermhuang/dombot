@@ -73,3 +73,17 @@ coupling between unrelated domains. Moving entire component trees would
 expand the change without addressing ownership. The existing component
 interfaces retain their shapes, and CI now rejects cycles through both
 runtime and type-only references.
+
+## A06. Encode MCP text and construct terminal market failures once
+
+The private domain and market tool registrars and the public catalog use the
+same MCP text block. The encoder owns JSON serialization and the block
+shape. Private tools keep two-space indentation. The catalog requests compact
+JSON and owns its protocol error flag where it classifies the outcome.
+
+The market write coordinator, all five adapters and the demo share the
+terminal failure constructor for errors with no saved listing. Adapters
+classify provider errors, and conversions from provider responses can still
+carry observed listing state and partial outcomes. The bulk job separately
+owns its execution statuses. Using an adapter as the shared owner would
+couple the other providers and the demo to that adapter's policy.

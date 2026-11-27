@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import type { RegistrarName } from '@aoxborrow/registrar-client';
 import { toAscii } from '../../../shared/domain-name';
 import type {
@@ -40,21 +41,6 @@ export interface WriteOptions {
   silent?: boolean;
   /** Skip a name whose synced listing already has every value asked for. */
   skipUnchanged?: boolean;
-}
-
-function failed(
-  name: string,
-  code: string,
-  message: string,
-): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
 }
 
 function enabledAdapter(accountId: string): AnyMarketAdapter {
@@ -142,7 +128,11 @@ export async function writeMarketListings(
     return (
       skipped.get(name) ??
       byName.get(name) ??
-      failed(name, 'NO_RESULT', 'The market returned no result for this name.')
+      failedMarketWrite(
+        name,
+        'NO_RESULT',
+        'The market returned no result for this name.',
+      )
     );
   });
 }
@@ -235,7 +225,7 @@ export async function pushAskingPrices(
     if (!price || (!price.amount && !price.minOffer)) {
       skipped.set(
         name,
-        failed(
+        failedMarketWrite(
           name,
           'NO_PRICE',
           'No asking price in Domains.Domains. Set a BIN price or minimum offer first.',
@@ -244,7 +234,7 @@ export async function pushAskingPrices(
     } else if (!currencies.includes(price.currency as never)) {
       skipped.set(
         name,
-        failed(
+        failedMarketWrite(
           name,
           'CURRENCY',
           `${adapter.market} prices are in ${currencies.join(', ')}; this one is in ${price.currency}.`,
@@ -281,7 +271,11 @@ export async function pushAskingPrices(
     return (
       skipped.get(name) ??
       byName.get(name) ??
-      failed(name, 'NO_RESULT', 'The market returned no result for this name.')
+      failedMarketWrite(
+        name,
+        'NO_RESULT',
+        'The market returned no result for this name.',
+      )
     );
   });
 }
@@ -419,7 +413,7 @@ export async function requestMarketVerification(
     for (const raw of names) {
       const name = toAscii(raw);
       if (held) {
-        out.push(failed(name, 'NOT_SENT', `Not sent: ${held}`));
+        out.push(failedMarketWrite(name, 'NOT_SENT', `Not sent: ${held}`));
         continue;
       }
       const result = await verifyMarketDns(accountId, name);

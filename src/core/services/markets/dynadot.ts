@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import { assertDomainName, toAscii } from '../../../shared/domain-name';
 import {
   DYNADOT_CURRENCIES,
@@ -255,21 +256,6 @@ export function listingFor(
   };
 }
 
-function failed(
-  name: string,
-  code: string,
-  message: string,
-): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
-}
-
 /** DomBot unlocked a name to write and couldn't lock it again. */
 class RelockError extends Error {}
 
@@ -283,7 +269,7 @@ function failedFrom(
   currency?: string,
 ): MarketWriteResult {
   if (error instanceof DynadotError && error.code === 'ACCOUNT_LOCKED') {
-    return failed(name, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED);
+    return failedMarketWrite(name, 'ACCOUNT_LOCKED', ACCOUNT_LOCKED);
   }
   // Dynadot documents 32 listing currencies, but one account took only 14
   // (observed): "The value for parameter currency is invalid."
@@ -291,14 +277,14 @@ function failedFrom(
     error instanceof DynadotError &&
     /parameter currency is invalid/i.test(error.message)
   ) {
-    return failed(
+    return failedMarketWrite(
       name,
       'CURRENCY',
       `Dynadot didn’t accept ${currency ?? 'the currency'} for this listing.`,
     );
   }
   if (error instanceof RelockError) {
-    return failed(name, 'RELOCK_FAILED', error.message);
+    return failedMarketWrite(name, 'RELOCK_FAILED', error.message);
   }
   const code =
     error instanceof MarketUnsupportedError
@@ -306,7 +292,7 @@ function failedFrom(
       : error instanceof DynadotError
         ? error.code
         : 'UNKNOWN';
-  return failed(
+  return failedMarketWrite(
     name,
     code,
     error instanceof Error ? error.message : String(error),
@@ -337,7 +323,7 @@ function written(
 
 /** A listing with a buyer's purchase under way: written neither way. */
 function onHold(name: string): MarketWriteResult {
-  return failed(
+  return failedMarketWrite(
     name,
     'ON_HOLD',
     'A buyer’s purchase is under way on Dynadot, so the listing stays as it is.',
@@ -718,7 +704,7 @@ export class DynadotAdapter implements MarketAdapter {
           out.push(
             (await this.client.verification(name))
               ? pendingResult(row)
-              : failed(
+              : failedMarketWrite(
                   name,
                   'NOT_FOUND',
                   `${name} isn’t on Dynadot’s list of names held elsewhere any more.`,
@@ -819,7 +805,7 @@ export class DynadotAdapter implements MarketAdapter {
       if (await this.client.holds(name)) return ok(name);
       const result = await this.client.verifyExternal([name]);
       if (result.verified.includes(name)) return ok(name);
-      return failed(
+      return failedMarketWrite(
         name,
         'NOT_VERIFIED',
         `Dynadot didn’t find ${name}’s ownership verification yet. A new TXT record can take a while to show, and Dynadot also checks on its own.`,

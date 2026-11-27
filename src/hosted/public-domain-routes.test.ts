@@ -1075,8 +1075,18 @@ describe('public agent catalog', () => {
       arguments: { domain: 'working.io' },
     });
     const payload = await result.json();
-    expect(JSON.parse(payload.result.content[0].text)).toMatchObject({
-      askingPrice: override,
+    const listing = JSON.parse(payload.result.content[0].text);
+    expect(payload.result.content).toEqual([
+      { type: 'text', text: JSON.stringify(listing) },
+    ]);
+    expect(listing).toMatchObject({ askingPrice: override });
+    const missing = await send('tools/call', {
+      name: 'domain_price',
+      arguments: { domain: 'unlisted.example' },
+    });
+    expect((await missing.json()).result).toEqual({
+      content: [{ type: 'text', text: '{"error":"Listing unavailable."}' }],
+      isError: true,
     });
 
     const tenant = await mf.getWorker('tenant2');

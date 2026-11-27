@@ -55,3 +55,13 @@
   mobile Chrome against the disposable local fixture. The manual account
   QA server remains a separate opt-in fixture. Repository CI configuration
   is updated. Verification in this worktree used local fixtures and builds.
+
+## 2026-11-28 continuation
+
+- Established the exact private and public MCP wire responses before editing.
+  Two private tool groups and the hosted catalog now share the same JSON
+  text encoder. Migrated provider, write service and demo terminal failures
+  to one constructor. The post-change focused run passed 229 cases, and the
+  local hosted MCP route verified compact JSON and unavailable-listing errors.
+  Typecheck, lint and architecture checks passed. The engine was rebuilt and
+  verified as `2.2.2-hosted.20`.

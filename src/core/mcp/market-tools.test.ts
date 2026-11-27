@@ -218,7 +218,11 @@ beforeEach(async () => {
 
 describe('market tools', () => {
   it('lists accounts without secrets', async () => {
-    const result = await call('market_list');
+    const response = await tools.get('market_list')!({});
+    const result = JSON.parse(response.content[0].text);
+    expect(response).toEqual({
+      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+    });
     expect(result.accounts).toEqual([
       expect.objectContaining({
         accountId: ID,

@@ -1,3 +1,4 @@
+import { jsonToolResult } from '../shared/mcp-json';
 import {
   agentConnectPage,
   agentConnectPath,
@@ -380,9 +381,6 @@ agentRoutes.post('/mcp/catalog', bodyLimit({ maxSize: 16384 }), async (c) => {
     destructiveHint: false,
     openWorldHint: true,
   };
-  const result = (data: object) => ({
-    content: [{ type: 'text' as const, text: JSON.stringify(data) }],
-  });
   server.registerTool(
     'domain_search',
     {
@@ -402,10 +400,10 @@ agentRoutes.post('/mcp/catalog', bodyLimit({ maxSize: 16384 }), async (c) => {
       const parsed = agentSearchSchema.safeParse({ ...fields, q: query });
       if (!parsed.success)
         return {
-          ...result({ error: parsed.error.issues[0].message }),
+          ...jsonToolResult({ error: parsed.error.issues[0].message }, 0),
           isError: true,
         };
-      return result(await search(c.env, parsed.data, source, c));
+      return jsonToolResult(await search(c.env, parsed.data, source, c), 0);
     },
   );
   server.registerTool(
@@ -419,9 +417,12 @@ agentRoutes.post('/mcp/catalog', bodyLimit({ maxSize: 16384 }), async (c) => {
     async ({ domain }) => {
       const live = await readAgentListing(c.env, domain);
       if (!live)
-        return { ...result({ error: 'Listing unavailable.' }), isError: true };
+        return {
+          ...jsonToolResult({ error: 'Listing unavailable.' }, 0),
+          isError: true,
+        };
       await track(c, recordAgentEvent(c.env, [live], 'price', source));
-      return result(live.listing);
+      return jsonToolResult(live.listing, 0);
     },
   );
   const transport = new WebStandardStreamableHTTPServerTransport({

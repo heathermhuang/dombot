@@ -325,13 +325,22 @@ describe('json() payload shape', () => {
   it('wraps a result in a single pretty-printed text block', async () => {
     const tool = tools.get('registrar_list')!;
     const res = await tool.handler({});
-    expect(res.content).toHaveLength(1);
-    expect(res.content[0]).toMatchObject({ type: 'text' });
-    expect(JSON.parse(res.content[0].text)).toEqual({
-      accounts: [],
-      all: ['dynadot', 'porkbun', 'godaddy'],
-      configured: ['dynadot'],
-      active: ['dynadot'],
+    expect(res).toEqual({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              all: ['dynadot', 'porkbun', 'godaddy'],
+              accounts: [],
+              configured: ['dynadot'],
+              active: ['dynadot'],
+            },
+            null,
+            2,
+          ),
+        },
+      ],
     });
   });
 });
