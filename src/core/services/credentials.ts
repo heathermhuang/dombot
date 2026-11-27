@@ -13,8 +13,6 @@ import { serialByKey } from './serial-by-key';
 // fail, which `setStoredCredentials` surfaces to the caller so the Settings
 // save shows the error instead of silently storing keys in the clear.
 
-export { CREDENTIALS_NAMESPACE };
-
 const store = new Namespace<RegistrarCredentials>(CREDENTIALS_NAMESPACE);
 const saveInOrder = serialByKey();
 

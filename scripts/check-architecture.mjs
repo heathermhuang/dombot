@@ -137,6 +137,39 @@ function cyclicEdges(edges) {
   );
 }
 
+function earlyStorageViolations(edges) {
+  const imports = new Map();
+  for (const { file, target, typeOnly } of edges) {
+    if (typeOnly) continue;
+    if (!imports.has(file)) imports.set(file, []);
+    imports.get(file).push(target);
+  }
+  const violations = [];
+  for (const entry of [
+    'src/worker/mcp-preflight.ts',
+    'src/electron/storage/migrate.ts',
+  ]) {
+    const seen = new Set();
+    const pending = [entry];
+    for (const file of pending) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (
+        file.startsWith('src/core/services/') ||
+        file === 'src/core/mcp/oauth.ts' ||
+        file === 'src/core/storage/namespace.ts'
+      ) {
+        violations.push(
+          `${entry} reaches stateful module ${file} before storage boot`,
+        );
+        continue;
+      }
+      pending.push(...(imports.get(file) ?? []));
+    }
+  }
+  return violations;
+}
+
 if (process.argv[2] === '--storage') {
   const storage = scanNamespaceOwnership(root, files, options);
   console.log(JSON.stringify(storage, null, 2));
@@ -164,6 +197,7 @@ if (process.argv[2] === '--storage') {
 
 function checkArchitecture(edges, cyclesWithTypes) {
   const { owners, violations } = scanNamespaceOwnership(root, files, options);
+  violations.push(...earlyStorageViolations(edges));
   for (const { file, target, line } of edges) {
     const isShared = file.startsWith('src/shared/');
     const isCore = file.startsWith('src/core/');

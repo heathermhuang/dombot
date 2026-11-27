@@ -3,8 +3,8 @@ import path from 'node:path';
 import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
 import type { DocStore } from '../../core/storage/doc-store';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
-import { CREDENTIALS_NAMESPACE } from '../../core/services/credentials';
-import { MCP_NAMESPACE, legacyTokenEntry } from '../../core/mcp/oauth';
+import { CREDENTIALS_NAMESPACE, MCP_NAMESPACE } from '../../core/storage/names';
+import { legacyTokenEntry } from '../../core/mcp/storage-contract';
 
 // One-time migration from the pre-DocStore layout. Every JSON store kept its
 // file name and shape under FsDocStore, so nothing needs rewriting except

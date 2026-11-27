@@ -109,3 +109,29 @@ it(
     }),
   15_000,
 );
+
+it(
+  'keeps early storage readers out of runtime namespace registration',
+  async () =>
+    storageFixture(async (write, check) => {
+      await write('src/core/mcp/oauth.ts', 'export const fixture = true;\n');
+      await write(
+        'src/core/mcp/storage-contract.ts',
+        "export { fixture } from './oauth';\n",
+      );
+      await write(
+        'src/worker/mcp-preflight.ts',
+        "import { fixture } from '../core/mcp/storage-contract';\nexport const read = fixture;\n",
+      );
+      await write(
+        'src/electron/storage/migrate.ts',
+        "import type { Namespace } from '../../core/storage/namespace';\nexport type Store = Namespace;\n",
+      );
+      const result = check();
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe(
+        'src/worker/mcp-preflight.ts reaches stateful module src/core/mcp/oauth.ts before storage boot',
+      );
+    }),
+  15_000,
+);

@@ -1,3 +1,12 @@
+import { MCP_NAMESPACE } from '../storage/names';
+import {
+  isMcpTokenExpired,
+  mcpTokenExpiry,
+  mcpTokenKey,
+  MCP_TOKEN_PREFIX,
+  TOKEN_TTL_SEC,
+  type StoredToken,
+} from './storage-contract';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { McpClient, McpPendingApproval } from '../../shared/ipc';
@@ -27,10 +36,6 @@ const MAX_UNPAIRED_CLIENTS = 50;
  *  one — its newest request replaces the older — and past the cap the oldest
  *  request is dropped, so an attacker can't crowd out or bury the real one. */
 const MAX_PENDING_APPROVALS = 10;
-// Access tokens are long-lived, but the bearer check requires an explicit
-// expiry, so we set a far-future one.
-const TOKEN_TTL_SEC = 365 * 24 * 60 * 60;
-
 /** What the authorize step needs to remember until the token exchange. */
 export interface AuthorizationParams {
   state?: string;
@@ -53,17 +58,6 @@ interface StoredAuthCode {
   expiresAt: number;
 }
 
-/** A token record — keyed by the token's hash, never the token itself. */
-export interface StoredToken {
-  resource?: string;
-  clientId: string;
-  clientName: string;
-  scopes: string[];
-  pairedAt: number;
-  /** Seconds since epoch. */
-  expiresAt: number;
-}
-
 export interface PendingApproval {
   id: string;
   clientId: string;
@@ -77,12 +71,10 @@ export interface PendingApproval {
 
 type Record_ = StoredClient | StoredAuthCode | StoredToken | PendingApproval;
 
-export const MCP_NAMESPACE = 'mcp';
 const store = new Namespace<Record_>(MCP_NAMESPACE);
 
 const CLIENT = 'client:';
 const CODE = 'code:';
-const TOKEN = 'token:';
 const PENDING = 'pending:';
 
 function entries<T extends Record_>(prefix: string): [string, T][] {
@@ -96,17 +88,6 @@ function entries<T extends Record_>(prefix: string): [string, T][] {
 function randomHex(bytes: number): string {
   const buf = crypto.getRandomValues(new Uint8Array(bytes));
   return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** SHA-256 of a token, hex — the key a token is stored under. */
-export async function hashToken(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(token),
-  );
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
 }
 
 /** PKCE S256: base64url(sha256(verifier)) must equal the challenge. */
@@ -145,7 +126,7 @@ export function pruneStale(now = Date.now()): void {
     if (now - p.createdAt > PENDING_TTL_MS) void store.delete(PENDING + id);
   }
   const paired = new Set(
-    entries<StoredToken>(TOKEN).map(([, t]) => t.clientId),
+    entries<StoredToken>(MCP_TOKEN_PREFIX).map(([, t]) => t.clientId),
   );
   const pendingClients = new Set(
     entries<PendingApproval>(PENDING).map(([, p]) => p.clientId),
@@ -374,9 +355,9 @@ export async function exchangeAuthorizationCode(
     scopes: rec.scopes,
     resource: rec.resource,
     pairedAt: Date.now(),
-    expiresAt: nowSec() + TOKEN_TTL_SEC,
+    expiresAt: mcpTokenExpiry(),
   };
-  void store.set(TOKEN + (await hashToken(accessToken)), token);
+  void store.set(await mcpTokenKey(accessToken), token);
   // Also covers "the paired-client list changed" so an open settings page
   // refreshes without a reload.
   broadcastApprovalsChanged();
@@ -393,9 +374,8 @@ export async function exchangeAuthorizationCode(
 export async function verifyAccessToken(
   token: string,
 ): Promise<AuthInfo | null> {
-  const rec = store.get(TOKEN + (await hashToken(token))) as
-    StoredToken | undefined;
-  if (!rec || rec.expiresAt < nowSec()) return null;
+  const rec = store.get(await mcpTokenKey(token)) as StoredToken | undefined;
+  if (!rec || isMcpTokenExpired(rec.expiresAt)) return null;
   return {
     token,
     clientId: rec.clientId,
@@ -411,7 +391,7 @@ export async function revokeToken(
   client: OAuthClientInformationFull,
   token: string,
 ): Promise<void> {
-  const key = TOKEN + (await hashToken(token));
+  const key = await mcpTokenKey(token);
   const rec = store.get(key) as StoredToken | undefined;
   if (rec && rec.clientId === client.client_id) {
     await store.delete(key);
@@ -424,7 +404,7 @@ export async function revokeToken(
 /** Distinct paired clients (by client id), most recent first. */
 export function listMcpClients(): McpClient[] {
   const byClient = new Map<string, McpClient>();
-  for (const [, t] of entries<StoredToken>(TOKEN)) {
+  for (const [, t] of entries<StoredToken>(MCP_TOKEN_PREFIX)) {
     const existing = byClient.get(t.clientId);
     if (!existing || t.pairedAt > existing.pairedAt) {
       byClient.set(t.clientId, {
@@ -439,34 +419,14 @@ export function listMcpClients(): McpClient[] {
 
 /** Whether any client is paired (an upgrade hint for the MCP default). */
 export function hasPairedClients(): boolean {
-  return entries<StoredToken>(TOKEN).length > 0;
+  return entries<StoredToken>(MCP_TOKEN_PREFIX).length > 0;
 }
 
 /** Revokes every token issued to a client, un-pairing it. */
 export async function revokeMcpClient(clientId: string): Promise<void> {
-  for (const [hash, t] of entries<StoredToken>(TOKEN)) {
-    if (t.clientId === clientId) await store.delete(TOKEN + hash);
+  for (const [hash, t] of entries<StoredToken>(MCP_TOKEN_PREFIX)) {
+    if (t.clientId === clientId) await store.delete(MCP_TOKEN_PREFIX + hash);
   }
   await store.delete(CLIENT + clientId);
   broadcastApprovalsChanged();
-}
-
-/**
- * The store entry for a token issued by an earlier DomBot (the desktop's
- * mcp-tokens.json), so a host's storage migration can keep the pairing. Runs
- * before hydration, hence returns the raw entry rather than writing it.
- */
-export async function legacyTokenEntry(
-  info: AuthInfo,
-): Promise<{ key: string; value: StoredToken }> {
-  return {
-    key: TOKEN + (await hashToken(info.token)),
-    value: {
-      clientId: info.clientId,
-      clientName: String(info.extra?.clientName ?? info.clientId),
-      scopes: info.scopes ?? [],
-      pairedAt: Number(info.extra?.pairedAt ?? 0),
-      expiresAt: info.expiresAt ?? nowSec() + TOKEN_TTL_SEC,
-    },
-  };
 }

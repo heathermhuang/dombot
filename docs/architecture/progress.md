@@ -135,3 +135,14 @@
 - Removed three staging copies matching this worktree's package
   provenance, reclaiming 57,599,392 bytes. The durable package receipts
   remain in the corresponding Git commits.
+
+## Cold storage and D1 continuation
+
+- Extracted the durable MCP storage contract from the OAuth service,
+  migrated Worker preflight and Electron legacy readers, and removed the
+  credential service's name forwarding. Existing pairing keys, expiry
+  semantics and the fail-closed enable setting are preserved. All 74
+  tests passed before and after the change, with two added fixtures for
+  the cold read budget and desktop file migration. Architecture checks
+  reject transitive stateful dependencies on both cold paths, and the
+  pinned `2.2.2-hosted.28` engine passed admission.

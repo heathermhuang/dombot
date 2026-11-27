@@ -6,6 +6,8 @@ import {
   isNumberFormatId,
 } from '../../shared/money';
 import { Namespace } from '../storage/namespace';
+import { SETTINGS_NAMESPACE } from '../storage/names';
+import { isMcpEnabled, MCP_ENABLED_KEY } from '../mcp/storage-contract';
 
 // User-adjustable settings, one storage key per setting in the `settings`
 // namespace. Like folders and the pricing overrides (and unlike the caches in
@@ -14,7 +16,7 @@ import { Namespace } from '../storage/namespace';
 const DEFAULTS: AppSettings = {
   autoSyncIntervalMinutes: 24 * 60, // 24 hours
   recentNameservers: [],
-  mcpEnabled: false,
+  [MCP_ENABLED_KEY]: false,
   preferredCurrency: DEFAULT_CURRENCY,
   numberFormat: DEFAULT_NUMBER_FORMAT,
   updateChecks: true,
@@ -23,7 +25,7 @@ const DEFAULTS: AppSettings = {
 /** How many recent nameserver sets to keep. */
 const MAX_RECENT_NAMESERVERS = 3;
 
-const store = new Namespace<unknown>('settings');
+const store = new Namespace<unknown>(SETTINGS_NAMESPACE);
 
 /** Merge over defaults and coerce to valid values, defending against a
  *  hand-edited or partial store. */
@@ -45,10 +47,7 @@ function normalize(raw: Partial<AppSettings>): AppSettings {
         ? Math.floor(minutes)
         : DEFAULTS.autoSyncIntervalMinutes,
     recentNameservers: recent,
-    mcpEnabled:
-      typeof raw.mcpEnabled === 'boolean'
-        ? raw.mcpEnabled
-        : DEFAULTS.mcpEnabled,
+    [MCP_ENABLED_KEY]: isMcpEnabled(raw[MCP_ENABLED_KEY]),
     // One of the 30 DomBot converts; one saved before the limit reads as USD.
     preferredCurrency:
       typeof raw.preferredCurrency === 'string' &&

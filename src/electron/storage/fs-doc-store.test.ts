@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FsDocStore } from './fs-doc-store';
-import { migrateLegacyCredentials } from './migrate';
+import { migrateLegacyCredentials, migrateLegacyMcpTokens } from './migrate';
+import { createHash } from 'node:crypto';
 import { runMigrations } from '../../core/storage/migrations';
 import { MemoryDocStore } from '../../core/storage/doc-store';
 
@@ -165,4 +166,35 @@ describe('migrateLegacyCredentials', () => {
     expect(fs.existsSync(legacy)).toBe(true);
     expect(await store.list('registrar-credentials')).toEqual({});
   });
+});
+
+it('migrates a legacy pairing to its existing durable key once', async () => {
+  const file = path.join(dir, 'mcp-tokens.json');
+  const token = 'synthetic-legacy-pairing';
+  fs.writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        token,
+        clientId: 'fixture-client',
+        expiresAt: 4_000_000_000,
+        scopes: ['portfolio'],
+        extra: { pairedAt: 45, clientName: 'Fixture Client' },
+      },
+    ]),
+  );
+  const store = new FsDocStore(dir);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(1);
+  expect(await store.list('mcp')).toEqual({
+    ['token:' + createHash('sha256').update(token).digest('hex')]: {
+      clientId: 'fixture-client',
+      clientName: 'Fixture Client',
+      expiresAt: 4_000_000_000,
+      scopes: ['portfolio'],
+      pairedAt: 45,
+    },
+  });
+  expect(fs.existsSync(file)).toBe(false);
+  expect(fs.existsSync(file + '.pre-v1.bak')).toBe(true);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
 });

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { mcpPreflight } from './mcp-preflight';
-import { hashToken } from '../core/mcp/oauth';
+import { createHash } from 'node:crypto';
 import { MemoryDocStore } from '../core/storage/doc-store';
 import { EncryptedDocStore, aesGcmCipher } from '../core/storage/encrypted';
 import { deriveEncryptionKey, parseRootSecret } from './keys';
@@ -8,6 +8,7 @@ import { deriveEncryptionKey, parseRootSecret } from './keys';
 const root = btoa('synthetic-test-root-key-32-bytes!!');
 const basePath = '/w/11111111-1111-4111-8111-111111111111';
 const token = 'a'.repeat(64);
+const tokenKey = 'token:' + createHash('sha256').update(token).digest('hex');
 let raw: MemoryDocStore;
 let encrypted: EncryptedDocStore;
 let reads: string[];
@@ -45,7 +46,7 @@ beforeEach(async () => {
     },
   } as Env;
   await encrypted.put('settings', 'mcpEnabled', true);
-  await encrypted.put('mcp', 'token:' + (await hashToken(token)), {
+  await encrypted.put('mcp', tokenKey, {
     expiresAt: Math.floor(Date.now() / 1000) + 60,
     resource: 'https://workspace.example' + basePath + '/mcp',
   });
@@ -82,20 +83,30 @@ describe('hosted MCP admission before tenant queue', () => {
       404,
     );
     await encrypted.put('settings', 'mcpEnabled', true);
-    await encrypted.put('mcp', 'token:' + (await hashToken(token)), {
+    await encrypted.put('mcp', tokenKey, {
       expiresAt: 1,
       resource: 'https://workspace.example' + basePath + '/mcp',
     });
     expect((await mcpPreflight(request('Bearer ' + token), env))?.status).toBe(
       401,
     );
-    await raw.delete('mcp', 'token:' + (await hashToken(token)));
+    await raw.delete('mcp', tokenKey);
     expect((await mcpPreflight(request('Bearer ' + token), env))?.status).toBe(
       401,
     );
   });
+  it('looks up the existing token key and requires an explicitly enabled setting', async () => {
+    expect(await mcpPreflight(request('Bearer ' + token), env)).toBeNull();
+    expect(reads).toEqual(['settings/mcpEnabled', 'mcp/' + tokenKey]);
+    reads.length = 0;
+    await encrypted.put('settings', 'mcpEnabled', 'true');
+    expect((await mcpPreflight(request('Bearer ' + token), env))?.status).toBe(
+      404,
+    );
+    expect(reads).toEqual(['settings/mcpEnabled']);
+  });
   it('refuses a token minted for another workspace resource', async () => {
-    await encrypted.put('mcp', 'token:' + (await hashToken(token)), {
+    await encrypted.put('mcp', tokenKey, {
       expiresAt: 9999999999,
       resource: 'https://other.example/mcp',
     });

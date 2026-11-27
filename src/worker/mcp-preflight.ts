@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { hashToken } from '../core/mcp/oauth';
+import {
+  isMcpEnabled,
+  isMcpTokenExpired,
+  mcpTokenKey,
+  MCP_ENABLED_KEY,
+} from '../core/mcp/storage-contract';
+import { MCP_NAMESPACE, SETTINGS_NAMESPACE } from '../core/storage/names';
 import { EncryptedDocStore, aesGcmCipher } from '../core/storage/encrypted';
 import { deriveEncryptionKey, parseRootSecret } from './keys';
 import { D1DocStore } from './storage/d1-doc-store';
@@ -53,7 +59,7 @@ export async function mcpPreflight(
       await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
     ),
   );
-  if ((await store.get('settings', 'mcpEnabled')) !== true)
+  if (!isMcpEnabled(await store.get(SETTINGS_NAMESPACE, MCP_ENABLED_KEY)))
     return Response.json(
       { error: 'MCP server is disabled' },
       { status: 404, headers: cors },
@@ -61,10 +67,10 @@ export async function mcpPreflight(
   if (delegated) return null;
   const token = z
     .object({ expiresAt: z.number(), resource: z.string() })
-    .safeParse(await store.get('mcp', 'token:' + (await hashToken(match![1]))));
+    .safeParse(await store.get(MCP_NAMESPACE, await mcpTokenKey(match![1])));
   if (
     !token.success ||
-    token.data.expiresAt < Math.floor(Date.now() / 1000) ||
+    isMcpTokenExpired(token.data.expiresAt) ||
     token.data.resource !== resource
   )
     return fail();

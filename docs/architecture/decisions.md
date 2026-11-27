@@ -197,3 +197,18 @@ collisions before an export can overwrite another owner's state. It keeps
 the runtime registry and its hydration and backup behavior intact. The
 guard covers the portable namespace class; direct D1 table lineage is a
 separate audit.
+
+## A15. Cold readers share the MCP storage contract
+
+The desktop migration and Worker preflight both read or write durable MCP
+data before the in-memory namespaces are hydrated. They use the same leaf
+token-key, expiry and setting codec as the hydrated service. Worker
+preflight retains its own resource-bound check and reads only the enable
+setting and the one token record. The Electron credential migration and
+sealing setup import the canonical namespace name directly.
+
+Sharing the OAuth module for its hash or migration helper started
+namespace registration as an import side effect. Keeping the record codec
+below the service allows both paths to retain their existing bytes without
+starting OAuth. The architecture check follows runtime imports from the
+two entry points and rejects stateful dependencies.

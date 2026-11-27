@@ -1,6 +1,8 @@
 import { app, safeStorage } from 'electron';
-import { CREDENTIALS_NAMESPACE } from '../../core/services/credentials';
-import { MARKET_CREDENTIALS_NAMESPACE } from '../../core/storage/names';
+import {
+  CREDENTIALS_NAMESPACE,
+  MARKET_CREDENTIALS_NAMESPACE,
+} from '../../core/storage/names';
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import {
   configureStore,
