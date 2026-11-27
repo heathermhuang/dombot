@@ -655,3 +655,8 @@
   with a NaN budget. All 208 migrated market tests passed, with the
   original backoff, write and limiter contracts covered. The Web build
   and engine `.67` admission passed.
+- Reproduced Sedo replaying a domain deletion four times for both E6
+  and E12 fault bodies carried by HTTP 502. The provider's existing
+  busy-fault list now owns write admission. Both refusals send once.
+  Busy writes and the existing idempotent-read policies remain covered.
+  All 210 market tests, the Web build and engine `.68` admission passed.

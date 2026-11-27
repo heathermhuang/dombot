@@ -688,3 +688,9 @@ A retry delegated to a rate limiter consumes one attempt. Afternic applies
 its shared cooldown only when it will retry and keeps the 1 s base delay.
 The other adapters keep the 2 s base delay. The default remains three
 retries. A NaN budget does not admit another attempt.
+
+## A64. Sedo busy faults authorize write retries
+
+The existing busy-fault list is the authority on whether an ambiguous
+Sedo write may be replayed. Its read retry policy also considers the
+transport status. One fault decision supplies both paths.

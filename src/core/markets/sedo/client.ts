@@ -584,9 +584,8 @@ export class SedoClient {
       clock: this.clock,
       maxRetries: this.maxRetries,
       onFailure(error) {
-        if (!(error instanceof SedoError) || !error.retryable) return 'stop';
-        // A busy fault can be retried even for a write.
-        return /^E\d+$/.test(error.code) || options.idempotent
+        if (!(error instanceof SedoError)) return 'stop';
+        return (options.idempotent ? error.retryable : error.busyFault)
           ? 'backoff'
           : 'stop';
       },

@@ -128,3 +128,7 @@ The [market retry runner](../../src/core/markets/request-retry.ts) owns
 attempt accounting and exponential backoff. Atom, Dynadot and Spaceship
 retain their one-shot write paths. Sedo and Afternic specify when their
 provider protocols permit writes to be replayed.
+
+The [Sedo error contract](../../src/core/markets/sedo/errors.ts) owns
+the busy-fault set that permits a write retry. Sedo reads also use the
+typed transport status.
