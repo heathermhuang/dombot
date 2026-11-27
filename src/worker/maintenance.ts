@@ -1,3 +1,11 @@
+import {
+  FOLDERS_NAMESPACE,
+  MCP_NAMESPACE,
+  RENEWAL_DECISIONS_NAMESPACE,
+  SETTINGS_NAMESPACE,
+  SYNC_MONITOR_NAMESPACE,
+} from '../core/storage/names';
+import { NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE } from '../shared/notification-policy';
 import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
 import { flushWrites } from '../core/storage/namespace';
 import { SCHEMA_VERSION } from '../core/storage/migrations';
@@ -58,14 +66,15 @@ const infrastructure = new Set([
   'retired_roots',
   'root_request_leases',
 ]);
-const noMaintenance = new Set([
-  'settings',
-  'folders',
-  'mcp',
-  'sync-monitor',
-  'renewal-decisions',
-  'notification-preference-drafts',
-]);
+const noMaintenance: readonly string[] = [
+  SETTINGS_NAMESPACE,
+  FOLDERS_NAMESPACE,
+  MCP_NAMESPACE,
+  SYNC_MONITOR_NAMESPACE,
+  RENEWAL_DECISIONS_NAMESPACE,
+  NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
+];
+const nonWorkParameters = noMaintenance.map(() => '?').join(',');
 const workNamespaces = new Set([
   'market-accounts',
   'market-credentials',
@@ -128,8 +137,8 @@ export async function readMaintenanceState(
       return unknownMaintenance();
     const result = await env.DB.batch([
       env.DB.prepare(
-        "SELECT ns,key,value FROM docs WHERE ns NOT IN ('settings','folders','mcp','sync-monitor','renewal-decisions','notification-preference-drafts') ORDER BY ns,key LIMIT 101",
-      ),
+        `SELECT ns,key,value FROM docs WHERE ns NOT IN (${nonWorkParameters}) ORDER BY ns,key LIMIT 101`,
+      ).bind(...noMaintenance),
       env.DB.prepare(
         'SELECT ' +
           MAINTENANCE_TABLES.map(
@@ -195,7 +204,7 @@ export async function readMaintenanceState(
       ) {
         // Merely toggling an unconfigured registrar does not create work.
       } else if (workNamespaces.has(row.ns)) return state('stored-work');
-      else if (!noMaintenance.has(row.ns)) return unknownMaintenance();
+      else if (!noMaintenance.includes(row.ns)) return unknownMaintenance();
     }
     const bytes = await crypto.subtle.digest(
       'SHA-256',

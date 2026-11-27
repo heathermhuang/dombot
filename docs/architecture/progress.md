@@ -162,3 +162,12 @@
   migration replay counts agree on 41 tenant tables and 61 control-plane
   physical tables, including five FTS shadows. The report also resolves
   the publication generation's trigger writers and the inquiry table rebuild.
+- Bound the maintenance filter from its canonical six-namespace policy and
+  migrated notification backup, renewal decisions and sync monitor reads to
+  durable name and key definitions. The new test inserts 606 ignored rows
+  and preserves the empty revision. The focused maintenance, backup,
+  notification and monitoring suites passed 71 tests, with one opt-in
+  browser test skipped. The `2.2.2-hosted.31` engine passed admission.
+- Re-checked all 40 portable namespace names, owners and flags against the
+  prior inventory and both physical D1 table inventories against independent
+  migration replay. They matched, and the migration streams are unchanged.

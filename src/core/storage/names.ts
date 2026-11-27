@@ -4,6 +4,10 @@
 
 export const MCP_NAMESPACE = 'mcp';
 export const SETTINGS_NAMESPACE = 'settings';
+export const FOLDERS_NAMESPACE = 'folders';
+export const RENEWAL_DECISIONS_NAMESPACE = 'renewal-decisions';
+export const SYNC_MONITOR_NAMESPACE = 'sync-monitor';
+export const SYNC_DIAGNOSTICS_KEY = 'diagnostics';
 export const CREDENTIALS_NAMESPACE = 'registrar-credentials';
 export const RENEWAL_PRICES_NAMESPACE = 'domain-prices';
 
@@ -22,6 +26,6 @@ export function storageLogKey(namespace: string, key: string): string {
   return (
     namespace +
     '/' +
-    (namespace === 'renewal-decisions' ? '[private-choice]' : key)
+    (namespace === RENEWAL_DECISIONS_NAMESPACE ? '[private-choice]' : key)
   );
 }

@@ -49,6 +49,26 @@ it('reminder choices and mail ledgers do not restart registrar polling for an em
   const result = await readMaintenanceState(env);
   expect(result.state).toBe('empty');
 });
+it('keeps every non-work namespace out of the bounded read and empty revision', async () => {
+  const empty = await readMaintenanceState(env);
+  expect(empty.state).toBe('empty');
+  const ignored = [
+    'settings',
+    'folders',
+    'mcp',
+    'sync-monitor',
+    'renewal-decisions',
+    'notification-preference-drafts',
+  ];
+  const write = sqlite.prepare(
+    'INSERT INTO docs(ns,key,value,updated_at) VALUES(?,?,?,0)',
+  );
+  for (const name of ignored)
+    for (let index = 0; index < 101; index++)
+      write.run(name, 'fixture:' + index, '{}');
+  expect(await readMaintenanceState(env)).toEqual(empty);
+});
+
 async function doc(ns: string, key: string, value: unknown) {
   const cipher = await aesGcmCipher(
     await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),

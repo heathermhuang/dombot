@@ -238,3 +238,17 @@ The lineage report derives schema provenance by replaying the ordered
 migrations. It also records static library SQL and trigger writers without
 assigning ownership from a file match alone. A regression checks an inquiry
 table replacement, a publication fence trigger, and FTS shadow table typing.
+
+## A18. One policy list defines non-work maintenance rows
+
+Maintenance selects a bounded set of persisted work rows. The SQL filter now
+binds the same list that the fallback classifier uses. The list points to
+durable names owned by the storage and notification contracts. Renewal draft
+backups, notification decisions and cold sync diagnostics use those names and
+record keys at their own boundaries.
+
+A second SQL literal could drift from the classifier and allow ignored
+metadata to fill the bounded work read. The regression fills every ignored
+namespace beyond the read limit and verifies that the empty revision is
+unchanged. Unknown records and schema changes retain their existing
+conservative classification.

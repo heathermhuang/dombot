@@ -1,6 +1,8 @@
 import '../services/renewal-decisions';
 import {
   notificationPreferencesSchema,
+  NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
+  NOTIFICATION_PREFERENCE_DRAFT_KEY,
   renewalDecisionSchema,
 } from '../../shared/notification-policy';
 import { validateAccountRecords } from '../services/accounts';
@@ -31,7 +33,11 @@ import {
   cleanEvent,
   cleanNote,
 } from '../services/domain-events';
-import { CREDENTIALS_NAMESPACE, RENEWAL_PRICES_NAMESPACE } from './names';
+import {
+  CREDENTIALS_NAMESPACE,
+  RENEWAL_DECISIONS_NAMESPACE,
+  RENEWAL_PRICES_NAMESPACE,
+} from './names';
 import { LIST_PRICES_NAMESPACE, cleanListPrice } from '../services/list-prices';
 import { cleanRenewalPrice } from '../services/pricing';
 import {
@@ -244,7 +250,7 @@ export function parseBundle(
     };
   }
   for (const [key, value] of Object.entries(
-    head.namespaces['renewal-decisions'] ?? {},
+    head.namespaces[RENEWAL_DECISIONS_NAMESPACE] ?? {},
   )) {
     if (key.length > 600 || !renewalDecisionSchema.safeParse(value).success)
       throw new BundleError(
@@ -252,10 +258,10 @@ export function parseBundle(
       );
   }
   for (const [key, value] of Object.entries(
-    head.namespaces['notification-preference-drafts'] ?? {},
+    head.namespaces[NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE] ?? {},
   )) {
     if (
-      key !== 'choices' ||
+      key !== NOTIFICATION_PREFERENCE_DRAFT_KEY ||
       !notificationPreferencesSchema.safeParse(value).success
     )
       throw new BundleError(

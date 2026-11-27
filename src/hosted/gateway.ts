@@ -23,7 +23,11 @@ import {
 } from './sales-form-previous';
 import { captureInquiryRequest } from '../shared/inquiry-identity';
 import { drainSecurityNotifications } from './notification-security';
-import { notificationPreferencesSchema } from '../shared/notification-policy';
+import {
+  notificationPreferencesSchema,
+  NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
+  NOTIFICATION_PREFERENCE_DRAFT_KEY,
+} from '../shared/notification-policy';
 import {
   notificationPreferenceRoutes,
   getNotificationPreferences,
@@ -2181,10 +2185,9 @@ app.all('/w/:workspace/*', async (c) => {
           .object({ namespaces: z.record(z.string(), z.unknown()) })
           .passthrough()
           .parse(JSON.parse(json.result));
-        bundle.namespaces['notification-preference-drafts'] = {
-          choices: notificationPreferencesSchema.parse(
-            JSON.parse(saved.preferences),
-          ),
+        bundle.namespaces[NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE] = {
+          [NOTIFICATION_PREFERENCE_DRAFT_KEY]:
+            notificationPreferencesSchema.parse(JSON.parse(saved.preferences)),
         };
         json.result = JSON.stringify(bundle);
       }

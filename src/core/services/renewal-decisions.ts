@@ -1,13 +1,16 @@
+import { RENEWAL_DECISIONS_NAMESPACE } from '../storage/names';
 import { Namespace } from '../storage/namespace';
 import { z } from 'zod';
 import { toAscii } from '../../shared/domain-name';
 import {
   renewalDecisionSchema,
+  NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
+  NOTIFICATION_PREFERENCE_DRAFT_KEY,
   notificationPreferencesSchema,
 } from '../../shared/notification-policy';
 
 const decisions = new Namespace<z.infer<typeof renewalDecisionSchema>>(
-  'renewal-decisions',
+  RENEWAL_DECISIONS_NAMESPACE,
 );
 export class RenewalDecisionConflict extends Error {
   constructor() {
@@ -38,9 +41,9 @@ export function decisionRecords() {
 
 const preferenceDrafts = new Namespace<
   z.infer<typeof notificationPreferencesSchema>
->('notification-preference-drafts');
+>(NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE);
 export function notificationPreferenceDraft() {
-  const value = preferenceDrafts.get('choices');
+  const value = preferenceDrafts.get(NOTIFICATION_PREFERENCE_DRAFT_KEY);
   return value ? notificationPreferencesSchema.parse(value) : null;
 }
 export function forgetRenewalDecisions(names: string[]) {

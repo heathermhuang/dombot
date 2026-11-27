@@ -1,3 +1,7 @@
+import {
+  SYNC_MONITOR_NAMESPACE,
+  SYNC_DIAGNOSTICS_KEY,
+} from '../core/storage/names';
 import { tenantDataCipher, parseRootSecret } from './keys';
 import { syncDiagnosticsSchema } from '../shared/sync-monitor';
 import type { DomBotEnvironment } from './engine-contract';
@@ -20,8 +24,10 @@ export async function readSyncMonitor(
   let stage: SyncMonitorReadError['stage'] = 'storage';
   try {
     const row = await env.DB.prepare(
-      "SELECT value FROM docs WHERE ns='sync-monitor' AND key='diagnostics'",
-    ).first<{ value: string }>();
+      'SELECT value FROM docs WHERE ns=?1 AND key=?2',
+    )
+      .bind(SYNC_MONITOR_NAMESPACE, SYNC_DIAGNOSTICS_KEY)
+      .first<{ value: string }>();
     if (!row) return { diagnostics: null };
     stage = 'envelope';
     const envelope = JSON.parse(row.value) as {

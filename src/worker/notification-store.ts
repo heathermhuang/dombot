@@ -1,3 +1,4 @@
+import { RENEWAL_DECISIONS_NAMESPACE } from '../core/storage/names';
 import type { Cipher } from '../core/storage/encrypted';
 import { tenantDataCipher, parseRootSecret, salesIndexer } from './keys';
 import {
@@ -57,7 +58,8 @@ export class NotificationStore {
       .bind(now - 30 * 86400_000)
       .run();
     const rawDecisions = await this.db
-      .prepare("SELECT count(*) AS n FROM docs WHERE ns='renewal-decisions'")
+      .prepare('SELECT count(*) AS n FROM docs WHERE ns=?1')
+      .bind(RENEWAL_DECISIONS_NAMESPACE)
       .first<{ n: number }>();
     if ((rawDecisions?.n ?? 0) !== Object.keys(renewalDecisions()).length)
       throw Error('Renewal decisions could not be read completely.');
