@@ -64,10 +64,14 @@ export function projectAdminInventory(
   );
   const domains = [...inventory.live, ...inventory.archived];
   const multiplicity = new Map<string, number>();
+  const archivedDomains = new Set<Domain>();
   for (const domain of domains) {
     const name = toAscii(domain.domainName);
-    if (!standingOf(domain, ownership.get(name)).archived)
+    if (standingOf(domain, ownership.get(name), undefined, at).archived) {
+      archivedDomains.add(domain);
+    } else {
       multiplicity.set(name, (multiplicity.get(name) ?? 0) + 1);
+    }
   }
   const accounts = new Map(
     input.metadata.map((account) => [
@@ -110,7 +114,7 @@ export function projectAdminInventory(
         domain.accountLabel ??
         (domain.source === 'imported' ? 'Imported' : 'Default'),
       source: domain.source,
-      archived: standingOf(domain, ownership.get(name)).archived,
+      archived: archivedDomains.has(domain),
       departed: Boolean(domain.departed),
       ambiguous: (multiplicity.get(name) ?? 0) > 1,
       expiresAt: time(detail?.expirationDate ?? domain.expirationDate),

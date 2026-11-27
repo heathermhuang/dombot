@@ -81,3 +81,11 @@ observation. Registration lookup separates the general observation cache
 from direct registry evidence used to correct creation dates. Shared rules
 own observation ordering and freshness. Malformed payloads leave the
 requesting name unresolved within its batch.
+
+## Portfolio membership
+
+The shared inventory module owns the ordering and membership of synced,
+imported and history-only rows. Direct name resolution uses the same
+Archive row constructor. The browser, MCP and admin retain their consumer
+specific projections. MCP adds current cached registration evidence beside
+historical inventory. Admin ownership and freshness use the snapshot time.

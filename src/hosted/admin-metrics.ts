@@ -113,16 +113,16 @@ export function summarizeAdmin(
   const owned = new Set(
     rows
       .filter(
-        (d) => !standingOf(d, ownership.get(toAscii(d.domainName))).archived,
+        (d) =>
+          !standingOf(d, ownership.get(toAscii(d.domainName)), undefined, at)
+            .archived,
       )
       .map((d) => toAscii(d.domainName)),
   );
   return adminSnapshotSchema.parse({
     at,
     owned: owned.size,
-    archived: archived.filter(
-      (d) => standingOf(d, ownership.get(toAscii(d.domainName))).archived,
-    ).length,
+    archived: archived.length,
     imported: rows.filter(
       (d) => d.source === 'imported' && owned.has(toAscii(d.domainName)),
     ).length,

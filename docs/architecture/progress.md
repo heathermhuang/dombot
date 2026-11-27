@@ -518,3 +518,27 @@
   inputs. The fixture verifies synced rows, imports without a matching
   account and history-only rows compose in that order. All 233 targeted
   tests, typecheck, lint, architecture and engine `.56` passed.
+- Reproduced the admin detail and metric clock mismatch with a captured
+  snapshot time and a later wall clock. Both now classify ownership at
+  the reported time, and detailed rows reuse their total's classification.
+  All 202 targeted tests passed, with typecheck, lint and `.57` engine
+  admission.
+- The next read-only AST scan found an exact duplicated Base64 decoder
+  in encrypted storage and sealed bundles. Other callers use variants in
+  Worker keys, MCP challenges and provider signing. The codec batch must
+  preserve padding, URL-safe framing and each envelope's validation.
+  The other exact function match is a tenant coordinator test fixture,
+  whose independent implementation remains useful for verification.
+  A runtime probe confirmed that standard decoding accepts padded and
+  unpadded text and ASCII whitespace, while the Worker secret wrapper
+  also accepts Unicode whitespace at the edges. Keep that normalization
+  with the secret reader when sharing the byte primitive.
+- The final local suite passed 3,632 tests across 335 files with two
+  default skips. All 11 packaged desktop and touch selection scenarios
+  passed, as did the separate desktop/mobile referral and Sales Inbox
+  case. Security and relay each passed four tests. Typecheck, lint,
+  changelog, Web, Demo and site builds, seven Worker dry-runs and `.57`
+  engine admission passed. The dependency graph covers 702 files,
+  2,981 edges and 40 namespace owners with no static cycles. Both
+  migration streams have an empty diff, and the D1 report retains 40
+  computed locations.

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions, Request } from 'miniflare';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -423,6 +423,29 @@ describe('admin metric meaning', () => {
     ]);
     expect(JSON.stringify(s)).not.toContain('private');
     expect(failureCode('proxy timed out')).toBe('network');
+  });
+  it('classifies imported ownership at the supplied metric snapshot time', () => {
+    const at = Date.parse('2026-01-20T00:00:00Z');
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.parse('2026-11-27T00:00:00Z'));
+    try {
+      const imported = {
+        'import.test': {
+          registrar: null,
+          expirationDate: '2026-01-19',
+          addedAt: at,
+          updatedAt: null,
+        },
+      };
+      expect(summarizeAdmin([], imported, [], [], 60, [], at)).toMatchObject({
+        at,
+        owned: 1,
+        imported: 1,
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
   it('keeps unknown, stale and disabled users separate from observed totals', () => {
     const s = summarizeAdmin([], {}, [], [], 1440, [], 1);

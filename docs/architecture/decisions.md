@@ -598,3 +598,10 @@ One inventory module supplies synced rows, imports that no account holds,
 and history-only Archive rows. MCP, renderer and admin paths use that
 membership rule. The display paths retain their own confirmed detail,
 market, registration and renewal-evidence projections.
+
+## A53. Admin inventory uses the reported snapshot clock for ownership
+
+The detailed snapshot and metric summary use the supplied time when
+classifying imported rows. Detailed totals and row flags reuse the same
+classification. History-only rows produced by the shared inventory
+builder supply the summary Archive count.
