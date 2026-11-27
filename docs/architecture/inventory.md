@@ -187,3 +187,9 @@ store](../../src/worker/storage/d1-doc-store.ts) validates that claim
 in the same batch as each guarded write. The self-hosted browser
 and cron step enter that scope. Managed pricing uses the workspace
 coordinator.
+
+Guarded renewal writes use the [D1 document store](../../src/worker/storage/d1-doc-store.ts)
+snapshot and the quote lease's declared portfolio dependency. A write
+compares exact persisted row values, including older document formats.
+One account's newer inventory can invalidate its own quote result while
+unrelated accounts keep their committed work.

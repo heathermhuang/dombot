@@ -7,10 +7,26 @@ import type { DocStore } from '../../core/storage/doc-store';
 // another host wants it. `loadAll` fetches every row in one query so a
 // request can hydrate all namespaces with a single round trip.
 
-interface Row {
+export interface D1DocumentKey {
   ns: string;
   key: string;
+}
+
+export interface D1DocumentVersion extends D1DocumentKey {
+  value: string | null;
+}
+
+interface Row extends D1DocumentKey {
   value: string;
+}
+
+interface WriteGuard {
+  check: (versions: readonly D1DocumentVersion[]) => D1PreparedStatement;
+  dependencies: (document: D1DocumentKey) => readonly D1DocumentKey[];
+}
+
+function documentId({ ns, key }: D1DocumentKey): string {
+  return JSON.stringify([ns, key]);
 }
 
 const UPSERT =
@@ -23,24 +39,55 @@ const PUT_BATCH_SIZE = 100;
 export class D1DocStore implements DocStore {
   constructor(private readonly db: D1Database) {}
 
-  private writeGuard?: () => D1PreparedStatement;
+  private guardedScope?: { guard: WriteGuard; snapshot?: Map<string, string> };
 
   /** The Worker holds its request lock until this scope has drained writes. */
   async withWriteGuard<T>(
-    guard: () => D1PreparedStatement,
+    guard: WriteGuard,
     work: () => Promise<T>,
   ): Promise<T> {
-    this.writeGuard = guard;
+    this.guardedScope = { guard };
     try {
       return await work();
     } finally {
-      this.writeGuard = undefined;
+      this.guardedScope = undefined;
     }
   }
 
-  private async write<T>(statement: D1PreparedStatement): Promise<D1Result<T>> {
-    if (!this.writeGuard) return statement.run<T>();
-    const [, result] = await this.db.batch<T>([this.writeGuard(), statement]);
+  private async guardedBatch<T>(
+    statements: D1PreparedStatement[],
+    changes: D1DocumentVersion[],
+  ): Promise<D1Result<T>[]> {
+    const scope = this.guardedScope;
+    if (!scope) return this.db.batch<T>(statements);
+    const { guard, snapshot } = scope;
+    if (!snapshot)
+      throw new Error('Guarded document writes require hydration.');
+
+    const checks = changes.map((change) =>
+      guard.check(
+        [change, ...guard.dependencies(change)].map(({ ns, key }) => ({
+          ns,
+          key,
+          value: snapshot.get(documentId({ ns, key })) ?? null,
+        })),
+      ),
+    );
+    const result = await this.db.batch<T>([...checks, ...statements]);
+    for (const change of changes) {
+      const id = documentId(change);
+      if (change.value === null) snapshot.delete(id);
+      else snapshot.set(id, change.value);
+    }
+    return result.slice(checks.length);
+  }
+
+  private async write<T>(
+    statement: D1PreparedStatement,
+    change: D1DocumentVersion,
+  ): Promise<D1Result<T>> {
+    if (!this.guardedScope) return statement.run<T>();
+    const [result] = await this.guardedBatch<T>([statement], [change]);
     return result;
   }
 
@@ -53,8 +100,10 @@ export class D1DocStore implements DocStore {
   }
 
   async put(ns: string, key: string, value: unknown): Promise<void> {
+    const serialized = JSON.stringify(value);
     await this.write(
-      this.db.prepare(UPSERT).bind(ns, key, JSON.stringify(value), Date.now()),
+      this.db.prepare(UPSERT).bind(ns, key, serialized, Date.now()),
+      { ns, key, value: serialized },
     );
   }
 
@@ -64,12 +113,18 @@ export class D1DocStore implements DocStore {
   async putMany(ns: string, entries: [string, unknown][]): Promise<void> {
     const stmt = this.db.prepare(UPSERT);
     const now = Date.now();
-    for (let i = 0; i < entries.length; i += PUT_BATCH_SIZE) {
-      const writes = entries
-        .slice(i, i + PUT_BATCH_SIZE)
-        .map(([key, value]) => stmt.bind(ns, key, JSON.stringify(value), now));
-      if (this.writeGuard) writes.unshift(this.writeGuard());
-      await this.db.batch(writes);
+    // Each guarded document also needs one check in the same transaction.
+    const chunkSize = this.guardedScope ? PUT_BATCH_SIZE / 2 : PUT_BATCH_SIZE;
+    for (let i = 0; i < entries.length; i += chunkSize) {
+      const changes = entries.slice(i, i + chunkSize).map(([key, value]) => ({
+        ns,
+        key,
+        value: JSON.stringify(value),
+      }));
+      await this.guardedBatch(
+        changes.map(({ key, value }) => stmt.bind(ns, key, value, now)),
+        changes,
+      );
     }
   }
 
@@ -78,6 +133,7 @@ export class D1DocStore implements DocStore {
       this.db
         .prepare('DELETE FROM docs WHERE ns = ?1 AND key = ?2')
         .bind(ns, key),
+      { ns, key, value: null },
     );
   }
 
@@ -96,16 +152,22 @@ export class D1DocStore implements DocStore {
     const statement = this.db
       .prepare('DELETE FROM docs WHERE ns = ?1 AND key = ?2 RETURNING value')
       .bind(ns, key);
-    const row = this.writeGuard
-      ? (await this.write<{ value: string }>(statement)).results[0]
+    const row = this.guardedScope
+      ? (
+          await this.write<{ value: string }>(statement, {
+            ns,
+            key,
+            value: null,
+          })
+        ).results[0]
       : await statement.first<{ value: string }>();
     return row ? (JSON.parse(row.value) as unknown) : null;
   }
 
   async clear(ns: string): Promise<void> {
-    await this.write(
-      this.db.prepare('DELETE FROM docs WHERE ns = ?1').bind(ns),
-    );
+    if (this.guardedScope)
+      throw new Error('A guarded document write cannot clear a namespace.');
+    await this.db.prepare('DELETE FROM docs WHERE ns = ?1').bind(ns).run();
   }
 
   /** Every namespace at once — one query for a full hydration. */
@@ -114,9 +176,12 @@ export class D1DocStore implements DocStore {
       .prepare('SELECT ns, key, value FROM docs')
       .all<Row>();
     const out: Record<string, Record<string, unknown>> = {};
+    const snapshot = this.guardedScope ? new Map<string, string>() : undefined;
     for (const r of results) {
       (out[r.ns] ??= {})[r.key] = JSON.parse(r.value) as unknown;
+      snapshot?.set(documentId(r), r.value);
     }
+    if (this.guardedScope) this.guardedScope.snapshot = snapshot;
     return out;
   }
 }

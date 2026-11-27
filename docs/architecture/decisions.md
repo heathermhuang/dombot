@@ -794,3 +794,13 @@ the token and database deadline in the same transaction. An expired
 owner's cleanup can only delete its own token. The five-minute lease
 allows a subsequent step after an interrupted request. Managed
 pricing uses the existing workspace coordinator.
+
+## A76. Self-hosted renewal writes validate the account snapshot
+
+The guarded D1 hydration captures the persisted document versions from
+the same query that supplies the core cache. A guarded mutation checks
+its original row and the associated account's portfolio row where
+applicable. The lease token, deadline and document versions are checked
+in the same D1 batch as the write. Successful writes update the observed
+version for later writes in the same step. Conflicts are scoped to the
+affected account's records.

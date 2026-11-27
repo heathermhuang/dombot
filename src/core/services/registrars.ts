@@ -1,3 +1,7 @@
+import {
+  registrarDetailKey as detailKey,
+  RENEWAL_PRICING_JOBS_NAMESPACE,
+} from '../storage/names';
 import { projectDynadotRestriction } from '../../shared/dynadot-circuit';
 import { tldOf } from '../../shared/tlds';
 import {
@@ -128,9 +132,6 @@ import type {
   RenewalPricing,
   RenewalPricingProgress,
 } from '../../shared/ipc';
-
-const detailKey = (accountId: string, domain: string): string =>
-  `${accountId}:${domain}`;
 
 // A cached per-domain detail record: the domain's detail fields (nameservers,
 // privacy, lock, creation date) plus an optional per-name renewal quote captured
@@ -297,10 +298,13 @@ interface RenewalPricingJob {
   notBefore?: number;
   attempts?: number;
 }
-const renewalJobs = new Namespace<RenewalPricingJob>('renewal-pricing-jobs', {
-  cache: true,
-  local: true,
-});
+const renewalJobs = new Namespace<RenewalPricingJob>(
+  RENEWAL_PRICING_JOBS_NAMESPACE,
+  {
+    cache: true,
+    local: true,
+  },
+);
 let incrementalRenewalPricing = false;
 /** Workers advance read-only pricing in bounded requests; desktop keeps its
  * existing in-process sync. Jobs survive reloads and stay out of data exports. */

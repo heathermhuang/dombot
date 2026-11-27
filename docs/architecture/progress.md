@@ -856,3 +856,27 @@
   429 and stored both names with the older job generation. The public
   inventory still showed only the remaining domain. The next scope
   is the interaction between inventory generation and quote completion.
+
+## Renewal quote inventory snapshot fencing
+
+- Added two failing baseline cases through authenticated Worker routes.
+  After another isolate removed one holding, a late 429 restored the
+  older pending list and a successful late response wrote the older
+  job generation. The guarded D1 write now checks the exact hydrated
+  target row and that account's inventory row before committing.
+  The fixture checks the encrypted store's durable queue and detail
+  values. A third new case verifies that another account's quote
+  commits during a conflict. All 144 Node 22 targeted tests passed.
+- Engine `.80`, typecheck, lint, architecture, changelog, Web, Demo,
+  site and seven Worker dry-runs passed. The four packaged Web hashes
+  match `.79`. Both D1 migration streams have an empty diff.
+- The final full regression passed 3,728 tests in 341 files with two
+  default skips. Security and Relay checks passed four each. The graph
+  found zero static cycles across 712 sources and 3,065 edges, with
+  40 namespace owners. D1 lineage reports 41 computed preparation
+  locations, including the new guarded write query.
+- A separate temporary D1 failure probe blocked the queue update
+  after a successful provider reply. The quote detail was durable and
+  the original pending names survived. The next Worker queried the
+  completed name again. The next scope is atomic per-account outcome
+  persistence across quote detail, inventory restriction and queue.

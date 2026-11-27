@@ -1,3 +1,11 @@
+import {
+  REGISTRAR_DETAIL_NAMESPACE,
+  REGISTRAR_PORTFOLIO_NAMESPACE,
+  RENEWAL_PRICING_JOBS_NAMESPACE,
+  registrarDetailAccountId,
+} from '../core/storage/names';
+import type { D1DocumentKey, D1DocumentVersion } from './storage/d1-doc-store';
+
 // A step may perform a classic quote and one REST fallback.
 const LEASE_MS = 5 * 60_000;
 const now = "CAST(unixepoch('now') * 1000 AS INTEGER)";
@@ -18,17 +26,39 @@ export async function acquireRenewalPricingLease(db: D1Database) {
   if (!acquired) return null;
 
   return {
-    guard: () =>
-      // A stale or absent owner produces NULL and fails the batch's first
-      // statement. In the live-owner case the update keeps its deadline.
-      db
-        .prepare(
-          `INSERT INTO renewal_pricing_lease(slot, token, expires_at)
-        VALUES (1, (SELECT token FROM renewal_pricing_lease
-          WHERE slot = 1 AND token = ?1 AND expires_at > ${now}), 0)
-        ON CONFLICT(slot) DO UPDATE SET token = excluded.token`,
-        )
-        .bind(token),
+    guard: {
+      dependencies: ({ ns, key }: D1DocumentKey): readonly D1DocumentKey[] => {
+        const accountId =
+          ns === RENEWAL_PRICING_JOBS_NAMESPACE
+            ? key
+            : ns === REGISTRAR_DETAIL_NAMESPACE
+              ? registrarDetailAccountId(key)
+              : undefined;
+        return accountId
+          ? [{ ns: REGISTRAR_PORTFOLIO_NAMESPACE, key: accountId }]
+          : [];
+      },
+      check: (versions: readonly D1DocumentVersion[]) => {
+        const predicates = versions
+          .map(
+            () => 'AND (SELECT value FROM docs WHERE ns = ? AND key = ?) IS ?',
+          )
+          .join(' ');
+        // SQLite rolls the whole write batch back if the lease or a loaded
+        // document changed. IS also compares correctly when a row is absent.
+        return db
+          .prepare(
+            `INSERT INTO renewal_pricing_lease(slot, token, expires_at)
+          VALUES (1, (SELECT token FROM renewal_pricing_lease
+            WHERE slot = 1 AND token = ? AND expires_at > ${now} ${predicates}), 0)
+          ON CONFLICT(slot) DO UPDATE SET token = excluded.token`,
+          )
+          .bind(
+            token,
+            ...versions.flatMap(({ ns, key, value }) => [ns, key, value]),
+          );
+      },
+    },
     release: async () => {
       await db
         .prepare(

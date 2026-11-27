@@ -1,5 +1,9 @@
 import { STALE_AFTER_MS as SHARED_STALE_AFTER_MS } from '../../shared/ipc';
-import { MARKET_LISTINGS_NAMESPACE } from '../storage/names';
+import {
+  MARKET_LISTINGS_NAMESPACE,
+  REGISTRAR_PORTFOLIO_NAMESPACE,
+  REGISTRAR_DETAIL_NAMESPACE,
+} from '../storage/names';
 import { Namespace, clearCacheNamespaces } from '../storage/namespace';
 
 // Generic, timestamped cache for domain data (portfolio, per-domain detail).
@@ -30,8 +34,8 @@ export interface CacheEntry<T> {
 export const STALE_AFTER_MS = SHARED_STALE_AFTER_MS;
 
 const stores: Record<CacheNamespace, Namespace<CacheEntry<unknown>>> = {
-  portfolio: new Namespace('registrar-domains', { cache: true }),
-  detail: new Namespace('registrar-details', { cache: true }),
+  portfolio: new Namespace(REGISTRAR_PORTFOLIO_NAMESPACE, { cache: true }),
+  detail: new Namespace(REGISTRAR_DETAIL_NAMESPACE, { cache: true }),
 };
 
 /** The cached entry for `key`, or null when absent. Age is not considered. */
