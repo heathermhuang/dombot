@@ -1,7 +1,6 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { aesGcmCipher } from '../core/storage/encrypted';
 import {
   getCachedPortfolio,
   getRegistrarMetadata,
@@ -26,7 +25,7 @@ import { renderOwnerSite } from '../shared/render-owner-site';
 import { previewSnapshot } from '../shared/publication-edit';
 import { draftSchema, type PublicationState } from '../shared/publication';
 import { isAuthenticated, sameOrigin, type AuthConfig } from './auth';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
+import { tenantDataCipher, parseRootSecret } from './keys';
 import {
   PublicationStore,
   PublicationConflict,
@@ -112,9 +111,7 @@ export function createPublicationRoutes(
   const store = async (env: Env) =>
     new PublicationStore(
       env.DB,
-      await aesGcmCipher(
-        await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-      ),
+      await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET)),
     );
   const review = (
     draft: z.infer<typeof draftSchema>,

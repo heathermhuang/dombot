@@ -1,7 +1,6 @@
-import { aesGcmCipher } from '../core/storage/encrypted';
 import { flushWrites } from '../core/storage/namespace';
 import { SCHEMA_VERSION } from '../core/storage/migrations';
-import { parseRootSecret, deriveEncryptionKey } from './keys';
+import { parseRootSecret, tenantDataCipher } from './keys';
 import { withRequestLock } from './lock';
 import { withRootLease } from './root-retirement';
 import type { DomBotMaintenanceState } from './engine-contract';
@@ -154,9 +153,7 @@ export async function readMaintenanceState(
     if (Object.values(present).some(Boolean))
       return state('publication-or-task');
     if (rows.length > 100) return state('stored-work');
-    const cipher = await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    );
+    const cipher = await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET));
     const digest: unknown[] = [];
     for (const row of rows) {
       let value: unknown = JSON.parse(row.value);

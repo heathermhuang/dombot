@@ -1,3 +1,5 @@
+import { aesGcmCipher } from '../core/storage/encrypted';
+
 // Key derivation for the web host. One operator secret (DOMBOT_SECRET, 32
 // random bytes base64) is the root; every key the Worker uses is derived from
 // it with HKDF so none of them is ever stored:
@@ -71,6 +73,11 @@ export async function sha256(input: string): Promise<Uint8Array> {
 /** Raw 32-byte key for EncryptedDocStore. */
 export function deriveEncryptionKey(root: Uint8Array): Promise<Uint8Array> {
   return hkdf(root, 'dombot/enc/v1');
+}
+
+/** The existing tenant data envelope. Other key purposes use their own derivation. */
+export async function tenantDataCipher(root: Uint8Array) {
+  return aesGcmCipher(await deriveEncryptionKey(root));
 }
 
 /** Public generation commitment; independent of the password and session key. */

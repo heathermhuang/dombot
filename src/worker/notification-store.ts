@@ -1,5 +1,5 @@
-import { aesGcmCipher, type Cipher } from '../core/storage/encrypted';
-import { deriveEncryptionKey, parseRootSecret, salesIndexer } from './keys';
+import type { Cipher } from '../core/storage/encrypted';
+import { tenantDataCipher, parseRootSecret, salesIndexer } from './keys';
 import {
   renewalNotificationRows,
   renewalDecisions,
@@ -24,11 +24,7 @@ export class NotificationStore {
   ) {}
   static async from(env: Pick<Env, 'DB' | 'DOMBOT_SECRET'>) {
     const root = parseRootSecret(env.DOMBOT_SECRET);
-    return new NotificationStore(
-      env.DB,
-      await aesGcmCipher(await deriveEncryptionKey(root)),
-      root,
-    );
+    return new NotificationStore(env.DB, await tenantDataCipher(root), root);
   }
   private signer?: ReturnType<typeof salesIndexer>;
   private hash(value: string) {

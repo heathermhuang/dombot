@@ -33,7 +33,6 @@ import {
 import { resetBulkMemory } from '../core/services/bulk-jobs';
 import { getSettings } from '../core/services/settings';
 import { BundleError } from '../core/storage/bundle';
-import { EncryptedDocStore, aesGcmCipher } from '../core/storage/encrypted';
 import {
   configureStore,
   flushWrites,
@@ -53,9 +52,9 @@ import {
   sessionCookie,
   type AuthConfig,
 } from './auth';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
+import { tenantDataCipher, parseRootSecret } from './keys';
 import { withRequestLock } from './lock';
-import { D1DocStore } from './storage/d1-doc-store';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { runMigrations } from '../core/storage/migrations';
 import { configureProxyTransport } from '../core/services/proxy-transport';
 import { configureConsentIp } from '../core/services/consent-ip';
@@ -148,9 +147,7 @@ async function bootOnce(env: Env): Promise<Boot> {
     setAppIdentity({ version: APP_VERSION, platform: 'web' });
     enableRateFetch();
     const root = parseRootSecret(env.DOMBOT_SECRET);
-    const cipher = await aesGcmCipher(await deriveEncryptionKey(root));
-    const raw = new D1DocStore(env.DB);
-    const store = new EncryptedDocStore(raw, cipher);
+    const { raw, store } = await openTenantDocuments(env.DB, root);
     configureStore(store);
     // Once per isolate, before any request hydrates. Renames copy raw rows,
     // so values move still sealed.
@@ -495,8 +492,8 @@ app.post(
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
     try {
       if (name === 'exportData' || name === 'importData') {
-        const cipher = await aesGcmCipher(
-          await deriveEncryptionKey(parseRootSecret(c.env.DOMBOT_SECRET)),
+        const cipher = await tenantDataCipher(
+          parseRootSecret(c.env.DOMBOT_SECRET),
         );
         entry = publicationBackupMethods(
           new PublicationStore(c.env.DB, cipher),

@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { D1DocStore } from './d1-doc-store';
+import { D1DocStore, openTenantDocuments } from './d1-doc-store';
+import { aesGcmCipher, EncryptedDocStore } from '../../core/storage/encrypted';
+import { deriveEncryptionKey } from '../keys';
 
 // Production SQL against node:sqlite; only the D1 transport is simulated.
 let sqlite: DatabaseSync;
@@ -21,6 +23,9 @@ beforeEach(() => {
         return {
           async run() {
             return stmt.run(params);
+          },
+          async first() {
+            return stmt.get(params) ?? null;
           },
           async all() {
             return { results: stmt.all(params) };
@@ -52,4 +57,21 @@ it('writes many rows in batches, not one query per row', async () => {
   // Upserts over existing keys.
   await store.putMany('domain-purchases', [['d0.com', { n: -1 }]]);
   expect((await store.list('domain-purchases'))['d0.com']).toEqual({ n: -1 });
+});
+
+it('opens an existing tenant envelope and preserves its raw migration view', async () => {
+  const root = new Uint8Array(32).fill(42);
+  const original = new D1DocStore(db);
+  const sealed = new EncryptedDocStore(
+    original,
+    await aesGcmCipher(await deriveEncryptionKey(root)),
+  );
+  await sealed.put('settings', 'mcpEnabled', true);
+
+  const { raw, store } = await openTenantDocuments(db, root);
+  expect(await raw.get('settings', 'mcpEnabled')).toEqual(
+    await original.get('settings', 'mcpEnabled'),
+  );
+  expect(await raw.get('settings', 'mcpEnabled')).not.toBe(true);
+  expect(await store.get('settings', 'mcpEnabled')).toBe(true);
 });

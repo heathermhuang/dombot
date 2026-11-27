@@ -1,5 +1,4 @@
-import { aesGcmCipher } from '../core/storage/encrypted';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
+import { tenantDataCipher, parseRootSecret } from './keys';
 import { syncDiagnosticsSchema } from '../shared/sync-monitor';
 import type { DomBotEnvironment } from './engine-contract';
 
@@ -37,9 +36,7 @@ export async function readSyncMonitor(
     )
       throw Error('Invalid sync diagnostics');
     stage = 'decryption';
-    const cipher = await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    );
+    const cipher = await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET));
     // Unlike general cache loading, corrupt diagnostics must never become healthy.
     const plain = await cipher.open(envelope.ct);
     stage = 'validation';

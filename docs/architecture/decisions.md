@@ -212,3 +212,16 @@ namespace registration as an import side effect. Keeping the record codec
 below the service allows both paths to retain their existing bytes without
 starting OAuth. The architecture check follows runtime imports from the
 two entry points and rejects stateful dependencies.
+
+## A16. Worker tenant stores share one data cipher construction
+
+The Worker key layer turns the existing tenant data key into the tenant
+cipher. Bootstrap and MCP preflight open the same encrypted D1 document
+store. Bootstrap also keeps a raw view for ciphertext-preserving
+migrations. Other Worker feature stores can use the cipher without
+opening the namespace store.
+
+Passing the raw root to the helper keeps caller-specific configuration and
+other key purposes visible at the host boundary. Sales ingress and Park.io
+retain their dedicated derivations. The new opener reads the existing
+envelope without changing its format or the raw migration view.

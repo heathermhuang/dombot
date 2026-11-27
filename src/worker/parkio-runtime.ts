@@ -1,5 +1,5 @@
 import { aesGcmCipher } from '../core/storage/encrypted';
-import { deriveParkioKey, deriveEncryptionKey, parseRootSecret } from './keys';
+import { deriveParkioKey, tenantDataCipher, parseRootSecret } from './keys';
 import { ParkioStore } from './parkio-store';
 export async function parkioStore(env: Env) {
   const root = parseRootSecret(env.DOMBOT_SECRET);
@@ -39,9 +39,7 @@ export async function parkioAutomaticUpdates(env: Env): Promise<boolean> {
     const envelope = value as { __sealed: unknown; ct: unknown };
     if (envelope.__sealed !== 1 || typeof envelope.ct !== 'string')
       throw Error('Invalid settings');
-    const cipher = await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    );
+    const cipher = await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET));
     value = JSON.parse(await cipher.open(envelope.ct));
   }
   const minutes = Number(value);

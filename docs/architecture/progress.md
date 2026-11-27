@@ -146,3 +146,10 @@
   the cold read budget and desktop file migration. Architecture checks
   reject transitive stateful dependencies on both cold paths, and the
   pinned `2.2.2-hosted.28` engine passed admission.
+- Migrated every Worker construction of the tenant data cipher to the
+  same key helper. Bootstrap and preflight now use the same encrypted D1
+  opener. The old boundary passed 97 tests, and the new path passed 98,
+  including an actual SQLite test of an envelope produced by the old
+  derivation and its preserved raw view. Startup, root rotation, restore
+  and separated feature store checks passed. The `2.2.2-hosted.29`
+  artifact passed engine admission.

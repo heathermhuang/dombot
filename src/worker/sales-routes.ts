@@ -49,8 +49,7 @@ import {
   createVerifiedSaleObserver,
 } from './sales-observation';
 import { SalesJobs, bulkActionSchema } from './sales-jobs';
-import { aesGcmCipher } from '../core/storage/encrypted';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
+import { tenantDataCipher, parseRootSecret } from './keys';
 import { PublicationStore } from './publication-store';
 import { isOwnerSite } from '../shared/owner-site';
 
@@ -63,9 +62,7 @@ const revision = z.string().uuid();
 export const salesInventoryNames = async (env: Env) => {
   const { draft } = await new PublicationStore(
     env.DB,
-    await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    ),
+    await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET)),
   ).draft();
   const collection = isOwnerSite(draft)
     ? draft.domainPresentations
@@ -612,9 +609,7 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
     const db = await SalesStore.from(c.env),
       site = await new PublicationStore(
         c.env.DB,
-        await aesGcmCipher(
-          await deriveEncryptionKey(parseRootSecret(c.env.DOMBOT_SECRET)),
-        ),
+        await tenantDataCipher(parseRootSecret(c.env.DOMBOT_SECRET)),
       ).draft();
     if (!site.revision)
       throw new SalesError(

@@ -1,3 +1,5 @@
+import { EncryptedDocStore } from '../../core/storage/encrypted';
+import { tenantDataCipher } from '../keys';
 import type { DocStore } from '../../core/storage/doc-store';
 
 // DocStore over a D1 database: one `docs` table (migrations/0001_docs.sql).
@@ -94,4 +96,11 @@ export class D1DocStore implements DocStore {
     }
     return out;
   }
+}
+
+/** The raw view is used for schema migrations that must preserve ciphertext. */
+export async function openTenantDocuments(db: D1Database, root: Uint8Array) {
+  const raw = new D1DocStore(db);
+  const store = new EncryptedDocStore(raw, await tenantDataCipher(root));
+  return { raw, store };
 }

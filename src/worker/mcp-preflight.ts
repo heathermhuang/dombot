@@ -6,9 +6,8 @@ import {
   MCP_ENABLED_KEY,
 } from '../core/mcp/storage-contract';
 import { MCP_NAMESPACE, SETTINGS_NAMESPACE } from '../core/storage/names';
-import { EncryptedDocStore, aesGcmCipher } from '../core/storage/encrypted';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
-import { D1DocStore } from './storage/d1-doc-store';
+import { parseRootSecret } from './keys';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { delegatedMcpAuth } from '../shared/gateway-proof';
 
 /** Reject unpaired callers before the coordinator's stateful request queue.
@@ -53,11 +52,9 @@ export async function mcpPreflight(
   );
   const delegated = await delegatedMcpAuth(request, env);
   if (!match && !delegated) return fail();
-  const store = new EncryptedDocStore(
-    new D1DocStore(env.DB),
-    await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    ),
+  const { store } = await openTenantDocuments(
+    env.DB,
+    parseRootSecret(env.DOMBOT_SECRET),
   );
   if (!isMcpEnabled(await store.get(SETTINGS_NAMESPACE, MCP_ENABLED_KEY)))
     return Response.json(
