@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { scanNamespaceOwnership } from './namespace-ownership.mjs';
+import { readCompilerOptions } from './typescript-source-values.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const tracked = execFileSync(
@@ -22,23 +23,7 @@ const files = [...new Set(tracked)]
   )
   .sort();
 const sourceFiles = new Set(files);
-const config = ts.readConfigFile(
-  path.join(root, 'tsconfig.json'),
-  ts.sys.readFile,
-);
-if (config.error)
-  throw Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
-const resolution = ts.convertCompilerOptionsFromJson(
-  config.config.compilerOptions,
-  root,
-);
-if (resolution.errors.length)
-  throw Error(
-    resolution.errors
-      .map((error) => ts.flattenDiagnosticMessageText(error.messageText, '\n'))
-      .join('\n'),
-  );
-const { options } = resolution;
+const options = readCompilerOptions(root);
 const cache = ts.createModuleResolutionCache(root, (file) => file, options);
 
 function dependencies(file) {

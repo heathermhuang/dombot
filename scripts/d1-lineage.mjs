@@ -4,6 +4,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import {
+  constInitializer,
+  readCompilerOptions,
+} from './typescript-source-values.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const streams = ['migrations', 'hosted/migrations'];
@@ -53,21 +57,39 @@ function readSchema(directory) {
   return { migrations, tables, triggers };
 }
 
-function literalSql(node) {
-  if (ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isTemplateExpression(node))
-    return [
-      node.head.text,
-      ...node.templateSpans.map(({ literal }) => literal.text),
-    ].join(' ? ');
+function sqlText(node, checker, resolving = new Set()) {
+  const expression = ts.skipOuterExpressions(node);
+  if (ts.isStringLiteralLike(expression))
+    return { text: expression.text, complete: true };
+  if (ts.isTemplateExpression(expression)) {
+    let text = expression.head.text;
+    let complete = true;
+    for (const span of expression.templateSpans) {
+      const part = sqlText(span.expression, checker, resolving);
+      text += (part?.text ?? ' ? ') + span.literal.text;
+      complete &&= part?.complete === true;
+    }
+    return { text, complete };
+  }
   if (
-    ts.isBinaryExpression(node) &&
-    node.operatorToken.kind === ts.SyntaxKind.PlusToken
+    ts.isBinaryExpression(expression) &&
+    expression.operatorToken.kind === ts.SyntaxKind.PlusToken
   ) {
-    const left = literalSql(node.left);
-    const right = literalSql(node.right);
-    if (left !== undefined || right !== undefined)
-      return (left ?? ' ? ') + (right ?? ' ? ');
+    const left = sqlText(expression.left, checker, resolving);
+    const right = sqlText(expression.right, checker, resolving);
+    if (left || right)
+      return {
+        text: (left?.text ?? ' ? ') + (right?.text ?? ' ? '),
+        complete: left?.complete === true && right?.complete === true,
+      };
+  }
+  if (ts.isIdentifier(expression)) {
+    const initializer = constInitializer(checker, expression);
+    if (!initializer || resolving.has(initializer)) return undefined;
+    resolving.add(initializer);
+    const result = sqlText(initializer, checker, resolving);
+    resolving.delete(initializer);
+    return result;
   }
 }
 
@@ -104,32 +126,47 @@ function scanReferences(knownNames) {
   );
   const computedPrepareSites = new Set();
 
-  for (const file of sourceFiles()) {
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(path.join(root, file), 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    );
+  const files = sourceFiles();
+  const program = ts.createProgram(
+    files.map((file) => path.join(root, file)),
+    readCompilerOptions(root),
+  );
+  const checker = program.getTypeChecker();
+  for (const file of files) {
+    const source = program.getSourceFile(path.join(root, file));
+    if (!source) continue;
+
+    function record(sql) {
+      if (
+        !sql ||
+        !/^\s*(?:SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql)
+      )
+        return;
+      for (const [table, access] of tableReferences(sql))
+        references.get(table)?.[access].add(file);
+    }
+
     function visit(node) {
       if (
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === 'prepare' &&
-        node.arguments[0] &&
-        !ts.isStringLiteralLike(node.arguments[0])
+        node.arguments[0]
       ) {
-        const line =
-          source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-        computedPrepareSites.add(`${file}:${line}`);
-      }
-      const sql = literalSql(node);
-      if (
-        sql &&
-        /^\s*(?:SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql)
+        const sql = sqlText(node.arguments[0], checker);
+        record(sql?.text);
+        if (!sql?.complete) {
+          const line =
+            source.getLineAndCharacterOfPosition(node.getStart(source)).line +
+            1;
+          computedPrepareSites.add(`${file}:${line}`);
+        }
+      } else if (
+        ts.isStringLiteralLike(node) ||
+        ts.isTemplateExpression(node) ||
+        ts.isBinaryExpression(node)
       ) {
-        for (const [table, access] of tableReferences(sql))
-          references.get(table)?.[access].add(file);
+        record(sqlText(node, checker)?.text);
       }
       ts.forEachChild(node, visit);
     }

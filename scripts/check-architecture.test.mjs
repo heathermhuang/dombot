@@ -31,6 +31,7 @@ async function storageFixture(run) {
     for (const file of [
       'scripts/check-architecture.mjs',
       'scripts/namespace-ownership.mjs',
+      'scripts/typescript-source-values.mjs',
     ])
       await write(file, await fs.readFile(path.join(root, file), 'utf8'));
     await write(

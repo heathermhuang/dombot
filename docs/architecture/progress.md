@@ -171,3 +171,9 @@
 - Re-checked all 40 portable namespace names, owners and flags against the
   prior inventory and both physical D1 table inventories against independent
   migration replay. They matched, and the migration streams are unchanged.
+- Added typed constant resolution to the D1 audit and shared compiler
+  setup with the existing architecture and namespace checks. The updated
+  report reduced computed prepare sites from 56 to 40 while preserving
+  schema definitions and trigger provenance. The fixture verifies an
+  imported query is attributed to its caller and an unresolved dynamic
+  statement stays visible. Both audit suites passed all five cases.

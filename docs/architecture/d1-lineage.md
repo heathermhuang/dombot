@@ -3,7 +3,7 @@
 Run `node scripts/d1-lineage.mjs` from the repository to inspect every
 table. The script applies the tenant and control-plane migrations to
 separate empty SQLite databases. The resulting inventory records first and
-latest schema definitions, table kinds, static production SQL references,
+latest changed schema definitions, table kinds, static production SQL references,
 and trigger writers.
 
 The tenant stream has 14 migrations and 41 tables. The control-plane
@@ -33,7 +33,10 @@ output. These are repository schema counts.
 
 The executable report is a source audit. Static references establish the
 files containing SQL, while ownership depends on the transaction and its
-callers. Computed prepare locations are listed for follow-up, including
-dynamic table iteration in restore, qualification and maintenance. The
+callers. TypeScript resolution attributes local and imported constant SQL
+to its prepare calls. Templates retain their known parts and leave a
+location for any runtime fragment. The current report still has 40 such
+locations, with the greatest concentration in admin, Sales restore and
+QA cleanup. The
 report queries the schema after each ordered migration so replaced table
 definitions and live trigger writers are visible.

@@ -1,24 +1,14 @@
 import path from 'node:path';
 import ts from 'typescript';
+import { constInitializer } from './typescript-source-values.mjs';
 
 function stableName(checker, expression) {
   if (!expression) return undefined;
   const node = ts.skipOuterExpressions(expression);
   if (ts.isStringLiteralLike(node)) return node.text;
-  const symbol = checker.getSymbolAtLocation(node);
-  if (!symbol) return undefined;
-  const declaration =
-    symbol.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(symbol).valueDeclaration
-      : symbol.valueDeclaration;
-  if (
-    declaration &&
-    ts.isVariableDeclaration(declaration) &&
-    declaration.parent.flags & ts.NodeFlags.Const &&
-    declaration.initializer &&
-    ts.isStringLiteralLike(declaration.initializer)
-  )
-    return declaration.initializer.text;
+  const initializer = constInitializer(checker, node);
+  if (initializer && ts.isStringLiteralLike(initializer))
+    return initializer.text;
 }
 
 function flag(options, name) {

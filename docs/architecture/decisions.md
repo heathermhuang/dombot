@@ -252,3 +252,15 @@ metadata to fill the bounded work read. The regression fills every ignored
 namespace beyond the read limit and verifies that the empty revision is
 unchanged. Unknown records and schema changes retain their existing
 conservative classification.
+
+## A19. Attribute constant SQL to the production call site
+
+The source audits share TypeScript compiler setup and const initializer
+resolution. D1 lineage follows local and imported constant SQL and
+records the caller as well as the literal definition. Template parts
+whose values require runtime evaluation are kept as separate follow-ups.
+
+Scanning text alone attributed a shared query to its defining file and
+counted constant references as unresolved. Resolving the compiler symbol
+makes those reads and writes visible without executing application code
+or guessing the values of runtime fragments.
