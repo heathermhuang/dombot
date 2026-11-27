@@ -1,7 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { marketCatalog } from './registry';
+import { marketId } from '../../api/schemas';
+import { isMarketId, marketCatalog, marketInfo } from './registry';
 
 describe('market catalog', () => {
+  it('admits exactly the API market IDs and assigns each catalog entry its own ID', () => {
+    expect(marketId.options).toEqual([
+      'afternic',
+      'atom',
+      'dynadot',
+      'sedo',
+      'spaceship',
+    ]);
+    expect(
+      marketCatalog()
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(marketId.options);
+    for (const id of marketId.options) {
+      expect(isMarketId(id)).toBe(true);
+      expect(marketInfo(id).id).toBe(id);
+    }
+    expect(isMarketId('constructor')).toBe(false);
+    expect(marketId.safeParse('constructor').success).toBe(false);
+  });
+
   it('has each market’s nameservers, with unique keys and lowercase hosts', () => {
     const catalog = marketCatalog();
     // SellerHub has none: it verifies by TXT record only.

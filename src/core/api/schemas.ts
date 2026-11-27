@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { registrars } from '@aoxborrow/registrar-client';
 import { FOLDER_COLORS } from '../../shared/ipc';
 import { isRateCurrency } from '../../shared/currencies';
+import { MARKET_IDS } from '../../shared/markets';
 
 // Input schemas for the API method table (api/index.ts). Every method's
 // arguments are validated against one of these before a handler runs — the
@@ -249,13 +250,7 @@ export const ownershipItems = z
 export const optionalDay = z.string().max(40).nullable().optional();
 
 // Markets
-export const marketId = z.enum([
-  'afternic',
-  'atom',
-  'dynadot',
-  'sedo',
-  'spaceship',
-]);
+export const marketId = z.enum(MARKET_IDS);
 export const marketCredentials = z.record(
   z.string().max(100),
   z.string().max(1000),

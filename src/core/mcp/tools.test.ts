@@ -1,3 +1,4 @@
+import { marketId as apiMarketId } from '../api/schemas';
 import { qualifyCreationDate } from '../../shared/creation-date';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -319,6 +320,21 @@ const event = (patch: Partial<DomainEvent>): DomainEvent => ({
   updatedAt: null,
   accountId: 'dynadot',
   ...patch,
+});
+
+it('uses the API marketplace IDs in listings and portfolio tool filters', () => {
+  const listings = schema('market_listings');
+  const portfolio = schema('portfolio_query');
+  for (const market of apiMarketId.options) {
+    expect(listings.safeParse({ market }).success).toBe(true);
+    expect(
+      portfolio.safeParse({ listedOn: market, notListedOn: market }).success,
+    ).toBe(true);
+  }
+  expect(listings.safeParse({ market: 'constructor' }).success).toBe(false);
+  expect(portfolio.safeParse({ notListedOn: 'constructor' }).success).toBe(
+    false,
+  );
 });
 
 describe('json() payload shape', () => {

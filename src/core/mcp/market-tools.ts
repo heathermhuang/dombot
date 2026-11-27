@@ -50,6 +50,7 @@ import {
   writeMarketListings,
 } from '../services/markets/writes';
 import {
+  MARKET_IDS,
   searchesOf,
   type AfternicExtraChange,
   type AtomExtraChange,
@@ -82,10 +83,7 @@ const accountId = z
   .describe(
     'A market account id from market_list. Defaults to every enabled account.',
   );
-const marketId = z
-  .enum(['afternic', 'atom', 'dynadot', 'sedo', 'spaceship'])
-  .optional()
-  .describe('Only this market.');
+const marketId = z.enum(MARKET_IDS).optional().describe('Only this market.');
 const limit = z
   .number()
   .int()

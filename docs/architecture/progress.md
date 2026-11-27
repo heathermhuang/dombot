@@ -103,3 +103,9 @@
   including the desktop proxy option and Electron event stripping. The pinned
   `2.2.2-hosted.24` Worker and web assets match the previous artifact after
   normalizing the injected Worker version and source digest.
+- Replaced the replicated marketplace ID checks with one ordered list.
+  The type, API argument schema and three MCP filters derive from it. The
+  registry now requires every ID and verifies the ID inside each entry.
+  The same 113 focused cases passed before and after the change, including
+  registry and real tool schema acceptance. Typecheck, lint, architecture
+  and admission of the `2.2.2-hosted.25` engine passed.

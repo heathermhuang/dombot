@@ -104,7 +104,7 @@ import {
 import { registerMarketTools } from './market-tools';
 import { marketListings, marketSales } from '../services/markets/sync';
 import { exchangeRates } from '../services/exchange-rates';
-import type { MarketListing } from '../../shared/markets';
+import { MARKET_IDS, type MarketListing } from '../../shared/markets';
 import { listedPriceFor } from '../../shared/listed-prices';
 import { marketAccountViews } from '../services/markets/accounts';
 import { marketCatalog } from '../services/markets/registry';
@@ -435,13 +435,13 @@ const queryShape = {
       'Only domains with a nameserver containing this substring (case-insensitive). Needs the domain enriched with detail; un-enriched domains without list nameservers are excluded.',
     ),
   listedOn: z
-    .enum(['afternic', 'atom', 'dynadot', 'sedo', 'spaceship'])
+    .enum(MARKET_IDS)
     .optional()
     .describe(
       'Only names listed on this market (any listing status), as of the last market_sync.',
     ),
   notListedOn: z
-    .enum(['afternic', 'atom', 'dynadot', 'sedo', 'spaceship'])
+    .enum(MARKET_IDS)
     .optional()
     .describe(
       'Only names not listed on this market: the ones you could list there.',

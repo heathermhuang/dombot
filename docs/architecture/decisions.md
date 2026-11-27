@@ -145,3 +145,16 @@ pad or trim to their desktop arity and 22 forward the provided count.
 Desktop proxy settings preserve their zero-argument request even if the
 caller supplies the HTTP-only `connectionOnly` option. No application handlers
 or provider dependencies enter the preload bundle.
+
+## A11. The shared market IDs define the supported set
+
+The shared model owns the ordered set of marketplace IDs. The domain type
+and both API and MCP validators derive from it, including the listed and
+not-listed inventory filters. The adapter registry is exhaustive and its
+information record must use the same ID as its registry key. Operation-specific
+market choices and capabilities remain local to the operation.
+
+Deriving validators from the adapter registry would couple data contracts
+to provider construction. Keeping the identity set in the shared model
+allows independent clients and backends to use it, with compile-time
+evidence that every declared ID has an adapter.

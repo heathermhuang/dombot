@@ -71,8 +71,8 @@ export type AnyMarketAdapter = MarketAdapter &
   Partial<AtomActions> &
   Partial<SedoActions>;
 
-interface MarketEntry {
-  info: MarketInfo;
+interface MarketEntry<Id extends MarketId> {
+  info: MarketInfo & { id: Id };
   /** The API's address; a proxied call may go nowhere else. */
   apiBase: string;
   create(
@@ -97,7 +97,7 @@ function askingFor(name: string): DynadotAsking | null {
 /** Afternic listings a page through a proxy; 500 could pass its 2 MB limit. */
 const PROXIED_AFTERNIC_PAGE = 200;
 
-const MARKETS: Partial<Record<MarketId, MarketEntry>> = {
+const MARKETS: { [Id in MarketId]: MarketEntry<Id> } = {
   afternic: {
     info: {
       id: 'afternic',

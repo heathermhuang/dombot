@@ -24,7 +24,14 @@ export type AfternicFastTransferStatus =
   | 'USER_EXCLUDED'
   | 'UNKNOWN';
 
-export type MarketId = 'afternic' | 'atom' | 'dynadot' | 'sedo' | 'spaceship';
+export const MARKET_IDS = [
+  'afternic',
+  'atom',
+  'dynadot',
+  'sedo',
+  'spaceship',
+] as const;
+export type MarketId = (typeof MARKET_IDS)[number];
 
 /** A canonical decimal string, as DomBot's ListPrice ("2500", "1479.09"). */
 export type Amount = string;
