@@ -177,3 +177,10 @@
   schema definitions and trigger provenance. The fixture verifies an
   imported query is attributed to its caller and an unresolved dynamic
   statement stays visible. Both audit suites passed all five cases.
+- The first full run exposed two fixtures still asserting retired
+  implementation details. The publication concurrency fixture now opens
+  an encrypted in-memory store through the new factory contract. The
+  sync monitor fixture checks the exact bound namespace and key. All 29
+  targeted cases passed after adjusting the fixtures. The repacked
+  `2.2.2-hosted.32` Worker matches `.31` after normalizing the injected
+  version and digest. Web assets and engine types match byte for byte.

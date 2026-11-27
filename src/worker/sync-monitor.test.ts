@@ -41,12 +41,17 @@ it('reads one atomic encrypted document and rejects corruption instead of report
     DOMBOT_SECRET: secret,
     DB: {
       prepare: (sql: string) => {
-        expect(sql).toContain("ns='sync-monitor'");
-        reads++;
+        expect(sql).toBe('SELECT value FROM docs WHERE ns=?1 AND key=?2');
         return {
-          first: async () => ({
-            value: JSON.stringify(await raw.get('sync-monitor', 'diagnostics')),
-          }),
+          bind(namespace: string, key: string) {
+            expect([namespace, key]).toEqual(['sync-monitor', 'diagnostics']);
+            reads++;
+            return {
+              first: async () => ({
+                value: JSON.stringify(await raw.get(namespace, key)),
+              }),
+            };
+          },
         };
       },
     },

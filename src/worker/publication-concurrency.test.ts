@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { MemoryDocStore } from '../core/storage/doc-store';
+import { EncryptedDocStore } from '../core/storage/encrypted';
+import { tenantDataCipher } from './keys';
 import { emptyDraft } from '../shared/publication';
 
 vi.mock('./root-retirement', () => ({
@@ -8,7 +10,13 @@ vi.mock('./root-retirement', () => ({
 vi.mock('../core/storage/migrations', () => ({
   runMigrations: async () => {},
 }));
-vi.mock('./storage/d1-doc-store', () => ({ D1DocStore: MemoryDocStore }));
+vi.mock('./storage/d1-doc-store', () => ({
+  openTenantDocuments: async (_db: unknown, root: Uint8Array) => {
+    const raw = new MemoryDocStore();
+    const store = new EncryptedDocStore(raw, await tenantDataCipher(root));
+    return { raw, store };
+  },
+}));
 vi.mock('./proxy-transport', () => ({
   createWorkerProxyFetch: () => vi.fn(),
   workerProxyPolicy: () => () => ({}),
