@@ -20,16 +20,14 @@ contracts. Verification remains scoped to the account address and workspace.
 `/sales/recipient` keeps its masked address and boolean. A failure to persist
 metadata still leaves a successful email login intact.
 
-## A02. Check portable dependencies and runtime cycles in CI
+## A02. Check portable dependencies and import cycles in CI
 
 The existing lint rule rejects platform library use in portable TypeScript. The
 architecture check adds resolved local dependency rules, including type-only
-layering, and rejects cyclic runtime edges. It uses the installed TypeScript
-compiler and produces an inspectable graph. Specifier-pattern lint alone
-cannot identify transitive cycles or distinct paths resolving to the same file.
-Cycle allowances identify exact edges and become errors when stale. The type
-cycles in the backlog are a separate migration because their symbols are
-already erased from runtime imports.
+layering. It uses the installed TypeScript compiler and produces an inspectable
+graph. Specifier-pattern lint alone cannot identify transitive cycles or
+distinct paths resolving to the same file. The initial runtime exception
+was removed in A03. A05 extended cycle enforcement to type dependencies.
 
 ## A03. Background orchestration owns renewal quote deferral
 
@@ -60,3 +58,18 @@ Moving cookie helpers into the gateway would couple its route modules to
 their caller. A small browser-session module contains one policy and keeps
 the routes independent. ESLint reserves references to the cookie name for
 this module in hosted production sources.
+
+## A05. Domain and UI types belong to their producers
+
+The IPC file defines transport entry points. Domain snapshots, imported
+records and credential field descriptions now have a single definition in
+their owning shared modules, with existing IPC type imports preserved.
+Park.io and marketplace modules refer directly to those definitions.
+On the renderer side, the column picker defines the subset of columns
+it needs, and the filter bar defines the options it renders.
+
+Moving all transport types into a second catch-all file would keep the
+coupling between unrelated domains. Moving entire component trees would
+expand the change without addressing ownership. The existing component
+interfaces retain their shapes, and CI now rejects cycles through both
+runtime and type-only references.

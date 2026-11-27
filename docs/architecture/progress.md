@@ -13,7 +13,7 @@
   skipped. Added a saved-row compatibility case using a fixed v1 hash.
 - Added the graph and architecture check to CI. The check accepts the current
   source and rejects both edges of the hosted notification cycle on the
-  original source. The core cycle remains tracked in the work queue.
+  original source. The core cycle remained tracked in the work queue at that point.
 - Verified the migration with typechecking, ESLint, the pinned engine, the
   hosted gateway dry-run, and the existing security and relay checks. The
   repository suite passed 3,517 cases with two skipped and two Worker fixture
@@ -37,3 +37,21 @@
 - Hosted typecheck and lint passed. The gateway dry-run and seven focused
   hosted suites passed after migration, covering 143 cases across session
   handling, tenant isolation, notifications, Park.io and hosted MCP.
+- Migrated the three remaining type-dependent strongly connected components
+  in the table components and shared contracts. The original nine source
+  suites passed 81 cases. The expanded guard detects the old edges and the
+  new graph reports zero cycles with or without type references.
+- The same nine suites passed 81 cases after the type moves. The pinned
+  `2.2.2-hosted.19` package passed provenance checks. Its Worker bytes match
+  `.18` after normalizing the injected version and source digest. All web
+  asset hashes and the engine type contract match exactly. The intermediate
+  local archive stays available through its commit.
+- Local repository verification passed with 325 test files, 3,521 cases
+  passed and two opt-in browser cases skipped by the default command.
+  The separate security and relay suites each passed four cases. Typecheck,
+  lint, changelog, architecture and all CI dry-run bundles passed. The
+  final graph covers 676 source files and 2,853 resolved import edges.
+- Ran the opt-in referral handoff and Sales Inbox case in desktop and
+  mobile Chrome against the disposable local fixture. The manual account
+  QA server remains a separate opt-in fixture. Repository CI configuration
+  is updated. Verification in this worktree used local fixtures and builds.

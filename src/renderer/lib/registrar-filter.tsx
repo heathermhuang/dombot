@@ -4,7 +4,7 @@ import {
   ImportedRegistrarIcon,
   RegistrarLogo,
 } from '../components/RegistrarLogo';
-import type { FilterOption } from '../components/data-table/Toolbar';
+import type { FilterOption } from '../components/data-table/FilterBar';
 
 // The Registrar filter, shared by Domains and Renewals: one option per
 // account, then the registrars you gave imported names.

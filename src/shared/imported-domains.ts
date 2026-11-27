@@ -1,11 +1,40 @@
 import { toAscii, toUnicode } from './domain-name';
-import type { Domain, ImportedDomain } from './ipc';
+import type { Domain } from './domain';
 
 // Imported domains (docs/domain-import-export.md, "Imported domains"): names
 // you own that no connected account reports. They live in
 // `imported-domains`, keyed by `toAscii(name)`, and show beside the synced names
 // as ordinary rows with `source: 'imported'`. Shared so the Domains table, Renewals, the
 // pricing map, and later MCP build the same rows.
+
+/**
+ * A name you own that no connected account reports, kept in
+ * `imported-domains` (docs/domain-import-export.md). Dates are `YYYY-MM-DD`.
+ */
+export interface ImportedDomain {
+  /** A registrar DomBot knows (registrar-client's id), or null. */
+  registrar: string | null;
+  /** Free text when DomBot doesn't know the registrar, e.g. "Epik". */
+  registrarLabel?: string | null;
+  expirationDate?: string | null;
+  createdDate?: string | null;
+  autoRenew?: boolean | null;
+  /** ms epoch, when it was added. */
+  addedAt: number;
+  /** ms epoch, the last edit; null until edited. */
+  updatedAt: number | null;
+  /** The import that added it, if one did. */
+  importId?: string | null;
+}
+
+/** An imported name's registration fields, as edited. */
+export interface ImportedDomainFields {
+  registrar: string | null;
+  registrarLabel: string | null;
+  createdDate: string | null;
+  expirationDate: string | null;
+  autoRenew: boolean | null;
+}
 
 /** A `YYYY-MM-DD` day as a Date at midnight UTC, or null. */
 function day(value: string | null | undefined): Date | null {

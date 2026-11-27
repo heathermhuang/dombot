@@ -1,0 +1,46 @@
+# Technology and implementation inventory
+
+The first pass used tracked JS and TS files from `c1846066`. An AST scan
+grouped top-level functions that had the same name and printed body after
+removing comments. Manual reads checked ownership, actual callers and input
+semantics. The matching-body list is a bounded starting point. Renamed or
+structurally different implementations and dynamic or generated sources need
+domain-by-domain review.
+
+## Confirmed matches and decisions
+
+| Pattern                                          | Observed implementations                                                                                                                              | Disposition                                                                                                                                                               |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hosted cookie selection and new-session duration | Gateway, notification preferences and hosted MCP read the same cookie. Password, email and passkey sign-in used separate seven-day literals.          | Migrated to `account-session.ts`. The fresh-email path retains the previous session expiry.                                                                               |
+| Delivery recipient verification                  | Sales delivery owned verification reads and hashing, email auth owned the write, and notification preferences depended on delivery.                   | Migrated to `verified-recipient.ts`. Existing rows still use the same hash input.                                                                                         |
+| TLD extraction, `tldOf`                          | Demo registrar, Renewals helper, and Domains page.                                                                                                    | Confirm that pricing, filters and demo use the same final-label semantics, including IDN and malformed input.                                                             |
+| Batch partition, `chunks`                        | Atom and Sedo wire clients.                                                                                                                           | Check length and invalid-size behavior. Batch sizes, scheduling and provider call limits belong to their adapters.                                                        |
+| Provider wire coercion, `isRecord` and `str`     | Atom, Dynadot and Spaceship each implement both helpers.                                                                                              | Candidate for shared primitive guards. Verify each use of string coercion and null handling. Provider response envelopes and error classification are separate contracts. |
+| MCP response text, `json`                        | Domain and market tool groups return the same JSON text block.                                                                                        | Next. Check the full payload before standardizing serialization. Existing tests primarily parse the result text.                                                          |
+| Market write failure, `failed`                   | Atom, Dynadot, Sedo, Spaceship and the write service share the same body. Afternic constructs the same result after provider-specific classification. | Standardize the failed result after classification; retain provider-specific error mapping and any partial-write outcomes.                                                |
+| Tenant coordinator selector                      | Production tenant wrapper and tenant monitor fixture.                                                                                                 | Verify what the independent fixture is intended to prove before sharing its setup with production.                                                                        |
+
+## Technology and runtime boundaries
+
+| Concern                       | Implementations and owning contracts                                                                                                                                                                                                                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Application UI                | React, Zustand and Vite in `src/renderer/`; reusable controls and layout in `components/`. The same renderer reaches the desktop bridge, web API and demo through distinct clients. Hosted account pages compose server-rendered HTML separately from the tenant SPA.                                                              |
+| HTTP, IPC and MCP             | Hono for Worker HTTP; Electron IPC through `src/preload.ts` and host handlers; MCP tool registration in the portable core with host-specific transports. Zod validates untrusted payloads. The API method table and IPC types are separate contract surfaces with overlapping operations.                                          |
+| Storage and crypto            | Portable namespaces over `DocStore`, with desktop FS, D1 and memory adapters. Direct D1 stores handle transactional tenant workflows; the hosted control database holds cross-tenant authority. Worker Durable Objects serialize provisioning and coordinator work. Existing storage and key formats are compatibility boundaries. |
+| Providers and public delivery | The pinned registrar SDK and market-specific wire clients define provider I/O. Hosted binding/RPC adapters handle mail, DNS and tenant services. The relay is a separately deployed fixed-destination Node service. Provider response, authorization and retry semantics differ.                                                   |
+| Build and release             | Forge packages desktop; Vite builds web, demo and the static site; Wrangler bundles Worker entry points. Separate hosted auth dependencies supply WebAuthn and inbound mail parsing. The managed engine pairs its Worker, matching assets and provenance. Fixtures use Vitest and Miniflare, with relay tests using Node's runner. |
+
+## Deviations that still need evidence
+
+- Application API methods recur in the IPC declarations, renderer HTTP
+  client and hosted forwarding policy. Classify bespoke wrappers, platform
+  extensions and wire names before deriving one from another.
+- Renderer, public site and hosted pages have separate styling entry points.
+  Trace shared typography and token values before consolidating authored
+  styling. The hosted font forwarding file has three production importers.
+- Account and tenant persistence use separate migration streams. Changes to
+  backup formats, routing identities, provider retries, or trust boundaries
+  require an explicit compatibility and staged verification plan.
+- The AST guard covers local module dependencies. It does not trace
+  cross-runtime HTTP calls, JSONC service bindings, SQL reads, or visual
+  parity. Use source owners and contract suites to track those relationships.

@@ -4,11 +4,13 @@
  * gives us a single, type-checked source of truth for every IPC round trip.
  */
 
+import type { Domain } from './domain';
+import type { ImportedDomain, ImportedDomainFields } from './imported-domains';
+import type { RegistrarConfigField } from './registrar-fields';
 import type { ReleaseFeed } from './releases';
 import type { ParkioCacheStatus } from './parkio';
 import type { RateRows } from './exchange-rates';
 import type {
-  Domain as ProviderDomain,
   ConnectionResult,
   DomainForward,
   DomainForwardHttps,
@@ -32,6 +34,9 @@ import type {
   MarketWriteResult,
 } from './markets';
 
+export type { Domain, DomainSource } from './domain';
+export type { ImportedDomain, ImportedDomainFields } from './imported-domains';
+export type { RegistrarConfigField } from './registrar-fields';
 export type { DomainEvent, DomainNote } from './domain-events';
 
 /** Account identity is supplied by Dombot, never by a registrar response. */
@@ -58,96 +63,6 @@ export interface RegistrarAccount {
 export type ConnectRegistrarResult =
   | { success: true; account: RegistrarAccount }
   | { success: false; message: string; status?: number };
-
-/** Where a Domain row comes from (see `Domain.source`). */
-export type DomainSource = 'registrar' | 'imported';
-
-export type Domain = ProviderDomain & {
-  /** Read-only connector observation; never an API registrar action target. */
-  parkio?: {
-    sourceId: string;
-    label: string;
-    lastSuccessfulCheckAt: number | null;
-    missingSince: number | null;
-    connection: 'connected' | 'reconnect_required' | 'disconnected';
-    paused: boolean;
-    error: string | null;
-    nextCheckAt: number | null;
-  };
-  /** Read-only qualification of a legacy cached date; never a registrar status. */
-  renewalDateIssue?: 'gandi-updated-at-v1';
-  /** Ephemeral marketplace-only table projection; not a saved holding or control proof. */
-  marketObservation?: boolean;
-  /** An invalid registrar creation date was suppressed; expiry is unaffected. */
-  createdDateIssue?: 'invalid' | 'future' | 'after-expiration';
-  /** Verified registry evidence for the creation date, independent of registrar dates. */
-  createdDateSource?: { kind: 'registry-rdap'; url: string; checkedAt: string };
-  accountId?: string;
-  accountLabel?: string;
-  /**
-   * Set on a row DomBot kept after the name left your accounts (Archive). It
-   * is not at the registrar, so registrar actions do not apply.
-   */
-  departed?: boolean;
-  /**
-   * Public registration lookup is still in flight. History shows a skeleton
-   * for registrar, created, and expires until it lands.
-   */
-  registrationPending?: boolean;
-  /** RDAP says nobody holds the name. Those three cells are a dash. */
-  unregistered?: boolean;
-  /**
-   * Current registrar from RDAP, which may not be an account of yours. The
-   * mapped name ("Name.com"), else what RDAP or IANA calls it.
-   */
-  registrationRegistrar?: string;
-  /** RDAP's own name and IANA ID for that registrar, for a tooltip. */
-  registrationRegistrarDetail?: string;
-  /** The built-in registrar that registrar maps to, for its logo. */
-  registrationRegistrarId?: RegistrarName;
-  /**
-   * Where the row comes from. `registrar`: an account's sync. A name in
-   * Archive is one too: `departed` says no account reports it any more, and
-   * its registrar is the last one it was seen at (empty when unknown).
-   * `imported`: a name you added that no connected account reports
-   * (`imported-domains`); registrar actions don't apply, and its registrar
-   * fields are yours to edit.
-   */
-  source: DomainSource;
-  /** An imported name's registrar as you typed it, when DomBot doesn't know it. */
-  importedRegistrarLabel?: string;
-  /** An imported name whose auto-renew you haven't set (`autoRenew` reads false). */
-  autoRenewUnknown?: boolean;
-};
-
-/**
- * A name you own that no connected account reports, kept in
- * `imported-domains` (docs/domain-import-export.md). Dates are `YYYY-MM-DD`.
- */
-export interface ImportedDomain {
-  /** A registrar DomBot knows (registrar-client's id), or null. */
-  registrar: string | null;
-  /** Free text when DomBot doesn't know the registrar, e.g. "Epik". */
-  registrarLabel?: string | null;
-  expirationDate?: string | null;
-  createdDate?: string | null;
-  autoRenew?: boolean | null;
-  /** ms epoch, when it was added. */
-  addedAt: number;
-  /** ms epoch, the last edit; null until edited. */
-  updatedAt: number | null;
-  /** The import that added it, if one did. */
-  importId?: string | null;
-}
-
-/** An imported name's registration fields, as edited. */
-export interface ImportedDomainFields {
-  registrar: string | null;
-  registrarLabel: string | null;
-  createdDate: string | null;
-  expirationDate: string | null;
-  autoRenew: boolean | null;
-}
 
 /** The one proxy the app manages, and the saved accounts routed through it. */
 export interface ProxySettings {
@@ -617,18 +532,6 @@ export interface ListPriceInput {
   minOffer: string | null;
   floor: string | null;
   currency: string | null;
-}
-
-/** One input in a registrar's credential form. */
-export interface RegistrarConfigField {
-  name: string;
-  label: string;
-  type: 'text' | 'password' | 'select';
-  required: boolean;
-  options?: string[];
-  /** Shown in the form's collapsed Optional section. Those settings only work
-   *  together, so filling in one makes them all required. */
-  section?: 'optional';
 }
 
 /**

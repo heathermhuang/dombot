@@ -137,11 +137,16 @@ function cyclicEdges(edges) {
 }
 
 const edges = files.flatMap(dependencies);
-const runtimeCycles = cyclicEdges(edges.filter((edge) => !edge.typeOnly));
+const cyclesWithTypes = cyclicEdges(edges);
 if (process.argv[2] === '--graph') {
   console.log(
     JSON.stringify(
-      { files, edges, runtimeCycles, cyclesWithTypes: cyclicEdges(edges) },
+      {
+        files,
+        edges,
+        runtimeCycles: cyclicEdges(edges.filter((edge) => !edge.typeOnly)),
+        cyclesWithTypes,
+      },
       null,
       2,
     ),
@@ -164,9 +169,9 @@ function checkArchitecture() {
         `${file}:${line} ${target} is outside its portable layer`,
       );
   }
-  for (const { file, target, line } of runtimeCycles)
+  for (const { file, target, line } of cyclesWithTypes)
     violations.push(
-      `${file}:${line} ${target} participates in a runtime cycle`,
+      `${file}:${line} ${target} participates in an import cycle`,
     );
 
   if (violations.length) {

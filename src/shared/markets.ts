@@ -1,6 +1,7 @@
 import type { CurrencyCode } from './currencies';
 import { normalizeNameserver } from './domain-name';
-import type { RegistrarConfigField, RegistrarName } from './ipc';
+import type { RegistrarConfigField } from './registrar-fields';
+import type { RegistrarName } from '@aoxborrow/registrar-client';
 
 // The shared market model (docs/markets.md). Each market's client speaks its
 // own API in its own types; an adapter per market

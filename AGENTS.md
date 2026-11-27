@@ -2,7 +2,7 @@
 
 ## Architecture
 
-- Use [the architecture map](docs/architecture/README.md) to locate an owner before introducing another implementation. Run `npm run architecture:check` for portable-layer and runtime-cycle checks. Keep existing API, storage, and runtime boundaries when migrating callers.
+- Use [the architecture map](docs/architecture/README.md) to locate an owner before introducing another implementation. Run `npm run architecture:check` for portable-layer and import-cycle checks. Keep existing API, storage, and runtime boundaries when migrating callers.
 
 ## Public brand and landing page
 

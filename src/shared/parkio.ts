@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { parseCsv } from './csv';
 import { assertDomainName, toAscii } from './domain-name';
 import { importedRow } from './imported-domains';
-import type { Domain } from './ipc';
+import type { Domain } from './domain';
 
 export const PARKIO_MAX_BYTES = 2 * 1024 * 1024;
 export const PARKIO_MAX_ROWS = 10000;

@@ -18,7 +18,7 @@ import {
 } from '../../lib/preferences';
 import { paginate, rangeKeys, type SortDir } from './table-state';
 import { applyColumnLayout, type ColumnLayout } from './column-layout';
-import { ColumnPicker } from './ColumnPicker';
+import { ColumnPicker, type PickerColumn } from './ColumnPicker';
 import { useColumnHeaderDrag } from './use-column-header-drag';
 import { cn } from '@/lib/utils';
 import {
@@ -44,15 +44,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 
-export interface DataColumn<T> {
-  key: string;
-  label: ReactNode;
-  /** The column's name as text, for the column picker when `label` isn't a string. */
-  title?: string;
-  /** With a layout: always shown, first, and not movable. */
-  locked?: boolean;
-  /** With a layout: off until the column picker turns it on. */
-  defaultHidden?: boolean;
+export interface DataColumn<T> extends PickerColumn {
   cell: (row: T) => ReactNode;
   /** Clicking the header sorts by `key` (default true). */
   sortable?: boolean;
@@ -60,8 +52,6 @@ export interface DataColumn<T> {
   align?: 'left' | 'right' | 'center';
   /** Narrow column (trims padding): the yes/no flag columns. */
   compact?: boolean;
-  /** Dropped below sm to trim the table on phones. */
-  hideOnMobile?: boolean;
   headClassName?: string;
   cellClassName?: string;
 }
