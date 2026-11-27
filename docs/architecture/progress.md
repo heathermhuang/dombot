@@ -237,3 +237,20 @@
   alarm cases passed before and after the change. The expiry selector
   respects the exact due time and attempt cutoff, and the alarm uses the
   saved retry time. The affected provisioner bundle passed its dry-run.
+- The first serial full run passed 3,559 cases and exposed one lineage
+  test that exceeded Vitest's default five seconds during its real
+  repository scan. The same scan passed in isolation. The two lineage
+  fixtures now use one asynchronous CLI runner with a 12-second child
+  deadline inside their 15-second test windows. The architecture and
+  lineage suites passed all five cases with their existing assertions.
+- The engine archive comparison against `.32` found 806 identical files,
+  no removed paths and only the Sales restore source, its fixture, bundled
+  engine and package provenance changed or added. Both migration streams
+  have an empty diff against the start of this continuation.
+- The final serial run passed 3,560 cases across 332 files, with two
+  opt-in cases skipped by default. The separate desktop and mobile
+  Chrome referral and Sales Inbox case passed. The security and relay
+  suites passed four tests each. Typecheck, lint, changelog, engine
+  admission, seven Worker dry-runs and the Web, Demo and site builds
+  passed locally. The graph covers 691 source files, 2,924 import edges
+  and 40 namespace owners, with zero runtime and type-only import cycles.
