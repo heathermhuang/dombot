@@ -123,3 +123,8 @@ pacing and marketplace reads before a shared key admits the next request.
 The market cooldown stores a deadline in the limiter clock's units.
 The limiter validates the deadline and slices each wait to fit a host
 timer. Provider defaults still originate at the individual call sites.
+
+The [market retry runner](../../src/core/markets/request-retry.ts) owns
+attempt accounting and exponential backoff. Atom, Dynadot and Spaceship
+retain their one-shot write paths. Sedo and Afternic specify when their
+provider protocols permit writes to be replayed.

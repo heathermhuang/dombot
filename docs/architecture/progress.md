@@ -646,3 +646,12 @@
   and Sedo start exponential backoff at 2 s. Afternic starts at 1 s.
   The next comparison will also track limiter-backed delays and the
   operation-level differences for writes.
+
+## Market retry execution and transport outcomes
+
+- Consolidated all five retry loops. The 207-test baseline covered
+  a paced retry followed by exponential delay and Afternic's exhausted
+  budget. A separate failing fixture showed Afternic retrying a request
+  with a NaN budget. All 208 migrated market tests passed, with the
+  original backoff, write and limiter contracts covered. The Web build
+  and engine `.67` admission passed.

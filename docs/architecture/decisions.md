@@ -679,3 +679,12 @@ fallback when that happens. Invalid direct pauses leave previous
 cooldown state intact. Each sleep fits the host timer and is followed
 by a fresh read of the shared deadline, so a later cooldown extension
 also governs the next admission.
+
+## A63. Market adapters share an attempt budget and exponential backoff
+
+The shared runner owns the initial attempt, retry count and delay schedule.
+Each provider decides which typed errors and operations support retries.
+A retry delegated to a rate limiter consumes one attempt. Afternic applies
+its shared cooldown only when it will retry and keeps the 1 s base delay.
+The other adapters keep the 2 s base delay. The default remains three
+retries. A NaN budget does not admit another attempt.

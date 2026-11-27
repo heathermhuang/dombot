@@ -130,6 +130,18 @@ describe('transport', () => {
     expect(error.message).toBe('The provided API key is invalid.');
   });
 
+  it('counts a paced retry toward the next exponential delay', async () => {
+    const replies = [
+      { status: 429, body: { code: 429 } },
+      { status: 502, body: { code: 502 } },
+      { body: fx.accountInfo },
+    ];
+    const { dynadot, calls, sleeps } = client(() => replies.shift()!);
+    await dynadot.accountInfo();
+    expect(calls).toHaveLength(3);
+    expect(sleeps).toEqual([60_000, 4000]);
+  });
+
   it('waits out a 429 before trying a read again', async () => {
     let n = 0;
     const { dynadot, sleeps } = client(() =>

@@ -1,3 +1,4 @@
+import { retryMarketRequest } from '../request-retry';
 import { splitIntoBatches } from '../batches';
 import { wireString } from '../wire-values';
 import { API_TIMEOUT_MS } from '../../api-timeout';
@@ -117,7 +118,7 @@ export class AtomClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: AtomClientOptions) {
@@ -139,7 +140,7 @@ export class AtomClient {
         `atom:${this.credentials.userId}`,
         () => new RateLimiter(this.clock, REQUESTS_PER_MINUTE),
       );
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   }
 
@@ -487,19 +488,14 @@ export class AtomClient {
     params: Params,
     options: CallOptions = {},
   ): Promise<unknown> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send(path, params, options.method ?? 'GET');
-      } catch (error) {
-        const retry =
-          !options.write &&
-          error instanceof AtomError &&
-          error.retryable &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        await this.clock.sleep(2000 * 2 ** attempt);
-      }
-    }
+    const send = () => this.send(path, params, options.method ?? 'GET');
+    if (options.write) return send();
+    return retryMarketRequest(send, {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure: (error) =>
+        error instanceof AtomError && error.retryable ? 'backoff' : 'stop',
+    });
   }
 
   private async send(

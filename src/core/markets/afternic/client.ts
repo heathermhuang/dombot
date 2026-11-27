@@ -1,3 +1,4 @@
+import { retryMarketRequest } from '../request-retry';
 import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
@@ -129,7 +130,7 @@ export class AfternicClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   private readonly listingsPage: number;
@@ -147,7 +148,7 @@ export class AfternicClient {
       : userAgentHeaders();
     this.clock = options.clock ?? realClock;
     this.limiter = options.limiter ?? limiterFor(options.apiKey, this.clock);
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   }
 
@@ -717,27 +718,20 @@ export class AfternicClient {
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    const retry = options.retry ?? method === 'GET';
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send<T>(method, url, options);
-      } catch (error) {
-        if (
-          !retry ||
-          attempt >= this.maxRetries ||
-          !(error instanceof AfternicError) ||
-          !error.retryable
-        ) {
-          throw error;
-        }
-        if (error.status === 429) {
-          // Everyone sharing this key waits, not just this request.
-          this.limiter.pause((error.retryAfter ?? 60) * 1000);
-        } else {
-          await this.clock.sleep(1000 * 2 ** attempt);
-        }
-      }
-    }
+    const send = () => this.send<T>(method, url, options);
+    if (!(options.retry ?? method === 'GET')) return send();
+    return retryMarketRequest(send, {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      baseDelayMs: 1000,
+      onFailure: (error) => {
+        if (!(error instanceof AfternicError) || !error.retryable)
+          return 'stop';
+        if (error.status !== 429) return 'backoff';
+        this.limiter.pause((error.retryAfter ?? 60) * 1000);
+        return 'paced';
+      },
+    });
   }
 
   private async send<T>(

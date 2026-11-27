@@ -1,3 +1,4 @@
+import { retryMarketRequest } from '../request-retry';
 import { encodeBase64 } from '../../../shared/base64.mjs';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -153,7 +154,7 @@ export class DynadotClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: DynadotClientOptions) {
@@ -178,7 +179,7 @@ export class DynadotClient {
     this.limiter =
       options.limiter ??
       dynadotLimiter(options.limiterKey ?? this.apiKey.slice(0, 8), this.clock);
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? 30_000;
   }
 
@@ -445,22 +446,15 @@ export class DynadotClient {
   }
 
   /** A GET, retried with backoff when it's worth it. */
-  private async call(pathAndQuery: string): Promise<unknown> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send('GET', pathAndQuery);
-      } catch (error) {
-        const retry =
-          error instanceof DynadotError &&
-          error.retryable &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        // A 429 already paused the limiter; the next take() waits it out.
-        if (error.code !== 'RATE_LIMITED') {
-          await this.clock.sleep(2000 * 2 ** attempt);
-        }
-      }
-    }
+  private call(pathAndQuery: string): Promise<unknown> {
+    return retryMarketRequest(() => this.send('GET', pathAndQuery), {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure(error) {
+        if (!(error instanceof DynadotError) || !error.retryable) return 'stop';
+        return error.code === 'RATE_LIMITED' ? 'paced' : 'backoff';
+      },
+    });
   }
 
   private async send(

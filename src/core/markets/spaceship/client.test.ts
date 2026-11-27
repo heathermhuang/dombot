@@ -262,7 +262,7 @@ describe('SellerHub client', () => {
         : { body: fx.listingsPage([], 0) },
     );
     await c.listingsPage();
-    expect(sleeps).toContain(7000);
+    expect(sleeps).toEqual([7000]);
   });
 
   it('follows the sold report’s cursor, with the time range', async () => {

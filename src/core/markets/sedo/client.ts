@@ -1,3 +1,4 @@
+import { retryMarketRequest } from '../request-retry';
 import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
@@ -148,7 +149,7 @@ export class SedoClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: SedoClientOptions) {
@@ -178,7 +179,7 @@ export class SedoClient {
         `sedo:${this.credentials.partnerId}:${this.credentials.username}`,
         () => new RateLimiter(this.clock, REQUESTS_PER_MINUTE),
       );
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   }
 
@@ -579,21 +580,17 @@ export class SedoClient {
       output_method: 'xml',
       ...params,
     });
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send(fn, body);
-      } catch (error) {
-        const retry =
-          error instanceof SedoError &&
-          error.retryable &&
-          // A busy fault means Sedo didn't do it, so any call may go again;
-          // a lost response might have been applied, so only reads do.
-          (/^E\d+$/.test(error.code) || options.idempotent) &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        await this.clock.sleep(2000 * 2 ** attempt);
-      }
-    }
+    return retryMarketRequest(() => this.send(fn, body), {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure(error) {
+        if (!(error instanceof SedoError) || !error.retryable) return 'stop';
+        // A busy fault can be retried even for a write.
+        return /^E\d+$/.test(error.code) || options.idempotent
+          ? 'backoff'
+          : 'stop';
+      },
+    });
   }
 
   private async send(fn: string, body: string): Promise<ParsedResponse> {
