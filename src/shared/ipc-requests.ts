@@ -117,3 +117,8 @@ export const IpcRequests = {
   lookupRegistrations: ['registration:lookup', 1],
   getRevisions: ['events:getRevisions', 0],
 } as const satisfies Requests;
+
+/** Request names shared by the desktop bridge, browser adapter and API table. */
+export const ApiRequestNames = Object.freeze(
+  Object.keys(IpcRequests) as ApiMethodName[],
+);

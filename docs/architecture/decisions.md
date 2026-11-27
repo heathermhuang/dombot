@@ -435,3 +435,13 @@ settings route. The browser now calls the existing `getExchangeRates`
 endpoint. The compiler rejects the old mapping because settings and rate
 rows have distinct shapes. A signed local tenant fixture tests readback
 of a persisted rate through the browser API.
+
+## A34. The browser generates ordinary calls from the shared request names
+
+The desktop request registry supplies all 104 request names to the
+browser adapter. The browser derives the URL from each name, removing its
+91 manual pass-through declarations. The 13 browser-specific request
+overrides and six subscriptions remain explicit. Worker handlers are
+checked against the same API type. A before and after test compares the
+visible method set and the HTTP path and positional arguments for every
+pass-through call.

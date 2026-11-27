@@ -3,6 +3,7 @@ import {
   CONNECTION_RESULT_CONTRACT,
 } from '../../shared/connection-contract';
 import { hostPath } from '../lib/platform';
+import { ApiRequestNames } from '../../shared/ipc-requests';
 import type {
   ApiMethodName,
   BulkJob,
@@ -325,14 +326,12 @@ export function createHttpApi(): DombotApi {
     <K extends ApiMethodName>(method: K) =>
     (...args: RequestArgs<K>) =>
       call(method, ...args);
+  const requests = Object.fromEntries(
+    ApiRequestNames.map((name) => [name, bind(name)]),
+  ) as Pick<DombotApi, ApiMethodName>;
 
   return {
-    ping: bind('ping'),
-    getAppInfo: bind('getAppInfo'),
-    getReleaseFeed: bind('getReleaseFeed'),
-    getUpdaterState: bind('getUpdaterState'),
-    downloadUpdate: bind('downloadUpdate'),
-    installUpdate: bind('installUpdate'),
+    ...requests,
     // A self-hosted instance's log is the Worker's (wrangler tail).
     showLogFile: async () => {},
     openExternal: async (url) => openExternalInBrowser(url),
@@ -350,14 +349,6 @@ export function createHttpApi(): DombotApi {
         ),
       };
     },
-    clearAllCaches: bind('clearAllCaches'),
-    exportData: bind('exportData'),
-    importData: bind('importData'),
-    getPortfolioPricing: bind('getPortfolioPricing'),
-    getRegistrarRenewalQuote: bind('getRegistrarRenewalQuote'),
-    stepRenewalPricing: bind('stepRenewalPricing'),
-    getManualPrices: bind('getManualPrices'),
-    setManualPrice: bind('setManualPrice'),
 
     listPortfolio: async (refresh) => {
       const portfolio = await call('listPortfolio', refresh);
@@ -390,16 +381,12 @@ export function createHttpApi(): DombotApi {
       const r = await call('applyDomainOp', target, op);
       return r.patch ? { ...r, patch: reviveDomain(r.patch) } : r;
     },
-    getUrlForwarding: bind('getUrlForwarding'),
-    getEmailForwarding: bind('getEmailForwarding'),
-    getTransferOut: bind('getTransferOut'),
 
     startBulk: async (targets, op) => {
       const job = reviveJob(await call('startBulk', targets, op))!;
       void driveBulk(job.id, 0);
       return job;
     },
-    cancelBulk: bind('cancelBulk'),
     getBulkJob: async () => {
       let job: BulkJob | null;
       try {
@@ -432,19 +419,6 @@ export function createHttpApi(): DombotApi {
       };
     },
 
-    getRegistrarCatalog: bind('getRegistrarCatalog'),
-    connectRegistrarAccount: bind('connectRegistrarAccount'),
-    createRegistrarAccount: bind('createRegistrarAccount'),
-    renameRegistrarAccount: bind('renameRegistrarAccount'),
-    removeRegistrarAccount: bind('removeRegistrarAccount'),
-    testRegistrarAccount: bind('testRegistrarAccount'),
-    getRegistrarMetadata: bind('getRegistrarMetadata'),
-    getRegistrarCredentials: bind('getRegistrarCredentials'),
-    saveRegistrarCredentials: bind('saveRegistrarCredentials'),
-    getProxySettings: bind('getProxySettings'),
-    saveProxySettings: bind('saveProxySettings'),
-    removeProxySettings: bind('removeProxySettings'),
-    testProxySettings: bind('testProxySettings'),
     setRegistrarEnabled: async (name, enabled, accountId) =>
       reviveDomains(
         await call('setRegistrarEnabled', name, enabled, accountId),
@@ -461,73 +435,10 @@ export function createHttpApi(): DombotApi {
           : '',
       };
     },
-    listPendingApprovals: bind('listPendingApprovals'),
-    resolveApproval: bind('resolveApproval'),
-    listMcpClients: bind('listMcpClients'),
-    revokeMcpClient: bind('revokeMcpClient'),
     onApprovalsChanged: (cb) => poller.subscribe('approvals', cb),
     onPortfolioChanged: (cb) => poller.subscribe('portfolio', cb),
     // No app menu in the browser.
     onSyncRequested: () => () => {},
     onNavigateRequested: () => () => {},
-
-    getFolders: bind('getFolders'),
-    createFolder: bind('createFolder'),
-    updateFolder: bind('updateFolder'),
-    reorderFolders: bind('reorderFolders'),
-    deleteFolder: bind('deleteFolder'),
-    assignFolder: bind('assignFolder'),
-
-    getExchangeRates: bind('getExchangeRates'),
-    getSettings: bind('getSettings'),
-    updateSettings: bind('updateSettings'),
-    getPurchases: bind('getPurchases'),
-    setPurchase: bind('setPurchase'),
-    setNotes: bind('setNotes'),
-    previewDomainImport: bind('previewDomainImport'),
-    importDomains: bind('importDomains'),
-    getImportedDomains: bind('getImportedDomains'),
-    updateImportedDomain: bind('updateImportedDomain'),
-    getListPrices: bind('getListPrices'),
-    setListPrices: bind('setListPrices'),
-    getMarketCatalog: bind('getMarketCatalog'),
-    listMarketAccounts: bind('listMarketAccounts'),
-    connectMarketAccount: bind('connectMarketAccount'),
-    renameMarketAccount: bind('renameMarketAccount'),
-    linkMarketAccount: bind('linkMarketAccount'),
-    setMarketVerification: bind('setMarketVerification'),
-    setMarketAccountEnabled: bind('setMarketAccountEnabled'),
-    getMarketCredentials: bind('getMarketCredentials'),
-    saveMarketCredentials: bind('saveMarketCredentials'),
-    removeMarketAccount: bind('removeMarketAccount'),
-    syncMarketAccount: bind('syncMarketAccount'),
-    getMarketListings: bind('getMarketListings'),
-    getMarketSales: bind('getMarketSales'),
-    getMarketTraffic: bind('getMarketTraffic'),
-    writeMarketListings: bind('writeMarketListings'),
-    pushMarketPrices: bind('pushMarketPrices'),
-    startMarketBulk: bind('startMarketBulk'),
-    advanceMarketBulk: bind('advanceMarketBulk'),
-    cancelMarketBulk: bind('cancelMarketBulk'),
-    deleteMarketListings: bind('deleteMarketListings'),
-    relistMarketListings: bind('relistMarketListings'),
-    refreshMarketListings: bind('refreshMarketListings'),
-    requestMarketVerification: bind('requestMarketVerification'),
-    setMarketSaleAuthCode: bind('setMarketSaleAuthCode'),
-    sendMarketSaleMessage: bind('sendMarketSaleMessage'),
-    getMarketListingDefaults: bind('getMarketListingDefaults'),
-    setMarketListingDefaults: bind('setMarketListingDefaults'),
-    setSale: bind('setSale'),
-    getDomainEvents: bind('getDomainEvents'),
-    markSold: bind('markSold'),
-    setAlertsDismissed: bind('setAlertsDismissed'),
-    setDeparturesDropped: bind('setDeparturesDropped'),
-    setSaleTransferred: bind('setSaleTransferred'),
-    deleteUserEvent: bind('deleteUserEvent'),
-    deleteDomains: bind('deleteDomains'),
-    getRegistrationQuote: bind('getRegistrationQuote'),
-    lookupRegistrations: bind('lookupRegistrations'),
-
-    getRevisions: bind('getRevisions'),
   };
 }

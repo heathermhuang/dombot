@@ -28,16 +28,20 @@ domain-by-domain review.
 | Concern                       | Implementations and owning contracts                                                                                                                                                                                                                                                                                               |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Application UI                | React, Zustand and Vite in `src/renderer/`; reusable controls and layout in `components/`. The same renderer reaches the desktop bridge, web API and demo through distinct clients. Hosted account pages compose server-rendered HTML separately from the tenant SPA.                                                              |
-| HTTP, IPC and MCP             | Hono for Worker HTTP; Electron IPC through `src/preload.ts` and host handlers; MCP tool registration in the portable core with host-specific transports. Zod validates untrusted payloads. The API method table and IPC types are separate contract surfaces with overlapping operations.                                          |
+| HTTP, IPC and MCP             | Hono for Worker HTTP; Electron IPC through `src/preload.ts` and host handlers; MCP tool registration in the portable core with host-specific transports. Zod validates untrusted payloads. The shared request registry supplies desktop and browser names, and the typed Worker API table supplies handlers.                       |
 | Storage and crypto            | Portable namespaces over `DocStore`, with desktop FS, D1 and memory adapters. Direct D1 stores handle transactional tenant workflows; the hosted control database holds cross-tenant authority. Worker Durable Objects serialize provisioning and coordinator work. Existing storage and key formats are compatibility boundaries. |
 | Providers and public delivery | The pinned registrar SDK and market-specific wire clients define provider I/O. Hosted binding/RPC adapters handle mail, DNS and tenant services. The relay is a separately deployed fixed-destination Node service. Provider response, authorization and retry semantics differ.                                                   |
 | Build and release             | Forge packages desktop; Vite builds web, demo and the static site; Wrangler bundles Worker entry points. Separate hosted auth dependencies supply WebAuthn and inbound mail parsing. The managed engine pairs its Worker, matching assets and provenance. Fixtures use Vitest and Miniflare, with relay tests using Node's runner. |
 
 ## Deviations that still need evidence
 
-- Application API methods recur in the IPC declarations, renderer HTTP
-  client and hosted forwarding policy. Classify bespoke wrappers, platform
-  extensions and wire names before deriving one from another.
+- The renderer HTTP client derives ordinary request names from the shared
+  registry. Its local overrides and the hosted gateway's authorization and
+  response decoration remain explicit at their entry points.
+- The renderer store repeats the same portfolio field projection for
+  full and registrar sync, enable or disable, cache hydration and cache
+  refresh. Compare source precedence and detail invalidation during
+  consolidation.
 - Renderer, public site and hosted pages have separate styling entry points.
   Trace shared typography and token values before consolidating authored
   styling. The versioned public font now has a shared asset response, and

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHttpApi } from './http';
+import { IpcRequests } from '../../shared/ipc-requests';
+import type { ApiMethodName } from '../../shared/ipc';
 import {
   CONNECTION_RESULT_CONTRACT,
   CONNECTION_RESULT_HEADER,
@@ -81,4 +83,57 @@ it('preserves positional holes, trims trailing optional arguments and negotiates
       contract: CONNECTION_RESULT_CONTRACT,
     },
   ]);
+});
+
+it('uses every declared request name and sends ordinary operations to their corresponding route', async () => {
+  const prefix = '/w/11111111-1111-4111-8111-111111111111';
+  vi.stubGlobal('window', { location: { pathname: prefix + '/' } });
+  const fetcher = vi.fn<typeof fetch>(async (input) =>
+    Response.json({ result: String(input) }),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  const api = createHttpApi();
+  const requests = Object.keys(IpcRequests) as ApiMethodName[];
+  const overrides = new Set<ApiMethodName>([
+    'showLogFile',
+    'openExternal',
+    'saveTextFile',
+    'hydrateFromCache',
+    'listPortfolio',
+    'syncRegistrar',
+    'getDomainDetail',
+    'applyDomainOp',
+    'startBulk',
+    'getBulkJob',
+    'stepBulk',
+    'setRegistrarEnabled',
+    'getMcpInfo',
+  ]);
+  expect(Object.keys(api).sort()).toEqual(
+    [
+      ...requests,
+      'onBulkProgress',
+      'onBulkFinished',
+      'onApprovalsChanged',
+      'onPortfolioChanged',
+      'onSyncRequested',
+      'onNavigateRequested',
+    ].sort(),
+  );
+  for (const method of requests) {
+    if (overrides.has(method)) continue;
+    const invoke = api[method] as (...args: unknown[]) => Promise<unknown>;
+    const url = prefix + '/api/' + method;
+    await expect(
+      invoke('wire-probe', undefined, false, undefined),
+    ).resolves.toBe(url);
+    expect(fetcher).toHaveBeenLastCalledWith(
+      url,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ args: ['wire-probe', null, false] }),
+      }),
+    );
+  }
+  expect(fetcher).toHaveBeenCalledTimes(requests.length - overrides.size);
 });

@@ -316,3 +316,24 @@
   row seeded in D1. All 34 focused cases passed, including optional slots,
   connection response negotiation and pricing polling. The `.37` engine
   package passed admission.
+- Audited all 104 desktop and Worker request names against the browser.
+  Removed 91 duplicate direct bindings by deriving them from the existing
+  registry. Kept 13 explicit browser overrides and six subscriptions. The
+  before and after fixture replays each direct route and argument tuple.
+  The 18 browser baseline cases passed, and 34 browser, preload, upstream
+  parity and signed tenant cases passed after migration. The `.38` engine
+  package passed admission.
+- The final local suite passed 3,578 cases across 334 files, with two
+  opt-in cases skipped by default. Desktop and mobile Chrome referral
+  and Sales Inbox verification passed separately. Security and relay each
+  passed four cases. Typecheck, lint, changelog, the Web, Demo and site
+  builds, and seven Worker dry-runs passed. The architecture graph has
+  695 source files, 2,948 edges and 40 namespace owners, with zero runtime
+  and type-only cycles. The D1 migration streams are unchanged and the
+  lineage report still records 40 computed locations.
+- Audited the next renderer state batch. The same seven portfolio fields
+  are written by five actions. The two cache paths use the snapshot time,
+  full and registrar sync fall back to the current time, and enabling or
+  disabling an account first retains the prior load time. The projection
+  can be centralized while each action keeps its source transition and
+  detail invalidation behavior.
