@@ -205,6 +205,16 @@ web:rotate-secret` uses the root-retirement protocol described below
   running job; reopening resumes it. A job interrupted mid-request shows
   those items as "outcome unknown" rather than re-running them.
 
+### Renewal pricing across Worker instances
+
+Apply D1 migration `0014_renewal_pricing_lease.sql` before upgrading a
+self-hosted Worker. The standard deploy script applies migrations first.
+The lease covers renewal quote steps from the browser and scheduled
+Worker runs. While a quote step holds the lease, another request can
+read the current progress. A crashed step's five-minute lease expires
+and a later request can continue. An expired owner cannot save a late
+quote or queue update.
+
 ### Root-key rotation maintenance
 
 Deploy the protocol-compatible release and its D1 migrations as a separate

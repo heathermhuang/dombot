@@ -783,3 +783,14 @@ dispatch. Terminal circuits hold all triggers. The existing failed-row
 rules still apply to accounts without circuit evidence. The host's
 fresh-cache scheduler admits due legacy rows with an open circuit and
 uses the same hold as direct synchronization.
+
+## A75. Self-hosted renewal steps share a D1 lease and a write fence
+
+Self-hosted HTTP and scheduled renewal steps acquire the same D1 lease
+under the existing per-isolate request lock. A contender returns the
+current progress. The owner hydrates after acquisition and holds the
+lease until writes drain. Each owned document write batch validates
+the token and database deadline in the same transaction. An expired
+owner's cleanup can only delete its own token. The five-minute lease
+allows a subsequent step after an interrupted request. Managed
+pricing uses the existing workspace coordinator.

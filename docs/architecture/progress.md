@@ -827,3 +827,32 @@
   reproduction covers direct core invocation. The next check will
   qualify self-hosted Worker isolates using a shared D1 fixture before
   choosing an ownership change.
+
+## Self-hosted renewal step ownership
+
+- Ran authenticated public API requests through two independently
+  instantiated Worker scripts sharing D1. Before the fix, two requests
+  sent the first quote twice and a late 429 restored remaining work
+  from one to two. The self-hosted browser and cron now enter a common
+  D1 lease. The owner hydrates after admission and batches its writes
+  with the lease token and expiry guard. Four Worker cases cover
+  contention, expiry, a live replacement, and a completed replacement.
+  Migration `0014_renewal_pricing_lease.sql` is additive and the
+  self-hosting guide records the upgrade order.
+- All 141 Node 22 targeted tests passed. Typecheck, lint, architecture,
+  changelog, Web, Demo, site, seven Worker dry-runs and engine `.79`
+  admission passed. The four packaged Web hashes match `.78`.
+  The control D1 migration stream has an empty diff. Tenant D1 adds
+  only the quote-step lease.
+- The final full regression passed 3,725 tests across 341 files with
+  two default skips. Security and Relay checks passed four tests each.
+  The graph has zero static cycles across 712 sources and 3,062 edges,
+  with 40 namespace owners. D1 lineage still reports 40 computed
+  preparation sites.
+- Reproduced a second cross-isolate interleaving against the repaired
+  build. While one Worker held a live quote-step lease, the other
+  refreshed inventory from two domains to one. It stored a newer job
+  containing only the remaining domain. The old quote returned a
+  429 and stored both names with the older job generation. The public
+  inventory still showed only the remaining domain. The next scope
+  is the interaction between inventory generation and quote completion.

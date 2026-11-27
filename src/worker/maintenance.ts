@@ -67,6 +67,7 @@ const infrastructure = new Set([
   'session_revocations',
   'retired_roots',
   'root_request_leases',
+  'renewal_pricing_lease',
 ]);
 const noMaintenance: readonly string[] = [
   SETTINGS_NAMESPACE,

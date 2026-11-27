@@ -1,3 +1,4 @@
+import { acquireRenewalPricingLease } from './renewal-pricing-lease';
 import { configureNamecomTransferEvidence } from '../core/services/namecom-transfer-evidence';
 import { hasParkio } from './parkio-backup';
 import { parkioFetch } from './parkio-routes';
@@ -27,6 +28,7 @@ import { enableRateFetch } from '../core/services/exchange-rates';
 import { configureSyncDiagnostics } from '../core/services/sync-diagnostics';
 import {
   configureIncrementalRenewalPricing,
+  getRenewalPricingStatus,
   getCachedPortfolio,
   getRegistrarMetadata,
 } from '../core/services/registrars';
@@ -101,6 +103,7 @@ import { retireRootRequest, withRootLease } from './root-retirement';
 
 interface Boot {
   auth: AuthConfig;
+  raw: Awaited<ReturnType<typeof openTenantDocuments>>['raw'];
 }
 
 let boot: Boot | null = null;
@@ -194,11 +197,36 @@ async function bootOnce(env: Env): Promise<Boot> {
       if (!requestIp) throw new Error('This request has no client IP address.');
       return requestIp;
     });
-    return { auth: await buildAuthConfig(env, root) };
+    return { auth: await buildAuthConfig(env, root), raw };
   })();
   bootFor = fp;
   boot = initialized;
   return boot;
+}
+
+/** Enter after local request admission. Hosted pricing already uses its coordinator. */
+async function runRenewalPricing<T>(env: Env, run: () => Promise<T>) {
+  if (env.DOMBOT_AUTH === 'gateway') return run();
+  const { raw } = await bootOnce(env);
+  // Cron can have pending inventory writes before entering the quote step.
+  await flushWrites();
+  const lease = await acquireRenewalPricingLease(env.DB);
+  if (!lease) return getRenewalPricingStatus();
+  try {
+    return await raw.withWriteGuard(lease.guard, async () => {
+      // The outside hydrate may precede another isolate's completed step.
+      await hydrateStores();
+      try {
+        return await run();
+      } finally {
+        await flushWrites();
+      }
+    });
+  } finally {
+    await lease
+      .release()
+      .catch(() => console.warn('renewal-pricing-lease release failed'));
+  }
 }
 
 /** Fresh view of the store for this request. */
@@ -503,7 +531,12 @@ app.post(
           await NotificationStore.from(c.env),
         )[name];
       }
-      const result = await invoke(name, entry, args);
+      const result =
+        name === 'stepRenewalPricing'
+          ? await runRenewalPricing(c.env, () =>
+              invoke('stepRenewalPricing', webApi.stepRenewalPricing, args),
+            )
+          : await invoke(name, entry, args);
       if (name === 'connectRegistrarAccount')
         return connectionResponse(
           result as ConnectRegistrarResult,
@@ -654,7 +687,7 @@ export default {
         // Hosted continuation shares the browser quota at the gateway. Avoid
         // an additional unmetered native step once that service is enabled.
         if (Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true')
-          await stepRenewalPricing();
+          await runRenewalPricing(env, stepRenewalPricing);
         if (await hasSales(env.DB))
           await (
             await SalesStore.from(env)

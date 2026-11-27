@@ -1,0 +1,231 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { build } from 'esbuild';
+import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+
+const password = 'synthetic-renewal-runtime-password';
+const origin = 'https://selfhost.example';
+const domains = ['first.ai', 'second.ai'];
+let quoteRequests: string[];
+let firstQuote: ReturnType<typeof Promise.withResolvers<void>>;
+let overlappingQuote: ReturnType<typeof Promise.withResolvers<void>>;
+let finishSuccess: ReturnType<typeof Promise.withResolvers<Response>>;
+let finishOverlap: ReturnType<typeof Promise.withResolvers<Response>>;
+let script: string;
+let runtime: Miniflare;
+
+beforeAll(async () => {
+  const bundled = await build({
+    entryPoints: ['src/worker/index.ts'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    external: ['cloudflare:sockets'],
+  });
+  script = bundled.outputFiles[0].text;
+}, 30_000);
+
+beforeEach(async () => {
+  quoteRequests = [];
+  firstQuote = Promise.withResolvers<void>();
+  overlappingQuote = Promise.withResolvers<void>();
+  finishSuccess = Promise.withResolvers<Response>();
+  finishOverlap = Promise.withResolvers<Response>();
+  const workers = ['one', 'two'].map((name) => ({
+    name,
+    modules: true,
+    script,
+    d1Databases: { DB: 'renewal-shared-runtime' },
+    bindings: {
+      DOMBOT_AUTH: 'password',
+      DOMBOT_PASSWORD: password,
+      DOMBOT_SECRET: btoa(String.fromCharCode(...new Uint8Array(32).fill(9))),
+    },
+    serviceBindings: { ASSETS: () => new Response('synthetic assets') },
+    outboundService: async (request: Request) => {
+      const url = new URL(request.url);
+      expect(url.hostname).toBe('api.dynadot.com');
+      expect(request.method).toBe('GET');
+      if (url.pathname === '/restful/v2/domains')
+        return Response.json({
+          code: 200,
+          data: {
+            domain_info_list: domains.map((domain_name) => ({
+              domain_name,
+              registration_date: '2024-01-01T00:00:00Z',
+              expiration_date: '2031-01-01T00:00:00Z',
+            })),
+          },
+        });
+      expect(url.pathname).toBe('/api3.json');
+      expect(url.searchParams.get('command')).toBe('renew');
+      expect(url.searchParams.get('price_check')).toBe('1');
+      const count = quoteRequests.push(url.searchParams.get('domain')!);
+      if (count === 1) {
+        firstQuote.resolve();
+        return finishSuccess.promise;
+      }
+      overlappingQuote.resolve();
+      return finishOverlap.promise;
+    },
+  }));
+  runtime = new Miniflare(convertV4MiniflareOptions({ cf: false, workers }));
+  const db = await runtime.getD1Database('DB', 'one');
+  for (const name of readdirSync('migrations')
+    .filter((file) => file.endsWith('.sql'))
+    .sort())
+    await db.exec(
+      readFileSync('migrations/' + name, 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/\n/g, ' '),
+    );
+}, 30_000);
+afterEach(async () => {
+  await runtime?.dispose();
+});
+
+it.each(['contended', 'expired', 'replaced', 'completed'])(
+  'fences self-hosted renewal steps across isolates while %s',
+  async (scenario) => {
+    const one = await runtime.getWorker('one');
+    const two = await runtime.getWorker('two');
+    const call = (
+      worker: typeof one,
+      path: string,
+      body: unknown,
+      cookie?: string,
+    ) =>
+      worker.fetch(origin + path, {
+        method: 'POST',
+        headers: {
+          Referer: origin + '/',
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.0.2.1',
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const login = await call(one, '/auth/login', { password });
+    expect(login.status, await login.clone().text()).toBe(200);
+    const cookie = login.headers.get('set-cookie')!.split(';')[0];
+    const api = async (
+      worker: typeof one,
+      name: string,
+      args: unknown[] = [],
+    ) => {
+      const response = await call(worker, '/api/' + name, { args }, cookie);
+      expect(response.status, await response.clone().text()).toBe(200);
+      return (await response.json<{ result: unknown }>()).result;
+    };
+    const { id } = (await api(one, 'createRegistrarAccount', [
+      'dynadot',
+      'Fixture',
+    ])) as { id: string };
+    await api(one, 'saveRegistrarCredentials', [
+      'dynadot',
+      { apiKey: 'synthetic', apiSecret: 'synthetic' },
+      id,
+    ]);
+    await api(one, 'syncRegistrar', ['dynadot', id]);
+    expect(await api(one, 'listPortfolio', [false])).toMatchObject({
+      renewalPricing: { remaining: 2 },
+    });
+
+    const db = await runtime.getD1Database('DB', 'one');
+    const quote = () =>
+      Response.json({
+        RenewResponse: {
+          Status: 'price_check_success',
+          PriceInfo: 'Renew Fee: 140.00 in USD',
+        },
+      });
+    const limited = () =>
+      new Response('Too many requests', {
+        status: 429,
+        headers: { 'Retry-After': '60' },
+      });
+    const first = call(one, '/api/stepRenewalPricing', { args: [] }, cookie);
+    let second: ReturnType<typeof api> | undefined;
+    try {
+      await Promise.race([
+        firstQuote.promise,
+        first.then(() => {
+          throw new Error('Expected a quote before the first response');
+        }),
+      ]);
+      if (scenario !== 'contended')
+        await db
+          .prepare('UPDATE renewal_pricing_lease SET expires_at = 0')
+          .run();
+      if (scenario === 'expired') {
+        finishSuccess.resolve(limited());
+        const response = await first;
+        expect(response.status).toBe(500);
+        await response.body?.cancel();
+        expect(await api(two, 'listPortfolio', [false])).toMatchObject({
+          renewalPricing: { remaining: 2, failed: 0 },
+        });
+        expect(
+          await db
+            .prepare('SELECT COUNT(*) AS total FROM renewal_pricing_lease')
+            .first('total'),
+        ).toBe(0);
+        expect(quoteRequests).toEqual(['first.ai']);
+        return;
+      }
+      second = api(two, 'stepRenewalPricing');
+      if (scenario === 'contended') {
+        await Promise.race([second, overlappingQuote.promise]);
+        finishSuccess.resolve(quote());
+        const firstResult = await first;
+        expect(firstResult.status).toBe(200);
+        expect(
+          (await firstResult.json<{ result: unknown }>()).result,
+        ).toMatchObject({ remaining: 1 });
+        finishOverlap.resolve(limited());
+        expect(await second).toMatchObject({ remaining: 2 });
+        expect(quoteRequests).toEqual(['first.ai']);
+      } else {
+        await Promise.race([
+          overlappingQuote.promise,
+          second.then(() => {
+            throw new Error('Expected a replacement owner to start a quote');
+          }),
+        ]);
+        if (scenario === 'completed') {
+          finishOverlap.resolve(quote());
+          expect(await second).toMatchObject({ remaining: 1 });
+        }
+        finishSuccess.resolve(limited());
+        const firstResult = await first;
+        expect(firstResult.status).toBe(500);
+        await firstResult.body?.cancel();
+        if (scenario === 'replaced') {
+          expect(
+            await db
+              .prepare('SELECT COUNT(*) AS total FROM renewal_pricing_lease')
+              .first('total'),
+          ).toBe(1);
+          finishOverlap.resolve(quote());
+          expect(await second).toMatchObject({ remaining: 1 });
+        }
+        expect(quoteRequests).toEqual(['first.ai', 'first.ai']);
+      }
+      expect(await api(two, 'listPortfolio', [false])).toMatchObject({
+        renewalPricing: { remaining: 1 },
+      });
+      expect(
+        await db
+          .prepare('SELECT COUNT(*) AS total FROM renewal_pricing_lease')
+          .first('total'),
+      ).toBe(0);
+    } finally {
+      finishSuccess.resolve(new Response(null, { status: 500 }));
+      finishOverlap.resolve(new Response(null, { status: 500 }));
+      await Promise.allSettled(second ? [first, second] : [first]);
+    }
+  },
+  30_000,
+);

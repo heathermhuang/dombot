@@ -180,3 +180,10 @@ Native Dynadot inventory scheduling and direct sync consult one hold
 decision. Either the account retry time or the retained circuit deadline
 can block dispatch. Scheduled recovery can pick due older records with an
 open circuit even when cached inventory is still fresh.
+
+The [self-hosted renewal lease](../../src/worker/renewal-pricing-lease.ts)
+owns cross-isolate quote-step admission and fencing. The [D1 document
+store](../../src/worker/storage/d1-doc-store.ts) validates that claim
+in the same batch as each guarded write. The self-hosted browser
+and cron step enter that scope. Managed pricing uses the workspace
+coordinator.
