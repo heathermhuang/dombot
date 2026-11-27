@@ -1622,23 +1622,28 @@ async function syncNamecheapPremiumQuotes(
 // is not a fresh detail read, and stamping one kept old detail from ever going
 // stale. A new entry holds only the quote, which `hasDetail` doesn't count, so
 // the name's detail still gets read.
-function prepareRenewalQuote(
+function renewalQuoteEntry(
   accountId: string,
   domain: string,
   quote: RenewalQuote,
 ) {
   const key = detailKey(accountId, domain);
   const previous = readEntry<DetailRecord>('detail', key);
-  return prepareCachePut<DetailRecord>(
-    'detail',
-    key,
-    {
-      ...previous?.data,
-      renewalQuote: quote,
-      renewalQuoteFetchedAt: Date.now(),
-    },
-    previous?.fetchedAt,
-  );
+  const data: DetailRecord = {
+    ...previous?.data,
+    renewalQuote: quote,
+    renewalQuoteFetchedAt: Date.now(),
+  };
+  return { key, previous, data };
+}
+
+function prepareRenewalQuote(
+  accountId: string,
+  domain: string,
+  quote: RenewalQuote,
+) {
+  const { key, previous, data } = renewalQuoteEntry(accountId, domain, quote);
+  return prepareCachePut('detail', key, data, previous?.fetchedAt);
 }
 
 function writeRenewalQuote(
@@ -1646,7 +1651,9 @@ function writeRenewalQuote(
   domain: string,
   quote: RenewalQuote,
 ): void {
-  void prepareRenewalQuote(accountId, domain, quote).write();
+  const { key, previous, data } = renewalQuoteEntry(accountId, domain, quote);
+  if (previous) patchEntryData<DetailRecord>('detail', key, () => data);
+  else writeEntry('detail', key, data);
 }
 
 // Patched rather than rewritten, so the domain detail keeps its fetchedAt.

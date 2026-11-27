@@ -902,8 +902,25 @@
   Worker dry-runs and engine `.82` admission passed. The four
   packaged Web hashes match `.80` and both D1 migration streams
   have an empty diff.
+- The first full run found three desktop premium quote cases using
+  the ordinary cache interface. Restored that write path and retained
+  one quote detail constructor for both desktop writes and Worker
+  batches. All 109 desktop, pricing and namespace targeted tests
+  passed with engine `.83` admission.
+- The final `.83` full regression passed 3,734 tests across 341 files
+  with two default skips. The Node 22 targeted suite passed 283 with
+  one skip. Typecheck, lint, security, Relay, changelog, Web, Demo, site
+  and all seven Worker dry-runs passed on the final build. The graph
+  reports zero static cycles across 712 sources and 3,065 edges, with
+  40 namespace owners. D1 still reports 41 computed preparation sites
+  and both migration streams have an empty diff.
 - A temporary authenticated Worker probe succeeded at the provider
   connection test and then failed account insertion and its compensating
   credential deletion. The API returned 500 and D1 retained one encrypted
   credential row without an account. The next scope is the verified
   account publication transaction on atomic storage adapters.
+
+- A separate shared-D1 probe overlapped the provider validation of two
+  identical account connections from independent Worker isolates.
+  Both returned 200 and stored account and credential pairs.
+  Durable duplicate admission is a separate account identity concern.

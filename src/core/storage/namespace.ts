@@ -85,7 +85,6 @@ export interface NamespaceOptions {
 
 export interface NamespacePut {
   document: DocPut;
-  write(): Promise<void>;
   stage(): (committed: boolean) => void;
 }
 
@@ -170,7 +169,6 @@ export class Namespace<T> {
   prepareSet(key: string, value: T): NamespacePut {
     return {
       document: { ns: this.name, key, value },
-      write: () => this.set(key, value),
       stage: () => {
         this.ensure();
         const pending = this.pendingPuts.get(key) ?? { count: 0 };
