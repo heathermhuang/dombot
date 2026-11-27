@@ -462,3 +462,11 @@
   699 files, 2,968 edges and 40 namespace owners with zero static cycles.
   Both migration streams have an empty diff, and the D1 lineage report
   retains 40 computed locations.
+
+## Archive evidence and registration cache ordering
+
+- Reproduced Settings CSV omitting positive registration evidence and
+  exporting a stale expiry for a confirmed free name. Archive and both
+  export paths now share the same projection. The fixture checks positive,
+  free, unresolved and unchecked cases. All 74 targeted tests passed,
+  along with typecheck, lint and engine `.50` admission.

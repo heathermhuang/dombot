@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { domainKey } from '../../shared/account-key';
+import type { DomainEvent } from '../../shared/domain-events';
 import type {
   BulkJob,
   CachedSnapshot,
@@ -9,6 +10,7 @@ import type {
   Domain,
   DombotApi,
   Portfolio,
+  RegistrationLookup,
 } from '../../shared/ipc';
 import { useAppStore } from './app';
 import { selectDisplayedDetail } from './portfolio-optimism';
@@ -832,4 +834,90 @@ it('writes confirmed registrar values to CSV while a speculative toggle remains 
   expect(count).toBe(2);
   expect(displayed.autoRenew).toBe(false);
   expect(firstExport?.[header.indexOf('Auto-renew')]).toBe('Yes');
+});
+
+it('writes cached Archive evidence consistently for registered, free and unresolved names', async () => {
+  const names = [
+    'known.archive.example',
+    'free.archive.example',
+    'unknown.archive.example',
+    'unchecked.archive.example',
+  ];
+  const domainEvents: DomainEvent[] = names.map((name) => ({
+    id: name,
+    domain: name,
+    type: 'removed',
+    source: 'sync',
+    date: '2026-11-25',
+    createdAt: Date.parse('2026-11-25'),
+    updatedAt: null,
+    accountId: 'dynadot',
+    expires: '2026-10-01',
+  }));
+  const known: RegistrationLookup = {
+    domainName: names[0],
+    registered: true,
+    registrar: 'Current registrar example',
+    registrarLabel: 'Current registrar',
+    registrarIanaId: 42,
+    created: '2020-01-03T00:00:00.000Z',
+    expires: '2029-01-03T00:00:00.000Z',
+    checkedAt: '2026-11-27T00:00:00.000Z',
+  };
+  const free: RegistrationLookup = {
+    ...known,
+    domainName: names[1],
+    registered: false,
+    registrar: null,
+    registrarLabel: null,
+    created: null,
+    expires: null,
+  };
+  const saveTextFile = vi.fn<DombotApi['saveTextFile']>(async () => ({
+    saved: true,
+  }));
+  stubApi({ getManualPrices: async () => ({}), saveTextFile });
+  useAppStore.setState({
+    domainEvents,
+    registrationLookups: {
+      [names[0]]: known,
+      [names[1]]: free,
+      [names[2]]: null,
+    },
+  });
+  const count = await exportAllDomains();
+  expect(count).toBe(4);
+  const [header, ...records] = parseCsv(saveTextFile.mock.calls[0][0]);
+  const row = (name: string) => {
+    const record = records.find(
+      (value) => value[header.indexOf('Domain')] === name,
+    );
+    return ['Registrar', 'Created', 'Expires', 'Status'].map(
+      (column) => record?.[header.indexOf(column)],
+    );
+  };
+  expect(row(names[0]).slice(0, 3)).toEqual([
+    'Current registrar',
+    '2020-01-03',
+    '2029-01-03',
+  ]);
+  expect(row(names[1])).toEqual(['', '', '', 'Deleted']);
+  expect(row(names[2]).slice(0, 3)).toEqual(['', '', '2026-10-01']);
+  expect(row(names[3]).slice(0, 3)).toEqual(['', '', '2026-10-01']);
+  const archived = allDomainRows();
+  expect(
+    archived.find((value) => value.domainName === names[2])
+      ?.registrationPending,
+  ).toBe(false);
+  expect(
+    archived.find((value) => value.domainName === names[3])
+      ?.registrationPending,
+  ).toBe(true);
+  const [selectedHeader, ...selectedRows] = parseCsv(
+    await inventoryCsv([
+      archived.find((value) => value.domainName === names[0])!,
+    ]),
+  );
+  expect(selectedRows).toHaveLength(1);
+  expect(selectedRows[0][selectedHeader.indexOf('Expires')]).toBe('2029-01-03');
 });

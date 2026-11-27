@@ -544,3 +544,11 @@ labels. The caller supplies the ordered row scope. Active registrar values
 come from current confirmed inventory and detail. Imported, market and
 Archive observations supplied with the selection keep their existing
 meaning. The page retains its standing timestamp and file-save behavior.
+
+## A46. Archive registration fields share one cached observation projection
+
+Archive, Settings CSV and scoped CSV project the same cached evidence.
+A confirmed registration supplies its registrar and dates. A confirmed
+free name clears those fields. Missing and unresolved observations retain
+historical values and differ only in their pending state. Exports remain
+cache readers and keep historical events intact.

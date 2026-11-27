@@ -57,7 +57,6 @@ import type {
   DomainTarget,
   Folder,
   RegistrarName,
-  RegistrationLookup,
   RenewalPricing,
 } from '../../shared/ipc';
 import { LockClosedIcon, LockOpenIcon } from '@heroicons/react/20/solid';
@@ -96,6 +95,7 @@ import { selectDisplayedDetail } from '../store/portfolio-optimism';
 import { projectInventoryRows } from '../store/portfolio-snapshot';
 import { domainsCsvFilename } from '../../shared/domain-csv';
 import { inventoryCsv } from '../lib/domain-export';
+import { projectArchivedRegistration } from '../lib/archive-registration';
 import { importedRows } from '../../shared/imported-domains';
 import { SALE_STEP_LABEL, saleSourceLabel } from '../lib/sales';
 import { nameserverGroup } from '../lib/nameservers';
@@ -276,16 +276,6 @@ function nameCount(rows: Domain[]): number {
 /** A registrar's display name, falling back to its raw id. */
 function registrarLabel(id: string, labels: RegistrarLabels): string {
   return labels[id] ?? id;
-}
-
-/** RDAP's own registrar name, IANA ID and reseller, for the cell's tooltip. */
-function registrarDetail(lookup: RegistrationLookup): string | undefined {
-  const parts = [
-    lookup.registrar,
-    lookup.registrarIanaId != null ? `IANA ${lookup.registrarIanaId}` : null,
-    lookup.reseller ? `reseller ${lookup.reseller}` : null,
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
 function toTime(date: Date | null): number | null {
@@ -1367,35 +1357,15 @@ export default function Domains() {
     void loadRegistrationLookups(departedKey.split('\n'));
   }, [departedKey, loadRegistrationLookups]);
 
-  const shown = useMemo(() => {
-    if (!archiveView) return listed;
-    return listed.map((d) => {
-      if (!d.departed) return d;
-      const lookup = registrationLookups[toAscii(d.domainName)];
-      if (lookup === undefined) return { ...d, registrationPending: true };
-      if (lookup === null) return { ...d, registrationPending: false };
-      if (!lookup.registered) {
-        return {
-          ...d,
-          registrationPending: false,
-          unregistered: true,
-          createdDate: null,
-          expirationDate: null,
-        };
-      }
-      return {
-        ...d,
-        registrationPending: false,
-        unregistered: false,
-        registrationRegistrar:
-          lookup.registrarLabel ?? lookup.registrar ?? undefined,
-        registrationRegistrarDetail: registrarDetail(lookup),
-        registrationRegistrarId: lookup.mappedRegistrar ?? undefined,
-        createdDate: lookup.created ? new Date(lookup.created) : null,
-        expirationDate: lookup.expires ? new Date(lookup.expires) : null,
-      };
-    });
-  }, [listed, archiveView, registrationLookups]);
+  const shown = useMemo(
+    () =>
+      archiveView
+        ? listed.map((row) =>
+            projectArchivedRegistration(row, registrationLookups),
+          )
+        : listed,
+    [listed, archiveView, registrationLookups],
+  );
 
   // Each shown row's standing (shared/ownership.ts): Owned with its derived
   // states, or Archive and why.

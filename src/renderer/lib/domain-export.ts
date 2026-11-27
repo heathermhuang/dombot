@@ -13,6 +13,7 @@ import {
   projectInventoryRows,
 } from '../store/portfolio-snapshot';
 import { accountName } from './domain-history';
+import { projectArchivedRegistration } from './archive-registration';
 
 // "Export all domains" from outside the Domains page (Settings → Import/Export): the
 // same rows the page lists, Owned and Archive, in the DomBot CSV.
@@ -25,7 +26,9 @@ export function allDomainRows(s = useAppStore.getState()): Domain[] {
   return [
     ...synced,
     ...imported,
-    ...archiveRows(ownership, [...s.portfolio, ...imported], s.registrars),
+    ...archiveRows(ownership, [...s.portfolio, ...imported], s.registrars).map(
+      (row) => projectArchivedRegistration(row, s.registrationLookups),
+    ),
   ].sort((a, b) => toAscii(a.domainName).localeCompare(toAscii(b.domainName)));
 }
 
@@ -67,11 +70,13 @@ export function inventoryCsv(
 ): Promise<string> {
   const state = useAppStore.getState();
   const readConfirmed = confirmedInventoryRows(state.portfolio, state.enriched);
-  const confirmed = rows.map((row) =>
-    row.source === 'registrar' && !row.departed && !row.marketObservation
+  const confirmed = rows.map((row) => {
+    if (row.departed)
+      return projectArchivedRegistration(row, state.registrationLookups);
+    return row.source === 'registrar' && !row.marketObservation
       ? readConfirmed(row).row
-      : row,
-  );
+      : row;
+  });
   return renderInventoryCsv(state, confirmed, standingAt);
 }
 
