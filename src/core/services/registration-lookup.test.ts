@@ -183,3 +183,45 @@ it('keeps the newer observation when an older response body finishes later', asy
     vi.useRealTimers();
   }
 });
+
+it('does not cache a response whose explicit domain conflicts with the requested name', async () => {
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({ ...registered, ldhName: 'other.com' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ ...registered, ldhName: 'CLAIMED.COM' }),
+    );
+  vi.stubGlobal('fetch', send);
+  expect(await lookupRegistrations(['claimed.com'])).toEqual({});
+  expect(
+    (await lookupRegistrations(['claimed.com']))['claimed.com'],
+  ).toMatchObject({
+    registered: true,
+    expires: '2027-01-02T00:00:00Z',
+  });
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { payload: null },
+  { payload: [] },
+  { payload: { entities: [null] } },
+  { payload: { events: {} } },
+])(
+  'contains malformed RDAP payload %o to the affected name',
+  async ({ payload }) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (input) =>
+        String(input).endsWith('/broken.com')
+          ? Response.json(payload)
+          : Response.json({ ...registered, ldhName: 'healthy.com' }),
+      ),
+    );
+    const rows = await lookupRegistrations(['broken.com', 'healthy.com']);
+    expect(Object.keys(rows)).toEqual(['healthy.com']);
+    expect(rows['healthy.com'].registered).toBe(true);
+  },
+);

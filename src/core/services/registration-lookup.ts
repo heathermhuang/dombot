@@ -145,36 +145,30 @@ async function queryRdap(
   authority?: string,
 ): Promise<RegistrationLookup | null> {
   let response: Response;
+  let url: string;
   try {
-    response = await fetch(
-      authority
-        ? new URL('domain/' + encodeURIComponent(name), authority).href
-        : `https://${REDIRECTOR}/domain/${encodeURIComponent(name)}`,
-      {
-        redirect: authority ? 'manual' : 'follow',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: {
-          accept: 'application/rdap+json, application/json',
-          ...userAgentHeaders(),
-        },
+    url = authority
+      ? new URL('domain/' + encodeURIComponent(name), authority).href
+      : `https://${REDIRECTOR}/domain/${encodeURIComponent(name)}`;
+    response = await fetch(url, {
+      redirect: authority ? 'manual' : 'follow',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: {
+        accept: 'application/rdap+json, application/json',
+        ...userAgentHeaders(),
       },
-    );
+    });
   } catch {
     return null;
   }
   const checkedAt = new Date().toISOString();
+  const exact = authority ? { domainName: name, rdapUrl: url } : {};
   // Only the registry's own 404 means the name is free; the redirector's is
   // unknown.
   if (response.status === 404 && (authority || !fromRedirector(response))) {
     return {
+      ...exact,
       registered: false,
-      ...(authority
-        ? {
-            domainName: name,
-            rdapUrl: new URL('domain/' + encodeURIComponent(name), authority)
-              .href,
-          }
-        : {}),
       registrar: null,
       registrarIanaId: null,
       reseller: null,
@@ -184,53 +178,53 @@ async function queryRdap(
     };
   }
   if (!response.ok) return null;
-  let doc: RdapDoc;
   try {
-    doc = (await readRdapJson(response)) as RdapDoc;
+    const payload = await readRdapJson(response);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      return null;
+    const doc = payload as RdapDoc;
+    // Ordinary lookups accept older responses without an explicit name.
+    // A supplied identity must match before we use any registration fields.
     if (
-      authority &&
+      (authority || Object.hasOwn(doc, 'ldhName')) &&
       (typeof doc.ldhName !== 'string' || toAscii(doc.ldhName) !== name)
     )
       return null;
+
+    const created = eventDate(doc, 'registration');
+    const expires = eventDate(doc, 'expiration');
+    if (authority) {
+      if (!Array.isArray(doc.events)) return null;
+      const registrationDates = new Set(
+        doc.events
+          .filter((event) => event?.eventAction === 'registration')
+          .map((event) => event.eventDate),
+      );
+      if (
+        registrationDates.size !== 1 ||
+        !created ||
+        !qualifyCreationDate({
+          createdDate: new Date(created),
+          expirationDate: expires ? new Date(expires) : null,
+        }).createdDate
+      )
+        return null;
+    }
+    const registrar = registrarOf(doc);
+    return {
+      ...exact,
+      registered: true,
+      registrar: registrar.name,
+      registrarIanaId: registrar.ianaId,
+      reseller: registrar.reseller,
+      created,
+      expires,
+      checkedAt,
+    };
   } catch {
+    // A malformed provider document leaves only this name unresolved.
     return null;
   }
-  if (authority) {
-    if (!Array.isArray(doc.events)) return null;
-    const registrationDates = new Set(
-      doc.events
-        .filter((e) => e?.eventAction === 'registration')
-        .map((e) => e.eventDate),
-    );
-    const created = eventDate(doc, 'registration'),
-      expires = eventDate(doc, 'expiration');
-    if (
-      registrationDates.size !== 1 ||
-      !created ||
-      !qualifyCreationDate({
-        createdDate: new Date(created),
-        expirationDate: expires ? new Date(expires) : null,
-      }).createdDate
-    )
-      return null;
-  }
-  const registrar = registrarOf(doc);
-  return {
-    registered: true,
-    ...(authority
-      ? {
-          domainName: name,
-          rdapUrl: new URL('domain/' + encodeURIComponent(name), authority)
-            .href,
-        }
-      : {}),
-    registrar: registrar.name,
-    registrarIanaId: registrar.ianaId,
-    reseller: registrar.reseller,
-    created: eventDate(doc, 'registration'),
-    expires: eventDate(doc, 'expiration'),
-    checkedAt,
-  };
 }
 
 async function pooled<T>(

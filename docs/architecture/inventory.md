@@ -73,3 +73,11 @@ the Electron event, pass their declared payload and unsubscribe the same
 listener. The migrated preload matched that baseline in 936 calls and six
 subscriptions. The shared desktop request registry now owns the channel
 names and fixed or variadic argument policy.
+
+## Registration evidence
+
+Archive and both CSV entry points project the same cached registration
+observation. Registration lookup separates the general observation cache
+from direct registry evidence used to correct creation dates. Shared rules
+own observation ordering and freshness. Malformed payloads leave the
+requesting name unresolved within its batch.

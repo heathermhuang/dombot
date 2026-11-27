@@ -479,3 +479,23 @@
   replaced the shared cache row. Authoritative reads now reuse fresh exact
   evidence. The fixture verifies separate cache semantics, expiry at
   exactly one day, and forced refresh. All 102 targeted tests passed.
+- Reproduced an ordinary lookup caching another domain's explicit identity
+  and malformed payloads aborting a whole batch. It now binds explicit
+  names and isolates malformed bodies. Five tests cover wrong identity,
+  null, array and malformed fields. All 111 targeted cases passed with
+  typecheck, lint and architecture checks. Engines `.52` and `.53`
+  independently passed admission.
+- Audited the next portable Archive output. `portfolio_query` receives
+  only cached registration booleans. A bundled probe with the same row
+  and metadata produced a historical 2026 expiry in MCP and an observed
+  2029 expiry in the renderer. The documented MCP registrar for departed
+  rows is the last account's registrar. A shared evidence projection must
+  preserve that distinction when exposing current registration.
+- The final local suite passed 3,626 tests across 335 files with two
+  default skips. All 11 packaged desktop and touch selection scenarios
+  passed, and the separate desktop/mobile referral and Sales Inbox case
+  passed. Security and relay each passed four tests. Typecheck, lint,
+  changelog, Web, Demo and site builds, seven Worker dry-runs and engine
+  `.53` admission passed. The graph covers 701 files, 2,976 edges and 40
+  namespace owners with no static cycles. Both migration streams have an
+  empty diff and the D1 report retains 40 computed locations.

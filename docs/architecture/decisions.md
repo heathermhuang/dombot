@@ -568,3 +568,11 @@ non-authoritative observation updates the general cache. Only marked
 exact-name evidence satisfies an authoritative lookup. Recovery and lookup
 share the one-day freshness rule. Forced refresh and the exact expiry
 boundary still request the registry.
+
+## A49. RDAP response admission remains scoped to the requested name
+
+Ordinary and direct lookups reject a supplied `ldhName` that conflicts
+with the requested name. Ordinary lookup still accepts legacy documents
+without an explicit name. Malformed payload translation returns no
+observation for that name and keeps the other responses in the batch.
+The existing negative-result and direct-registry criteria remain intact.
