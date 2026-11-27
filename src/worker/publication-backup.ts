@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { parkioBackupSchema } from './parkio-backup';
 import type { ParkioStore } from './parkio-store';
 import { z } from 'zod';
@@ -159,11 +160,7 @@ export function publicationBackupMethods(
       if (parkioRestore && parkio) await parkio.db.batch(parkioRestore);
       if (
         notifications &&
-        (await notifications.db
-          .prepare(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_outbox'",
-          )
-          .first())
+        (await hasSqliteTable(notifications.db, 'notification_outbox'))
       )
         await notifications.baselineAfterRestore();
       return result;

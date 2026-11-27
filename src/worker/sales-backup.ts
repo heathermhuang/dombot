@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { journeyRowSchema } from '../shared/sales-journey';
 import { journeyReady } from './sales-journey';
 import {
@@ -143,11 +144,7 @@ export const salesBackupSchema = z
       });
   });
 export async function hasSales(db: D1Database): Promise<boolean> {
-  return !!(await db
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='sale_drafts'",
-    )
-    .first());
+  return hasSqliteTable(db, 'sale_drafts');
 }
 
 /** Include private, published and operational state, even when there are no drafts. */

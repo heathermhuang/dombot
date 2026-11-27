@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
@@ -181,9 +182,7 @@ export class PortfolioDomains {
       portfolioWorkspaceAllowed(this.env, workspace);
     if (
       !enabled &&
-      !(await this.env.CONTROL_DB.prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_hostnames'",
-      ).first())
+      !(await hasSqliteTable(this.env.CONTROL_DB, 'portfolio_hostnames'))
     )
       return { enabled: false, plan: null, domain: null };
     const [plan, domain] = await Promise.all([

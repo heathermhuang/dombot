@@ -85,5 +85,6 @@ namespaces, including two with both flags.
 
 Applying the two repository migration streams to separate empty in-memory
 SQLite databases produced 41 tenant tables from 14 migrations and 61
-control-plane tables from 28 migrations. The next pass will trace the
-readers, writers and compatibility paths for those declarations.
+control-plane tables from 28 migrations, including five FTS shadow
+tables. The [direct D1 lineage report](d1-lineage.md) identifies the
+definitions, static SQL references and trigger writers.

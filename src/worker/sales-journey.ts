@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import type { JourneyEvent } from '../shared/sales-journey';
 /** Request/event counts only. No cookies, visitor identifiers or provider traffic
  * are collected here. Receipts deduplicate existing verification/evidence events. */
@@ -30,9 +31,5 @@ export async function recordJourney(
   ]);
 }
 export async function journeyReady(db: D1Database) {
-  return !!(await db
-    .prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sales_journey_daily'",
-    )
-    .first());
+  return hasSqliteTable(db, 'sales_journey_daily');
 }

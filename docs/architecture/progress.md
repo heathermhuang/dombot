@@ -153,3 +153,12 @@
   derivation and its preserved raw view. Startup, root rotation, restore
   and separated feature store checks passed. The `2.2.2-hosted.29`
   artifact passed engine admission.
+- Consolidated eleven strict table probes and three application table
+  enumerations. SQLite fixtures verify absent migrations, views and exact
+  private prefixes. The six baseline suites passed 138 cases. The
+  post-change suites passed 178 cases, with one opt-in browser fixture
+  skipped. The `2.2.2-hosted.30` artifact passed engine admission.
+- Added the direct D1 lineage command and owner guide. Independent
+  migration replay counts agree on 41 tenant tables and 61 control-plane
+  physical tables, including five FTS shadows. The report also resolves
+  the publication generation's trigger writers and the inquiry table rebuild.

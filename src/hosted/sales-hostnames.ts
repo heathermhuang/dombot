@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import {
   claimHostname,
   releaseSalesHostname,
@@ -311,9 +312,10 @@ export class SalesHostnames {
       rollback:
         'Detach this binding first, then restore only the exact A/AAAA/CNAME records in this snapshot if those records still equal your reviewed change. Keep unrelated later changes and mail/verification records.',
     };
-    const resetConnection = (await this.env.CONTROL_DB.prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lander_workspaces'",
-    ).first())
+    const resetConnection = (await hasSqliteTable(
+      this.env.CONTROL_DB,
+      'lander_workspaces',
+    ))
       ? ',connection_key=NULL,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL'
       : '';
     const row = await this.env.CONTROL_DB.prepare(

@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import { Buffer } from 'node:buffer';
 import { saleDomainSchema } from '../shared/hosted-sales';
@@ -368,9 +369,7 @@ export async function refreshAgentCatalog(env: HostedEnv) {
 }
 
 export async function pruneAgentEvents(env: HostedEnv) {
-  const exists = await env.CONTROL_DB.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_catalog_events'",
-  ).first();
+  const exists = await hasSqliteTable(env.CONTROL_DB, 'agent_catalog_events');
   if (!exists) return;
   await env.CONTROL_DB.prepare(
     `

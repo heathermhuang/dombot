@@ -225,3 +225,16 @@ Passing the raw root to the helper keeps caller-specific configuration and
 other key purposes visible at the host boundary. Sales ingress and Park.io
 retain their dedicated derivations. The new opener reads the existing
 envelope without changing its format or the raw migration view.
+
+## A17. Share strict SQLite schema queries and inspect their lineage
+
+Tenant and control-plane consumers use the same bound single-table probe,
+with each feature retaining its own table choice and prerequisites. Maintenance
+and QA use the same table enumeration query, including the identical query sent
+through the QA REST transport. The bootstrap LIKE pattern and paired notification
+readiness check remain their own contracts.
+
+The lineage report derives schema provenance by replaying the ordered
+migrations. It also records static library SQL and trigger writers without
+assigning ownership from a file match alone. A regression checks an inquiry
+table replacement, a publication fence trigger, and FTS shadow table typing.

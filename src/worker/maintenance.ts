@@ -1,3 +1,4 @@
+import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
 import { flushWrites } from '../core/storage/namespace';
 import { SCHEMA_VERSION } from '../core/storage/migrations';
 import { parseRootSecret, tenantDataCipher } from './keys';
@@ -112,9 +113,7 @@ export async function readMaintenanceState(
   try {
     await flushWrites();
     const tables = (
-      await env.DB.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'",
-      ).all<{ name: string }>()
+      await env.DB.prepare(SQLITE_TABLE_NAMES_QUERY).all<{ name: string }>()
     ).results.map((r) => r.name);
     if (
       MAINTENANCE_TABLES.some((name) => !tables.includes(name)) ||

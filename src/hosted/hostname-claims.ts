@@ -1,13 +1,10 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 export class HostnameClaimError extends Error {}
 /** A cross-product reservation. DNS verification must precede new acquisitions.
  * The missing-table case supports older deployments with portfolio hosting off;
  * once the additive migration exists the guard stays effective even on rollback. */
 export async function hostnameClaimsExist(db: D1Database): Promise<boolean> {
-  return !!(await db
-    .prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_hostname_claims'",
-    )
-    .first());
+  return hasSqliteTable(db, 'public_hostname_claims');
 }
 export async function claimHostname(
   db: D1Database,
@@ -18,11 +15,7 @@ export async function claimHostname(
   portfolioLimit = 20,
 ): Promise<void> {
   if (!(await hostnameClaimsExist(db))) {
-    const portfolioTable = await db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_hostnames'",
-      )
-      .first();
+    const portfolioTable = await hasSqliteTable(db, 'portfolio_hostnames');
     if (kind === 'portfolio' || portfolioTable)
       throw new Error('Domain hosting is not ready.');
     return;

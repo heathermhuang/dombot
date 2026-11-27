@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import type { Cipher } from '../core/storage/encrypted';
 import { emptyDraft } from '../shared/publication';
 import {
@@ -155,11 +156,7 @@ export class PublicationStore {
             await this.cipher.seal(JSON.stringify(anyDraftSchema.parse(draft))),
           )
       : this.db.prepare("DELETE FROM portfolio_drafts WHERE id = 'main'");
-    const hasReviews = await this.db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='publication_change_sets'",
-      )
-      .first();
+    const hasReviews = await hasSqliteTable(this.db, 'publication_change_sets');
     await this.db.batch([
       ...(hasReviews
         ? [this.db.prepare('DELETE FROM publication_change_sets')]

@@ -1,3 +1,4 @@
+import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import { opaqueToken, passwordHash, tokenHash } from './crypto';
 import {
@@ -276,9 +277,7 @@ async function checkControl(db: D1Database, r: QaRun) {
         (r.cleanup_started_at !== null && w.enabled === 0)),
   );
   const tables = await db
-    .prepare(
-      "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'",
-    )
+    .prepare(SQLITE_TABLE_NAMES_QUERY)
     .all<{ name: string }>();
   const names = tables.results
     .map((t) => t.name)
@@ -544,9 +543,7 @@ export async function cleanupProductionImportQa(
         return value![0].results;
       };
       for (let attempt = 0; attempt < 6; attempt++) {
-        const tables = await sql(
-          "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'",
-        );
+        const tables = await sql(SQLITE_TABLE_NAMES_QUERY);
         const names = tables.map((t) => String(t.name));
         if (!names.length) break;
         if (names.includes('root_request_leases')) {
