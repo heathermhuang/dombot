@@ -309,3 +309,10 @@
   missing-body and malformed-text outcomes. Typecheck, lint, architecture
   and engine package validation passed. `.35` and `.36` record the two
   independently verified engine revisions.
+- Bound browser HTTP requests to shared method names, arguments and
+  results. The baseline reproduced the exchange-rate call returning
+  application settings. The new type contract rejects the old mapping.
+  A signed local browser-client-to-tenant fixture returned the exact rate
+  row seeded in D1. All 34 focused cases passed, including optional slots,
+  connection response negotiation and pricing polling. The `.37` engine
+  package passed admission.

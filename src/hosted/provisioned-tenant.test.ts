@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createHttpApi } from '../renderer/api/http';
 import { Miniflare, convertV4MiniflareOptions, Request } from 'miniflare';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -113,6 +114,35 @@ describe('new tenant schema bootstrap', () => {
     ).json()) as { alarmAt: null; maintenance: { policy: boolean } };
     expect(health.alarmAt, JSON.stringify(health)).toBeNull();
     expect(health.maintenance.policy).toBe(true);
+  });
+  it('returns stored exchange-rate rows through the browser client and pinned tenant engine', async () => {
+    const db = await create();
+    expect((await call()).status).toBe(200);
+    const day = '2026-11-27';
+    const row = { rates: { USD: 1.21 } };
+    await db
+      .prepare('INSERT INTO docs(ns,key,value,updated_at) VALUES(?,?,?,?)')
+      .bind('exchange-rates', day, JSON.stringify(row), Date.parse(day))
+      .run();
+    const prefix = '/w/' + workspace;
+    vi.stubGlobal('window', { location: { pathname: prefix + '/' } });
+    vi.stubGlobal('document', { addEventListener: vi.fn() });
+    const fetcher = vi.fn<typeof fetch>((input, init) =>
+      call(
+        String(input).slice(prefix.length),
+        String(init?.body),
+        'qualification',
+      ),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      await expect(createHttpApi().getExchangeRates()).resolves.toEqual({
+        [day]: row,
+      });
+      expect(fetcher.mock.calls[0][0]).toBe(prefix + '/api/getExchangeRates');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it('rejects owner proofs and altered schema without writing tables', async () => {
     const db = await create();

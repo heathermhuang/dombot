@@ -421,3 +421,17 @@ The hosted and tenant Park.io readers use the same strict decoder after
 successful collection and cancellation. Each retains its original error
 class. The CDP browser function and provisioning asset deadline run under
 their own execution contracts.
+
+## A33. Browser requests derive their argument and result types from the API
+
+Each HTTP call uses a method from `ApiMethodName`, the corresponding
+`DombotApi` argument tuple and its result. Polling, date revival and
+browser-native actions remain explicit adapter behavior. HTTP serializes
+omitted middle arguments as null and trims trailing optional slots, which
+the portable invocation layer restores against each request schema.
+
+The November merge wired the browser's exchange-rate method to the
+settings route. The browser now calls the existing `getExchangeRates`
+endpoint. The compiler rejects the old mapping because settings and rate
+rows have distinct shapes. A signed local tenant fixture tests readback
+of a persisted rate through the browser API.
