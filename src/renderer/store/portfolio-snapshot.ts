@@ -49,3 +49,23 @@ export function mergeCachedPortfolioDetail(
   }
   return enriched;
 }
+
+export function findPortfolioRow(
+  view: { portfolio: readonly Domain[]; enriched: Record<string, Domain> },
+  key: string,
+): Domain | undefined {
+  return (
+    view.enriched[key] ?? view.portfolio.find((row) => domainKey(row) === key)
+  );
+}
+
+/** A registrar patch can update an existing view, but cannot create a row. */
+export function overlayPortfolioPatch(
+  enriched: Record<string, Domain>,
+  key: string,
+  patch: Partial<Domain>,
+  fallback: Domain | undefined,
+): Record<string, Domain> | undefined {
+  const row = enriched[key] ?? fallback;
+  if (row) return { ...enriched, [key]: { ...row, ...patch } };
+}

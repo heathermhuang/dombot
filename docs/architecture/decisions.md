@@ -454,3 +454,12 @@ fallbacks, source transitions and refresh ticks. Startup uses the cache's
 details, and subsequent cache events overlay the latest summary and detail
 on the existing view. An empty cache event retains prior display labels and
 timing, and explicit cache clearing resets the complete projection.
+
+## A36. Single and bulk changes project confirmed fields onto the same row model
+
+The shared projection resolves an account and domain key against current
+enrichment and inventory. A single action captures its rollback row when
+it starts and can overlay newer detail when it finishes. Bulk results
+resolve the row at delivery time and update progress through the bulk
+state owner. Both project onto an existing row and apply the existing
+success checks.

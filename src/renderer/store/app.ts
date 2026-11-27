@@ -7,7 +7,9 @@ import { DETAIL_PACE, DetailLane } from '../lib/detail-lane';
 import { isRateLimitMessage } from '../../shared/rate-limit';
 import {
   emptyPortfolio,
+  findPortfolioRow,
   mergeCachedPortfolioDetail,
+  overlayPortfolioPatch,
   projectPortfolio,
 } from './portfolio-snapshot';
 import type {
@@ -566,17 +568,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   mutating: {},
   applyDomainOp: async (target, op, optimistic) => {
     const key = domainKey(target);
-    const state = get();
-    // Base to merge onto: the already-enriched full domain if present, else the
-    // portfolio summary. Absent (a domain not in view) → no row to update, but
-    // the op still runs.
-    const base =
-      state.enriched[key] ?? state.portfolio.find((d) => domainKey(d) === key);
+    // Capture the rollback row before the write. A later confirmed patch
+    // may also use any detail that arrived while the write was pending.
+    const base = findPortfolioRow(get(), key);
     const overlay = (patch: Partial<Domain>) =>
-      set((s) => {
-        const current = s.enriched[key] ?? base;
-        if (!current) return {};
-        return { enriched: { ...s.enriched, [key]: { ...current, ...patch } } };
+      set((state) => {
+        const enriched = overlayPortfolioPatch(
+          state.enriched,
+          key,
+          patch,
+          base,
+        );
+        return enriched ? { enriched } : {};
       });
     const rollback = () => {
       if (base) set((s) => ({ enriched: { ...s.enriched, [key]: base } }));
@@ -1066,15 +1069,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       delete mutating[key];
       const next: Partial<AppState> = { mutating };
       if (result.status === 'ok' && result.patch) {
-        const base =
-          state.enriched[key] ??
-          state.portfolio.find((d) => domainKey(d) === key);
-        if (base) {
-          next.enriched = {
-            ...state.enriched,
-            [key]: { ...base, ...result.patch },
-          };
-        }
+        const enriched = overlayPortfolioPatch(
+          state.enriched,
+          key,
+          result.patch,
+          findPortfolioRow(state, key),
+        );
+        if (enriched) next.enriched = enriched;
       }
       if (state.bulk && state.bulk.id === jobId) {
         const counts = { ...state.bulk.counts };

@@ -347,3 +347,9 @@
   exercise timestamp fallback, cache-versus-live completion, registrar
   detail scope and the overlay order. All type, lint and architecture checks
   passed for the touched files.
+- Moved single and bulk domain outcomes onto the same account-scoped row
+  and patch projection. All 40 focused cases passed before and after.
+  Added coverage for optimistic rollback on an uncertain result, the
+  launch-time row lookup boundary and a confirmed bulk update that
+  preserves other-account state. The `.39` and `.40` engine revisions
+  independently passed admission.

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { domainKey } from '../../shared/account-key';
 import type {
+  BulkJob,
   CachedSnapshot,
+  DomainOpResult,
+  DomainTarget,
   Domain,
   DombotApi,
   Portfolio,
@@ -203,5 +206,110 @@ describe('renderer portfolio transitions', () => {
         [otherKey]: other,
       },
     });
+  });
+});
+
+const target: DomainTarget = {
+  domainName: first.domainName,
+  registrar: 'dynadot',
+  accountId: first.accountId,
+};
+const lock = { kind: 'lock', locked: true } as const;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe('renderer domain outcome overlays', () => {
+  it('rolls back an optimistic patch on an uncertain outcome without touching a duplicate name on another account', async () => {
+    const outcome = deferred<DomainOpResult>();
+    const duplicate = domain(first.domainName, 'other');
+    const duplicateKey = domainKey(duplicate);
+    const enriched = { ...first, privacy: true };
+    stubApi({ applyDomainOp: () => outcome.promise });
+    useAppStore.setState({
+      portfolio: [first, duplicate],
+      enriched: { [firstKey]: enriched },
+    });
+    const action = useAppStore
+      .getState()
+      .applyDomainOp(target, lock, { locked: true });
+    expect(useAppStore.getState().mutating).toEqual({ [firstKey]: true });
+    expect(useAppStore.getState().enriched[firstKey]).toMatchObject({
+      locked: true,
+      privacy: true,
+    });
+    outcome.resolve({
+      target,
+      status: 'unknown',
+      message: 'check the provider',
+      patch: { locked: true },
+    });
+    await expect(action).resolves.toMatchObject({ status: 'unknown' });
+    expect(useAppStore.getState().enriched).toEqual({ [firstKey]: enriched });
+    expect(useAppStore.getState().enriched[duplicateKey]).toBeUndefined();
+    expect(useAppStore.getState().mutating).toEqual({});
+  });
+
+  it('preserves the single-operation row lookup horizon when a row first appears during the write', async () => {
+    const outcome = deferred<DomainOpResult>();
+    stubApi({ applyDomainOp: () => outcome.promise });
+    const action = useAppStore.getState().applyDomainOp(target, lock);
+    useAppStore.setState({ portfolio: [first] });
+    outcome.resolve({
+      target,
+      status: 'ok',
+      message: '',
+      patch: { locked: true },
+    });
+    await action;
+    expect(useAppStore.getState().enriched).toEqual({});
+  });
+
+  it('overlays a confirmed bulk result on current detail and leaves other-account flags intact', () => {
+    const job: BulkJob = {
+      id: 'bulk',
+      op: lock,
+      status: 'running',
+      total: 2,
+      results: [],
+      counts: {
+        ok: 0,
+        failed: 0,
+        unsupported: 0,
+        skipped: 0,
+        'rate-limited': 0,
+        cancelled: 0,
+        unknown: 0,
+      },
+      startedAt: 50,
+      finishedAt: null,
+    };
+    useAppStore.setState({
+      portfolio: [first, other],
+      enriched: { [firstKey]: { ...first, nameservers: ['ns1.example'] } },
+      mutating: { [firstKey]: true, [otherKey]: true },
+      bulk: job,
+    });
+    const result: DomainOpResult = {
+      target,
+      status: 'ok',
+      message: '',
+      patch: { locked: true },
+    };
+    useAppStore
+      .getState()
+      .applyBulkProgress({ jobId: job.id, done: 1, total: 2, result });
+    expect(useAppStore.getState().enriched[firstKey]).toMatchObject({
+      locked: true,
+      nameservers: ['ns1.example'],
+    });
+    expect(useAppStore.getState().mutating).toEqual({ [otherKey]: true });
+    expect(useAppStore.getState().bulk?.results).toEqual([result]);
+    expect(useAppStore.getState().bulk?.counts.ok).toBe(1);
   });
 });
