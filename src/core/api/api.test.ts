@@ -8,7 +8,8 @@ import {
 import { ApiValidationError, coreMethods, invoke } from './index';
 import { domainOp, folderPatch } from './schemas';
 import { broadcastBulkFinished, broadcastPortfolioChanged } from '../events';
-import { IpcChannels, type BulkJob } from '../../shared/ipc';
+import type { BulkJob } from '../../shared/ipc';
+import { IpcRequests } from '../../shared/ipc-requests';
 import { enableRateFetch, resetRateFetch } from '../services/exchange-rates';
 import { ExchangeRates } from '../../shared/exchange-rates';
 
@@ -231,7 +232,7 @@ describe('revisions', () => {
 describe('contract', () => {
   it('has a channel for every core method', () => {
     for (const name of Object.keys(coreMethods)) {
-      expect(IpcChannels).toHaveProperty(name);
+      expect(IpcRequests).toHaveProperty(name);
     }
   });
 });

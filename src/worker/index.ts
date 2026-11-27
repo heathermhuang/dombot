@@ -9,7 +9,7 @@ import { heldNames } from '../core/services/domain-import';
 import { toAscii } from '../shared/domain-name';
 import { connectionResponse } from './connection-response';
 import { CONNECTION_RESULT_HEADER } from '../shared/connection-contract';
-import type { ConnectRegistrarResult } from '../shared/ipc';
+import type { ApiMethodName, ConnectRegistrarResult } from '../shared/ipc';
 import { getAdminInventory } from '../core/services/admin-inventory';
 import { adminInventoryQuerySchema } from '../shared/admin-inventory';
 import {
@@ -19,7 +19,7 @@ import {
 } from './login-rate-limit';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { delegatedMcpAuth } from '../shared/gateway-proof';
-import { ApiValidationError, invoke, type ApiMethodName } from '../core/api';
+import { ApiValidationError, invoke } from '../core/api';
 import { MCP_PUBLIC_PATHS, createMcpRoutes } from '../core/mcp/routes';
 import { setAppIdentity } from '../core/app-info';
 import { stepRenewalPricing, syncAll } from '../core/services/auto-sync';

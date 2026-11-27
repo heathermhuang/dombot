@@ -130,3 +130,18 @@ A separate hosted export offered no additional behavior. The public
 contract test covers all five entry points, compares the asset's complete
 hash and checks gateway security headers. Cache directives now share the
 same serialization and the same one-year immutable behavior.
+
+## A10. The desktop request registry drives both sides of IPC
+
+The preload derives its 104 request functions from the same typed
+channel registry the Electron main process registers. `DombotApi` defines
+the request signatures, and the registry checks coverage and fixed arities
+against them. The main process continues to own argument validation via the
+application schemas. Six event subscriptions keep explicit payload rules.
+
+Forwarding every provided argument would change fixed-arity behavior.
+The registry therefore records the observed distinction: 82 request functions
+pad or trim to their desktop arity and 22 forward the provided count.
+Desktop proxy settings preserve their zero-argument request even if the
+caller supplies the HTTP-only `connectionOnly` option. No application handlers
+or provider dependencies enter the preload bundle.

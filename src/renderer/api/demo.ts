@@ -1,12 +1,16 @@
 import { PRODUCT_NAME } from '../../shared/product-brand';
 import { z } from 'zod';
-import type { DombotApi, DomainTarget, RegistrarName } from '../../shared/ipc';
+import type {
+  ApiMethodName,
+  DombotApi,
+  DomainTarget,
+  RegistrarName,
+} from '../../shared/ipc';
 import {
   coreMethods,
   invoke,
   method,
   type ApiMethod,
-  type ApiMethodName,
   type ApiTable,
   type CoreMethodName,
 } from '../../core/api';

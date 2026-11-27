@@ -94,3 +94,12 @@
   case passed, and the manual account QA server remains opt-in. Typecheck,
   ESLint, changelog, engine admission, seven Worker dry-runs, three web
   builds, and the security and relay suites passed locally.
+
+## Desktop and marketplace continuation
+
+- Removed 104 duplicated preload request bodies and moved their dispatch onto
+  the channel owner shared by preload and Electron main. A separate build
+  comparison matched 936 synthetic invocations and all six subscriptions,
+  including the desktop proxy option and Electron event stripping. The pinned
+  `2.2.2-hosted.24` Worker and web assets match the previous artifact after
+  normalizing the injected Worker version and source digest.

@@ -1,19 +1,20 @@
 import { BrowserWindow, ipcMain } from 'electron';
-import { IpcChannels, IpcEvents } from '../shared/ipc';
-import { invoke, type ApiMethodName } from '../core/api';
+import { IpcEvents, type ApiMethodName } from '../shared/ipc';
+import { IpcRequests } from '../shared/ipc-requests';
+import { invoke } from '../core/api';
 import { onCoreEvent } from '../core/events';
 import { electronApi } from './api';
 
 /**
  * Registers every `ipcMain.handle` responder from the API table: one loop,
- * so adding a method to `DombotApi` + the table is all it takes. Arguments are
+ * using the same channel registry as the preload bridge. Arguments are
  * validated against the method's schema before the handler runs (an ApiValidationError
  * rejects the invoke, which the renderer sees as a thrown error).
  * Call once, after the app is ready and storage is hydrated.
  */
 export function registerIpcHandlers(): void {
   for (const name of Object.keys(electronApi) as ApiMethodName[]) {
-    ipcMain.handle(IpcChannels[name], (_event, ...args: unknown[]) =>
+    ipcMain.handle(IpcRequests[name][0], (_event, ...args: unknown[]) =>
       invoke(name, electronApi[name], args),
     );
   }

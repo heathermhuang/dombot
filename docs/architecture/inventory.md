@@ -60,4 +60,6 @@ Electron transport stubs. All 104 request wrappers use the named channel
 and forward values in order. Fixed and variadic wrappers differ in their
 handling of omitted and surplus arguments. The six event wrappers strip
 the Electron event, pass their declared payload and unsubscribe the same
-listener. This is the compatibility baseline for the IPC work.
+listener. The migrated preload matched that baseline in 936 calls and six
+subscriptions. The shared desktop request registry now owns the channel
+names and fixed or variadic argument policy.

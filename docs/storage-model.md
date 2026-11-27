@@ -87,7 +87,7 @@ One document per event in `domain-events`, keyed by a time-sortable id, so a
 new event writes one small row and never rewrites the history.
 
 Event types and sources are const maps in `src/shared/domain-events.ts`, in
-the same style as `IpcChannels`, so code reads `DomainEventType.Removed`
+the same style as `IpcEvents`, so code reads `DomainEventType.Removed`
 rather than a bare string. The stored value is the lowercase string, which
 never changes once written; renaming a constant is free, renaming a value
 needs a migration.

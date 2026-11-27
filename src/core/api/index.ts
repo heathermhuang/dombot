@@ -3,7 +3,7 @@ import {
   parkioSourceStatus,
 } from '../services/parkio-projection';
 import { z } from 'zod';
-import type { DombotApi, DomainTarget } from '../../shared/ipc';
+import type { ApiMethodName, DombotApi, DomainTarget } from '../../shared/ipc';
 import { clearAll, clearRegistrarCaches } from '../services/cache';
 import { applyDomainOp, getTransferOut } from '../services/domain-ops';
 import { missingFeatureReason } from '../../shared/domain-ops';
@@ -148,15 +148,6 @@ import { broadcastPortfolioChanged } from '../events';
 // `coreMethods` covers everything host-agnostic. A host supplies the rest
 // (`getAppInfo`, `saveTextFile`, the MCP server status…) as its own table and
 // merges the two; `ApiTable` makes the compiler check the union is complete.
-
-/** The request/response methods of DombotApi (everything but `onX`). */
-export type ApiMethodName = {
-  [K in keyof DombotApi]: DombotApi[K] extends (
-    ...args: never[]
-  ) => Promise<unknown>
-    ? K
-    : never;
-}[keyof DombotApi];
 
 type Args<K extends ApiMethodName> = Parameters<DombotApi[K]>;
 type Result<K extends ApiMethodName> = Awaited<ReturnType<DombotApi[K]>>;
