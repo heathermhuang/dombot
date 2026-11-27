@@ -1,3 +1,5 @@
+import { isTransientMarketStatus } from '../request-transport';
+
 import type { WireError } from './wire';
 
 /**
@@ -35,7 +37,7 @@ export class AfternicError extends Error {
 
   /** Worth retrying: rate limited, a server error, or no response. */
   get retryable(): boolean {
-    return this.status === 0 || this.status === 429 || this.status >= 500;
+    return this.status === 429 || isTransientMarketStatus(this.status);
   }
 }
 

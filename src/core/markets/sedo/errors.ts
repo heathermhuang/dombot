@@ -3,6 +3,8 @@
 // Faults come with HTTP 200 (checked live, 2026-10-28), so the client checks
 // the body, not the status.
 
+import { isTransientMarketStatus } from '../request-transport';
+
 /** Faults that mean "try again later", per the docs' wording. */
 const BUSY = new Set([
   // "Service not available. Please try again in five minutes"
@@ -50,7 +52,7 @@ export class SedoError extends Error {
 
   /** Worth retrying a read: busy fault, server error, or no response. */
   get retryable(): boolean {
-    return this.busyFault || this.status === 0 || this.status >= 500;
+    return this.busyFault || isTransientMarketStatus(this.status);
   }
 
   /** The partner ID, sign key, username or password is missing or wrong. */

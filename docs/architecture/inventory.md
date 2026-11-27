@@ -147,3 +147,7 @@ A Dynadot registrar linked to a market account enters that account's
 limiter from the bounded registrar transport. The limiter holds one
 local cooldown deadline for both caller paths. Standalone uses such as
 lander DNS still use an independent transport queue.
+
+The market transport also owns the common transient-status predicate and
+the common REST code mapping. Provider classes supply additional retry
+evidence and specialize status codes with provider-specific meanings.

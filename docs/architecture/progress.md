@@ -707,3 +707,25 @@
   still emits RateLimitError for a readable 429 and ConnectionError
   for a failed stream. Removed both superseded paced fetch wrappers.
   The 79 targeted tests and engine `.71` admission passed.
+- Consolidated transport status eligibility across five market adapters
+  and the common REST code mapping used by Dynadot and Spaceship. The
+  230-test baseline and migrated run agree. Cases cover no response,
+  4xx and 5xx, provider-specific 403 and 422 mapping, quota and busy
+  faults. Node 22 passed all 410 targeted market, registrar, proxy and
+  scheduler tests. Typecheck, lint, architecture, changelog, Web, Demo,
+  site and seven Worker dry-runs passed with engine `.72`. The four
+  packaged Web hashes match `.70`. Both D1 migration streams have an
+  empty diff.
+- The final full regression passed 3,682 tests in 339 files with two
+  default skips. Security and relay checks each passed four tests.
+  The graph found zero static cycles across 708 sources and 3,052
+  edges. Namespace ownership and the two D1 lineages reported 40
+  durable owners and 40 computed sites respectively.
+- Compared the next inventory boundary using six synthetic payloads.
+  An explicit empty list can close recovery. A missing list, malformed
+  name, invalid JSON and HTTP 201 with a 200 envelope fail admission.
+  A provider refusal inside HTTP 200 passes through to the SDK as
+  business evidence and cannot close recovery. The Worker tunnel body
+  cap, registrar buffering cap and inventory validation currently
+  all use 2 MiB. The next decision can share one verdict while
+  retaining the SDK and scheduler's distinct uses for it.

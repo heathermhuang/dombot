@@ -720,3 +720,11 @@ arrive. Response buffering, decoding and any successful-envelope 429
 classification remain inside the serial turn. Response failures still
 reach the SDK. Unlinked transports use their private queue and local
 cooldown. Hosted admission remains with the durable scheduler.
+
+## A68. Market transport owns common retry status and REST codes
+
+All five adapters share the no-response and server-error status rule.
+Dynadot and Spaceship share the matching REST outcomes. Their 403
+distinction and Spaceship's 422 mapping stay at the provider boundary.
+Atom's quota evidence, Afternic's rate-limit status and Sedo's busy
+faults continue to determine their provider-specific retry eligibility.
