@@ -72,3 +72,9 @@
   passed, including case-preserving display and explicit suffix
   normalization. Architecture and the pinned `2.2.2-hosted.21` engine checks
   passed.
+- The npm file pin now selects the engine build version. Verification checks
+  agreement with the lock, and the standalone source carries the same
+  version without a recursive dependency. All six integrity tests passed.
+  Independently extracted the `2.2.2-hosted.22` source, installed from its
+  lock offline and rebuilt it. The version, source hash, Worker hash and
+  engine contract version matched the original artifact.

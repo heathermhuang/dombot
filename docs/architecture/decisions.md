@@ -101,3 +101,18 @@ Public-suffix resolution and match-by-ending searches have their own use
 cases. For example, a public-suffix parser can group a subdomain differently,
 and a marketplace search for `uk` can match a name ending in `.co.uk`.
 The canonical portfolio extraction does not change either contract.
+
+## A08. The npm engine pin selects the build version
+
+A repository build takes the managed engine version from its pinned
+`file:vendor/...` dependency. The packer validates that the filename is
+canonical. It uses the same standalone package manifest for bundling and
+for the source snapshot. The snapshot carries the selected version and
+omits the recursive dependency on the enclosing archive.
+
+Keeping a second handwritten version in the packer allowed two edits to
+disagree. Deriving the version from the installed artifact would make it
+impossible to pack the new version before installation. The repository pin
+can name the next artifact before it exists, while the extracted snapshot
+can rebuild independently. The resolved version enters the source digest;
+the verifier checks the pin, provenance record and installed manifest.

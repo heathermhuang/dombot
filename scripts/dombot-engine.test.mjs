@@ -60,6 +60,22 @@ describe('pinned engine admission', () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('Worker integrity mismatch');
     }));
+  it('rejects an engine lock version that disagrees with the repository pin', async () =>
+    fixture(async (_installed, verify, dir) => {
+      const lockPath = path.join(dir, 'hosted/dombot-engine.lock.json');
+      const lock = JSON.parse(await fs.readFile(lockPath, 'utf8'));
+      await fs.unlink(path.join(dir, 'hosted'));
+      await fs.mkdir(path.dirname(lockPath));
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({ ...lock, version: '0.0.0-hosted.1' }),
+      );
+      const result = verify();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'Engine lock version or archive differs from the repository pin',
+      );
+    }));
   it('rejects changed source SVG bytes used by the renderer', async () =>
     fixture(async (_installed, verify, dir) => {
       await fs.unlink(path.join(dir, 'site'));
@@ -113,6 +129,15 @@ it('embeds the active SDK archive and its matching provenance for standalone sou
   );
   const pkg = JSON.parse(
     await fs.readFile(path.join(snapshot, 'package.json'), 'utf8'),
+  );
+  const repo = JSON.parse(await fs.readFile('package.json', 'utf8'));
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(snapshot, '../engine-manifest.json'), 'utf8'),
+  );
+  expect(pkg.dependencies[manifest.name]).toBeUndefined();
+  expect(pkg.managedEngineVersion).toBe(manifest.version);
+  expect(repo.dependencies[manifest.name]).toBe(
+    `file:vendor/domains-domains-dombot-engine-${manifest.version}.tgz`,
   );
   const sdk = pkg.dependencies['@aoxborrow/registrar-client'];
   expect(sdk).toMatch(/^file:vendor\//);
