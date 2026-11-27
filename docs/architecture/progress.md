@@ -397,3 +397,24 @@
   results and reconciles a gap by reading the authoritative snapshot once.
   All 71 focused cases, typecheck, lint and architecture checks passed.
   Engine `.44` passed admission.
+- Reproduced cancellation events that double-counted a target as both
+  outstanding and recorded. Cancellation now publishes one coherent
+  partition and emits progress with its original sequence. Tests read
+  public snapshots during cancellation and inspect queued persisted writes
+  before and after one claim. A repeated-target fixture verifies one
+  completion retires one occurrence. All 81 focused tests passed.
+- A bundled renderer probe reproduced the next ownership issue. A single
+  optimistic lock write failed after a confirmed bulk nameserver update,
+  and rollback restored the old nameservers. A second probe confirmed
+  the same rollback also erased a later success for the optimistic field
+  itself. Both cases require ownership evidence beyond comparing field
+  values at rollback time.
+- The final full suite passed 3,605 tests across 335 files with two
+  default skips. The signed legacy-job route passed again with engine
+  `.45`. All 11 packaged desktop and touch selection scenarios passed,
+  as did the separate referral and Sales Inbox desktop and touch case.
+  Security and relay each passed four tests. Typecheck, lint, changelog,
+  engine admission, Web, Demo and site builds and seven Worker dry-runs
+  passed. The dependency graph covers 698 files, 2,957 edges and 40
+  namespace owners with no static cycles. Both migration streams have an
+  empty diff and the D1 lineage report retains 40 computed sites.

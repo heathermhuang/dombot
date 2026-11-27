@@ -501,3 +501,11 @@ observed view. A response for the same job cannot lower the completed count
 or replace a terminal state with a running one. A replayed progress event
 is ignored. A gap triggers one shared read of the existing snapshot API
 while the renderer keeps the current ordered result prefix.
+
+## A41. Registrar cancellation records a complete target partition
+
+Canceling retires the pending array and records its canceled outcomes in
+one update before emitting their ordered progress events. Each claimed
+outcome retires one occurrence. Normal results, canceled targets and
+restart reconciliation share status accounting. Worker requests still
+flush queued storage writes through their existing persistence boundary.

@@ -41,7 +41,9 @@ domain-by-domain review.
 - The renderer projects inventory and merges cached detail in
   `portfolio-snapshot.ts`. `portfolio-detail.ts` owns paced reads and
   settlement rights. The store owns refresh timing, optimistic operations
-  and action-specific state transitions.
+  and action-specific state transitions. The bulk runner owns queued and
+  claimed targets. The renderer projects those and independent single-write
+  counts into row activity.
 - Renderer, public site and hosted pages have separate styling entry points.
   Trace shared typography and token values before consolidating authored
   styling. The versioned public font now has a shared asset response, and

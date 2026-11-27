@@ -144,6 +144,38 @@ describe('outstanding target snapshots', () => {
   });
 });
 
+it('retires only one claimed occurrence when a target was queued twice', async () => {
+  setBulkAutoDrive(false);
+  const [target] = targets('namecheap', 'same.com');
+  let settleFirst!: (result: DomainOpResult) => void;
+  let settleSecond!: (result: DomainOpResult) => void;
+  const first = new Promise<DomainOpResult>((resolve) => {
+    settleFirst = resolve;
+  });
+  const second = new Promise<DomainOpResult>((resolve) => {
+    settleSecond = resolve;
+  });
+  applyDomainOp.mockReturnValueOnce(first).mockReturnValueOnce(second);
+  let firstRecorded!: () => void;
+  const recorded = new Promise<void>((resolve) => {
+    firstRecorded = resolve;
+  });
+  broadcastBulkProgress.mockImplementation(({ done }: { done: number }) => {
+    if (done === 1) firstRecorded();
+  });
+  const job = startBulk([target, target], AUTO_RENEW);
+  const stepping = stepBulk(job.id);
+  settleFirst(resultFor(target));
+  await recorded;
+  const remaining = getBulkJob()?.outstandingTargets;
+  settleSecond(resultFor(target));
+  const response = await stepping;
+  broadcastBulkProgress.mockReset();
+  expect(remaining).toEqual([target]);
+  expect(response.job.results).toHaveLength(2);
+  expect(response.job.outstandingTargets).toEqual([]);
+});
+
 describe('progress accounting and terminal state', () => {
   it('records every item, counts them, and finishes done', async () => {
     startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
@@ -230,6 +262,64 @@ describe('cancellation', () => {
     expect(job.counts.cancelled).toBe(2);
     expect(job.results).toHaveLength(3);
   });
+});
+
+describe('bulk cancellation target partition', () => {
+  it.each([false, true])(
+    'retires canceled targets before event and persistence snapshots (claimed=%s)',
+    async (claimFirst) => {
+      setBulkAutoDrive(false);
+      const marked = targets('dynadot', 'a.com', 'b.com', 'c.com');
+      const writes = vi.spyOn(store, 'put');
+      let settle!: (result: DomainOpResult) => void;
+      if (claimFirst) {
+        applyDomainOp.mockReturnValueOnce(
+          new Promise<DomainOpResult>((resolve) => {
+            settle = resolve;
+          }),
+        );
+      }
+      const received: { done: number; recorded: number; remaining: number }[] =
+        [];
+      broadcastBulkProgress.mockImplementation(({ done }: { done: number }) => {
+        const job = getBulkJob()!;
+        received.push({
+          done,
+          recorded: job.results.length,
+          remaining: job.outstandingTargets?.length ?? -1,
+        });
+      });
+      const job = startBulk(marked, AUTO_RENEW);
+      const active = claimFirst ? stepBulk(job.id) : undefined;
+      cancelBulk(job.id);
+      if (claimFirst) settle(resultFor(marked[0]));
+      const result = await (active ?? stepBulk(job.id));
+      await flushWrites();
+      broadcastBulkProgress.mockReset();
+
+      expect(result.job.status).toBe('cancelled');
+      expect(result.job.outstandingTargets).toEqual([]);
+      expect(result.job.results).toHaveLength(marked.length);
+      expect(received.map((event) => event.done)).toEqual([1, 2, 3]);
+      expect(
+        received.every(
+          (event) => event.recorded + event.remaining === marked.length,
+        ),
+      ).toBe(true);
+      for (const [namespace, key, value] of writes.mock.calls) {
+        if (namespace !== 'bulk-jobs' || key !== 'job') continue;
+        const saved = value as {
+          pending: DomainTarget[];
+          inFlight: DomainTarget[];
+          results: DomainOpResult[];
+        };
+        expect(
+          saved.pending.length + saved.inFlight.length + saved.results.length,
+        ).toBe(marked.length);
+      }
+      expect(applyDomainOp).toHaveBeenCalledTimes(claimFirst ? 1 : 0);
+    },
+  );
 });
 
 describe('rate-limit pause', () => {

@@ -257,18 +257,40 @@ export function cancelBulk(jobId?: string): void {
   wakeDriver?.();
 }
 
-function record(j: StoredJob, result: DomainOpResult): void {
-  j.inFlight = j.inFlight.filter((t) => !sameTarget(t, result.target));
-  j.results.push(result);
-  // `?? 0`: a job persisted by an older build has no slot for newer statuses.
-  j.counts[result.status] = (j.counts[result.status] ?? 0) + 1;
+function appendResults(j: StoredJob, results: readonly DomainOpResult[]): void {
+  for (const result of results) {
+    j.results.push(result);
+    // Older persisted jobs can omit slots for newer statuses.
+    j.counts[result.status] = (j.counts[result.status] ?? 0) + 1;
+  }
+}
+
+function recordResults(j: StoredJob, results: readonly DomainOpResult[]): void {
+  if (!results.length) return;
+  const prior = j.results.length;
+  appendResults(j, results);
   persist();
-  broadcastBulkProgress({
-    jobId: j.id,
-    result,
-    done: j.results.length,
-    total: j.total,
-  });
+  for (const [index, result] of results.entries()) {
+    broadcastBulkProgress({
+      jobId: j.id,
+      result,
+      done: prior + index + 1,
+      total: j.total,
+    });
+  }
+}
+
+function cancelledTargets(
+  targets: readonly DomainTarget[],
+  message: string,
+): DomainOpResult[] {
+  return targets.map((target) => ({ target, message, status: 'cancelled' }));
+}
+
+function takeCancelledPending(j: StoredJob, message: string): DomainOpResult[] {
+  const pending = j.pending;
+  j.pending = [];
+  return cancelledTargets(pending, message);
 }
 
 function finish(j: StoredJob): void {
@@ -334,30 +356,22 @@ const UNRUN_MESSAGE = 'Interrupted — the app was closed before this item ran';
  * (a renew could double-charge).
  */
 function reconcileOrphans(j: StoredJob): void {
-  if (stepController !== null) return; // this process owns the slice
-  for (const target of j.inFlight) {
-    j.results.push({ target, status: 'cancelled', message: ORPHAN_MESSAGE });
-    j.counts.cancelled += 1;
-  }
-  if (j.inFlight.length > 0) {
-    console.warn(
-      `[bulk] ${j.inFlight.length} item(s) of job ${j.id} were in flight when a previous process died`,
-    );
-    j.inFlight = [];
-    persist();
-  }
+  // A live controller owns the current slice.
+  if (stepController !== null || !j.inFlight.length) return;
+  const interrupted = j.inFlight;
+  j.inFlight = [];
+  appendResults(j, cancelledTargets(interrupted, ORPHAN_MESSAGE));
+  console.warn(
+    `[bulk] ${interrupted.length} item(s) of job ${j.id} were in flight when a previous process died`,
+  );
+  persist();
 }
 
 async function runStep(j: StoredJob): Promise<BulkStep> {
   if (j.status !== 'running') return { job: snapshot(j)!, nextAt: null };
   reconcileOrphans(j);
 
-  if (j.cancelRequested) {
-    for (const target of j.pending) {
-      record(j, { target, status: 'cancelled', message: 'Cancelled' });
-    }
-    j.pending = [];
-  }
+  if (j.cancelRequested) recordResults(j, takeCancelledPending(j, 'Cancelled'));
   if (j.pending.length === 0) {
     finish(j);
     return { job: snapshot(j)!, nextAt: null };
@@ -409,7 +423,16 @@ async function runStep(j: StoredJob): Promise<BulkStep> {
         if (result.status === 'rate-limited') {
           j.notBefore[target.registrar] = Date.now() + RATE_LIMIT_PAUSE_MS;
         }
-        record(j, result);
+        const index = j.inFlight.findIndex((pending) =>
+          sameTarget(pending, target),
+        );
+        if (index >= 0) {
+          j.inFlight = [
+            ...j.inFlight.slice(0, index),
+            ...j.inFlight.slice(index + 1),
+          ];
+        }
+        recordResults(j, [result]);
       }),
     );
   } finally {
@@ -426,12 +449,7 @@ async function runStep(j: StoredJob): Promise<BulkStep> {
     }
   }
 
-  if (j.cancelRequested) {
-    for (const target of j.pending) {
-      record(j, { target, status: 'cancelled', message: 'Cancelled' });
-    }
-    j.pending = [];
-  }
+  if (j.cancelRequested) recordResults(j, takeCancelledPending(j, 'Cancelled'));
   if (j.pending.length === 0) {
     finish(j);
     return { job: snapshot(j)!, nextAt: null };
@@ -478,11 +496,7 @@ export function abandonInterruptedBulk(): void {
   const j = loadJob();
   if (!j || j.status !== 'running') return;
   reconcileOrphans(j);
-  for (const target of j.pending) {
-    j.results.push({ target, status: 'cancelled', message: UNRUN_MESSAGE });
-    j.counts.cancelled += 1;
-  }
-  j.pending = [];
+  appendResults(j, takeCancelledPending(j, UNRUN_MESSAGE));
   j.cancelRequested = true;
   j.status = 'cancelled';
   j.finishedAt = Date.now();
