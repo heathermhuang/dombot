@@ -628,3 +628,21 @@
   Dynadot marketplace. A second fixture sends a registrar envelope 429
   and observes the queued marketplace read at precisely +8,000 ms.
   All 200 market tests, the Web build and engine `.65` admission passed.
+- Reproduced the host timer overflow and five deadline regressions.
+  Invalid and unrepresentable headers now use their caller's fallback.
+  A valid 3,000,000,000 ms cooldown waits in two timer-sized slices and
+  an invalid direct pause preserves the existing deadline. Node 22
+  passed 260 market, transport and scheduler tests. Typecheck, lint,
+  architecture, changelog, Web, Demo, site and seven Worker dry-runs
+  passed with engine `.66`. D1 lineage still has 40 computed locations
+  and both migration streams have an empty diff.
+- The final local suite passed 3,655 tests across 338 files with two
+  default skips. Security and relay checks each passed four. The graph
+  reported zero static cycles across 706 files and 3,033 edges, with
+  40 durable namespace owners. The four packaged Web asset hashes
+  match the pre-change engine `.63`.
+- Scanned retry loops separately from admission. Each of the five
+  market adapters defaults to three retries. Atom, Dynadot, Spaceship
+  and Sedo start exponential backoff at 2 s. Afternic starts at 1 s.
+  The next comparison will also track limiter-backed delays and the
+  operation-level differences for writes.

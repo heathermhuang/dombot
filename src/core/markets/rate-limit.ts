@@ -4,6 +4,9 @@
 // client sets its own rate (Afternic publishes 150 a minute; Sedo doesn't
 // say).
 
+// Common timer implementations narrow delays outside a signed 32-bit count.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export interface Clock {
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -71,14 +74,22 @@ export class RateLimiter {
 
   /** Stop everyone until `ms` from now (the server said to back off). */
   pause(ms: number): void {
-    this.pausedUntil = Math.max(this.pausedUntil, this.clock.now() + ms);
+    this.extendPause(ms);
   }
 
   /** Apply a numeric Retry-After once the caller has classified its response. */
   pauseForRetryAfter(headers: Headers, fallbackMs?: number): void {
-    const seconds = Number(headers.get('Retry-After'));
-    const delayMs = seconds > 0 ? seconds * 1000 : fallbackMs;
-    if (delayMs !== undefined) this.pause(delayMs);
+    const ms = Number(headers.get('Retry-After')) * 1000;
+    if (ms > 0 && this.extendPause(ms)) return;
+    if (fallbackMs !== undefined) this.pause(fallbackMs);
+  }
+
+  private extendPause(ms: number): boolean {
+    const deadline = this.clock.now() + ms;
+    // Keep fractional seconds while rejecting deadlines without millisecond precision.
+    if (!Number.isSafeInteger(Math.ceil(deadline))) return false;
+    this.pausedUntil = Math.max(this.pausedUntil, deadline);
+    return true;
   }
 
   private refill(): void {
@@ -95,7 +106,7 @@ export class RateLimiter {
     for (;;) {
       const paused = this.pausedUntil - this.clock.now();
       if (paused > 0) {
-        await this.clock.sleep(paused);
+        await this.clock.sleep(Math.min(paused, MAX_TIMER_DELAY_MS));
         continue;
       }
       this.refill();

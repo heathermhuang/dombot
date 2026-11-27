@@ -119,3 +119,7 @@ isolates.
 A serial turn covers response consumption and any resulting cooldown.
 The Dynadot client classifies the provider envelope for both registrar
 pacing and marketplace reads before a shared key admits the next request.
+
+The market cooldown stores a deadline in the limiter clock's units.
+The limiter validates the deadline and slices each wait to fit a host
+timer. Provider defaults still originate at the individual call sites.

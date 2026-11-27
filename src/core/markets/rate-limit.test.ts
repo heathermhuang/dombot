@@ -42,6 +42,9 @@ describe('pacedFetch', () => {
     ['1.5', 1500],
     ['0', 60_000],
     ['-2', 60_000],
+    ['Infinity', 60_000],
+    ['1e306', 60_000],
+    ['1e13', 60_000],
     ['Wed, 21 Oct 2026 07:28:00 GMT', 60_000],
     [null, 60_000],
   ])('pauses the shared limiter for Retry-After %s', async (header, delay) => {
@@ -60,6 +63,26 @@ describe('pacedFetch', () => {
     // The market client's next call waits out Retry-After.
     await limiter.take();
     expect(clock.slept).toEqual([delay]);
+  });
+});
+
+describe('market cooldown deadlines', () => {
+  it('waits through a long valid cooldown in timer-sized intervals', async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(clock, 60);
+    limiter.pauseForRetryAfter(new Headers({ 'Retry-After': '3000000' }));
+    await limiter.take();
+    expect(clock.slept).toEqual([2_147_483_647, 852_516_353]);
+    expect(clock.now()).toBe(3_000_000_000);
+  });
+
+  it('retains an existing cooldown when a direct pause is not finite', async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(clock, 60);
+    limiter.pause(5000);
+    limiter.pause(NaN);
+    await limiter.take();
+    expect(clock.slept).toEqual([5000]);
   });
 });
 

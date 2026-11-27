@@ -670,3 +670,12 @@ Dynadot HTTP failures take precedence over envelope status. Both adapters
 share this rule for successful HTTP responses. A returned registrar
 response remains readable by the SDK. Hosted admission remains owned by
 the durable scheduler.
+
+## A62. Cooldowns keep one deadline and sleep in timer-sized intervals
+
+The market limiter rejects a deadline that cannot be represented at
+millisecond precision. Numeric header callers use their existing
+fallback when that happens. Invalid direct pauses leave previous
+cooldown state intact. Each sleep fits the host timer and is followed
+by a fresh read of the shared deadline, so a later cooldown extension
+also governs the next admission.
