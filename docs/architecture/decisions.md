@@ -303,3 +303,15 @@ identity values. The same control store owns its allowed references and
 direct retirement list. Unknown matching references still hold the run
 before any provider removal. Re-exports preserve the existing callers of
 the QA entry module.
+
+## A23. QA tenant inspection owns one read-only boundary
+
+The inspection module accepts SQL and native read functions and verifies
+quiescence, table presence, durable document keys and the signed API
+readback. The cleanup workflow creates the authorised transports and
+keeps every destructive operation outside the inspector.
+
+The lease loop still refreshes the schema after waiting. The old route
+fixture and the extracted path both demonstrate that inspection waits for
+a lease to drain before provider removal. Native method order and
+readback requirements remain under the same tenant contract.

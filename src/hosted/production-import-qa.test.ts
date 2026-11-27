@@ -476,6 +476,31 @@ describe('managed production import QA', () => {
     },
   );
 
+  it('rechecks the tenant schema after a root request lease drains', async () => {
+    const queries: string[] = [];
+    let leaseReads = 0;
+    const draining: typeof fetch = async (input, init = {}) => {
+      if (String(input).endsWith('/query')) {
+        const query = JSON.parse(String(init.body)).sql as string;
+        queries.push(query);
+        if (query === 'SELECT count(*) n FROM root_request_leases') {
+          expect(deletes).toEqual([]);
+          return ok([{ results: [{ n: leaseReads++ === 0 ? 1 : 0 }] }]);
+        }
+      }
+      return transport(input, init);
+    };
+    expect(
+      await cleanupProductionImportQa(env, journal, run.run_id, draining),
+    ).toMatchObject({ complete: true });
+    expect(leaseReads).toBe(2);
+    expect(queries[0]).toContain('sqlite_schema');
+    expect(queries[1]).toBe('SELECT count(*) n FROM root_request_leases');
+    expect(queries[2]).toBe(queries[0]);
+    expect(queries[3]).toBe(queries[1]);
+    expect(deletes).toHaveLength(2);
+  });
+
   it('deletes one exact pair and setup journal, revokes the account, and is idempotent', async () => {
     const result = await cleanupProductionImportQa(
       env,

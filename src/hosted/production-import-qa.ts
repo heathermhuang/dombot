@@ -3,7 +3,6 @@ import {
   QaHold,
   qaIdSchema,
   qaManifestSha,
-  quoteQaIdentifier,
   validateQaRun,
   type QaRun,
   type QaTemplate,
@@ -15,7 +14,7 @@ import {
   readQaRun,
   retireQaControl,
 } from './production-import-qa-control';
-import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
+import { inspectQaTenant } from './production-import-qa-tenant';
 import { z } from 'zod';
 import { opaqueToken, passwordHash, tokenHash } from './crypto';
 import {
@@ -335,152 +334,38 @@ export async function cleanupProductionImportQa(
         hold(value?.[0]);
         return value![0].results;
       };
-      for (let attempt = 0; attempt < 6; attempt++) {
-        const tables = await sql(SQLITE_TABLE_NAMES_QUERY);
-        const names = tables.map((t) => String(t.name));
-        if (!names.length) break;
-        if (names.includes('root_request_leases')) {
-          const leases = await sql(
-            'SELECT count(*) n FROM root_request_leases',
-          );
-          if (Number(leases[0].n) > 0) {
-            if (attempt === 5) throw Error('requests_not_drained');
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            continue;
-          }
-        }
-        const presence = names.filter(
-          (name) =>
-            !['docs', 'd1_migrations', 'publication_dependencies'].includes(
-              name,
-            ),
-        );
-        if (presence.length) {
-          const rows = await sql(
-            'SELECT ' +
-              presence
-                .map(
-                  (name, i) =>
-                    'EXISTS(SELECT 1 FROM ' +
-                    quoteQaIdentifier(name) +
-                    ' LIMIT 1) AS c' +
-                    i,
-                )
-                .join(','),
-          );
-          hold(presence.every((_name, i) => Number(rows[0]['c' + i]) === 0));
-        }
-        let documents: Record<string, unknown>[] = [];
-        if (names.includes('docs')) {
-          const docs = await sql('SELECT ns,key FROM docs');
-          documents = docs;
-          const allowed = new Set([
-            'meta',
-            'settings',
-            'imported-domains',
-            'domain-events',
-            'domain-notes',
-            'domain-prices',
-          ]);
-          for (const d of docs) {
-            hold(allowed.has(String(d.ns)));
-            if (['imported-domains', 'domain-prices'].includes(String(d.ns)))
-              hold(d.key === r.domain);
-          }
-        }
-        if (
-          !content &&
-          !r.worker_delete_attempted_at &&
-          documents.some((d) => !['meta', 'settings'].includes(String(d.ns)))
-        )
-          throw Error('inspection_unavailable');
-        if (content && state) {
-          for (const method of [
-            'getImportedDomains',
-            'getDomainEvents',
-            'getManualPrices',
-            'exportData',
-          ]) {
-            const request = new Request(
-              'https://workspace.internal/api/' + method,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Origin: 'https://workspace.internal',
+      await inspectQaTenant(
+        r,
+        Boolean(content),
+        sql,
+        content && state
+          ? async (method) => {
+              const request = new Request(
+                'https://workspace.internal/api/' + method,
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Origin: 'https://workspace.internal',
+                  },
+                  body: JSON.stringify({ args: [] }),
                 },
-                body: JSON.stringify({ args: [] }),
-              },
-            );
-            request.headers.set(
-              PROOF_HEADER,
-              await signGatewayRequest(
-                state.gateway,
-                r.workspace_id,
-                r.user_id,
-                request,
-              ),
-            );
-            const response = await env.DISPATCHER.get(name).fetch(request);
-            if (!response.ok) throw Error('inspection_unavailable');
-            const body = (await response.json()) as { result: unknown };
-            if (method === 'exportData') {
-              hold(typeof body.result === 'string');
-              let exported: {
-                namespaces?: Record<string, Record<string, unknown>>;
-              };
-              try {
-                exported = JSON.parse(body.result as string);
-              } catch {
-                throw new QaHold('notes_inspection_unavailable');
-              }
-              const notes = exported.namespaces?.['domain-notes'] ?? {};
-              hold(
-                notes &&
-                  typeof notes === 'object' &&
-                  !Array.isArray(notes) &&
-                  Object.keys(notes).length ===
-                    documents.filter((d) => d.ns === 'domain-notes').length,
               );
-              for (const [id, value] of Object.entries(notes)) {
-                const note = value as {
-                  id?: unknown;
-                  domain?: unknown;
-                  text?: unknown;
-                };
-                hold(
-                  note &&
-                    typeof note === 'object' &&
-                    note.id === id &&
-                    note.domain === r.domain &&
-                    typeof note.text === 'string',
-                );
-              }
-            } else if (method === 'getDomainEvents')
-              hold(
-                Array.isArray(body.result) &&
-                  body.result.every((e) => e.domain === r!.domain) &&
-                  body.result.length ===
-                    documents.filter((d) => d.ns === 'domain-events').length,
+              request.headers.set(
+                PROOF_HEADER,
+                await signGatewayRequest(
+                  state.gateway,
+                  r!.workspace_id,
+                  r!.user_id,
+                  request,
+                ),
               );
-            else
-              hold(
-                body.result &&
-                  typeof body.result === 'object' &&
-                  Object.keys(body.result).every((key) => key === r!.domain) &&
-                  Object.keys(body.result).length ===
-                    documents.filter(
-                      (d) =>
-                        d.ns ===
-                        (method === 'getImportedDomains'
-                          ? 'imported-domains'
-                          : 'domain-prices'),
-                    ).length,
-              );
-          }
-        }
-        break;
-      }
+              const response = await env.DISPATCHER.get(name).fetch(request);
+              if (!response.ok) throw Error('inspection_unavailable');
+              return ((await response.json()) as { result: unknown }).result;
+            }
+          : undefined,
+      );
     }
     await retireQaControl(
       env.CONTROL_DB,

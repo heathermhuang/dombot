@@ -211,3 +211,8 @@
   unknown references hold before provider removal. Both baseline and
   refactored QA, alarm and RPC suites passed all 27 cases. Hosted typecheck,
   targeted lint and the provisioner dry-run passed.
+- Extracted a read-only QA tenant inspector from provider reconciliation.
+  A new lease fixture demonstrates that the schema and lease count are
+  read again after the first drain wait. The refactored QA, alarm and
+  provisioning RPC suites passed all 28 cases. Hosted typecheck,
+  targeted lint and architecture checks passed.
