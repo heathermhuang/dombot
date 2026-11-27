@@ -361,3 +361,18 @@ The saved `next_cleanup_at` remains the scheduling handoff. The D1
 fixture exercises a due retry just before and at its timestamp and a row
 at the attempt cap. The native alarm fixture verifies the exact persisted
 retry time.
+
+## A28. Hosted zone requests have one transport owner
+
+Sales inspection, Sales hostname operations, portfolio domains and Lander
+hosting use the same zone URL, bearer header, manual redirect handling and
+request deadline. Inspection retains its header-only GET requests. The
+other callers use the JSON request format. Each workflow applies its own
+response limits, error classification and write fencing.
+
+The architecture check rejects direct Cloudflare API endpoint literals in
+hosted source outside the zone and provisioning transports. The portable
+DNS adapter uses a tenant's registrar credentials and proxy policy and
+retains its separate transport. Its source lives outside this hosted rule.
+The [Cloudflare Custom Hostnames guide](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/security/certificate-management/enforce-mtls/)
+documents the zone path and bearer header.

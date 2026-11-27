@@ -1,5 +1,6 @@
 import { canonicalDomain } from '../shared/publication';
 import { z } from 'zod';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 
 type ProviderEnv = Pick<
   HostedEnv,
@@ -60,15 +61,7 @@ export async function inspectSalesHosting(
   const read = async (path: string) => {
     let response: Response;
     try {
-      response = await fetcher(
-        `https://api.cloudflare.com/client/v4/zones/${config.zoneId}${path}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${config.token}` },
-          redirect: 'manual',
-          signal: AbortSignal.timeout(10000),
-        },
-      );
+      response = await sendCloudflareZoneRequest(fetcher, config, path);
     } catch {
       return { ok: false as const, status: 0, reason: 'network' };
     }

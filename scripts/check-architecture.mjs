@@ -23,10 +23,14 @@ const files = [...new Set(tracked)]
   )
   .sort();
 const sourceFiles = new Set(files);
+const hostedCloudflareTransports = new Set([
+  'src/hosted/cloudflare-zone-transport.ts',
+  'src/hosted/provisioning-transport.ts',
+]);
 const options = readCompilerOptions(root);
 const cache = ts.createModuleResolutionCache(root, (file) => file, options);
 
-function dependencies(file) {
+function scanSource(file) {
   const absolute = path.join(root, file);
   const source = ts.createSourceFile(
     file,
@@ -35,6 +39,9 @@ function dependencies(file) {
     true,
   );
   const edges = [];
+  const violations = [];
+  const checkCloudflareEndpoint =
+    file.startsWith('src/hosted/') && !hostedCloudflareTransports.has(file);
   function add(specifier, typeOnly) {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     if (!/^(?:\.{1,2}\/|@\/)/.test(specifier.text)) return;
@@ -56,6 +63,15 @@ function dependencies(file) {
     edges.push({ file, target, line, typeOnly });
   }
   function visit(node) {
+    if (
+      checkCloudflareEndpoint &&
+      (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) &&
+      /^https:\/\/api\.cloudflare\.com(?:\/|$)/.test(node.text)
+    ) {
+      const line =
+        source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      violations.push(`${file}:${line} must use a hosted Cloudflare transport`);
+    }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const clause = node.importClause;
       const bindings = clause?.namedBindings ?? node.exportClause;
@@ -92,7 +108,7 @@ function dependencies(file) {
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return edges;
+  return { edges, violations };
 }
 
 function cyclicEdges(edges) {
@@ -160,7 +176,8 @@ if (process.argv[2] === '--storage') {
   console.log(JSON.stringify(storage, null, 2));
   if (storage.violations.length) process.exitCode = 1;
 } else {
-  const edges = files.flatMap(dependencies);
+  const sources = files.map(scanSource);
+  const edges = sources.flatMap(({ edges }) => edges);
   const cyclesWithTypes = cyclicEdges(edges);
   if (process.argv[2] === '--graph') {
     console.log(
@@ -176,13 +193,17 @@ if (process.argv[2] === '--storage') {
       ),
     );
   } else {
-    checkArchitecture(edges, cyclesWithTypes);
+    checkArchitecture(
+      edges,
+      cyclesWithTypes,
+      sources.flatMap(({ violations }) => violations),
+    );
   }
 }
 
-function checkArchitecture(edges, cyclesWithTypes) {
+function checkArchitecture(edges, cyclesWithTypes, sourceViolations) {
   const { owners, violations } = scanNamespaceOwnership(root, files, options);
-  violations.push(...earlyStorageViolations(edges));
+  violations.push(...sourceViolations, ...earlyStorageViolations(edges));
   for (const { file, target, line } of edges) {
     const isShared = file.startsWith('src/shared/');
     const isCore = file.startsWith('src/core/');

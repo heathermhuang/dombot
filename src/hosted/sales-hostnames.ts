@@ -14,6 +14,7 @@ import {
   salesHostingProvider,
   salesHostingTarget,
 } from './sales-hosting-provider';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 
 export interface HostBinding {
   hostname: string;
@@ -430,18 +431,12 @@ export class SalesHostnames {
     method: 'POST' | 'PATCH' = 'POST',
   ): Promise<unknown> {
     const config = salesHostingProvider(this.env);
-    const r = await this.fetcher(
-      `https://api.cloudflare.com/client/v4/zones/${config.zoneId}/custom_hostnames${path}`,
-      {
-        method: body ? method : 'GET',
-        headers: {
-          Authorization: `Bearer ${config.token}`,
-          'Content-Type': 'application/json',
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(10_000),
-        redirect: 'manual',
-      },
+    const r = await sendCloudflareZoneRequest(
+      this.fetcher,
+      config,
+      `/custom_hostnames${path}`,
+      body ? method : 'GET',
+      { body },
     );
     if (!r.ok) throw new Error('Custom hostname provider refused the request.');
     const result = (await r.json()) as { success?: boolean; result?: unknown };

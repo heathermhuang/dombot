@@ -10,6 +10,7 @@ import {
   dynadotDnsSetupScope,
   dynadotDnsSetupScopeSchema,
 } from '../shared/dynadot-dns-setup';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 
 interface ConnectionHost extends HostBinding {
   connection_key: string | null;
@@ -114,18 +115,12 @@ export class LanderHosting {
   async zoneCall(path: string, method = 'GET', body?: unknown) {
     const provider = salesHostingProvider(this.env);
     if (method !== 'GET') await this.fence();
-    const r = await this.fetcher(
-      `https://api.cloudflare.com/client/v4/zones/${provider.zoneId}${path}`,
-      {
-        method,
-        headers: {
-          Authorization: `Bearer ${provider.token}`,
-          'Content-Type': 'application/json',
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(10000),
-      },
+    const r = await sendCloudflareZoneRequest(
+      this.fetcher,
+      provider,
+      path,
+      method,
+      { body },
     );
     if (
       r.status === 404 &&

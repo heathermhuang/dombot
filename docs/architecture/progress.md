@@ -254,3 +254,13 @@
   admission, seven Worker dry-runs and the Web, Demo and site builds
   passed locally. The graph covers 691 source files, 2,924 import edges
   and 40 namespace owners, with zero runtime and type-only import cycles.
+
+## Hosted Cloudflare control-plane transport
+
+- Established an 87-case baseline across Sales, Lander and portfolio domain
+  routes, then migrated all four hosted zone callers. All 88 post-change
+  cases passed. The new transport fixture pins the exact credential, URL,
+  manual redirect, ten-second deadline and JSON handling. The architecture
+  and D1 suites passed six cases, including the new check that permits the
+  two hosted endpoint owners and rejects a third. Hosted typecheck and
+  targeted lint passed.

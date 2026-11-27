@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 
 export interface DnsInstruction {
   type: 'TXT' | 'CNAME';
@@ -60,25 +61,18 @@ export class PortfolioDomainProvider {
     method = 'GET',
     body?: unknown,
   ): Promise<{ result?: unknown; result_info?: { total_count: number } }> {
-    if (
-      !this.env.PORTFOLIO_CF_API_TOKEN ||
-      !/^[a-f0-9]{32}$/.test(this.env.PORTFOLIO_CF_ZONE_ID ?? '')
-    )
+    const { PORTFOLIO_CF_ZONE_ID: zoneId, PORTFOLIO_CF_API_TOKEN: token } =
+      this.env;
+    if (!zoneId || !token || !/^[a-f0-9]{32}$/.test(zoneId))
       throw new DomainServiceError('provider-unavailable');
     let response: Response;
     try {
-      response = await this.fetcher(
-        `https://api.cloudflare.com/client/v4/zones/${this.env.PORTFOLIO_CF_ZONE_ID}${path}`,
-        {
-          method,
-          headers: {
-            Authorization: `Bearer ${this.env.PORTFOLIO_CF_API_TOKEN}`,
-            'Content-Type': 'application/json',
-          },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(10000),
-        },
+      response = await sendCloudflareZoneRequest(
+        this.fetcher,
+        { zoneId, token },
+        path,
+        method,
+        { body },
       );
     } catch {
       throw new DomainServiceError('provider-unavailable', method !== 'GET');

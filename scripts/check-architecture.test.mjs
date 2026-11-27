@@ -6,9 +6,9 @@ import { expect, it } from 'vitest';
 
 const root = process.cwd();
 
-async function storageFixture(run) {
+async function architectureFixture(run) {
   const directory = await fs.mkdtemp(
-    path.join(os.tmpdir(), 'namespace-owner-test-'),
+    path.join(os.tmpdir(), 'architecture-check-test-'),
   );
   async function write(file, contents) {
     const filename = path.join(directory, file);
@@ -68,7 +68,7 @@ async function storageFixture(run) {
 it(
   'reports the durable name and flags for an aliased namespace constructor',
   async () =>
-    storageFixture(async (_write, check) => {
+    architectureFixture(async (_write, check) => {
       const result = check('--storage');
       expect(result.stderr).toBe('');
       expect(result.status).toBe(0);
@@ -91,7 +91,7 @@ it(
 it(
   'rejects duplicate owners and computed namespace names at the CI entry point',
   async () =>
-    storageFixture(async (write, check) => {
+    architectureFixture(async (write, check) => {
       await write(
         'src/core/services/collision.ts',
         "import { Namespace } from '../storage/namespace';\n" +
@@ -114,7 +114,7 @@ it(
 it(
   'keeps early storage readers out of runtime namespace registration',
   async () =>
-    storageFixture(async (write, check) => {
+    architectureFixture(async (write, check) => {
       await write('src/core/mcp/oauth.ts', 'export const fixture = true;\n');
       await write(
         'src/core/mcp/storage-contract.ts',
@@ -132,6 +132,36 @@ it(
       expect(result.status).toBe(1);
       expect(result.stderr.trim()).toBe(
         'src/worker/mcp-preflight.ts reaches stateful module src/core/mcp/oauth.ts before storage boot',
+      );
+    }),
+  15_000,
+);
+
+it(
+  'allows the hosted Cloudflare transport owners and rejects a separate hosted endpoint',
+  async () =>
+    architectureFixture(async (write, check) => {
+      await write(
+        'src/hosted/cloudflare-zone-transport.ts',
+        "export const zone = 'https://api.cloudflare.com/client/v4/zones/';\n",
+      );
+      await write(
+        'src/hosted/provisioning-transport.ts',
+        "export const account = 'https://api.cloudflare.com/client/v4/accounts/';\n",
+      );
+      await write(
+        'src/core/services/tenant-dns.ts',
+        "export const root = 'https://api.cloudflare.com/client/v4';\n",
+      );
+      expect(check().status).toBe(0);
+      await write(
+        'src/hosted/second-zone.ts',
+        'export const url = (zoneId: string) => `https://api.cloudflare.com/client/v4/zones/${zoneId}`;\n',
+      );
+      const result = check();
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe(
+        'src/hosted/second-zone.ts:1 must use a hosted Cloudflare transport',
       );
     }),
   15_000,
