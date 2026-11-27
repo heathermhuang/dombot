@@ -1,12 +1,9 @@
-interface ZoneCredentials {
-  zoneId: string;
-  token: string;
-}
+import type { CloudflareZoneCredentials } from './cloudflare-zone-credentials';
 
 /** Hosted zone requests never follow a redirect carrying a control-plane token. */
 export function sendCloudflareZoneRequest(
   fetcher: typeof fetch,
-  { zoneId, token }: ZoneCredentials,
+  { zoneId, token }: CloudflareZoneCredentials,
   path: string,
   method = 'GET',
   json?: { body?: unknown },

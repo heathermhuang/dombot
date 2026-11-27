@@ -264,3 +264,9 @@
   and D1 suites passed six cases, including the new check that permits the
   two hosted endpoint owners and rejects a third. Hosted typecheck and
   targeted lint passed.
+- Centralized the Sales and portfolio zone credential rules. A fixture
+  proved that uppercase, whitespace, missing zone and empty token inputs
+  fail both readiness and provider calls without a request. The valid pair
+  still passes both. All 33 focused cases passed before the change and all
+  89 affected hosted cases passed afterward, with typecheck, lint and the
+  architecture check.

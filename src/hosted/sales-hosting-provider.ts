@@ -1,6 +1,7 @@
 import { canonicalDomain } from '../shared/publication';
 import { z } from 'zod';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { salesZoneCredentials } from './cloudflare-zone-credentials';
 
 type ProviderEnv = Pick<
   HostedEnv,
@@ -13,11 +14,9 @@ type ProviderEnv = Pick<
   | 'PORTFOLIO_EDGE_WORKER'
 >;
 export function salesHostingProvider(env: ProviderEnv) {
-  const explicit = !!(env.SALES_CF_ZONE_ID || env.SALES_CF_API_TOKEN);
-  const zoneId = explicit ? env.SALES_CF_ZONE_ID : env.PORTFOLIO_CF_ZONE_ID;
-  const token = explicit ? env.SALES_CF_API_TOKEN : env.PORTFOLIO_CF_API_TOKEN;
+  const { explicit, credentials } = salesZoneCredentials(env);
   const target = explicit ? env.SALES_CNAME_TARGET : env.PORTFOLIO_CNAME_TARGET;
-  if (!zoneId || !/^[a-f0-9]{32}$/.test(zoneId) || !token)
+  if (!credentials)
     throw Error('The service hostname provider is not completely configured.');
   if (
     !explicit &&
@@ -29,8 +28,7 @@ export function salesHostingProvider(env: ProviderEnv) {
     );
   return {
     source: explicit ? ('sales' as const) : ('existing-portfolio' as const),
-    zoneId,
-    token,
+    ...credentials,
     target: target ? canonicalDomain(target) : null,
   };
 }

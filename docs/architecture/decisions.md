@@ -376,3 +376,11 @@ DNS adapter uses a tenant's registrar credentials and proxy policy and
 retains its separate transport. Its source lives outside this hosted rule.
 The [Cloudflare Custom Hostnames guide](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/security/certificate-management/enforce-mtls/)
 documents the zone path and bearer header.
+
+## A29. Hosted zone credential validity has one owner
+
+Portfolio readiness and requests use the same pair of zone bindings and
+same validity check. Sales uses the same validity check for explicit Sales
+credentials or the portfolio fallback. An incomplete explicit pair still
+fails. Sales edge matching and portfolio origin, target and edge admission
+remain with their respective workflows.

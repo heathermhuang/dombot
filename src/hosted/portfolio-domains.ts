@@ -15,6 +15,7 @@ import {
   rememberHostnameProvider,
 } from './hostname-claims';
 import { forwardPublicSite } from './public-site-forward';
+import { portfolioZoneCredentials } from './cloudflare-zone-credentials';
 import {
   PortfolioDomainProvider,
   DomainServiceError,
@@ -92,8 +93,7 @@ export function portfolioProviderConfigured(env: HostedEnv) {
     return (
       origin.protocol === 'https:' &&
       origin.origin === env.CANONICAL_ORIGIN &&
-      !!env.PORTFOLIO_CF_API_TOKEN &&
-      /^[a-f0-9]{32}$/.test(env.PORTFOLIO_CF_ZONE_ID ?? '') &&
+      Boolean(portfolioZoneCredentials(env)) &&
       !!env.PORTFOLIO_CNAME_TARGET &&
       /^[a-z0-9][a-z0-9_-]{0,62}$/.test(env.PORTFOLIO_EDGE_WORKER ?? '')
     );

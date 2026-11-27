@@ -9,7 +9,10 @@ import {
 } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
-import { PortfolioDomains } from './portfolio-domains';
+import {
+  PortfolioDomains,
+  portfolioProviderConfigured,
+} from './portfolio-domains';
 import { portfolioDomainPublicRequest } from './portfolio-domain-public';
 import { publicAddressRequest, addressState } from './portfolio-addresses';
 import { publicSite } from './public-site';
@@ -18,7 +21,10 @@ import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { claimHostname, releaseSalesHostname } from './hostname-claims';
 import edge from './lander-edge';
 import { refreshPortfolioDomains } from './portfolio-domain-maintenance';
-import { DomainServiceError } from './portfolio-domain-provider';
+import {
+  DomainServiceError,
+  PortfolioDomainProvider,
+} from './portfolio-domain-provider';
 
 const workspace = '11111111-1111-4111-8111-111111111111',
   other = '22222222-2222-4222-8222-222222222222';
@@ -84,6 +90,33 @@ const env = () =>
       },
     },
   }) as HostedEnv;
+it('requires the same complete zone credentials for readiness and provider requests', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () =>
+    Response.json({ success: true, result: [] }),
+  );
+  const configured = env();
+  const invalid = [
+    { ...configured, PORTFOLIO_CF_ZONE_ID: 'B'.repeat(32) },
+    {
+      ...configured,
+      PORTFOLIO_CF_ZONE_ID: ' ' + configured.PORTFOLIO_CF_ZONE_ID,
+    },
+    { ...configured, PORTFOLIO_CF_API_TOKEN: '' },
+    { ...configured, PORTFOLIO_CF_ZONE_ID: undefined },
+  ];
+  for (const candidate of invalid) {
+    expect(portfolioProviderConfigured(candidate)).toBe(false);
+    await expect(
+      new PortfolioDomainProvider(candidate, fetcher).routes(),
+    ).rejects.toMatchObject({ code: 'provider-unavailable', uncertain: false });
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(portfolioProviderConfigured(configured)).toBe(true);
+  await expect(
+    new PortfolioDomainProvider(configured, fetcher).routes(),
+  ).resolves.toEqual([]);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
 const fetcher: typeof fetch = async (input, init) => {
   const request = input instanceof Request ? input : new Request(input, init),
     url = new URL(request.url);
