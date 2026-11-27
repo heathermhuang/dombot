@@ -284,6 +284,39 @@ describe('Dynadot request pacing', () => {
   });
 });
 
+describe('inventory response admission', () => {
+  it.each([
+    [200, '{"code":200,"data":{"domain_info_list":[]}}', true],
+    [200, '{"code":400,"error":{"description":"Business refusal"}}', true],
+    [401, '{"error":{"description":"Authentication refused"}}', true],
+    [200, '{"code":200,"data":{}}', false],
+    [
+      200,
+      '{"code":200,"data":{"domain_info_list":[{"domain_name":"bad/name"}]}}',
+      false,
+    ],
+    [200, 'invalid JSON', false],
+    [201, '{"code":200,"data":{"domain_info_list":[]}}', false],
+  ])(
+    'preserves the registrar outcome for status %i and body %s',
+    async (status, body, passedThrough) => {
+      const fetch = createDynadotFetch(
+        async () => new Response(body, { status }),
+      );
+      const sent = fetch('https://api.dynadot.com/restful/v2/domains');
+      if (passedThrough) {
+        const result = await sent;
+        expect(result.status).toBe(status);
+        expect(await result.text()).toBe(body);
+      } else {
+        await expect(sent).rejects.toMatchObject({
+          name: 'InvalidResponseError',
+        });
+      }
+    },
+  );
+});
+
 describe('safe rejection propagation', () => {
   it('retains typed safe diagnostics through the real SDK without leaking the raw response', async () => {
     const send = vi.fn(

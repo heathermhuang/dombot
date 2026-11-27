@@ -75,9 +75,14 @@ describe('Worker proxy transport lifecycle', () => {
     [{ code: 400, error: { description: 'bad command' } }, false],
     [{ code: 200, data: {} }, false],
     [{ code: 200, data: { domain_info_list: [null] } }, false],
+    [
+      { code: 200, data: { domain_info_list: [{ domain_name: 'bad/name' }] } },
+      false,
+    ],
+    [{ code: 200, data: { domain_info_list: [] } }, false, 201],
   ])(
     'closes recovery only for semantically valid inventory: %j',
-    async (payload, success) => {
+    async (payload, success, status = 200) => {
       const state = emptyProxyQueue();
       const policy = { concurrency: 4, cooldownMs: 0, relayOnly: true };
       const now = Date.now();
@@ -106,7 +111,7 @@ describe('Worker proxy transport lifecycle', () => {
           );
         }),
       };
-      mock.fetch.mockResolvedValue(Response.json(payload));
+      mock.fetch.mockResolvedValue(Response.json(payload, { status }));
       const worker = createWorkerProxyFetch({
         tenant: crypto.randomUUID(),
         service,

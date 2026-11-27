@@ -14,10 +14,13 @@ import {
   dynadotRetryAfter,
   dynadotCircuitSchema,
   dynadotPurpose,
-  validDynadotInventory,
   encodeDynadotRateLimit,
   inspectDynadotRateLimit,
 } from '../../shared/dynadot-rate-limit';
+import {
+  DYNADOT_MAX_RESPONSE_BYTES,
+  readDynadotResponse,
+} from '../../shared/dynadot-response';
 const CAPABILITY_TTL_MS = 24 * 60 * 60_000;
 interface PricingCapabilities {
   fingerprint: string;
@@ -112,7 +115,6 @@ function cachedCapability(
 }
 
 const SPACING_MS = 1100;
-const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export function dynadotRetrySeconds(value: string | null): number {
   return dynadotRetryAfter(value).seconds;
@@ -189,7 +191,10 @@ export function createDynadotFetch(
       let body = new Uint8Array();
       if (reader) {
         try {
-          const bytes = await collectBoundedBytes(reader, MAX_RESPONSE_BYTES);
+          const bytes = await collectBoundedBytes(
+            reader,
+            DYNADOT_MAX_RESPONSE_BYTES,
+          );
           if (!bytes) {
             await reader.cancel();
             throw new Error('Dynadot response exceeds the size limit.');
@@ -199,36 +204,23 @@ export function createDynadotFetch(
           reader.releaseLock();
         }
       }
-      const responseText = new TextDecoder().decode(body);
-      if (limiter && response.ok) {
-        let envelope: unknown;
-        try {
-          envelope = JSON.parse(responseText);
-        } catch {
-          // Successful HTTP responses can carry a non-JSON body.
-        }
-        if (dynadotResponseStatus(response, envelope) === 429)
-          limiter.pauseForRetryAfter(
-            headers,
-            DYNADOT_RETRY_FALLBACK_SECONDS * 1000,
-          );
-      }
+      const {
+        text: responseText,
+        envelope,
+        inventory,
+      } = readDynadotResponse(response.status, body);
+      if (
+        limiter &&
+        response.ok &&
+        dynadotResponseStatus(response, envelope) === 429
+      )
+        limiter.pauseForRetryAfter(
+          headers,
+          DYNADOT_RETRY_FALLBACK_SECONDS * 1000,
+        );
       if (request && pricingContext) {
-        let parsed:
-          | {
-              Response?: { Error?: unknown };
-              RenewResponse?: { Error?: unknown };
-              error?: { description?: unknown };
-              code?: unknown;
-            }
-          | undefined;
-        try {
-          parsed = JSON.parse(responseText) as typeof parsed;
-        } catch {
-          /* no capability evidence in a non-JSON body */
-        }
         const rawError =
-          parsed?.Response?.Error ?? parsed?.RenewResponse?.Error;
+          envelope?.Response?.Error ?? envelope?.RenewResponse?.Error;
         const rejected =
           request.classic &&
           (response.status === 401 ||
@@ -237,10 +229,10 @@ export function createDynadotFetch(
         const unsupported =
           !request.classic &&
           request.tld &&
-          (response.status === 400 || Number(parsed?.code) === 400) &&
-          typeof parsed?.error?.description === 'string' &&
+          (response.status === 400 || Number(envelope?.code) === 400) &&
+          typeof envelope?.error?.description === 'string' &&
           /This TLD isn't supported via the API/i.test(
-            parsed.error.description,
+            envelope.error.description,
           );
         if (rejected || unsupported) {
           const prior = pricingCapabilities.get(pricingContext.accountId);
@@ -276,7 +268,7 @@ export function createDynadotFetch(
         !localCooldown &&
         response.status !== 429 &&
         purpose === 'inventory' &&
-        !validDynadotInventory(response.status, body)
+        inventory !== 'accepted'
       ) {
         if (circuit)
           throw new RateLimitError(
@@ -294,40 +286,34 @@ export function createDynadotFetch(
                 retryAfterSource: 'fallback',
               }),
           );
-        // Keep real business errors for the SDK, but never treat malformed success as an empty account.
-        if (response.ok) {
-          let code;
-          try {
-            code = JSON.parse(responseText)?.code;
-          } catch {
-            /* malformed */
-          }
-          if (code === 200 || code === undefined)
-            throw new InvalidResponseError(
-              'Dynadot inventory payload is invalid. Cached domains are preserved.',
-            );
-        }
+        if (inventory === 'invalid')
+          throw new InvalidResponseError(
+            'Dynadot inventory payload is invalid. Cached domains are preserved.',
+          );
       }
-      const diagnostic = inspectDynadotRateLimit(input, response.headers, body);
-      const safeBody =
-        response.status === 429 && !localCooldown
-          ? new TextEncoder().encode(
-              encodeDynadotRateLimit({
-                ...diagnostic,
-                ...(circuit
-                  ? {
-                      circuit,
-                      outcome:
-                        diagnostic.reason === 'failed_request_ip'
-                          ? ('failed_request_ip' as const)
-                          : ('uncertain' as const),
-                    }
-                  : {}),
-              }),
-            )
-          : body;
-      if (response.status === 429 && !localCooldown)
+      let safeBody = body;
+      if (response.status === 429 && !localCooldown) {
+        const diagnostic = inspectDynadotRateLimit(
+          input,
+          response.headers,
+          body,
+        );
+        safeBody = new TextEncoder().encode(
+          encodeDynadotRateLimit({
+            ...diagnostic,
+            ...(circuit
+              ? {
+                  circuit,
+                  outcome:
+                    diagnostic.reason === 'failed_request_ip'
+                      ? ('failed_request_ip' as const)
+                      : ('uncertain' as const),
+                }
+              : {}),
+          }),
+        );
         headers.set('Content-Type', 'text/plain; charset=utf-8');
+      }
       headers.delete('Content-Encoding');
       headers.delete('Content-Length');
       return new Response(

@@ -151,3 +151,8 @@ lander DNS still use an independent transport queue.
 The market transport also owns the common transient-status predicate and
 the common REST code mapping. Provider classes supply additional retry
 evidence and specialize status codes with provider-specific meanings.
+
+The [bounded Dynadot decoder](../../src/shared/dynadot-response.ts) owns
+the inventory response verdict and the registrar's response byte limit.
+The SDK transport maps invalid responses to its typed error. The Worker
+maps only accepted inventory to a successful recovery probe.

@@ -729,3 +729,15 @@
   cap, registrar buffering cap and inventory validation currently
   all use 2 MiB. The next decision can share one verdict while
   retaining the SDK and scheduler's distinct uses for it.
+
+## Dynadot inventory admission and recovery wire ownership
+
+- Verified a 48-test baseline for the registrar and managed Worker.
+  Migrated both to one bounded response decoder and removed the
+  boolean inventory validator and the registrar's secondary parse.
+  The registrar reuses the parsed envelope for pricing and cooldown.
+  An explicit empty list can close recovery. A provider refusal retains
+  its SDK response. Invalid payloads preserve cached holdings and
+  cannot close recovery. A multibyte fixture admits exactly 2 MiB and
+  rejects one byte more. All 99 targeted tests, typecheck, lint,
+  architecture and engine `.73` admission passed.

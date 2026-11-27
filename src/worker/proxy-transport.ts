@@ -5,10 +5,10 @@ import {
 import { dynadotRetrySeconds } from '../core/services/dynadot-transport';
 import {
   dynadotPurpose,
-  validDynadotInventory,
   inspectDynadotRateLimit,
   encodeDynadotRateLimit,
 } from '../shared/dynadot-rate-limit';
+import { readDynadotResponse } from '../shared/dynadot-response';
 import type {
   DynadotOutcome,
   ProxyQueueReply,
@@ -112,7 +112,7 @@ export function createWorkerProxyFetch(
       if (dynadot && response.status === 429)
         retryAfterMs =
           dynadotRetrySeconds(response.headers.get('Retry-After')) * 1000;
-      if (dynadot) {
+      if (dynadot && (response.status === 429 || purpose === 'inventory')) {
         const bytes = new Uint8Array(await response.clone().arrayBuffer());
         if (
           response.status === 429 &&
@@ -122,7 +122,7 @@ export function createWorkerProxyFetch(
           outcome = 'failed_request_ip';
         else if (
           purpose === 'inventory' &&
-          validDynadotInventory(response.status, bytes)
+          readDynadotResponse(response.status, bytes).inventory === 'accepted'
         )
           outcome = 'inventory_success';
       }

@@ -728,3 +728,13 @@ Dynadot and Spaceship share the matching REST outcomes. Their 403
 distinction and Spaceship's 422 mapping stay at the provider boundary.
 Atom's quota evidence, Afternic's rate-limit status and Sedo's busy
 faults continue to determine their provider-specific retry eligibility.
+
+## A69. A bounded Dynadot decoder owns inventory admission
+
+The shared decoder returns a verdict for valid inventory, a provider
+refusal or an invalid response. Valid inventory requires HTTP 200 and an
+explicit list, including an empty one. A business refusal reaches the
+SDK. Invalid inventory preserves cached holdings. The Worker requires
+the accepted verdict to record recovery success. It keeps its own
+lease and circuit outcome policy. The registrar reuses the same decoded
+envelope for pricing evidence and cooldown classification.

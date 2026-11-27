@@ -173,27 +173,3 @@ export function dynadotPurpose(
     return 'pricing';
   return 'other';
 }
-/** A transport 200 is insufficient; empty inventories must still be explicit. */
-export function validDynadotInventory(
-  status: number,
-  bytes: Uint8Array,
-): boolean {
-  if (status !== 200 || bytes.byteLength > 2 * 1024 * 1024) return false;
-  try {
-    const data = JSON.parse(new TextDecoder().decode(bytes));
-    return (
-      data?.code === 200 &&
-      !data.error &&
-      Array.isArray(data?.data?.domain_info_list) &&
-      data.data.domain_info_list.every(
-        (d: { domain_name?: unknown } | null) =>
-          typeof d?.domain_name === 'string' &&
-          d.domain_name.length > 0 &&
-          d.domain_name.length <= 253 &&
-          !/\s|\//.test(d.domain_name),
-      )
-    );
-  } catch {
-    return false;
-  }
-}
