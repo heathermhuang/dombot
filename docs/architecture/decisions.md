@@ -821,3 +821,12 @@ can complete a pending name left by older two-write releases. Only the
 matching generation qualifies. Existing failure records retain their
 strategy-specific retry rules. Cooldown and attempt metadata remain
 with the job.
+
+## A79. Verified registrar connections publish credentials with the account
+
+Atomic storage adapters commit the new account row and its normalized
+credentials in one document batch. The credential writer retains
+per-account ordering and the encrypted layer seals before committing.
+The account ID comes from the prepared account write. Desktop storage
+retains the existing compensation path. Provider validation and label
+checks still precede publication.

@@ -924,3 +924,31 @@
   identical account connections from independent Worker isolates.
   Both returned 200 and stored account and credential pairs.
   Durable duplicate admission is a separate account identity concern.
+
+## Registrar account and credential publication
+
+- The authenticated self-hosted Worker fixture first reproduced an
+  orphan credential row when account insertion and compensation both
+  failed. Verified publication now commits account and credential
+  rows as one batch on atomic stores. The injected failures leave
+  zero rows and a retry saves both under the same account ID.
+  The desktop-style fallback regression continues to exercise
+  compensation. Both connection response formats retain coverage.
+- Node 22 targeted 288 passing tests with one default skip. Engine
+  `.84`, typecheck, lint, architecture, changelog, Web, Demo, site and
+  all seven Worker dry-runs passed. The four packaged Web hashes match
+  `.83`. Both D1 migration streams have an empty diff.
+- The full regression passed 3,733 tests and skipped two by default.
+  Two DNS restore tests exceeded the five-second limit in that run.
+  Both passed in an isolated replay, and the entire DNS test file
+  passed all 33 tests separately with the original timeout. The
+  tested source stayed identical across those runs. Security and
+  Relay checks passed four tests each. The architecture graph has
+  zero static cycles across 712 sources and 3,065 edges, with 40
+  namespace owners. D1 lineage reports 41 computed preparation sites.
+- Split the known two-isolate duplicate into independent fixtures.
+  Identical credentials with different labels and different credentials
+  with the same displayed label each produced two validated account
+  pairs. Two distinct connections also produced two pairs as expected.
+  The next decision must preserve both admission predicates and the
+  distinct-connection behavior.

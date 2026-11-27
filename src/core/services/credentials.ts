@@ -1,6 +1,11 @@
 import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
 import { CREDENTIALS_NAMESPACE } from '../storage/names';
-import { Namespace } from '../storage/namespace';
+import {
+  commitNamespacePuts,
+  Namespace,
+  supportsNamespaceBatches,
+  type NamespacePut,
+} from '../storage/namespace';
 import { serialByKey } from './serial-by-key';
 
 // Registrar credentials entered in Settings, one entry per account. Keys
@@ -30,6 +35,31 @@ export function storedCredentialValues(): string[] {
   );
 }
 
+function normalizedCredentials(
+  creds: RegistrarCredentials,
+): RegistrarCredentials | undefined {
+  const clean: RegistrarCredentials = {};
+  for (const [key, value] of Object.entries(creds)) {
+    if (typeof value === 'string' && value.trim()) clean[key] = value.trim();
+  }
+  return Object.keys(clean).length ? clean : undefined;
+}
+
+/** Try to publish a verified account with its nonempty credentials. */
+export async function commitRegistrarCredentialsWithAccount(
+  credentials: RegistrarCredentials,
+  account: NamespacePut,
+): Promise<boolean> {
+  if (!supportsNamespaceBatches()) return false;
+  const clean = normalizedCredentials(credentials);
+  if (!clean) return false;
+  const id = account.document.key;
+  await saveInOrder(id, () =>
+    commitNamespacePuts([store.prepareSet(id, clean), account]),
+  );
+  return true;
+}
+
 /**
  * Saves credentials for a registrar. Empty/blank fields are dropped; saving an
  * all-empty set clears the registrar entirely. Rejects if the host can't
@@ -39,13 +69,9 @@ export async function setStoredCredentials(
   name: string,
   creds: RegistrarCredentials,
 ): Promise<void> {
-  const clean: RegistrarCredentials = {};
-  for (const [key, value] of Object.entries(creds)) {
-    if (typeof value === 'string' && value.trim()) clean[key] = value.trim();
-  }
+  const next = normalizedCredentials(creds);
   return saveInOrder(name, async () => {
     const previous = store.get(name);
-    const next = Object.keys(clean).length > 0 ? clean : undefined;
     try {
       if (next) await store.set(name, next);
       else await store.delete(name);

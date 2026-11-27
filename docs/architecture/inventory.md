@@ -204,3 +204,8 @@ Renewal queue reconciliation recognizes fresh quote detail from the
 current inventory snapshot. A legacy pending entry with that evidence
 is removed as the job is reconstructed. Recorded failures keep their
 existing retry semantics.
+
+The [registrar credential service](../../src/core/services/credentials.ts)
+owns normalization and ordering for both individual edits and the verified
+account publication batch. On atomic stores, account and credential
+visibility follows their shared durable commit.

@@ -5,7 +5,11 @@ import {
 } from '@aoxborrow/registrar-client';
 import type { RegistrarAccount } from '../../shared/ipc';
 import { Namespace } from '../storage/namespace';
-import { getStoredCredentials, setStoredCredentials } from './credentials';
+import {
+  commitRegistrarCredentialsWithAccount,
+  getStoredCredentials,
+  setStoredCredentials,
+} from './credentials';
 import {
   accountDisplayLabel,
   accountNumber,
@@ -108,6 +112,15 @@ export async function createAccount(
     ...(proxyId ? { proxyId } : {}),
   };
   assertUniqueAccountLabel(registrar, account.label);
+  if (
+    credentials &&
+    (await commitRegistrarCredentialsWithAccount(
+      credentials,
+      store.prepareSet(account.id, account),
+    ))
+  )
+    return account;
+
   // Persist secrets first. A failed test/save never exposes an empty account.
   if (credentials) await setStoredCredentials(account.id, credentials);
   try {

@@ -935,7 +935,8 @@ describe('multi-account storage, routing and portable migration', () => {
     await expect(flushWrites()).rejects.toThrow(/keyring unavailable/);
   });
 
-  it('rolls back a new account when publishing its metadata fails', async () => {
+  it('rolls back credentials when a desktop-style store fails to publish an account', async () => {
+    Object.defineProperty(disk, 'putBatch', { value: undefined });
     const put = disk.put.bind(disk);
     vi.spyOn(disk, 'put').mockImplementation(async (namespace, key, value) => {
       if (namespace === 'registrar-accounts')

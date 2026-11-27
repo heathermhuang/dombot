@@ -88,6 +88,10 @@ export interface NamespacePut {
   stage(): (committed: boolean) => void;
 }
 
+export function supportsNamespaceBatches(): boolean {
+  return typeof store.putBatch === 'function';
+}
+
 /** Publish grouped cache changes only after the durable batch succeeds. */
 export async function commitNamespacePuts(
   puts: readonly NamespacePut[],
