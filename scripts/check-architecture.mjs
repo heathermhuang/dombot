@@ -139,60 +139,42 @@ function cyclicEdges(edges) {
 const edges = files.flatMap(dependencies);
 const runtimeCycles = cyclicEdges(edges.filter((edge) => !edge.typeOnly));
 if (process.argv[2] === '--graph') {
-  console.log(JSON.stringify({ files, edges, runtimeCycles }, null, 2));
-  process.exit(0);
+  console.log(
+    JSON.stringify(
+      { files, edges, runtimeCycles, cyclesWithTypes: cyclicEdges(edges) },
+      null,
+      2,
+    ),
+  );
+} else {
+  checkArchitecture();
 }
 
-// Renewal quote stepping consults the bulk runner. The runner reaches back
-// through registrar and marketplace operations. See docs/architecture/backlog.md.
-const legacyRegistrarCycle = new Set(
-  [
-    'bulk-jobs.ts -> registrars.ts',
-    'bulk-jobs.ts -> domain-ops.ts',
-    'bulk-jobs.ts -> markets/writes.ts',
-    'domain-ops.ts -> registrars.ts',
-    'markets/sync.ts -> registrars.ts',
-    'markets/writes.ts -> domain-ops.ts',
-    'markets/writes.ts -> registrars.ts',
-    'markets/writes.ts -> markets/sync.ts',
-    'registrars.ts -> bulk-jobs.ts',
-  ].map((edge) =>
-    edge
-      .split(' -> ')
-      .map((file) => 'src/core/services/' + file)
-      .join(' -> '),
-  ),
-);
-
-const violations = [];
-for (const { file, target, line } of edges) {
-  const isShared = file.startsWith('src/shared/');
-  const isCore = file.startsWith('src/core/');
-  if (
-    (isShared || isCore) &&
-    !target.startsWith('src/shared/') &&
-    !(isCore && target.startsWith('src/core/'))
-  )
-    violations.push(`${file}:${line} ${target} is outside its portable layer`);
-}
-const foundExceptions = new Set();
-for (const { file, target, line } of runtimeCycles) {
-  const edge = `${file} -> ${target}`;
-  if (legacyRegistrarCycle.has(edge)) foundExceptions.add(edge);
-  else
+function checkArchitecture() {
+  const violations = [];
+  for (const { file, target, line } of edges) {
+    const isShared = file.startsWith('src/shared/');
+    const isCore = file.startsWith('src/core/');
+    if (
+      (isShared || isCore) &&
+      !target.startsWith('src/shared/') &&
+      !(isCore && target.startsWith('src/core/'))
+    )
+      violations.push(
+        `${file}:${line} ${target} is outside its portable layer`,
+      );
+  }
+  for (const { file, target, line } of runtimeCycles)
     violations.push(
       `${file}:${line} ${target} participates in a runtime cycle`,
     );
-}
-for (const edge of legacyRegistrarCycle)
-  if (!foundExceptions.has(edge))
-    violations.push(`Remove resolved cycle exception: ${edge}`);
 
-if (violations.length) {
-  console.error(violations.join('\n'));
-  process.exitCode = 1;
-} else {
-  console.log(
-    `Architecture checked ${files.length} source files and ${edges.length} import edges.`,
-  );
+  if (violations.length) {
+    console.error(violations.join('\n'));
+    process.exitCode = 1;
+  } else {
+    console.log(
+      `Architecture checked ${files.length} source files and ${edges.length} import edges.`,
+    );
+  }
 }

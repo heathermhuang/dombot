@@ -1,5 +1,9 @@
 # Project working notes
 
+## Architecture
+
+- Use [the architecture map](docs/architecture/README.md) to locate an owner before introducing another implementation. Run `npm run architecture:check` for portable-layer and runtime-cycle checks. Keep existing API, storage, and runtime boundaries when migrating callers.
+
 ## Public brand and landing page
 
 - Use **Domains.Domains** (exact capitalization) when naming the service in AI replies, MCP metadata, tool descriptions and other generated outputs. Do not call the hosted service DomBot. Preserve technical identifiers, URLs, quoted source material and required upstream/license attribution. Shared display/filename/client names live in `src/shared/product-brand.ts`; run `scripts/product-branding.test.mjs` after upstream merges. See `docs/product-branding.md`.

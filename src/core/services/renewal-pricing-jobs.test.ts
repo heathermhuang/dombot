@@ -16,7 +16,9 @@ import {
 import { readEntry, writeEntry } from './cache';
 import { setRegistrarEnabled } from './registrar-state';
 import { encodeDynadotRateLimit } from '../../shared/dynadot-rate-limit';
-import { syncAll } from './auto-sync';
+import { stepRenewalPricing, syncAll } from './auto-sync';
+import { coreMethods, invoke } from '../api';
+import { resetBulkMemory } from './bulk-jobs';
 import {
   configureIncrementalRenewalPricing,
   configureRegistrarFactory,
@@ -26,7 +28,6 @@ import {
   getRenewalPricingStatus,
   resetRegistrarClients,
   saveRegistrarCredentials,
-  stepRenewalPricing,
 } from './registrars';
 
 const domains = ['first.ai', 'second.ai', 'third.ai'].map((domainName) =>
@@ -66,9 +67,37 @@ afterEach(async () => {
   configureIncrementalRenewalPricing(false);
   configureRegistrarFactory(null);
   resetRegistrarClients();
+  resetBulkMemory();
 });
 
 describe('hosted renewal pricing', () => {
+  it('defers quote steps through the application API while a registrar bulk job is running', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await getPortfolio(true);
+    const job = await invoke('startBulk', coreMethods.startBulk, [
+      [{ registrar: 'dynadot', domainName: 'first.ai' }],
+      { kind: 'authCode' },
+    ]);
+    expect(
+      await invoke('stepRenewalPricing', coreMethods.stepRenewalPricing, []),
+    ).toEqual({
+      remaining: 3,
+      failed: 0,
+      nextAt: Date.now() + 15_000,
+    });
+    expect(pricing).not.toHaveBeenCalled();
+
+    await invoke('cancelBulk', coreMethods.cancelBulk, [job.id]);
+    await invoke('stepBulk', coreMethods.stepBulk, [job.id]);
+    expect(
+      await invoke('stepRenewalPricing', coreMethods.stepRenewalPricing, []),
+    ).toEqual({
+      remaining: 2,
+      failed: 0,
+    });
+    expect(pricing).toHaveBeenCalledTimes(1);
+  });
+
   it('turns a pricing restriction into native inventory recovery without losing pending prices', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await getPortfolio(true);

@@ -58,7 +58,6 @@ import {
 import { lookupRegistrations } from '../services/registration-lookup';
 import {
   getRenewalPricingStatus,
-  stepRenewalPricing,
   getRegistrarCatalog,
   connectRegistrarAccount,
   removeRegistrarAccount,
@@ -87,7 +86,7 @@ import {
   testProxy,
 } from '../services/proxies';
 import { getSettings, updateSettings } from '../services/settings';
-import { restartAutoSync } from '../services/auto-sync';
+import { restartAutoSync, stepRenewalPricing } from '../services/auto-sync';
 import { getRevisions, trackRevisions } from '../revision';
 import { getAppIdentity } from '../app-info';
 import { exportBundle, importBundle } from '../storage/bundle';

@@ -22,12 +22,11 @@ import { delegatedMcpAuth } from '../shared/gateway-proof';
 import { ApiValidationError, invoke, type ApiMethodName } from '../core/api';
 import { MCP_PUBLIC_PATHS, createMcpRoutes } from '../core/mcp/routes';
 import { setAppIdentity } from '../core/app-info';
-import { syncAll } from '../core/services/auto-sync';
+import { stepRenewalPricing, syncAll } from '../core/services/auto-sync';
 import { enableRateFetch } from '../core/services/exchange-rates';
 import { configureSyncDiagnostics } from '../core/services/sync-diagnostics';
 import {
   configureIncrementalRenewalPricing,
-  stepRenewalPricing,
   getCachedPortfolio,
   getRegistrarMetadata,
 } from '../core/services/registrars';

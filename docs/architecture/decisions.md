@@ -30,3 +30,18 @@ cannot identify transitive cycles or distinct paths resolving to the same file.
 Cycle allowances identify exact edges and become errors when stale. The type
 cycles in the backlog are a separate migration because their symbols are
 already erased from runtime imports.
+
+## A03. Background orchestration owns renewal quote deferral
+
+The registrar service owns quote eligibility, persistence and bounded
+advancement. Background orchestration already coordinates inventory refresh
+with registrar bulk jobs. It now supplies the same bulk-runner deferral
+decision for API and scheduled renewal quote steps. The portable API method,
+worker schedule and desktop feature gate keep their existing behavior.
+
+Moving the running-job cache would spread the bulk runner's persisted and
+in-memory state across modules. Installing a host callback would add mutable
+configuration and boot-order requirements. An explicit decision passed by
+the existing orchestrator keeps the job state with the runner. It is evaluated
+only after the existing incremental pricing gate. The 15-second delay is
+still measured after reading the current pricing status.

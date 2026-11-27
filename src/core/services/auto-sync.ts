@@ -1,4 +1,5 @@
 import {
+  advanceRenewalPricing,
   getActiveRegistrars,
   getCachedPortfolio,
   getPortfolio,
@@ -97,6 +98,11 @@ export async function syncAll(ifOlderThanMs?: number): Promise<boolean> {
   } finally {
     inFlight = false;
   }
+}
+
+/** Defer background quotes while the bulk runner owns registrar work. */
+export function stepRenewalPricing() {
+  return advanceRenewalPricing(() => (isBulkRunning() ? 15_000 : undefined));
 }
 
 /** (Re)schedules the timer from the current interval, clearing any existing one.

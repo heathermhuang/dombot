@@ -20,3 +20,12 @@
   timeouts at four workers. Both affected files passed a serial rerun (92
   cases). The guard also rejected a type-only renderer alias from core in
   an isolated probe.
+- Added a defer/resume test through the normal portable API. The first run on
+  the old implementation passed all 60 focused cases, including the new
+  regression. Moved the decision to the background orchestrator and routed
+  both the API and Worker schedule through it. Removed the final runtime
+  cycle and its nine-edge allowance. Rebuilt the matching managed engine
+  and web artifacts as `2.2.2-hosted.18`.
+- The new source and engine passed 65 focused core and artifact tests.
+  The current graph contains zero runtime cyclic edges without an
+  allowance, and reports the remaining type-only edges separately.
