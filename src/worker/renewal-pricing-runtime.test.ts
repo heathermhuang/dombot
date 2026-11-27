@@ -112,6 +112,7 @@ it.each([
   'refreshed before late 429',
   'refreshed before late quote',
   'refreshed while another account quotes',
+  'queue write failed',
 ])(
   'fences self-hosted renewal steps across isolates while %s',
   async (scenario) => {
@@ -196,6 +197,44 @@ it.each([
           throw new Error('Expected a quote before the first response');
         }),
       ]);
+      if (scenario === 'queue write failed') {
+        const { store } = await openTenantDocuments(db, root);
+        const pending = await store.get('renewal-pricing-jobs', id);
+        expect(pending).toMatchObject({ pending: ['first.ai', 'second.ai'] });
+        await db.exec(
+          "CREATE TRIGGER fixture_block_quote_queue BEFORE UPDATE ON docs WHEN NEW.ns = 'renewal-pricing-jobs' BEGIN SELECT RAISE(ABORT, 'synthetic queue write failure'); END;",
+        );
+        finishSuccess.resolve(quote());
+        const response = await first;
+        expect(response.status).toBe(500);
+        await response.body?.cancel();
+        expect({
+          detail: await store.get('registrar-details', id + ':first.ai'),
+          pending: await store.get('renewal-pricing-jobs', id),
+        }).toEqual({ detail: null, pending });
+
+        // A later worker can retry the fully rolled-back logical commit.
+        await db.exec('DROP TRIGGER fixture_block_quote_queue');
+        second = api(two, 'stepRenewalPricing');
+        await Promise.race([
+          overlappingQuote.promise,
+          second.then(() => {
+            throw new Error('Expected the pending quote to restart');
+          }),
+        ]);
+        finishOverlap.resolve(quote());
+        expect(await second).toMatchObject({ remaining: 1 });
+        expect(await store.get('renewal-pricing-jobs', id)).toMatchObject({
+          pending: ['second.ai'],
+        });
+        expect(
+          await store.get('registrar-details', id + ':first.ai'),
+        ).toMatchObject({
+          data: { renewalQuote: { renewal: 70, currency: 'USD' } },
+        });
+        expect(quoteRequests).toEqual(['first.ai', 'first.ai']);
+        return;
+      }
       if (scenario.startsWith('refreshed')) {
         if (otherId)
           await Promise.race([

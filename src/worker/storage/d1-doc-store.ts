@@ -1,6 +1,6 @@
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import { tenantDataCipher } from '../keys';
-import type { DocStore } from '../../core/storage/doc-store';
+import type { DocPut, DocStore } from '../../core/storage/doc-store';
 
 // DocStore over a D1 database: one `docs` table (migrations/0001_docs.sql).
 // Strongly consistent, and the same table works on any SQL database if
@@ -107,24 +107,32 @@ export class D1DocStore implements DocStore {
     );
   }
 
-  /** Upserts in `db.batch` chunks: each batch is one subrequest and one
-   *  transaction, so a 10,000-row import stays far under the Worker's
-   *  per-request subrequest limit (1,000 on Free). */
-  async putMany(ns: string, entries: [string, unknown][]): Promise<void> {
+  async putBatch(
+    puts: readonly DocPut[],
+    updatedAt = Date.now(),
+  ): Promise<void> {
+    if (!puts.length) return;
     const stmt = this.db.prepare(UPSERT);
+    const changes = puts.map(({ ns, key, value }) => ({
+      ns,
+      key,
+      value: JSON.stringify(value),
+    }));
+    await this.guardedBatch(
+      changes.map(({ ns, key, value }) => stmt.bind(ns, key, value, updatedAt)),
+      changes,
+    );
+  }
+
+  /** Chunk imports without splitting the logical batches submitted by services. */
+  async putMany(ns: string, entries: [string, unknown][]): Promise<void> {
     const now = Date.now();
-    // Each guarded document also needs one check in the same transaction.
     const chunkSize = this.guardedScope ? PUT_BATCH_SIZE / 2 : PUT_BATCH_SIZE;
     for (let i = 0; i < entries.length; i += chunkSize) {
-      const changes = entries.slice(i, i + chunkSize).map(([key, value]) => ({
-        ns,
-        key,
-        value: JSON.stringify(value),
-      }));
-      await this.guardedBatch(
-        changes.map(({ key, value }) => stmt.bind(ns, key, value, now)),
-        changes,
-      );
+      const puts = entries
+        .slice(i, i + chunkSize)
+        .map(([key, value]) => ({ ns, key, value }));
+      await this.putBatch(puts, now);
     }
   }
 

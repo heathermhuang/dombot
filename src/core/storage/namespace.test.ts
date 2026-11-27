@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryDocStore, type DocStore } from './doc-store';
 import {
   Namespace,
+  commitNamespacePuts,
   configureStore,
   flushWrites,
   hydrateStores,
@@ -70,6 +71,36 @@ describe('Namespace over a DocStore', () => {
     void ns.set('x', 5);
     expect(ns.get('x')).toBe(5);
     await flushWrites();
+  });
+
+  it('publishes durable batches in order without superseding newer optimistic writes', async () => {
+    const first = new Namespace<number>('t-atomic-first');
+    const second = new Namespace<number>('t-atomic-second');
+    await hydrateStores();
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const putBatch = store.putBatch.bind(store);
+    vi.spyOn(store, 'putBatch').mockImplementationOnce(async (puts) => {
+      entered.resolve();
+      await release.promise;
+      await putBatch(puts);
+    });
+    const atomic = commitNamespacePuts([
+      first.prepareSet('key', 1),
+      second.prepareSet('key', 2),
+    ]);
+    await entered.promise;
+    expect(first.get('key')).toBeUndefined();
+    expect(second.get('key')).toBeUndefined();
+    const later = first.set('key', 3);
+    release.resolve();
+    await atomic;
+    expect(first.get('key')).toBe(3);
+    expect(second.get('key')).toBe(2);
+    await later;
+    expect(await store.get('t-atomic-first', 'key')).toBe(3);
+    expect(await store.get('t-atomic-second', 'key')).toBe(2);
   });
 
   it('persists writes in order and survives a failed write', async () => {

@@ -804,3 +804,12 @@ applicable. The lease token, deadline and document versions are checked
 in the same D1 batch as the write. Successful writes update the observed
 version for later writes in the same step. Conflicts are scoped to the
 affected account's records.
+
+## A77. A renewal result owns one atomic per-account document batch
+
+An incremental result commits its queue update with the corresponding
+quote detail or inventory restriction. Encryption seals the batch
+before D1 submits it. D1 evaluates the existing guards and executes the
+row writes in one transaction. Namespace memory publishes after success
+and respects later optimistic writes. Desktop keeps its ordinary quote
+cache path using the same detail construction.

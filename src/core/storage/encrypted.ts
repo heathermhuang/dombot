@@ -1,6 +1,6 @@
 import { decodeBase64, encodeBase64 } from '../../shared/base64.mjs';
 import { storageLogKey } from './names';
-import type { DocStore } from './doc-store';
+import type { DocPut, DocStore } from './doc-store';
 
 // Encryption-at-rest decorator for a DocStore. Values in the chosen namespaces
 // are sealed before they reach the inner store and opened on the way back, so
@@ -55,8 +55,21 @@ export class EncryptedDocStore implements DocStore {
   ) {
     // Advertise loadAll only when the inner store can do it.
     if (inner.loadAll) this.loadAll = () => this.loadAllImpl();
+    const putBatch = inner.putBatch?.bind(inner);
+    if (putBatch)
+      this.putBatch = async (puts) =>
+        putBatch(
+          await Promise.all(
+            puts.map(async ({ ns, key, value }) => ({
+              ns,
+              key,
+              value: this.sealed(ns) ? await this.seal(value) : value,
+            })),
+          ),
+        );
   }
 
+  putBatch?: (puts: readonly DocPut[]) => Promise<void>;
   loadAll?: () => Promise<Record<string, Record<string, unknown>>>;
 
   private sealed(ns: string): boolean {

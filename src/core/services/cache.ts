@@ -62,6 +62,15 @@ export function writeEntry<T>(
   return entry;
 }
 
+export function prepareCachePut<T>(
+  ns: CacheNamespace,
+  key: string,
+  data: T,
+  fetchedAt = Date.now(),
+) {
+  return stores[ns].prepareSet(key, { data, fetchedAt });
+}
+
 /**
  * Updates an existing entry's data in place via `update`, preserving its
  * original `fetchedAt` so the entry's age (and any "last refreshed" display) is

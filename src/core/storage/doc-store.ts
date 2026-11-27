@@ -7,6 +7,12 @@
 // Services never call this directly: they go through `Namespace` (namespace.ts),
 // which loads a namespace into memory once and keeps reads synchronous.
 
+export interface DocPut {
+  ns: string;
+  key: string;
+  value: unknown;
+}
+
 export interface DocStore {
   /** The value stored under `ns`/`key`, or null when absent. */
   get(ns: string, key: string): Promise<unknown | null>;
@@ -18,6 +24,8 @@ export interface DocStore {
    * or a bundle restore goes through here instead of one `put` per row.
    */
   putMany(ns: string, entries: [string, unknown][]): Promise<void>;
+  /** Atomically stores one logical update across namespaces, where supported. */
+  putBatch?(puts: readonly DocPut[]): Promise<void>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;
   /** Atomically remove and return an entry; one caller wins across hosts. */
@@ -57,6 +65,16 @@ export class MemoryDocStore implements DocStore {
   async putMany(ns: string, entries: [string, unknown][]): Promise<void> {
     const m = this.ns(ns);
     for (const [key, value] of entries) m.set(key, structuredClone(value));
+  }
+
+  async putBatch(puts: readonly DocPut[]): Promise<void> {
+    // Clone every value before publishing any of them.
+    const values = puts.map(({ ns, key, value }) => ({
+      ns,
+      key,
+      value: structuredClone(value),
+    }));
+    for (const { ns, key, value } of values) this.ns(ns).set(key, value);
   }
 
   async delete(ns: string, key: string): Promise<void> {

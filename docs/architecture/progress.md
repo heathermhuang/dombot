@@ -880,3 +880,14 @@
   the original pending names survived. The next Worker queried the
   completed name again. The next scope is atomic per-account outcome
   persistence across quote detail, inventory restriction and queue.
+
+## Atomic incremental renewal results and legacy queue repair
+
+- Reproduced a queue write failure through the two-Worker fixture.
+  The previous runtime saved quote detail before the queue failed.
+  Incremental results now batch the detail or account restriction with
+  the queue update. D1 fault injection rolls back both writes and the
+  following request can commit the retry. Memory tests also preserve
+  a newer queued optimistic change and retain the old inventory and
+  job when a restriction batch fails. All 48 targeted tests and engine
+  `.81` admission passed.

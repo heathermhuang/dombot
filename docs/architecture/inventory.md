@@ -193,3 +193,9 @@ snapshot and the quote lease's declared portfolio dependency. A write
 compares exact persisted row values, including older document formats.
 One account's newer inventory can invalidate its own quote result while
 unrelated accounts keep their committed work.
+
+A renewal outcome is a cross-namespace document batch for one account.
+The portable [namespace store](../../src/core/storage/namespace.ts)
+publishes the batch after its storage adapter commits. D1 and encrypted
+storage preserve the transaction boundary. Regular single-row changes
+retain their existing optimistic publication.

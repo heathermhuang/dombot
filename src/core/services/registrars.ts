@@ -73,7 +73,7 @@ import {
   createDynadotFetch,
   clearDynadotPricingCapabilities,
 } from './dynadot-transport';
-import { Namespace } from '../storage/namespace';
+import { commitNamespacePuts, Namespace } from '../storage/namespace';
 import { recordSyncAttempt } from './sync-diagnostics';
 import type { SyncTrigger } from '../../shared/sync-monitor';
 import { broadcastPortfolioChanged } from '../events';
@@ -94,6 +94,7 @@ import { resolveNameservers } from '../dns';
 import { isRateLimitMessage } from '../../shared/rate-limit';
 import { isRegistrarEnabled, setRegistrarEnabled } from './registrar-state';
 import {
+  prepareCachePut,
   clearEntry,
   isStale,
   patchEntryData,
@@ -464,18 +465,18 @@ export async function advanceRenewalPricing(
         return;
       if ((generations.get(id) ?? 0) !== generation) return;
       const restriction = readDynadotRateLimit(failure)?.circuit;
-      if (restriction) {
-        // A restriction first seen during optional pricing also schedules the
-        // single inventory recovery candidate; fresh inventory cannot hide it.
-        writeEntry('portfolio', id, {
-          ...entry,
-          ...projectDynadotRestriction(
-            restriction,
-            entry.recovery?.attempts ?? 0,
-            'pricing',
-          ),
-        });
-      }
+      const puts = restriction
+        ? [
+            prepareCachePut('portfolio', id, {
+              ...entry,
+              ...projectDynadotRestriction(
+                restriction,
+                entry.recovery?.attempts ?? 0,
+                'pricing',
+              ),
+            }),
+          ]
+        : [];
       const queueCooldown =
         failure instanceof Error &&
         readDynadotCooldownSource(failure.message) !== undefined;
@@ -496,20 +497,24 @@ export async function advanceRenewalPricing(
                 !queueCooldown && (job.attempts ?? 0) >= 2 ? 30 * 60 : 0,
               )
             : 30;
-        await renewalJobs.set(id, {
-          ...job,
-          notBefore: Math.max(
-            Date.now() + seconds * 1000,
-            restriction?.notBefore ?? 0,
-          ),
-          attempts: queueCooldown
-            ? (job.attempts ?? 0)
-            : Math.min(3, (job.attempts ?? 0) + 1),
-        });
+        await commitNamespacePuts([
+          ...puts,
+          renewalJobs.prepareSet(id, {
+            ...job,
+            notBefore: Math.max(
+              Date.now() + seconds * 1000,
+              restriction?.notBefore ?? 0,
+            ),
+            attempts: queueCooldown
+              ? (job.attempts ?? 0)
+              : Math.min(3, (job.attempts ?? 0) + 1),
+          }),
+        ]);
         changed = true;
         return;
       }
-      if (quote?.renewal != null) writeRenewalQuote(id, domain, quote);
+      if (quote?.renewal != null)
+        puts.push(prepareRenewalQuote(id, domain, quote));
       const failures = { ...job.failures };
       const wasFailed = Object.hasOwn(failures, domain);
       if (quote?.renewal == null)
@@ -518,18 +523,27 @@ export async function advanceRenewalPricing(
           at: Date.now(),
         };
       else delete failures[domain];
-      await renewalJobs.set(id, {
-        ...job,
-        pending: job.pending.slice(1),
-        failed: Math.max(
-          0,
-          job.failed +
-            (quote?.renewal == null ? (wasFailed ? 0 : 1) : wasFailed ? -1 : 0),
-        ),
-        failures,
-        notBefore: 0,
-        attempts: 0,
-      });
+      await commitNamespacePuts([
+        ...puts,
+        renewalJobs.prepareSet(id, {
+          ...job,
+          pending: job.pending.slice(1),
+          failed: Math.max(
+            0,
+            job.failed +
+              (quote?.renewal == null
+                ? wasFailed
+                  ? 0
+                  : 1
+                : wasFailed
+                  ? -1
+                  : 0),
+          ),
+          failures,
+          notBefore: 0,
+          attempts: 0,
+        }),
+      ]);
       changed = true;
     }),
   );
@@ -1605,24 +1619,31 @@ async function syncNamecheapPremiumQuotes(
 // is not a fresh detail read, and stamping one kept old detail from ever going
 // stale. A new entry holds only the quote, which `hasDetail` doesn't count, so
 // the name's detail still gets read.
+function prepareRenewalQuote(
+  accountId: string,
+  domain: string,
+  quote: RenewalQuote,
+) {
+  const key = detailKey(accountId, domain);
+  const previous = readEntry<DetailRecord>('detail', key);
+  return prepareCachePut<DetailRecord>(
+    'detail',
+    key,
+    {
+      ...previous?.data,
+      renewalQuote: quote,
+      renewalQuoteFetchedAt: Date.now(),
+    },
+    previous?.fetchedAt,
+  );
+}
+
 function writeRenewalQuote(
   accountId: string,
   domain: string,
   quote: RenewalQuote,
 ): void {
-  const key = detailKey(accountId, domain);
-  if (readEntry<DetailRecord>('detail', key)) {
-    patchEntryData<DetailRecord>('detail', key, (data) => ({
-      ...data,
-      renewalQuote: quote,
-      renewalQuoteFetchedAt: Date.now(),
-    }));
-  } else {
-    writeEntry<DetailRecord>('detail', key, {
-      renewalQuote: quote,
-      renewalQuoteFetchedAt: Date.now(),
-    });
-  }
+  void prepareRenewalQuote(accountId, domain, quote).write();
 }
 
 // Patched rather than rewritten, so the domain detail keeps its fetchedAt.

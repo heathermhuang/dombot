@@ -160,6 +160,51 @@ describe('hosted renewal pricing', () => {
       failed: 0,
     });
   });
+  it('retains the previous queue and inventory when a restricted outcome batch fails', async () => {
+    await getPortfolio(true);
+    await flushWrites();
+    const prior = await raw.get('renewal-pricing-jobs', 'dynadot');
+    const portfolio = readEntry<RegistrarPortfolioEntry>(
+      'portfolio',
+      'dynadot',
+    );
+    const restriction = {
+      state: 'open' as const,
+      reason: 'failed_request_ip' as const,
+      scope: 'global' as const,
+      probes: 0,
+      notBefore: Date.now() + 60_000,
+    };
+    pricing.mockRejectedValueOnce(
+      new RateLimitError(
+        'HTTP 429 ' +
+          encodeDynadotRateLimit({
+            reason: 'failed_request_ip',
+            endpoint: 'pricing',
+            format: 'json',
+            retryAfterSeconds: 60,
+            retryAfterSource: 'fallback',
+            circuit: restriction,
+          }),
+        60,
+      ),
+    );
+    const commit = vi
+      .spyOn(raw, 'putBatch')
+      .mockRejectedValueOnce(new Error('synthetic batch failure'));
+    await expect(stepRenewalPricing()).rejects.toThrow(
+      'synthetic batch failure',
+    );
+    await expect(flushWrites()).rejects.toThrow('synthetic batch failure');
+    expect(commit.mock.calls[0][0].map(({ ns }) => ns)).toEqual([
+      'registrar-domains',
+      'renewal-pricing-jobs',
+    ]);
+    expect(await raw.get('renewal-pricing-jobs', 'dynadot')).toEqual(prior);
+    expect(await raw.get('registrar-domains', 'dynadot')).toEqual(portfolio);
+    expect(readEntry('portfolio', 'dynadot')).toEqual(portfolio);
+  });
+
   it('quotes every Dynadot holding, including uniform TLDs, after each inventory generation', async () => {
     listedDomains = ['ordinary.com', 'ordinary.net', 'premium.ai'].map(
       (domainName) => createDomain({ domainName, registrar: 'dynadot' }),

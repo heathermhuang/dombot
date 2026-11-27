@@ -1,5 +1,5 @@
 import { storageLogKey } from './names';
-import { MemoryDocStore, type DocStore } from './doc-store';
+import { MemoryDocStore, type DocPut, type DocStore } from './doc-store';
 import { sanitizeBundleDiagnostics } from './sanitize-diagnostics';
 
 // The synchronous façade services use over the (async) DocStore.
@@ -83,8 +83,35 @@ export interface NamespaceOptions {
   local?: boolean;
 }
 
+export interface NamespacePut {
+  document: DocPut;
+  write(): Promise<void>;
+  stage(): (committed: boolean) => void;
+}
+
+/** Publish grouped cache changes only after the durable batch succeeds. */
+export async function commitNamespacePuts(
+  puts: readonly NamespacePut[],
+): Promise<void> {
+  if (!puts.length) return;
+  const putBatch = store.putBatch?.bind(store);
+  if (!putBatch)
+    throw new Error('The document store does not support atomic batches.');
+  const publications = puts.map((put) => put.stage());
+  return enqueue('document batch', async () => {
+    let committed = false;
+    try {
+      await putBatch(puts.map((put) => put.document));
+      committed = true;
+    } finally {
+      for (const publish of publications) publish(committed);
+    }
+  });
+}
+
 export class Namespace<T> {
   private data: Map<string, T> | null = null;
+  private pendingPuts = new Map<string, { count: number }>();
 
   constructor(
     readonly name: string,
@@ -95,6 +122,7 @@ export class Namespace<T> {
 
   /** Forgets the in-memory copy (the next `load` re-reads the store). */
   reset(): void {
+    this.pendingPuts.clear();
     this.data = null;
   }
 
@@ -105,6 +133,7 @@ export class Namespace<T> {
 
   /** Installs a namespace's entries wholesale (used by hydrateStores). */
   replace(entries: Record<string, unknown>): void {
+    this.pendingPuts.clear();
     this.data = new Map(Object.entries(entries) as [string, T][]);
   }
 
@@ -138,8 +167,28 @@ export class Namespace<T> {
     return this.ensure().size;
   }
 
+  prepareSet(key: string, value: T): NamespacePut {
+    return {
+      document: { ns: this.name, key, value },
+      write: () => this.set(key, value),
+      stage: () => {
+        this.ensure();
+        const pending = this.pendingPuts.get(key) ?? { count: 0 };
+        pending.count++;
+        this.pendingPuts.set(key, pending);
+        return (committed) => {
+          // A later optimistic write owns the cache after it replaces this marker.
+          if (this.pendingPuts.get(key) !== pending) return;
+          if (--pending.count === 0) this.pendingPuts.delete(key);
+          if (committed) this.ensure().set(key, value);
+        };
+      },
+    };
+  }
+
   set(key: string, value: T): Promise<void> {
     this.ensure().set(key, value);
+    this.pendingPuts.delete(key);
     return enqueue(`${storageLogKey(this.name, key)} put`, () =>
       store.put(this.name, key, value),
     );
@@ -149,14 +198,18 @@ export class Namespace<T> {
   setMany(entries: [string, T][]): Promise<void> {
     if (entries.length === 0) return Promise.resolve();
     const data = this.ensure();
-    for (const [key, value] of entries) data.set(key, value);
+    for (const [key, value] of entries) {
+      data.set(key, value);
+      this.pendingPuts.delete(key);
+    }
     return enqueue(`${this.name} put ${entries.length}`, () =>
       store.putMany(this.name, entries),
     );
   }
 
   delete(key: string): Promise<void> {
-    if (!this.ensure().delete(key)) return Promise.resolve();
+    const pending = this.pendingPuts.delete(key);
+    if (!this.ensure().delete(key) && !pending) return Promise.resolve();
     return enqueue(`${storageLogKey(this.name, key)} delete`, () =>
       store.delete(this.name, key),
     );
@@ -172,6 +225,7 @@ export class Namespace<T> {
   }
 
   clear(): Promise<void> {
+    this.pendingPuts.clear();
     this.ensure().clear();
     return enqueue(`${this.name} clear`, () => store.clear(this.name));
   }
