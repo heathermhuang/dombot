@@ -313,3 +313,83 @@ describe('renderer domain outcome overlays', () => {
     expect(useAppStore.getState().bulk?.counts.ok).toBe(1);
   });
 });
+
+describe('renderer detail request ownership', () => {
+  it.each(['sync', 'disable'] as const)(
+    'discards only stale detail for the account after a %s',
+    async (action) => {
+      const firstRead = deferred<Partial<Domain>>();
+      const otherRead = deferred<Partial<Domain>>();
+      const inventory = portfolio(200);
+      stubApi({
+        getDomainDetail: (_registrar, _name, _force, accountId) =>
+          accountId === 'first' ? firstRead.promise : otherRead.promise,
+        syncRegistrar: async () => inventory,
+        setRegistrarEnabled: async () => ({ ...inventory, domains: [other] }),
+      });
+      const pending = useAppStore.getState().enrichVisible([first, other]);
+      if (action === 'sync')
+        await useAppStore.getState().syncRegistrar('dynadot', 'first');
+      else
+        await useAppStore
+          .getState()
+          .setRegistrarEnabled('dynadot', false, 'first');
+      const flagsAfterChange = useAppStore.getState().enriching;
+      firstRead.resolve({ nameservers: ['stale.example'] });
+      otherRead.resolve({ nameservers: ['other.example'] });
+      await pending;
+      expect(useAppStore.getState().enriched[firstKey]).toBeUndefined();
+      expect(useAppStore.getState().enriched[otherKey]?.nameservers).toEqual([
+        'other.example',
+      ]);
+      expect(flagsAfterChange).toEqual({ [otherKey]: true });
+      expect(useAppStore.getState().enriching).toEqual({});
+    },
+  );
+
+  it('keeps the current loading flag when a canceled request for the same row settles', async () => {
+    const old = deferred<Partial<Domain>>();
+    const fresh = deferred<Partial<Domain>>();
+    const getDomainDetail = vi
+      .fn<DombotApi['getDomainDetail']>()
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(fresh.promise);
+    stubApi({ getDomainDetail, syncRegistrar: async () => portfolio(200) });
+    const stale = useAppStore.getState().enrichVisible([first]);
+    await useAppStore.getState().syncRegistrar('dynadot', 'first');
+    const current = useAppStore.getState().enrichVisible([first]);
+    old.resolve({ nameservers: ['stale.example'] });
+    await stale;
+    expect(useAppStore.getState().enriching[firstKey]).toBe(true);
+    expect(useAppStore.getState().enriched[firstKey]).toBeUndefined();
+    fresh.resolve({ nameservers: ['fresh.example'] });
+    await current;
+    expect(useAppStore.getState().enriched[firstKey].nameservers).toEqual([
+      'fresh.example',
+    ]);
+    expect(useAppStore.getState().enriching[firstKey]).toBeUndefined();
+    expect(getDomainDetail).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not start a provider request after a canceled paced cache probe settles', async () => {
+    const cached = deferred<null>();
+    const getDomainDetail = vi.fn<DombotApi['getDomainDetail']>(
+      async (_registrar, _name, _force, _accountId, cacheOnly) =>
+        cacheOnly ? cached.promise : { nameservers: ['late.example'] },
+    );
+    const paced: Domain = { ...first, registrar: 'namecheap' };
+    stubApi({ getDomainDetail, clearAllCaches: async () => {} });
+    const pending = useAppStore.getState().enrichVisible([paced]);
+    await useAppStore.getState().clearAllCaches();
+    cached.resolve(null);
+    await pending;
+    expect(getDomainDetail).toHaveBeenCalledExactlyOnceWith(
+      'namecheap',
+      first.domainName,
+      false,
+      'first',
+      true,
+    );
+    expect(useAppStore.getState().enriched).toEqual({});
+  });
+});

@@ -463,3 +463,12 @@ it starts and can overlay newer detail when it finishes. Bulk results
 resolve the row at delivery time and update progress through the bulk
 state owner. Both project onto an existing row and apply the existing
 success checks.
+
+## A37. Renderer detail requests keep account-scoped settlement rights
+
+The detail loader owns deduplication, pending markers, failures and paced
+lanes. A full reset retires all reads. Successful registrar sync and account
+enablement changes retire the affected account's reads and its row overlays.
+Other accounts keep their pending work and pacing. The old request identity
+cannot overwrite newer detail or turn off its loading flag. A completed
+cache probe checks its identity before scheduling a registrar fallback.

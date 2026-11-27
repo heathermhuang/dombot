@@ -353,3 +353,9 @@
   launch-time row lookup boundary and a confirmed bulk update that
   preserves other-account state. The `.39` and `.40` engine revisions
   independently passed admission.
+- Reproduced three renderer detail failures. Late answers repopulated
+  detail after account sync and disable, and a retired cache probe started
+  a registrar read after a full reset. The detail loader now owns request
+  settlement and queue invalidation. An additional case proves that a
+  late result cannot turn off a newer same-row loading flag. All 50 focused
+  cases passed after the change, including the pacing and rate-limit suite.

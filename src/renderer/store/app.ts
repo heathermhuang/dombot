@@ -1,10 +1,7 @@
-import { mergeDomainDetail } from '../../shared/creation-date';
 import { domainKey } from '../../shared/account-key';
 import { toAscii } from '../../shared/domain-name';
 import { create } from 'zustand';
 import { ExchangeRates } from '../../shared/exchange-rates';
-import { DETAIL_PACE, DetailLane } from '../lib/detail-lane';
-import { isRateLimitMessage } from '../../shared/rate-limit';
 import {
   emptyPortfolio,
   findPortfolioRow,
@@ -12,6 +9,11 @@ import {
   overlayPortfolioPatch,
   projectPortfolio,
 } from './portfolio-snapshot';
+import {
+  discardAccountDetails,
+  PortfolioDetailLoader,
+  withoutAccountDetail,
+} from './portfolio-detail';
 import type {
   ImportedDomain,
   ImportedDomainFields,
@@ -85,44 +87,9 @@ function withSyncTimeout<T>(p: Promise<T>): Promise<T> {
   });
 }
 
-// Tracks detail fetches in flight so concurrent enrich calls don't duplicate
-// work, and ones that failed / have no detail so we don't retry them on every
-// page revisit. Kept outside the store so they don't trigger re-renders.
-const enrichInFlight = new Set<string>();
-const enrichFailed = new Set<string>();
-
-// Guard so the eager whole-portfolio detail load doesn't overlap itself (which
-// would toggle its loading flag off while a pass is still running).
-let detailAllInFlight = false;
-
-// Detail reads for a registrar with a tight API quota go through one paced
-// lane per account (see lib/detail-lane), so they can take a while to settle.
-// The epoch moves on whenever the bookkeeping above resets; a read that
-// settles after that leaves the new pass's state alone.
-const detailLanes = new Map<string, DetailLane>();
-let enrichEpoch = 0;
-
-function laneFor(d: Domain): DetailLane | null {
-  const pace = DETAIL_PACE[d.registrar as RegistrarName];
-  if (!pace) return null;
-  const id = d.accountId ?? d.registrar;
-  let lane = detailLanes.get(id);
-  if (!lane) {
-    lane = new DetailLane(pace);
-    detailLanes.set(id, lane);
-  }
-  return lane;
-}
-
-/** Forget every detail read in flight or queued: a Sync or a cache clear makes
- *  them moot, and the next pass queues whatever is still missing. */
-function resetEnrich(): void {
-  enrichEpoch++;
-  enrichInFlight.clear();
-  enrichFailed.clear();
-  detailAllInFlight = false;
-  for (const lane of detailLanes.values()) lane.clear();
-}
+const detailLoader = new PortfolioDetailLoader((...args) =>
+  window.api.getDomainDetail(...args),
+);
 
 interface AppState extends ReturnType<typeof projectPortfolio> {
   appInfo: AppInfo | null;
@@ -387,13 +354,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   syncRegistrar: async (name, accountId) => {
-    const prefix = `${accountId ?? name}:`;
+    const account = accountId ?? name;
     set((state) => ({
-      enriched: Object.fromEntries(
-        Object.entries(state.enriched).filter(
-          ([key]) => !key.startsWith(prefix),
-        ),
-      ),
+      enriched: withoutAccountDetail(state.enriched, account),
     }));
     const result = await withSyncTimeout(
       window.api.syncRegistrar(name, accountId),
@@ -402,8 +365,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     // registrars' lazily-loaded detail/pricing (those maps stay keyed by
     // registrar:domain and remain valid). A full "Sync domains" is what clears
     // them.
+    detailLoader.invalidateAccount(account);
     set((state) => ({
       ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
+      ...discardAccountDetails(state, account),
       portfolioSource: state.portfolioSource ?? 'live',
       refreshTick: state.refreshTick + 1,
     }));
@@ -434,11 +399,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     const result = await withSyncTimeout(
       window.api.setRegistrarEnabled(name, enabled, accountId),
     );
+    const account = accountId ?? name;
+    detailLoader.invalidateAccount(account);
     set((state) => ({
       ...projectPortfolio(
         result,
         result.fetchedAt ?? state.portfolioLoadedAt ?? Date.now(),
       ),
+      ...discardAccountDetails(state, account),
       portfolioSource: state.portfolioSource ?? 'live',
     }));
     // Reflect the enabled flag + any new sync status in the Settings cards and
@@ -516,7 +484,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearAllCaches: async () => {
     await window.api.clearAllCaches();
-    resetEnrich();
+    detailLoader.invalidateAll();
     set({
       ...emptyPortfolio(),
       portfolioSource: null,
@@ -536,7 +504,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const result = await withSyncTimeout(window.api.listPortfolio(true));
       // Fresh summary data invalidates any prior per-domain detail.
-      resetEnrich();
+      detailLoader.invalidateAll();
       set((state) => ({
         ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
         portfolioLoading: false,
@@ -621,137 +589,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Shown as nothing to approve.
     }
   },
-  enrichVisible: async (domains, force = false, background = false) => {
-    // Rows that came on screen while still queued in a paced lane go first.
-    if (!background) {
-      for (const d of domains) {
-        const key = domainKey(d);
-        if (enrichInFlight.has(key)) laneFor(d)?.promote(key);
-      }
-    }
-    const todo = domains.filter((d) => {
-      const key = domainKey(d);
-      // A name that already left the registrar, or one you added by hand, has
-      // no registrar to ask.
-      if (d.departed || d.source === 'imported') return false;
-      // Nor does a row without a name (core drops these; belt and braces).
-      if (!d.domainName) return false;
-      // A forced refresh re-fetches on-screen rows regardless of prior state,
-      // skipping only ones already in flight.
-      if (force) return !enrichInFlight.has(key);
-      return (
-        // Only enrich rows the list didn't fully populate. Registrars that
-        // return nameservers in the list also report privacy/lock correctly, so
-        // a row that already has nameservers needs no detail lookup.
-        d.nameservers.length === 0 &&
-        !get().enriched[key] &&
-        !enrichInFlight.has(key) &&
-        !enrichFailed.has(key)
-      );
-    });
-    if (todo.length === 0) return;
-
-    // Mark all pending rows as loading up front so their detail cells show a
-    // placeholder immediately, before the concurrency-limited fetches start.
-    todo.forEach((d) => enrichInFlight.add(domainKey(d)));
-    set((state) => {
-      const enriching = { ...state.enriching };
-      for (const d of todo) enriching[domainKey(d)] = true;
-      return { enriching };
-    });
-
-    const clearEnriching = (key: string) =>
-      set((state) => {
-        const enriching = { ...state.enriching };
-        delete enriching[key];
-        return { enriching };
-      });
-
-    const epoch = enrichEpoch;
-    const current = () => epoch === enrichEpoch;
-    const enrichOne = async (d: Domain): Promise<void> => {
-      const key = domainKey(d);
-      const read = (cacheOnly = false) =>
-        window.api.getDomainDetail(
-          d.registrar as RegistrarName,
-          d.domainName,
-          force,
-          d.accountId,
-          cacheOnly,
-        );
-      const lane = laneFor(d);
-      try {
-        // A paced lane waits out a rate limit and tries again itself. Only a
-        // read that has to call the registrar waits its turn there: after a
-        // Sync every row comes back through here, most of them cached.
-        const detail = lane
-          ? ((force ? null : await read(true)) ??
-            (await lane.run(key, () => read(), !background)))
-          : await read();
-        if (!current()) return;
-        if (detail) {
-          // detail is a partial — merge it over the list summary.
-          set((state) => ({
-            enriched: {
-              ...state.enriched,
-              [key]: mergeDomainDetail(d, detail),
-            },
-          }));
-        } else {
-          // No detail available (unsupported TLD etc.) — keep the summary and
-          // don't retry this domain.
-          enrichFailed.add(key);
-        }
-      } catch (err) {
-        // Hard failure — keep summary values and don't retry. Out of quota
-        // isn't one: the next pass (a page change, a Sync) asks again.
-        const message = err instanceof Error ? err.message : String(err);
-        if (current() && !isRateLimitMessage(message)) enrichFailed.add(key);
-      } finally {
-        if (current()) {
-          enrichInFlight.delete(key);
-          clearEnriching(key);
-        }
-      }
-    };
-
-    // Paced rows all queue at once (each lane runs one at a time); the rest
-    // share a small pool.
-    const paced = todo.filter((d) => laneFor(d));
-    const free = todo.filter((d) => !laneFor(d));
-    const CONCURRENCY = 6;
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < free.length) await enrichOne(free[next++]);
-    };
-    // A queued run goes in front of the ones before it, so queue urgent rows
-    // last-first to keep the page's order.
-    const queued = background ? paced : [...paced].reverse();
-    await Promise.all([
-      ...queued.map(enrichOne),
-      ...Array.from({ length: Math.min(CONCURRENCY, free.length) }, worker),
-    ]);
-  },
+  enrichVisible: (domains, force = false, background = false) =>
+    detailLoader.enrich(domains, force, background, get, set),
 
   detailAllLoading: false,
-  loadAllDetail: async (domains) => {
-    if (detailAllInFlight) return;
-    detailAllInFlight = true;
-    const epoch = enrichEpoch;
-    set({ detailAllLoading: true });
-    try {
-      // enrichVisible fetches only rows still missing detail and dedupes the
-      // rest, so passing the whole portfolio loads everything not yet cached.
-      // Behind on-screen rows: paced lanes take those first.
-      await get().enrichVisible(domains, false, true);
-    } finally {
-      // A reset since started its own pass; that one owns the flags now.
-      if (epoch === enrichEpoch) {
-        detailAllInFlight = false;
-        set({ detailAllLoading: false });
-      }
-    }
-  },
+  loadAllDetail: (domains) =>
+    detailLoader.loadAll(() => get().enrichVisible(domains, false, true), set),
 
   pricing: {},
   loadPricing: async () => {

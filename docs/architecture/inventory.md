@@ -39,8 +39,9 @@ domain-by-domain review.
   registry. Its local overrides and the hosted gateway's authorization and
   response decoration remain explicit at their entry points.
 - The renderer projects inventory and merges cached detail in
-  `portfolio-snapshot.ts`. The store retains ownership of refresh timing,
-  optimistic operations and action-specific state transitions.
+  `portfolio-snapshot.ts`. `portfolio-detail.ts` owns paced reads and
+  settlement rights. The store owns refresh timing, optimistic operations
+  and action-specific state transitions.
 - Renderer, public site and hosted pages have separate styling entry points.
   Trace shared typography and token values before consolidating authored
   styling. The versioned public font now has a shared asset response, and
