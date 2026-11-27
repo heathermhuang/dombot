@@ -586,26 +586,50 @@ describe('Dynadot upstream feedback', () => {
     expect(workerProxyPolicy(settings)(custom, 'namecheap')).toEqual({});
   });
 
-  it('returns a distinguishable cooldown without opening a socket', async () => {
-    const service = {
-      fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
-        Response.json(
-          JSON.parse(String(init?.body)).action === 'acquire'
-            ? { status: 'deferred', retryAfterMs: 180000 }
-            : { status: 'cancelled' },
+  it.each([false, true])(
+    'returns the cooldown with circuit=%s without opening a socket',
+    async (withCircuit) => {
+      const circuit = {
+        state: 'open',
+        reason: 'failed_request_ip',
+        scope: 'global',
+        probes: 1,
+        notBefore: Date.now() + 180_000,
+      };
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+          Response.json(
+            JSON.parse(String(init?.body)).action === 'acquire'
+              ? {
+                  status: 'deferred',
+                  retryAfterMs: 180000,
+                  ...(withCircuit && { circuit }),
+                }
+              : { status: 'cancelled' },
+          ),
         ),
-      ),
-    };
-    const response = await createWorkerProxyFetch({
-      ip: proxy.ip,
-      tenant: crypto.randomUUID(),
-      service,
-    })(proxy, 'https://api.dynadot.com/restful/v2/domains', {});
-    expect(response.status).toBe(429);
-    expect(response.headers.get('Retry-After')).toBe('180');
-    expect(await response.text()).toBe('[dynadot:shared-cooldown]');
-    expect(mock.fetch).not.toHaveBeenCalled();
-  });
+      };
+      const response = await createWorkerProxyFetch({
+        ip: proxy.ip,
+        tenant: crypto.randomUUID(),
+        service,
+      })(proxy, 'https://api.dynadot.com/restful/v2/domains', {});
+      expect(response.status).toBe(429);
+      expect(response.headers.get('Retry-After')).toBe('180');
+      const body = await response.text();
+      if (withCircuit) {
+        expect(body.startsWith('[dynadot:shared-cooldown]')).toBe(true);
+        expect(readDynadotRateLimit(new Error(body))).toMatchObject({
+          endpoint: 'inventory',
+          retryAfterSeconds: 180,
+          circuit,
+        });
+      } else {
+        expect(body).toBe('[dynadot:shared-cooldown]');
+      }
+      expect(mock.fetch).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it('uses the approved alternate queue without substituting managed relay credentials', async () => {

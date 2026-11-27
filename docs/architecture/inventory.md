@@ -166,3 +166,7 @@ The [Dynadot request descriptor](../../src/shared/dynadot-request.ts)
 owns exact method and route recognition. The Worker projects it into
 lease purpose, diagnostics store only the endpoint label, and the
 registrar applies provider credential and capability checks.
+
+The recovery wire module also identifies local and shared queue
+cooldowns. Inventory and renewal pricing use the shared recognition
+before recording an upstream failure or spending another retry attempt.

@@ -250,17 +250,20 @@ describe('inventory recovery', () => {
       getRegistrarMetadata().find((m) => m.name === 'dynadot')!.sync.lastError,
     ).toBeNull();
   });
-  it('does not record a locally deferred call as another upstream failure', async () => {
-    list.mockRejectedValueOnce(
-      new RateLimitError('HTTP 429 [dynadot:shared-cooldown]', 180),
-    );
-    await syncRegistrar('dynadot');
-    await flushWrites();
-    expect(await raw.get('sync-monitor', 'diagnostics')).toBeNull();
-    expect(
-      getRegistrarMetadata().find((m) => m.name === 'dynadot')!.sync.recovery,
-    ).toMatchObject({ state: 'deferred', attempts: 0 });
-  });
+  it.each(['local', 'shared'])(
+    'does not record a %s cooldown as another upstream failure',
+    async (source) => {
+      list.mockRejectedValueOnce(
+        new RateLimitError(`HTTP 429 [dynadot:${source}-cooldown]`, 180),
+      );
+      await syncRegistrar('dynadot');
+      await flushWrites();
+      expect(await raw.get('sync-monitor', 'diagnostics')).toBeNull();
+      expect(
+        getRegistrarMetadata().find((m) => m.name === 'dynadot')!.sync.recovery,
+      ).toMatchObject({ state: 'deferred', attempts: 0 });
+    },
+  );
 
   it('does not exhaust a recovered account when a sibling triggers shared cooldown', async () => {
     await syncRegistrar('dynadot');

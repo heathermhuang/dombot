@@ -757,3 +757,12 @@ GET on recognized inventory or pricing routes. Diagnostics retain a
 separate account label and receive the endpoint without the URL.
 Pricing capability checks reuse the operation and still verify origin,
 key, REST price flag and route identity.
+
+## A72. Dynadot cooldown provenance distinguishes deferral from a provider attempt
+
+The rate-limit wire module owns both queue cooldown markers and their
+recognition. Inventory and renewal pricing use that recognition when
+accounting for provider failures. The SDK retains its cooldown body
+and the Worker forwards diagnostic metadata only when the shared decoder
+accepts it. A plain scheduler deferral still returns its cooldown marker
+and Retry-After.

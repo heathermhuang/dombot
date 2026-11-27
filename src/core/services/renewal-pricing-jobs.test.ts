@@ -241,6 +241,26 @@ describe('hosted renewal pricing', () => {
     vi.setSystemTime(Date.now() + 60_001);
     expect(await stepRenewalPricing()).toEqual({ remaining: 2, failed: 0 });
   });
+  it.each(['local', 'shared'])(
+    'keeps the quote pending through repeated %s cooldowns',
+    async (source) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await getPortfolio(true);
+      pricing.mockRejectedValue(
+        new RateLimitError(`HTTP 429 [dynadot:${source}-cooldown]`, 60),
+      );
+      for (let i = 0; i < 4; i++) {
+        expect(await stepRenewalPricing()).toEqual({
+          remaining: 3,
+          failed: 0,
+          nextAt: Date.now() + 60_000,
+        });
+        vi.setSystemTime(Date.now() + 60_001);
+      }
+      expect(pricing).toHaveBeenCalledTimes(4);
+    },
+  );
+
   it('bounds fast rate-limit retries without draining the quote queue', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     writeEntry('detail', 'dynadot:first.ai', {

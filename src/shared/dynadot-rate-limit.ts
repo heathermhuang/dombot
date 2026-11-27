@@ -12,6 +12,15 @@ export type DynadotCircuitStatus = z.infer<typeof dynadotCircuitSchema>;
 
 const CIRCUIT_HEADER = 'X-DomBot-Dynadot-Circuit';
 export const DYNADOT_SHARED_COOLDOWN_MARKER = '[dynadot:shared-cooldown]';
+export const DYNADOT_LOCAL_COOLDOWN_MARKER = '[dynadot:local-cooldown]';
+
+/** Recognize a deferral issued by an application queue. */
+export function readDynadotCooldownSource(
+  message: string,
+): 'local' | 'shared' | undefined {
+  if (message.includes(DYNADOT_SHARED_COOLDOWN_MARKER)) return 'shared';
+  if (message.includes(DYNADOT_LOCAL_COOLDOWN_MARKER)) return 'local';
+}
 
 /** Replace upstream circuit metadata with the scheduler's sanitized status. */
 export function setDynadotCircuitHeader(

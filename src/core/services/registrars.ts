@@ -9,7 +9,10 @@ import {
   refreshParkioProjection,
   parkioProjection,
 } from './parkio-projection';
-import { readDynadotRateLimit } from '../../shared/dynadot-rate-limit';
+import {
+  readDynadotCooldownSource,
+  readDynadotRateLimit,
+} from '../../shared/dynadot-rate-limit';
 import { protectRegistrar } from './registrar-errors';
 import { API_TIMEOUT_MS } from '../api-timeout';
 
@@ -479,14 +482,14 @@ export async function advanceRenewalPricing(
           },
         });
       }
-      const localCooldown =
+      const queueCooldown =
         failure instanceof Error &&
-        /\[dynadot:(shared|local)-cooldown\]/.test(failure.message);
+        readDynadotCooldownSource(failure.message) !== undefined;
       if (
         (failure instanceof RateLimitError ||
           (failure instanceof RegistrarError && failure.shouldRetry())) &&
         (failure instanceof RateLimitError ||
-          localCooldown ||
+          queueCooldown ||
           (job.attempts ?? 0) < 2)
       ) {
         // A global/provider throttle is not a per-domain quote failure.
@@ -496,7 +499,7 @@ export async function advanceRenewalPricing(
             ? Math.max(
                 60,
                 failure.retryAfter ?? 60,
-                !localCooldown && (job.attempts ?? 0) >= 2 ? 30 * 60 : 0,
+                !queueCooldown && (job.attempts ?? 0) >= 2 ? 30 * 60 : 0,
               )
             : 30;
         await renewalJobs.set(id, {
@@ -505,7 +508,7 @@ export async function advanceRenewalPricing(
             Date.now() + seconds * 1000,
             restriction?.notBefore ?? 0,
           ),
-          attempts: localCooldown
+          attempts: queueCooldown
             ? (job.attempts ?? 0)
             : Math.min(3, (job.attempts ?? 0) + 1),
         });
@@ -1126,10 +1129,10 @@ async function performInventorySync(
     };
   }
   if ((generations.get(accountId) ?? 0) !== generation) return;
-  const sharedCooldown =
+  const queueCooldown =
     syncError instanceof Error &&
-    /\[dynadot:(shared|local)-cooldown\]/.test(syncError.message);
-  if (sharedCooldown) entry.lastErrorAt = prev?.lastErrorAt ?? null;
+    readDynadotCooldownSource(syncError.message) !== undefined;
+  if (queueCooldown) entry.lastErrorAt = prev?.lastErrorAt ?? null;
   if (name === 'dynadot') {
     if (syncError instanceof RateLimitError) {
       // A recovered incident's old count is historical, including records
@@ -1139,7 +1142,7 @@ async function performInventorySync(
         prev?.recovery?.state === 'recovered'
           ? 0
           : (prev?.recovery?.attempts ?? 0);
-      const attempts = sharedCooldown
+      const attempts = queueCooldown
         ? previousAttempts
         : (trigger === 'scheduled' ? previousAttempts : 0) + 1;
       entry.recovery = {
@@ -1159,12 +1162,12 @@ async function performInventorySync(
       };
       const restriction =
         readDynadotRateLimit(syncError)?.circuit ??
-        (sharedCooldown ? prev?.recovery?.restriction : undefined);
+        (queueCooldown ? prev?.recovery?.restriction : undefined);
       if (restriction)
         entry.recovery = {
           state:
             restriction.state === 'attention_required' ? 'failed' : 'deferred',
-          attempts: sharedCooldown ? previousAttempts : previousAttempts + 1,
+          attempts: queueCooldown ? previousAttempts : previousAttempts + 1,
           retryAt: restriction.notBefore,
           restriction,
         };
@@ -1181,7 +1184,7 @@ async function performInventorySync(
     }
   }
   // A shared cooldown is a deferral, not another request/failure at Dynadot.
-  if (name === 'dynadot' && !sharedCooldown)
+  if (name === 'dynadot' && !queueCooldown)
     recordSyncAttempt(
       {
         accountId,

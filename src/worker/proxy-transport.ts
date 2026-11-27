@@ -4,9 +4,11 @@ import {
 } from '@aoxborrow/registrar-client';
 import {
   inspectDynadotRateLimit,
+  DYNADOT_RETRY_FALLBACK_SECONDS,
   DYNADOT_SHARED_COOLDOWN_MARKER,
   dynadotRetryAfter,
   encodeDynadotUncertainRecovery,
+  readDynadotRateLimit,
   setDynadotCircuitHeader,
 } from '../shared/dynadot-rate-limit';
 import { describeDynadotRequest } from '../shared/dynadot-request';
@@ -85,12 +87,16 @@ export function createWorkerProxyFetch(
     });
     if (release instanceof RateLimitError)
       return new Response(
-        release.message.includes('[dynadot429:')
+        readDynadotRateLimit(release)
           ? release.message
           : DYNADOT_SHARED_COOLDOWN_MARKER,
         {
           status: 429,
-          headers: { 'Retry-After': String(release.retryAfter ?? 60) },
+          headers: {
+            'Retry-After': String(
+              release.retryAfter ?? DYNADOT_RETRY_FALLBACK_SECONDS,
+            ),
+          },
         },
       );
     let response: Response | undefined;

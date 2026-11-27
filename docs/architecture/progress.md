@@ -771,3 +771,24 @@
   including inventory reads and writes, account reads, and classic
   renew with and without the price-only flag. All 103 targeted tests
   passed with engine `.75` admission.
+- Consolidated local and shared cooldown marker recognition and removed
+  the Worker's raw diagnostic-prefix check. A 67-test baseline pinned
+  scheduler deferrals and retry accounting. Repeated deferrals of either
+  type leave the renewal quote pending at its normal cooldown and avoid
+  a new inventory failure record. The Worker forwards valid circuit
+  diagnostics and plain cooldowns without opening a socket. The final
+  Node 22 targeted suite passed 479 tests. Typecheck, lint, architecture,
+  changelog, Web, Demo, site and seven Worker dry-runs passed with
+  engine `.76`. The four packaged Web assets match `.74` and both
+  D1 migration streams have an empty diff.
+- The final regression passed 3,716 tests across 340 files with two
+  default skips. Security and Relay checks each passed four tests.
+  The architecture graph reports zero static cycles across 710 sources
+  and 3,058 edges, with 40 durable namespace owners. D1 lineage still
+  reports 40 computed preparation sites.
+- Traced the next account recovery state boundary. Inventory sync
+  increments on an actual failed probe, renewal pricing carries the
+  inventory attempt count forward, and guarded rearm preserves it.
+  All three derive the local state and retry time from the retained
+  circuit. Their caller-specific attempt and checkpoint rules need to
+  survive a shared projection.

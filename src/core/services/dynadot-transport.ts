@@ -16,7 +16,8 @@ import { Namespace } from '../storage/namespace';
 import {
   DYNADOT_RETRY_FALLBACK_SECONDS,
   dynadotRetryAfter,
-  DYNADOT_SHARED_COOLDOWN_MARKER,
+  DYNADOT_LOCAL_COOLDOWN_MARKER,
+  readDynadotCooldownSource,
   takeDynadotCircuitHeader,
   encodeDynadotRateLimit,
   encodeDynadotUncertainRecovery,
@@ -172,7 +173,7 @@ export function createDynadotFetch(
       // Let registrar-client wait outside its per-request timeout. Queued calls
       // share the cooldown without sending another request to Dynadot.
       if (!limiter && limitedUntil > Date.now())
-        return new Response('[dynadot:local-cooldown]', {
+        return new Response(DYNADOT_LOCAL_COOLDOWN_MARKER, {
           status: 429,
           headers: {
             'Retry-After': String(
@@ -255,12 +256,11 @@ export function createDynadotFetch(
           await pricingCapabilities.set(pricingContext.accountId, next);
         }
       }
-      const localCooldown = responseText.includes(
-        DYNADOT_SHARED_COOLDOWN_MARKER,
-      );
+      const sharedCooldown =
+        readDynadotCooldownSource(responseText) === 'shared';
       const circuit = takeDynadotCircuitHeader(headers);
       if (
-        !localCooldown &&
+        !sharedCooldown &&
         response.status !== 429 &&
         operation.route.endpoint === 'inventory' &&
         inventory !== 'accepted'
@@ -276,7 +276,7 @@ export function createDynadotFetch(
           );
       }
       let safeBody = body;
-      if (response.status === 429 && !localCooldown) {
+      if (response.status === 429 && !sharedCooldown) {
         const diagnostic = inspectDynadotRateLimit(
           operation.route.endpoint,
           response.headers,

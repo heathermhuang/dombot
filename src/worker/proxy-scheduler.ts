@@ -166,12 +166,7 @@ export async function acquireProxyLease(
             (reply.circuit
               ? encodeDynadotRateLimit({
                   reason: 'failed_request_ip',
-                  endpoint:
-                    settings.purpose === 'inventory'
-                      ? 'inventory'
-                      : settings.purpose === 'pricing'
-                        ? 'pricing'
-                        : 'other',
+                  endpoint: settings.purpose ?? 'other',
                   format: 'empty',
                   retryAfterSeconds: seconds,
                   retryAfterSource: 'fallback',
