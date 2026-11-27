@@ -275,3 +275,17 @@ durability stay with the routes.
 Moving the query owner also moves the selected row type and on-demand
 projection into one place. The route fixture checks that the same input
 selects the same account for both rendering and refresh.
+
+## A21. Sales restore owns one transactional replacement plan
+
+The Sales restore flow validates the backup and rebuilds sealed values.
+The batch owner accepts typed rows, defines their target columns and
+prepares bounded JSON inserts. It preserves the existing deletion order
+and commits the replacement in a single D1 batch.
+
+The presence probe and the deletion plan answer different questions.
+Presence includes operational rows that are removed by parent cascades;
+the replacement orders only the required direct deletions. Optional journey
+availability is captured once for both insertion and deletion. A trigger
+failure during replacement verifies the previous draft and publication
+survive together.

@@ -196,3 +196,12 @@
   and the final gateway bundle passed. The lineage report has 38 remaining
   runtime-fragment locations, and the dependency graph covers 686 files,
   2,909 edges and 40 namespace owners without static import cycles.
+
+## Sales restore and QA cleanup continuation
+
+- Moved Sales replacement SQL below the backup decoder. Row arity follows
+  its table's column definition, and the same batch retains bounded payloads,
+  optional table handling and ordered deletes. Added a real D1 rollback
+  fixture, confirmed it on the previous implementation and passed all 98
+  Sales, Lander and publication backup cases after migration. The pinned
+  `2.2.2-hosted.33` artifact passed admission.

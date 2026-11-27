@@ -990,6 +990,23 @@ describe('durable inquiry and outbox', () => {
 });
 
 describe('backup, jobs and public HTTP', () => {
+  it('rolls back cleared rows and publication when replacement insertion fails', async () => {
+    const published = await live();
+    const before = await exportSales(store);
+    await db.exec(
+      "CREATE TRIGGER fail_fixture_sales_restore BEFORE INSERT ON sale_drafts BEGIN SELECT RAISE(ABORT, 'fixture restore failed'); END;",
+    );
+    try {
+      await expect(restoreSales(store, before)).rejects.toThrow(
+        'fixture restore failed',
+      );
+      expect(await readPublicSale(db, published.domain)).toEqual(published);
+      expect(await exportSales(store)).toEqual(before);
+    } finally {
+      await db.exec('DROP TRIGGER fail_fixture_sales_restore');
+    }
+  });
+
   it('rotates keys, restores private data silently, and removes all capabilities and delivery intents', async () => {
     const p = await live(),
       r = await inbox.intake({ ...input(), observedRevision: p.revision }, p);

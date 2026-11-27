@@ -1,3 +1,4 @@
+import { SalesRestoreBatch, type SalesRestoreRow } from './sales-restore-batch';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import { journeyRowSchema } from '../shared/sales-journey';
 import { journeyReady } from './sales-journey';
@@ -257,46 +258,12 @@ export async function exportSales(
     ),
   });
 }
-/** Pack sealed rows into bounded JSON inserts so backups do not issue one D1 query per row. */
-function rowInserts(
-  db: D1Database,
-  table: string,
-  columns: string[],
-  rows: (string | number | null)[][],
-): D1PreparedStatement[] {
-  const result: D1PreparedStatement[] = [],
-    encoder = new TextEncoder();
-  let parts: string[] = [],
-    bytes = 2;
-  const flush = () => {
-    if (!parts.length) return;
-    result.push(
-      db
-        .prepare(
-          `INSERT INTO ${table} (${columns.join(',')}) SELECT ${columns.map((_, i) => `json_extract(value,'$[${i}]')`).join(',')} FROM json_each(?)`,
-        )
-        .bind('[' + parts.join(',') + ']'),
-    );
-    parts = [];
-    bytes = 2;
-  };
-  for (const row of rows) {
-    const part = JSON.stringify(row),
-      size = encoder.encode(part).byteLength;
-    if (size > 750000) throw new Error('A sales backup row is too large.');
-    if (bytes + size + 1 > 750000) flush();
-    parts.push(part);
-    bytes += size + 1;
-  }
-  flush();
-  return result;
-}
 export async function restoreSales(
   store: SalesStore,
   raw: unknown,
 ): Promise<void> {
-  const v = salesBackupSchema.parse(raw),
-    writes: D1PreparedStatement[] = [];
+  const v = salesBackupSchema.parse(raw);
+  const batch = new SalesRestoreBatch(store.db);
   const connectionsReady = await landerTables(store.db);
   if (v.dnsRecovery.length && !connectionsReady)
     throw Error(
@@ -311,14 +278,8 @@ export async function restoreSales(
     [...v.dnsRecovery, ...retainedRecovery].map((entry) => [entry.id, entry]),
   );
   for (const entry of recovery.values())
-    writes.push(
-      store.db
-        .prepare(
-          'INSERT INTO lander_recovery_archive(id,sealed,restored_at) VALUES(?,?,?)',
-        )
-        .bind(entry.id, await store.seal(entry.payload), Date.now()),
-    );
-  const drafts: (string | number | null)[][] = [];
+    batch.addArchive(entry.id, await store.seal(entry.payload), Date.now());
+  const drafts: SalesRestoreRow<'sale_drafts'>[] = [];
   for (const d of v.drafts)
     drafts.push([
       d.id,
@@ -330,26 +291,8 @@ export async function restoreSales(
       Date.now(),
       ...(await store.indexFields(d)),
     ]);
-  writes.push(
-    ...rowInserts(
-      store.db,
-      'sale_drafts',
-      [
-        'id',
-        'domain_hash',
-        'revision',
-        'operational_revision',
-        'availability',
-        'sealed',
-        'updated_at',
-        'mode',
-        'uses_portfolio',
-        'source_price_hash',
-      ],
-      drafts,
-    ),
-  );
-  const destinations: (string | number | null)[][] = [];
+  batch.addRows('sale_drafts', drafts);
+  const destinations: SalesRestoreRow<'sale_destinations'>[] = [];
   for (const d of v.destinations) {
     const revision = crypto.randomUUID();
     destinations.push([
@@ -363,23 +306,9 @@ export async function restoreSales(
       }),
     ]);
   }
-  writes.push(
-    ...rowInserts(
-      store.db,
-      'sale_destinations',
-      ['id', 'revision', 'sealed'],
-      destinations,
-    ),
-  );
-  if (v.shop)
-    writes.push(
-      store.db
-        .prepare(
-          "INSERT INTO sales_shop(id,revision,sealed) VALUES('main',?,?)",
-        )
-        .bind(crypto.randomUUID(), await store.seal(v.shop)),
-    );
-  const leads: (string | number | null)[][] = [];
+  batch.addRows('sale_destinations', destinations);
+  if (v.shop) batch.addShop(crypto.randomUUID(), await store.seal(v.shop));
+  const leads: SalesRestoreRow<'sales_leads'>[] = [];
   for (const l of v.leads)
     leads.push([
       l.id,
@@ -395,28 +324,8 @@ export async function restoreSales(
       l.followUpAt,
       await store.seal(l.payload),
     ]);
-  writes.push(
-    ...rowInserts(
-      store.db,
-      'sales_leads',
-      [
-        'id',
-        'listing_id',
-        'request_hash',
-        'payload_hash',
-        'email_hash',
-        'revision',
-        'verification',
-        'status',
-        'created_at',
-        'updated_at',
-        'follow_up_at',
-        'sealed',
-      ],
-      leads,
-    ),
-  );
-  const messages: (string | number | null)[][] = [];
+  batch.addRows('sales_leads', leads);
+  const messages: SalesRestoreRow<'sales_messages'>[] = [];
   for (const m of v.messages)
     messages.push([
       m.id,
@@ -428,24 +337,8 @@ export async function restoreSales(
       await store.seal(m.payload),
       m.sequence,
     ]);
-  writes.push(
-    ...rowInserts(
-      store.db,
-      'sales_messages',
-      [
-        'id',
-        'lead_id',
-        'request_hash',
-        'payload_hash',
-        'direction',
-        'created_at',
-        'sealed',
-        'sequence',
-      ],
-      messages,
-    ),
-  );
-  const events: (string | number | null)[][] = [];
+  batch.addRows('sales_messages', messages);
+  const events: SalesRestoreRow<'sales_events'>[] = [];
   for (const e of v.events)
     events.push([
       e.id,
@@ -457,24 +350,8 @@ export async function restoreSales(
       Date.now(),
       'restored',
     ]);
-  writes.push(
-    ...rowInserts(
-      store.db,
-      'sales_events',
-      [
-        'id',
-        'listing_id',
-        'lead_id',
-        'kind',
-        'created_at',
-        'sealed',
-        'reconciled_at',
-        'provenance',
-      ],
-      events,
-    ),
-  );
-  const suppression: (string | number | null)[][] = [];
+  batch.addRows('sales_events', events);
+  const suppression: SalesRestoreRow<'sales_suppression'>[] = [];
   for (const entry of v.suppressions)
     if (entry.expiresAt > Date.now())
       suppression.push([
@@ -482,46 +359,12 @@ export async function restoreSales(
         entry.expiresAt,
         await store.seal({ email: entry.email }),
       ]);
-  writes.push(
-    ...rowInserts(
-      store.db,
-      'sales_suppression',
-      ['email_hash', 'expires_at', 'sealed'],
-      suppression,
-    ),
-  );
-  if (await journeyReady(store.db))
-    writes.push(
-      ...rowInserts(
-        store.db,
-        'sales_journey_daily',
-        ['day', 'listing_id', 'event', 'count'],
-        v.journey.map((r) => [r.day, r.listingId, r.event, r.count]),
-      ),
+  batch.addRows('sales_suppression', suppression);
+  const journeyTables = await journeyReady(store.db);
+  if (journeyTables)
+    batch.addRows(
+      'sales_journey_daily',
+      v.journey.map((r) => [r.day, r.listingId, r.event, r.count]),
     );
-  // Every payload and row is validated and resealed before the one atomic replacement.
-  await store.db.batch([
-    ...(connectionsReady
-      ? ['lander_domain_locks', 'lander_jobs', 'lander_recovery_archive'].map(
-          (table) => store.db.prepare(`DELETE FROM ${table}`),
-        )
-      : []),
-    ...[
-      'sales_events',
-      ...((await journeyReady(store.db))
-        ? ['sales_journey_daily', 'sales_journey_receipts']
-        : []),
-      'sales_leads',
-      'sales_reviews',
-      'sales_shop_reviews',
-      'sales_jobs',
-      'sales_shop',
-      'sales_host_bindings',
-      'sale_drafts',
-      'sale_destinations',
-      'sales_abuse',
-      'sales_suppression',
-    ].map((table) => store.db.prepare(`DELETE FROM ${table}`)),
-    ...writes,
-  ]);
+  await batch.replace(connectionsReady, journeyTables);
 }
