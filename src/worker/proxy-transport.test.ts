@@ -165,6 +165,53 @@ describe('Worker proxy transport lifecycle', () => {
       expect(commands).not.toContain(proxy.url);
     },
   );
+  it.each([
+    ['/restful/v2/domains', 'GET', 'inventory', 'inventory_success'],
+    ['/restful/v2/domains', 'POST', 'other', 'uncertain'],
+    ['/restful/v2/accounts/info', 'GET', 'other', 'uncertain'],
+    ['/api3.json?command=renew&price_check=1', 'GET', 'pricing', 'uncertain'],
+    ['/api3.json?command=renew&price_check=0', 'GET', 'other', 'uncertain'],
+  ])(
+    'applies %s %s to the real lease and outcome',
+    async (path, method, purpose, outcome) => {
+      const commands: unknown[] = [];
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const command = JSON.parse(String(init?.body));
+          commands.push(command);
+          return Response.json(
+            command.action === 'acquire'
+              ? {
+                  status: 'granted',
+                  token: crypto.randomUUID(),
+                  expiresAt: Date.now() + 60_000,
+                }
+              : { status: 'released' },
+          );
+        }),
+      };
+      mock.fetch.mockResolvedValue(
+        Response.json({ code: 200, data: { domain_info_list: [] } }),
+      );
+      const transport = createWorkerProxyFetch({
+        ip: proxy.ip,
+        managedUrl: proxy.url,
+        tenant: crypto.randomUUID(),
+        service,
+      });
+      const response = await transport(
+        proxy,
+        'https://api.dynadot.com' + path,
+        { method },
+      );
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+      expect(commands).toHaveLength(2);
+      expect(commands[0]).toMatchObject({ action: 'acquire', purpose });
+      expect(commands[1]).toMatchObject({ action: 'release', outcome });
+    },
+  );
+
   it('records the real failed-request outcome while the fenced lease is held', async () => {
     const commands: Record<string, unknown>[] = [];
     const service = {

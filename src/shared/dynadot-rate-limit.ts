@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DYNADOT_ENDPOINTS, type DynadotEndpoint } from './dynadot-request';
 export const dynadotCircuitSchema = z.object({
   state: z.enum(['open', 'half_open', 'attention_required']),
   reason: z.literal('failed_request_ip'),
@@ -47,7 +48,7 @@ export const dynadotRateLimitSchema = z.object({
   ]),
   circuit: dynadotCircuitSchema.optional(),
   outcome: z.enum(['failed_request_ip', 'uncertain']).optional(),
-  endpoint: z.enum(['inventory', 'account', 'pricing', 'other']),
+  endpoint: z.enum(DYNADOT_ENDPOINTS),
   format: z.enum(['json', 'xml', 'html', 'text', 'empty']),
   retryAfterSeconds: z.number().int().positive().safe(),
   retryAfterSource: z.enum(['seconds', 'date', 'fallback']),
@@ -86,17 +87,10 @@ export function dynadotRetryAfter(
 /** Inspect a bounded prefix in memory; persist only allowlisted categories.
  * Neither the URL, response text, arbitrary headers nor account data survive. */
 export function inspectDynadotRateLimit(
-  input: RequestInfo | URL,
+  endpoint: DynadotEndpoint,
   headers: Headers,
   bytes: Uint8Array,
 ): DynadotRateLimit {
-  const url = new URL(
-    typeof input === 'string'
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url,
-  );
   const text = new TextDecoder().decode(bytes.subarray(0, 8192)).trim();
   const format = !text
     ? 'empty'
@@ -143,16 +137,7 @@ export function inspectDynadotRateLimit(
   return {
     reason,
     format,
-    endpoint:
-      url.pathname === '/restful/v2/domains'
-        ? 'inventory'
-        : url.pathname === '/restful/v2/accounts/info'
-          ? 'account'
-          : url.pathname === '/api3.json' ||
-              url.pathname.endsWith('/bulk_search') ||
-              /^\/restful\/v2\/domains\/[^/]+\/search$/.test(url.pathname)
-            ? 'pricing'
-            : 'other',
+    endpoint,
     retryAfterSeconds: retry.seconds,
     retryAfterSource: retry.source,
     ...(requestId.success ? { requestId: requestId.data } : {}),
@@ -198,23 +183,4 @@ export function readDynadotRateLimit(
   } catch {
     return;
   }
-}
-
-/** Exact read purpose; callers never supply a pricing/inventory label. */
-export function dynadotPurpose(
-  url: URL,
-  method = 'GET',
-): 'inventory' | 'pricing' | 'other' {
-  if (method.toUpperCase() !== 'GET') return 'other';
-  if (url.pathname === '/restful/v2/domains') return 'inventory';
-  if (
-    /^\/restful\/v2\/domains\/(?:[^/]+\/search|bulk_search)$/.test(
-      url.pathname,
-    ) ||
-    (url.pathname === '/api3.json' &&
-      url.searchParams.get('command') === 'renew' &&
-      url.searchParams.get('price_check') === '1')
-  )
-    return 'pricing';
-  return 'other';
 }

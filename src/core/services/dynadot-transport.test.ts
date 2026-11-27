@@ -1,3 +1,4 @@
+import { readDynadotRateLimit } from '../../shared/dynadot-rate-limit';
 import { createAccount } from './accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRegistrar } from '@aoxborrow/registrar-client';
@@ -318,6 +319,19 @@ describe('inventory response admission', () => {
 });
 
 describe('safe rejection propagation', () => {
+  it('uses the effective method when reporting a provider refusal', async () => {
+    const fetch = createDynadotFetch(
+      async () => new Response('Too many requests', { status: 429 }),
+    );
+    const request = new Request('https://api.dynadot.com/restful/v2/domains');
+    const response = await fetch(request, { method: 'POST' });
+    const diagnostic = readDynadotRateLimit(new Error(await response.text()));
+    expect(diagnostic).toMatchObject({
+      endpoint: 'other',
+      reason: 'request_rate',
+    });
+  });
+
   it('consumes circuit metadata before returning a successful SDK response', async () => {
     const fetch = createDynadotFetch(async () =>
       Response.json(

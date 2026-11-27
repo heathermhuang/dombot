@@ -747,3 +747,13 @@ The Worker attaches only the scheduler's circuit status. The registrar
 validates and consumes the internal header before SDK delivery. Each
 caller retains its error message and format. The Worker reads Retry-After
 from the shared parser directly.
+
+## A71. One Dynadot request descriptor supplies route purpose
+
+The descriptor combines the effective method with the exact REST and
+classic operation. A call-site method override wins over the Request
+method. Worker leases treat account reads as general traffic and require
+GET on recognized inventory or pricing routes. Diagnostics retain a
+separate account label and receive the endpoint without the URL.
+Pricing capability checks reuse the operation and still verify origin,
+key, REST price flag and route identity.

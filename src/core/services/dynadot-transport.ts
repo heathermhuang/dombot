@@ -1,6 +1,10 @@
 import { sha256 } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import { tldOf } from '../../shared/tlds';
+import {
+  describeDynadotRequest,
+  type DynadotRequest,
+} from '../../shared/dynadot-request';
 import { collectBoundedBytes } from '../../shared/bounded-bytes';
 import {
   RateLimitError,
@@ -14,7 +18,6 @@ import {
   dynadotRetryAfter,
   DYNADOT_SHARED_COOLDOWN_MARKER,
   takeDynadotCircuitHeader,
-  dynadotPurpose,
   encodeDynadotRateLimit,
   encodeDynadotUncertainRecovery,
   inspectDynadotRateLimit,
@@ -45,40 +48,38 @@ export async function clearDynadotPricingCapabilities(
   if (pricingCapabilities.loaded) await pricingCapabilities.delete(accountId);
 }
 async function pricingRequest(
+  { url, method, route }: DynadotRequest,
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   context?: DynadotPricingContext,
 ): Promise<{ fingerprint: string; classic: boolean; tld?: string } | null> {
   if (!context?.apiKey || !pricingCapabilities.loaded) return null;
-  const u = new URL(input instanceof Request ? input.url : input);
   if (
-    u.protocol !== 'https:' ||
-    !['api.dynadot.com', 'api-sandbox.dynadot.com'].includes(u.hostname) ||
-    (init?.method ?? (input instanceof Request ? input.method : 'GET')) !==
-      'GET'
+    url.protocol !== 'https:' ||
+    !['api.dynadot.com', 'api-sandbox.dynadot.com'].includes(url.hostname) ||
+    method !== 'GET' ||
+    route.endpoint !== 'pricing'
   )
     return null;
   const classic =
-    u.pathname === '/api3.json' &&
-    u.searchParams.get('command') === 'renew' &&
-    u.searchParams.get('price_check') === '1' &&
-    u.searchParams.get('key') === context.apiKey;
-  const match = u.pathname.match(/^\/restful\/v2\/domains\/([^/]+)\/search$/);
+    route.source === 'classic' &&
+    url.searchParams.get('key') === context.apiKey;
+  const encodedName = route.source === 'search' ? route.encodedName : undefined;
   const headers = new Headers(
     input instanceof Request ? input.headers : undefined,
   );
   new Headers(init?.headers).forEach((v, k) => headers.set(k, v));
   const rest = Boolean(
-    match &&
-    u.searchParams.get('show_price') === 'true' &&
+    encodedName &&
+    url.searchParams.get('show_price') === 'true' &&
     headers.get('Authorization') === `Bearer ${context.apiKey}`,
   );
   if (!classic && !rest) return null;
   const digest = await sha256(
-    JSON.stringify([context.apiKey, context.routeKey, u.hostname]),
+    JSON.stringify([context.apiKey, context.routeKey, url.hostname]),
   );
   const fingerprint = encodeHex(digest);
-  const name = match ? decodeURIComponent(match[1]) : '';
+  const name = encodedName ? decodeURIComponent(encodedName) : '';
   return {
     fingerprint,
     classic,
@@ -154,7 +155,13 @@ export function createDynadotFetch(
     const run = async (): Promise<Response> => {
       const signal = init?.signal;
       signal?.throwIfAborted();
-      const request = await pricingRequest(input, init, pricingContext);
+      const operation = describeDynadotRequest(input, init?.method);
+      const request = await pricingRequest(
+        operation,
+        input,
+        init,
+        pricingContext,
+      );
       if (request && pricingContext) {
         const cached = cachedCapability(
           pricingCapabilities.get(pricingContext.accountId),
@@ -252,14 +259,10 @@ export function createDynadotFetch(
         DYNADOT_SHARED_COOLDOWN_MARKER,
       );
       const circuit = takeDynadotCircuitHeader(headers);
-      const purpose = dynadotPurpose(
-        new URL(input instanceof Request ? input.url : input),
-        init?.method ?? (input instanceof Request ? input.method : 'GET'),
-      );
       if (
         !localCooldown &&
         response.status !== 429 &&
-        purpose === 'inventory' &&
+        operation.route.endpoint === 'inventory' &&
         inventory !== 'accepted'
       ) {
         if (circuit)
@@ -275,7 +278,7 @@ export function createDynadotFetch(
       let safeBody = body;
       if (response.status === 429 && !localCooldown) {
         const diagnostic = inspectDynadotRateLimit(
-          input,
+          operation.route.endpoint,
           response.headers,
           body,
         );

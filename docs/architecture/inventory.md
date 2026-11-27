@@ -161,3 +161,8 @@ The [Dynadot recovery wire module](../../src/shared/dynadot-rate-limit.ts)
 owns shared cooldown encoding, circuit header handling and the typed
 status used by the Worker, SDK and admin readers. The scheduler remains
 the source of durable circuit state.
+
+The [Dynadot request descriptor](../../src/shared/dynadot-request.ts)
+owns exact method and route recognition. The Worker projects it into
+lease purpose, diagnostics store only the endpoint label, and the
+registrar applies provider credential and capability checks.

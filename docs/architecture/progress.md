@@ -761,3 +761,13 @@
   inventory, non-pricing classic commands and unrelated bulk-search
   paths as inventory or pricing. The account read deliberately has a
   diagnostic label without inventory or pricing lease admission.
+
+## Dynadot purpose and cooldown accounting ownership
+
+- Five failing baseline cases pinned incorrect diagnostic labels,
+  including a Request whose method was overridden to POST. Replaced
+  the duplicated route predicates with one effective request descriptor.
+  Five Worker cases exercise acquire and release through the transport,
+  including inventory reads and writes, account reads, and classic
+  renew with and without the price-only flag. All 103 targeted tests
+  passed with engine `.75` admission.

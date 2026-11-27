@@ -1,4 +1,5 @@
 import type { DynadotCircuitStatus } from './dynadot-rate-limit';
+import type { DynadotEndpoint } from './dynadot-request';
 
 /** Queue time is separate from the transport's unchanged 30-second deadline. */
 export const PROXY_QUEUE_WAIT_MS = 120_000;
@@ -8,7 +9,7 @@ export const PROXY_COOLDOWN_MS = 15_000;
 export const PROXY_QUEUE_LIMIT = 64;
 export const PROXY_TENANT_QUEUE_LIMIT = 4;
 
-export type DynadotPurpose = 'inventory' | 'pricing' | 'other';
+export type DynadotPurpose = Exclude<DynadotEndpoint, 'account'>;
 export type DynadotScope = 'managed' | 'unknown';
 export type DynadotOutcome =
   'failed_request_ip' | 'inventory_success' | 'uncertain';

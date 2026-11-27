@@ -3,13 +3,13 @@ import {
   type RegistrarName,
 } from '@aoxborrow/registrar-client';
 import {
-  dynadotPurpose,
   inspectDynadotRateLimit,
   DYNADOT_SHARED_COOLDOWN_MARKER,
   dynadotRetryAfter,
   encodeDynadotUncertainRecovery,
   setDynadotCircuitHeader,
 } from '../shared/dynadot-rate-limit';
+import { describeDynadotRequest } from '../shared/dynadot-request';
 import { readDynadotResponse } from '../shared/dynadot-response';
 import type {
   DynadotOutcome,
@@ -45,9 +45,9 @@ export function createWorkerProxyFetch(
   settings: ProxySchedulerSettings,
 ): ProxyFetch {
   return async (proxy, url, init) => {
-    const target = new URL(url);
+    const { url: target, route } = describeDynadotRequest(url, init.method);
     const dynadot = target.hostname === 'api.dynadot.com';
-    const purpose = dynadotPurpose(target, init.method);
+    const purpose = route.endpoint === 'account' ? 'other' : route.endpoint;
     if (
       !(dynadot && (settings.tenant || settings.service)) &&
       !scheduledProxy(settings, proxy)
@@ -118,8 +118,8 @@ export function createWorkerProxyFetch(
         const bytes = new Uint8Array(await response.clone().arrayBuffer());
         if (
           response.status === 429 &&
-          inspectDynadotRateLimit(url, response.headers, bytes).reason ===
-            'failed_request_ip'
+          inspectDynadotRateLimit(route.endpoint, response.headers, bytes)
+            .reason === 'failed_request_ip'
         )
           outcome = 'failed_request_ip';
         else if (
