@@ -1,4 +1,4 @@
-import { decodeBase64, encodeBase64 } from '../shared/base64';
+import { decodeBase64, encodeBase64 } from '../shared/base64.mjs';
 import { hasStrictCsvQuoting, parseCsv } from '../shared/csv';
 import {
   PARKIO_MAX_BYTES,

@@ -580,3 +580,14 @@
   `.61` admission passed. The graph covers 705 files, 3,028 edges and 40
   namespace owners with zero static cycles. Both migration streams have
   an empty diff and the D1 report retains 40 computed locations.
+
+## Portable recovery and root rotation
+
+- Migrated the rotation CLI to the Settings bundle sealer and removed its
+  duplicate. Converted the existing sealer and byte codec to checked native
+  ESM, then migrated all imports. The package still invokes the CLI as a
+  plain Node script. All 42 targeted Node 22.22.2 tests passed, including
+  historical sealed data, initial and final recovery readback, file modes
+  and the Worker retirement fixture. Typecheck, lint (including shared ESM),
+  the architecture scan, Web build and engine `.62` admission passed.
+  CLI requests and secret writes were fully stubbed.

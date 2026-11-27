@@ -1,5 +1,5 @@
 import { sha256Hex } from '../../shared/sha256';
-import { encodeBase64 } from '../../shared/base64';
+import { encodeBase64 } from '../../shared/base64.mjs';
 import { z } from 'zod';
 import { accountById } from './accounts';
 import { getStoredCredentials } from './credentials';

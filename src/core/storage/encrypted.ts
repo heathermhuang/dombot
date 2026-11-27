@@ -1,4 +1,4 @@
-import { decodeBase64, encodeBase64 } from '../../shared/base64';
+import { decodeBase64, encodeBase64 } from '../../shared/base64.mjs';
 import { storageLogKey } from './names';
 import type { DocStore } from './doc-store';
 

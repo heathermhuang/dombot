@@ -28,7 +28,7 @@ import { conflict, SalesError } from '../shared/sales-review';
 import { saleOutcomeSchema, SALE_RETENTION } from '../shared/sales-events';
 import { SalesStore } from './sales-store';
 import { sha256 } from '../shared/sha256';
-import { decodeBase64Url, encodeBase64Url } from '../shared/base64';
+import { decodeBase64Url, encodeBase64Url } from '../shared/base64.mjs';
 import { salesEmailContextSchema } from '../shared/sales-email';
 import {
   type EmailRelayGrant,

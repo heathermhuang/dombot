@@ -876,7 +876,7 @@ export interface DombotApi {
   /**
    * Everything the store holds as one JSON document (see
    * src/core/storage/bundle.ts), in the clear. The caller seals it if the
-   * user wants a passphrase (src/shared/bundle-seal.ts).
+   * user wants a passphrase (src/shared/bundle-seal.mjs).
    */
   exportData: () => Promise<string>;
   /** Replaces the store with an exported (plain) bundle. Returns what was

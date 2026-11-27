@@ -6,7 +6,7 @@
 //   1. sign in and export everything (the current secret can still open it)
 //   2. keep that bundle on disk, sealed here with a passphrase you're asked
 //      for (same envelope as the app's Settings → Export; see
-//      src/shared/bundle-seal.ts)
+//      src/shared/bundle-seal.mjs)
 //   3. retire old-root admission in D1, drain active requests, and replace the
 //      backup with a final export; only then install a fresh random root
 //   4. independently bind login and import to the new root generation
@@ -21,56 +21,12 @@
 // a passphrase to seal the on-disk bundle (or DOMBOT_BACKUP_PASSPHRASE). With
 // both in the environment the script runs unattended.
 
-import { randomBytes, webcrypto, hkdfSync } from 'node:crypto';
+import { randomBytes, hkdfSync } from 'node:crypto';
 import { runWrangler } from './wrangler.mjs';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
-
-/** Seals bundle text like src/shared/bundle-seal.ts does (kept in step). */
-async function sealBundle(text, passphrase) {
-  const subtle = webcrypto.subtle;
-  const head = JSON.parse(text);
-  const salt = webcrypto.getRandomValues(new Uint8Array(16));
-  const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const base = await subtle.importKey(
-    'raw',
-    new TextEncoder().encode(passphrase),
-    'PBKDF2',
-    false,
-    ['deriveKey'],
-  );
-  const key = await subtle.deriveKey(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600_000 },
-    base,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-  const ct = await subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    new TextEncoder().encode(text),
-  );
-  const b64 = (bytes) => Buffer.from(bytes).toString('base64');
-  return JSON.stringify(
-    {
-      format: head.format,
-      version: head.version,
-      exportedAt: head.exportedAt,
-      encrypted: {
-        kdf: 'PBKDF2-SHA256',
-        iterations: 600_000,
-        salt: b64(salt),
-        alg: 'AES-256-GCM',
-        iv: b64(iv),
-        ct: b64(new Uint8Array(ct)),
-      },
-    },
-    null,
-    2,
-  );
-}
+import { sealBundle } from '../src/shared/bundle-seal.mjs';
 
 const url = (process.env.DOMBOT_URL || '').replace(/\/+$/, '');
 let validOrigin = false;

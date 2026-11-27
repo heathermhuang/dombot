@@ -633,3 +633,12 @@ The portable digest accepts UTF-8 text or a byte source. Proof callers
 keep their existing framed bytes and output encodings. The duplicate
 provisioning hash module is removed. Hosted token hashing preserves its
 text role and provisioning bootstrap consumes the same primitive.
+
+## A58. Settings export and rotation recovery share one sealed file format
+
+The renderer and rotation CLI invoke the same module to seal the export.
+The sealer and its Base64 dependency use typed native ESM so the CLI
+starts on the supported Node line without a transpiler or startup flag.
+The module owns envelope admission and keeps the existing format and
+work factor. The CLI owns backup staging, file permissions and rotation
+sequencing.

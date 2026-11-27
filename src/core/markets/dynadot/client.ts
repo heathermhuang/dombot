@@ -1,4 +1,4 @@
-import { encodeBase64 } from '../../../shared/base64';
+import { encodeBase64 } from '../../../shared/base64.mjs';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
 import {

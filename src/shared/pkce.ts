@@ -1,5 +1,5 @@
 import { sha256 } from './sha256';
-import { encodeBase64Url } from './base64';
+import { encodeBase64Url } from './base64.mjs';
 
 /** Compare the S256 proof after the caller's verifier admission checks. */
 export async function verifyPkce(

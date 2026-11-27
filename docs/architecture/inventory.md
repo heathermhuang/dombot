@@ -97,3 +97,8 @@ SHA-256 have shared byte primitives. Token parsing, envelope framing,
 input restrictions and provider signing messages remain with their
 owning contracts. MCP S256 verification uses one digest comparison with
 admission still at each endpoint.
+
+The [sealed bundle module](../../src/shared/bundle-seal.mjs) owns the
+passphrase envelope used by Settings export/import and the rotation
+CLI's two on-disk recovery snapshots. Its portable native ESM entry
+also works from Node without changing the project's TypeScript settings.

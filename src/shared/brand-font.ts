@@ -1,4 +1,4 @@
-import { decodeBase64 } from './base64';
+import { decodeBase64 } from './base64.mjs';
 
 // Archivo Latin variable, SIL Open Font License 1.1. See assets/brand/typography/OFL.txt.
 export const brandFontPath = '/brand/archivo-latin-7150c0ec5ad3.woff2';

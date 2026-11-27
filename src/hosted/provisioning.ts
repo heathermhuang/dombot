@@ -1,4 +1,4 @@
-import { encodeBase64 } from '../shared/base64';
+import { encodeBase64 } from '../shared/base64.mjs';
 import { z } from 'zod';
 import { opaqueToken, tokenHash } from './crypto';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';

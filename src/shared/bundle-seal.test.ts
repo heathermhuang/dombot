@@ -4,7 +4,7 @@ import {
   isSealedBundle,
   openBundle,
   sealBundle,
-} from './bundle-seal';
+} from './bundle-seal.mjs';
 
 const PLAIN = JSON.stringify({
   format: 'dombot-data',

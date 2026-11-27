@@ -1,5 +1,5 @@
 import { sha256 } from '../shared/sha256';
-import { decodeBase64, encodeBase64Url } from '../shared/base64';
+import { decodeBase64, encodeBase64Url } from '../shared/base64.mjs';
 import { aesGcmCipher } from '../core/storage/encrypted';
 
 // Key derivation for the web host. One operator secret (DOMBOT_SECRET, 32

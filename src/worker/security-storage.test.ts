@@ -11,7 +11,7 @@ import {
   reserveLoginAttempt,
 } from './login-rate-limit';
 import { deriveSessionKey, parseRootSecret } from './keys';
-import { encodeBase64Url } from '../shared/base64';
+import { encodeBase64Url } from '../shared/base64.mjs';
 vi.mock('cloudflare:sockets', () => ({ connect: vi.fn() }));
 import worker from './index';
 

@@ -53,7 +53,7 @@
       }
     },
     {
-      "files": ["src/core/**/*.ts", "src/shared/**/*.ts"],
+      "files": ["src/core/**/*.ts", "src/shared/**/*.ts", "src/shared/**/*.mjs"],
       "rules": {
         "no-restricted-imports": [
           "error",

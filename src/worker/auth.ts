@@ -1,5 +1,5 @@
 import { sha256 } from '../shared/sha256';
-import { decodeBase64Url, encodeBase64Url } from '../shared/base64';
+import { decodeBase64Url, encodeBase64Url } from '../shared/base64.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { deriveSessionKey, timingSafeEqualStrings } from './keys';

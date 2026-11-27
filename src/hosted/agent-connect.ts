@@ -1,4 +1,4 @@
-import { encodeBase64 } from '../shared/base64';
+import { encodeBase64 } from '../shared/base64.mjs';
 import { escapeHtml as e, page } from './views';
 
 export const agentConnectPath = '/connect-agent';

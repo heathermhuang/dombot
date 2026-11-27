@@ -1,3 +1,5 @@
+// @ts-check
+
 // Passphrase sealing for exported data bundles (src/core/storage/bundle.ts).
 //
 // A bundle holds registrar API keys in the clear, so the user can seal it:
@@ -11,37 +13,40 @@
 // browser is already TLS + the session. WebCrypto only, so the same code
 // runs in a browser, Electron's renderer, and Node.
 
-import { decodeBase64, encodeBase64 } from './base64';
+import { decodeBase64, encodeBase64 } from './base64.mjs';
 
 export const SEAL_KDF = 'PBKDF2-SHA256';
 export const SEAL_ALG = 'AES-256-GCM';
 export const SEAL_ITERATIONS = 600_000;
 export const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 
-export interface SealedEnvelope {
-  kdf: typeof SEAL_KDF;
-  iterations: number;
-  salt: string;
-  alg: typeof SEAL_ALG;
-  iv: string;
-  ct: string;
-}
+/**
+ * @typedef {object} SealedEnvelope
+ * @property {typeof SEAL_KDF} kdf
+ * @property {number} iterations
+ * @property {string} salt
+ * @property {typeof SEAL_ALG} alg
+ * @property {string} iv
+ * @property {string} ct
+ */
 
-/** A sealed file: the bundle's header fields plus the envelope. */
-interface SealedBundle {
-  format: string;
-  version: number;
-  exportedAt?: string;
-  encrypted: SealedEnvelope;
-}
+/**
+ * @typedef {object} BundleHeader
+ * @property {string} format
+ * @property {number} version
+ * @property {string} [exportedAt]
+ */
+
+/** @typedef {BundleHeader & {encrypted: SealedEnvelope}} SealedBundle */
 
 export class SealError extends Error {}
 
-async function deriveKey(
-  passphrase: string,
-  salt: Uint8Array,
-  iterations: number,
-): Promise<CryptoKey> {
+/**
+ * @param {string} passphrase
+ * @param {Uint8Array} salt
+ * @param {number} iterations
+ */
+async function deriveKey(passphrase, salt, iterations) {
   const base = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(passphrase),
@@ -58,10 +63,14 @@ async function deriveKey(
   );
 }
 
-/** Whether `text` is a sealed bundle (so a passphrase is needed to open it). */
-export function isSealedBundle(text: string): boolean {
+/**
+ * Whether `text` is a sealed bundle (so a passphrase is needed to open it).
+ * @param {string} text
+ */
+export function isSealedBundle(text) {
   try {
-    const head = JSON.parse(text) as { encrypted?: unknown } | null;
+    /** @type {{encrypted?: unknown} | null} */
+    const head = JSON.parse(text);
     return Boolean(head && typeof head === 'object' && head.encrypted);
   } catch {
     return false;
@@ -72,16 +81,12 @@ export function isSealedBundle(text: string): boolean {
  * Seals plain bundle text under `passphrase`. The bundle's `format`,
  * `version`, and `exportedAt` are copied onto the sealed file so it's still
  * recognizably a DomBot data file.
+ * @param {string} text
+ * @param {string} passphrase
  */
-export async function sealBundle(
-  text: string,
-  passphrase: string,
-): Promise<string> {
-  const head = JSON.parse(text) as {
-    format: string;
-    version: number;
-    exportedAt?: string;
-  };
+export async function sealBundle(text, passphrase) {
+  /** @type {BundleHeader} */
+  const head = JSON.parse(text);
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt, SEAL_ITERATIONS);
@@ -90,7 +95,8 @@ export async function sealBundle(
     key,
     new TextEncoder().encode(text),
   );
-  const sealed: SealedBundle = {
+  /** @type {SealedBundle} */
+  const sealed = {
     format: head.format,
     version: head.version,
     exportedAt: head.exportedAt,
@@ -106,16 +112,18 @@ export async function sealBundle(
   return JSON.stringify(sealed, null, 2);
 }
 
-/** Opens a sealed bundle, returning the plain bundle text. Throws SealError. */
-export async function openBundle(
-  text: string,
-  passphrase: string,
-): Promise<string> {
+/**
+ * Opens a sealed bundle, returning the plain bundle text. Throws SealError.
+ * @param {string} text
+ * @param {string} passphrase
+ */
+export async function openBundle(text, passphrase) {
   if (text.length > MAX_BUNDLE_BYTES)
     throw new SealError('Data file is too large (maximum 32 MiB).');
-  let head: SealedBundle | null;
+  /** @type {SealedBundle | null} */
+  let head;
   try {
-    head = JSON.parse(text) as SealedBundle | null;
+    head = JSON.parse(text);
   } catch {
     throw new SealError('Not a Domains.Domains data file (invalid JSON).');
   }
@@ -128,7 +136,7 @@ export async function openBundle(
   // Validate work factors and envelope sizes before spending CPU on a file.
   if (e.iterations !== SEAL_ITERATIONS)
     throw new SealError('Unsupported key derivation cost.');
-  let salt: Uint8Array, iv: Uint8Array, ct: Uint8Array;
+  let salt, iv, ct;
   try {
     if (![e.salt, e.iv, e.ct].every((v) => typeof v === 'string'))
       throw new Error();

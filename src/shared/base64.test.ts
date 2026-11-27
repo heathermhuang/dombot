@@ -4,7 +4,7 @@ import {
   decodeBase64Url,
   encodeBase64,
   encodeBase64Url,
-} from './base64';
+} from './base64.mjs';
 
 it('uses the standard alphabet and handles a large byte array without spreading', () => {
   const bytes = Uint8Array.from({ length: 131_073 }, (_, index) => index % 256);

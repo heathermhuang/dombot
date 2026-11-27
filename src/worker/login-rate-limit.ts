@@ -1,4 +1,4 @@
-import { encodeBase64Url } from '../shared/base64';
+import { encodeBase64Url } from '../shared/base64.mjs';
 
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 export const LOGIN_ATTEMPTS = 10;

@@ -53,7 +53,7 @@ import {
 // secret-rotation script round-trips through.
 //
 // The bundle holds API keys in the clear. Sealing it with a passphrase is
-// the client's job (src/shared/bundle-seal.ts): the renderer seals what it
+// the client's job (src/shared/bundle-seal.mjs): the renderer seals what it
 // downloads and opens what it uploads, so the key stretching never runs on
 // a Worker's CPU budget. This module only ever sees plain bundles.
 
