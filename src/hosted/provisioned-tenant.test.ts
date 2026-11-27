@@ -144,6 +144,48 @@ describe('new tenant schema bootstrap', () => {
       vi.unstubAllGlobals();
     }
   });
+  it('returns account-scoped queued and claimed targets through the signed legacy job read', async () => {
+    const db = await create();
+    expect((await call()).status).toBe(200);
+    const queued = { registrar: 'dynadot', domainName: 'same.example' };
+    const claimed = { ...queued, accountId: 'second-account' };
+    const stored = JSON.stringify({
+      id: 'legacy-bulk-fixture',
+      op: { kind: 'lock', locked: true },
+      status: 'running',
+      total: 2,
+      results: [],
+      counts: {},
+      startedAt: 1000,
+      finishedAt: null,
+      pending: [queued],
+      inFlight: [claimed],
+      cancelRequested: false,
+      notBefore: {},
+    });
+    await db
+      .prepare('INSERT INTO docs(ns,key,value,updated_at) VALUES(?,?,?,?)')
+      .bind('bulk-jobs', 'job', stored, 1000)
+      .run();
+    const response = await call(
+      '/api/getBulkJob',
+      JSON.stringify({ args: [] }),
+      'qualification',
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: {
+        status: 'running',
+        outstandingTargets: [claimed, { ...queued, accountId: 'dynadot' }],
+      },
+    });
+    expect(
+      await db
+        .prepare('SELECT value FROM docs WHERE ns=? AND key=?')
+        .bind('bulk-jobs', 'job')
+        .first('value'),
+    ).toBe(stored);
+  });
   it('rejects owner proofs and altered schema without writing tables', async () => {
     const db = await create();
     expect(

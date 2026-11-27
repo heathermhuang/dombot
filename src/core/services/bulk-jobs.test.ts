@@ -97,13 +97,50 @@ describe('startBulk guards', () => {
     await vi.runAllTimersAsync();
   });
 
-  it('returns an immediate running snapshot with zeroed counts and an id', () => {
+  it('returns an immediate running snapshot with zeroed counts and an id', async () => {
     const job = startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
     expect(job.status).toBe('running');
     expect(job.total).toBe(2);
     expect(job.results).toEqual([]);
     expect(job.counts.ok).toBe(0);
     expect(job.id).toMatch(/[0-9a-f-]{36}/);
+    await vi.runAllTimersAsync();
+  });
+});
+
+describe('outstanding target snapshots', () => {
+  it('reports claimed and queued account targets, and drops only recorded work', async () => {
+    setBulkAutoDrive(false);
+    const first: DomainTarget = {
+      registrar: 'dynadot',
+      accountId: 'account-a',
+      domainName: 'same.com',
+    };
+    const second: DomainTarget = { ...first, accountId: 'account-b' };
+    let complete!: (result: DomainOpResult) => void;
+    applyDomainOp.mockReturnValueOnce(
+      new Promise<DomainOpResult>((resolve) => {
+        complete = resolve;
+      }),
+    );
+    const started = startBulk([first, second], AUTO_RENEW);
+    expect(started.outstandingTargets).toEqual([first, second]);
+    const stepping = stepBulk(started.id);
+    const active = getBulkJob();
+    expect(active?.outstandingTargets).toEqual([first, second]);
+    expect(applyDomainOp).toHaveBeenCalledTimes(1);
+    if (active?.outstandingTargets?.[0])
+      active.outstandingTargets[0].domainName = 'modified.com';
+    complete(resultFor(first));
+    expect((await stepping).job.outstandingTargets).toEqual([second]);
+    await flushWrites();
+    expect(await store.get('bulk-jobs', 'job')).not.toHaveProperty(
+      'outstandingTargets',
+    );
+    resetBulkMemory();
+    expect(getBulkJob()?.outstandingTargets).toEqual([second]);
+    cancelBulk(started.id);
+    expect((await stepBulk(started.id)).job.outstandingTargets).toEqual([]);
   });
 });
 

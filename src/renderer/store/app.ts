@@ -14,6 +14,12 @@ import {
   PortfolioDetailLoader,
   withoutAccountDetail,
 } from './portfolio-detail';
+import {
+  countSingleMutation,
+  projectMutating,
+  withKnownBulkTargets,
+  withoutRecordedTarget,
+} from './portfolio-writes';
 import type {
   ImportedDomain,
   ImportedDomainFields,
@@ -164,6 +170,7 @@ interface AppState extends ReturnType<typeof projectPortfolio> {
   // Per-domain writes currently in flight, keyed `${registrar}:${domainName}`,
   // so a toggled cell can disable itself until the round trip settles.
   mutating: Record<string, boolean>;
+  singleMutations: Record<string, number>;
   /**
    * Apply one domain operation at its registrar (see shared/ipc `DomainOp`).
    * With `optimistic`, the merged row reflects those fields immediately and
@@ -534,6 +541,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   enriched: {},
   enriching: {},
   mutating: {},
+  singleMutations: {},
   applyDomainOp: async (target, op, optimistic) => {
     const key = domainKey(target);
     // Capture the rollback row before the write. A later confirmed patch
@@ -554,7 +562,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     if (optimistic) overlay(optimistic);
-    set((s) => ({ mutating: { ...s.mutating, [key]: true } }));
+    set((state) => countSingleMutation(state, key, 1));
     try {
       const result = await window.api.applyDomainOp(target, op);
       if (result.status === 'ok') {
@@ -571,11 +579,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         message: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      set((s) => {
-        const mutating = { ...s.mutating };
-        delete mutating[key];
-        return { mutating };
-      });
+      set((state) => countSingleMutation(state, key, -1));
     }
   },
   transfersOut: {},
@@ -881,9 +885,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   startBulk: async (targets, op) => {
     const job = await window.api.startBulk(targets, op);
     set((state) => {
-      const mutating = { ...state.mutating };
-      for (const t of targets) mutating[domainKey(t)] = true;
-      return { bulk: job, mutating };
+      const bulk = withKnownBulkTargets(job, targets);
+      return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
     });
     return job;
   },
@@ -894,23 +897,28 @@ export const useAppStore = create<AppState>((set, get) => ({
   attachBulk: async () => {
     const job = await window.api.getBulkJob();
     set((state) => {
-      // Rows a still-running job hasn't reached yet read as mutating.
-      if (!job || job.status !== 'running') return { bulk: job };
-      const mutating = { ...state.mutating };
-      const done = new Set(job.results.map((r) => domainKey(r.target)));
-      for (const d of state.portfolio) {
-        const key = domainKey(d);
-        if (!done.has(key)) mutating[key] = true;
-      }
-      return { bulk: job, mutating };
+      const known = job && state.bulk?.id === job.id ? state.bulk : null;
+      const bulk =
+        job &&
+        withKnownBulkTargets(
+          job,
+          known?.outstandingTargets,
+          known?.results.length,
+        );
+      return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
     });
   },
-  applyBulkProgress: ({ jobId, result }) =>
+  applyBulkProgress: ({ jobId, done, result }) =>
     set((state) => {
+      const current = state.bulk?.id === jobId ? state.bulk : null;
+      // A recent snapshot can already include a still-queued progress event.
+      if (
+        current &&
+        (current.status !== 'running' || done <= current.results.length)
+      )
+        return state;
       const key = domainKey(result.target);
-      const mutating = { ...state.mutating };
-      delete mutating[key];
-      const next: Partial<AppState> = { mutating };
+      const next: Partial<AppState> = {};
       if (result.status === 'ok' && result.patch) {
         const enriched = overlayPortfolioPatch(
           state.enriched,
@@ -920,25 +928,33 @@ export const useAppStore = create<AppState>((set, get) => ({
         );
         if (enriched) next.enriched = enriched;
       }
-      if (state.bulk && state.bulk.id === jobId) {
-        const counts = { ...state.bulk.counts };
-        counts[result.status] += 1;
-        next.bulk = {
-          ...state.bulk,
-          results: [...state.bulk.results, result],
+      if (current) {
+        const counts = { ...current.counts };
+        counts[result.status] = (counts[result.status] ?? 0) + 1;
+        const bulk: BulkJob = {
+          ...current,
+          results: [...current.results, result],
           counts,
+          ...(current.outstandingTargets && {
+            outstandingTargets: withoutRecordedTarget(
+              current.outstandingTargets,
+              result.target,
+            ),
+          }),
         };
+        next.bulk = bulk;
+        next.mutating = projectMutating(state.singleMutations, bulk);
       }
       return next;
     }),
   applyBulkFinished: (job) =>
     set((state) => {
-      // Anything still marked from this job (cancelled before it ran) clears.
-      const mutating = { ...state.mutating };
-      for (const r of job.results) {
-        delete mutating[domainKey(r.target)];
-      }
-      return { bulk: job, mutating };
+      if (state.bulk?.status === 'running' && state.bulk.id !== job.id)
+        return state;
+      return {
+        bulk: job,
+        mutating: projectMutating(state.singleMutations, job),
+      };
     }),
   rememberNameservers: async (nameservers) => {
     const key = (set: string[]) => [...set].sort().join('\n');

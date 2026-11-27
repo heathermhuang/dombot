@@ -105,7 +105,7 @@ const STATUSES: DomainOpStatus[] = [
 ];
 
 /** The persisted job: the public snapshot plus the runner's own state. */
-interface StoredJob extends BulkJob {
+interface StoredJob extends Omit<BulkJob, 'outstandingTargets'> {
   /** Targets not yet attempted, in selection order. */
   pending: DomainTarget[];
   /**
@@ -193,6 +193,9 @@ function snapshot(j: StoredJob | null): BulkJob | null {
     status: j.status,
     total: j.total,
     results: [...j.results],
+    outstandingTargets: [...j.inFlight, ...j.pending].map((target) => ({
+      ...target,
+    })),
     counts: { ...j.counts },
     startedAt: j.startedAt,
     finishedAt: j.finishedAt,

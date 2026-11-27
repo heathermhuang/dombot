@@ -383,3 +383,12 @@
   the renderer infers those targets from whichever inventory rows are in
   view. Review the public snapshot contract and independent single-operation
   busy flags before migrating that projection.
+
+## Bulk target and event ownership
+
+- Reproduced missing bulk target snapshots, unrelated rows marked busy on
+  reattach and an overlapping single write clearing a bulk flag. The runner
+  now provides outstanding targets and the renderer projects independent
+  busy sources. The 73 focused tests passed. The signed `.43` tenant read
+  returned queued and claimed targets for a legacy D1 job with the legacy
+  account mapping intact and its stored bytes unchanged.

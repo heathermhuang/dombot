@@ -224,6 +224,33 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const otherTarget: DomainTarget = {
+  ...target,
+  accountId: 'other',
+  domainName: other.domainName,
+};
+function runningBulk(overrides: Partial<BulkJob> = {}): BulkJob {
+  return {
+    id: 'bulk',
+    op: lock,
+    status: 'running',
+    total: 2,
+    results: [],
+    counts: {
+      ok: 0,
+      failed: 0,
+      unsupported: 0,
+      skipped: 0,
+      'rate-limited': 0,
+      cancelled: 0,
+      unknown: 0,
+    },
+    startedAt: 50,
+    finishedAt: null,
+    ...overrides,
+  };
+}
+
 describe('renderer domain outcome overlays', () => {
   it('rolls back an optimistic patch on an uncertain outcome without touching a duplicate name on another account', async () => {
     const outcome = deferred<DomainOpResult>();
@@ -270,31 +297,14 @@ describe('renderer domain outcome overlays', () => {
     expect(useAppStore.getState().enriched).toEqual({});
   });
 
-  it('overlays a confirmed bulk result on current detail and leaves other-account flags intact', () => {
-    const job: BulkJob = {
-      id: 'bulk',
-      op: lock,
-      status: 'running',
-      total: 2,
-      results: [],
-      counts: {
-        ok: 0,
-        failed: 0,
-        unsupported: 0,
-        skipped: 0,
-        'rate-limited': 0,
-        cancelled: 0,
-        unknown: 0,
-      },
-      startedAt: 50,
-      finishedAt: null,
-    };
+  it('overlays a confirmed bulk result on current detail and leaves other-account flags intact', async () => {
+    const job = runningBulk();
+    stubApi({ startBulk: async () => job });
     useAppStore.setState({
       portfolio: [first, other],
       enriched: { [firstKey]: { ...first, nameservers: ['ns1.example'] } },
-      mutating: { [firstKey]: true, [otherKey]: true },
-      bulk: job,
     });
+    await useAppStore.getState().startBulk([target, otherTarget], lock);
     const result: DomainOpResult = {
       target,
       status: 'ok',
@@ -391,5 +401,68 @@ describe('renderer detail request ownership', () => {
       true,
     );
     expect(useAppStore.getState().enriched).toEqual({});
+  });
+});
+
+describe('renderer bulk mutation ownership', () => {
+  it('reattaches only outstanding targets from the job and matches exact account IDs', async () => {
+    const duplicate = domain(first.domainName, 'other');
+    const snapshot = { ...runningBulk(), outstandingTargets: [target] };
+    stubApi({ getBulkJob: async () => snapshot });
+    useAppStore.setState({ portfolio: [first, other, duplicate] });
+    await useAppStore.getState().attachBulk();
+    expect(useAppStore.getState().mutating).toEqual({ [firstKey]: true });
+  });
+
+  it('shows the job without guessing target rows when an older worker omits them', async () => {
+    const job = runningBulk();
+    stubApi({ getBulkJob: async () => job });
+    useAppStore.setState({ portfolio: [first, other] });
+    await useAppStore.getState().attachBulk();
+    expect(useAppStore.getState().bulk?.id).toBe(job.id);
+    expect(useAppStore.getState().mutating).toEqual({});
+  });
+
+  it('keeps whichever single or bulk write is still pending on the same row', async () => {
+    const firstWrite = deferred<DomainOpResult>();
+    const secondWrite = deferred<DomainOpResult>();
+    const job = { ...runningBulk(), outstandingTargets: [target, otherTarget] };
+    const apply = vi
+      .fn<DombotApi['applyDomainOp']>()
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(secondWrite.promise);
+    stubApi({ startBulk: async () => job, applyDomainOp: apply });
+    await useAppStore.getState().startBulk([target, otherTarget], lock);
+    const firstAction = useAppStore.getState().applyDomainOp(target, lock);
+    const secondAction = useAppStore
+      .getState()
+      .applyDomainOp(otherTarget, lock);
+    const firstResult: DomainOpResult = { target, status: 'ok', message: '' };
+    firstWrite.resolve(firstResult);
+    await firstAction;
+    expect(useAppStore.getState().mutating).toEqual({
+      [firstKey]: true,
+      [otherKey]: true,
+    });
+    useAppStore
+      .getState()
+      .applyBulkProgress({
+        jobId: job.id,
+        done: 1,
+        total: 2,
+        result: firstResult,
+      });
+    useAppStore
+      .getState()
+      .applyBulkFinished({
+        ...job,
+        status: 'done',
+        results: [firstResult],
+        outstandingTargets: [],
+      });
+    expect(useAppStore.getState().mutating).toEqual({ [otherKey]: true });
+    secondWrite.resolve({ target: otherTarget, status: 'ok', message: '' });
+    await secondAction;
+    expect(useAppStore.getState().mutating).toEqual({});
   });
 });

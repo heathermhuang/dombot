@@ -479,3 +479,16 @@ Startup and explicit inventory tasks use the same filter defaults. Filter
 changes and page-size preferences publish page one and empty selection
 atomically. Ordinary pagination and Manage or Publish mode changes keep
 their existing context and selection behavior.
+
+## A39. Bulk snapshots supply outstanding targets and single writes own their activity
+
+The public registrar-job snapshot lists claimed and queued targets from
+existing runner state. The additive field remains optional for older
+hosts. Start can retain exact request targets, and reattach can retain
+known targets for the same job. An older job with unknown targets shows
+job progress without inferring activity from the inventory.
+
+Rows are busy when a single write still owns them or a running bulk job
+lists them as outstanding. Sequential progress consumes one occurrence of
+the account-scoped target. Bulk completion leaves independent single writes
+intact. Stored jobs retain their existing format.

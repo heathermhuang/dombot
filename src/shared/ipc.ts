@@ -697,6 +697,8 @@ export interface BulkJob {
   total: number;
   /** Results so far, in completion order. */
   results: DomainOpResult[];
+  /** Work still queued or awaiting an outcome. Older hosts omit this field. */
+  outstandingTargets?: readonly DomainTarget[];
   counts: Record<DomainOpStatus, number>;
   startedAt: number;
   finishedAt: number | null;
