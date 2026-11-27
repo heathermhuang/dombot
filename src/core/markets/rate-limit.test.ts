@@ -110,6 +110,47 @@ describe('a serial limiter', () => {
     await a;
   });
 
+  it('applies a classified cooldown before admitting the next serial request', async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(clock, 60, { serial: true });
+    const classifying = deferred();
+    const classified = deferred();
+    let nextStarted: number | undefined;
+    const fetch = pacedFetch(
+      limiter,
+      async (input) => {
+        if (String(input).endsWith('/first')) {
+          return new Response('rate-limited envelope', {
+            headers: { 'Retry-After': '5' },
+          });
+        }
+        nextStarted = clock.now();
+        return new Response(null, { status: 204 });
+      },
+      {
+        pauseMs: 60_000,
+        async rateLimited(response) {
+          if (response.status === 204) return false;
+          classifying.resolve();
+          await classified.promise;
+          return true;
+        },
+      },
+    );
+
+    const first = fetch('https://api.dynadot.com/first');
+    await classifying.promise;
+    const second = fetch('https://api.dynadot.com/second');
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    classified.resolve();
+    const [limited, next] = await Promise.all([first, second]);
+
+    expect(await limited.text()).toBe('rate-limited envelope');
+    expect(next.status).toBe(204);
+    expect(nextStarted).toBe(5000);
+    expect(clock.slept).toEqual([5000]);
+  });
+
   it('reads a paced fetch’s body inside its turn', async () => {
     const limiter = new RateLimiter(fakeClock(), 60, { serial: true });
     const started: string[] = [];

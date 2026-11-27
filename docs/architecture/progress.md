@@ -622,3 +622,9 @@
   Dynadot's successful HTTP response with an envelope limit. Atom still
   adds no pause when the header is missing. Typecheck, lint, the
   architecture scan, the Web build and engine `.64` admission passed.
+- Reproduced a serial leak with a deferred response classifier. The
+  next request previously started at 0 ms against a required 5,000 ms.
+  Moved classification and cooldown inside the turn for paced fetch and
+  Dynadot marketplace. A second fixture sends a registrar envelope 429
+  and observes the queued marketplace read at precisely +8,000 ms.
+  All 200 market tests, the Web build and engine `.65` admission passed.

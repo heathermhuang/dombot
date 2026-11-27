@@ -115,3 +115,7 @@ budget, serial turns, cooldown and numeric Retry-After delays. Provider
 adapters classify terminal and retryable outcomes. The hosted Dynadot
 scheduler owns coordinated admission and its persisted cooldown across
 isolates.
+
+A serial turn covers response consumption and any resulting cooldown.
+The Dynadot client classifies the provider envelope for both registrar
+pacing and marketplace reads before a shared key admits the next request.

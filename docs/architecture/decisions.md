@@ -661,3 +661,12 @@ response as rate-limited and what to do when a delay is absent. In
 particular, Atom has no fallback pause. Afternic records its seconds on an
 error, while the Dynadot proxy layer and browser pricing consume their
 existing deadline contracts, including date-based cases.
+
+## A61. A serialized request decides cooldown before releasing its turn
+
+The paced HTTP transport and Dynadot client finish reading and classifying
+a response, then apply any cooldown while they still own the serial turn.
+Dynadot HTTP failures take precedence over envelope status. Both adapters
+share this rule for successful HTTP responses. A returned registrar
+response remains readable by the SDK. Hosted admission remains owned by
+the durable scheduler.

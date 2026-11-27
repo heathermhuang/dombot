@@ -73,6 +73,13 @@ export function dynadotLimiter(
   );
 }
 
+/** The envelope can supply the status of a successful HTTP response. */
+function responseStatus(response: Response, body: unknown): number {
+  return response.ok
+    ? (envelopeCode(body) ?? response.status)
+    : response.status;
+}
+
 /**
  * A fetch for the registrar side's calls on a Dynadot key (registrar-client
  * takes one): it waits its turn on the key's limiter, and a 429, as the
@@ -86,10 +93,10 @@ export function dynadotPacedFetch(
   return pacedFetch(dynadotLimiter(key), inner, {
     pauseMs: RATE_LIMIT_PAUSE_MS,
     rateLimited: async (response) => {
-      if (response.status === 429) return true;
-      if (!response.ok) return false;
+      if (!response.ok) return response.status === 429;
       try {
-        return envelopeCode(JSON.parse(await response.clone().text())) === 429;
+        const body: unknown = JSON.parse(await response.clone().text());
+        return responseStatus(response, body) === 429;
       } catch {
         return false;
       }
@@ -467,58 +474,60 @@ export class DynadotClient {
       `${this.apiKey}\n${pathAndQuery}\n\n${bodyText}`,
     );
     const endpoint = pathAndQuery.split('?')[0];
-    // The answer is read inside the turn: the key's next request, the
-    // registrar side's included, waits for this one to finish.
-    const { response, raw, started } = await this.limiter.run(async () => {
-      const started = this.clock.now();
-      let response: Response;
-      try {
-        response = await this.fetchImpl(`${this.baseUrl}${pathAndQuery}`, {
-          method,
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/json',
-            authorization: `Bearer ${this.apiKey}`,
-            'x-signature': signature,
-            ...this.userAgent,
-          },
-          ...(body === undefined ? {} : { body: bodyText }),
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-      } catch (error) {
-        const timedOut =
-          error instanceof Error &&
-          (error.name === 'TimeoutError' || error.name === 'AbortError');
-        if (timedOut) {
-          console.warn(`[dynadot] ${method} ${endpoint} timed out`);
+    // The next request on this key waits for the response and its cooldown.
+    const { response, parsed, status, took } = await this.limiter.run(
+      async () => {
+        const started = this.clock.now();
+        let response: Response;
+        try {
+          response = await this.fetchImpl(`${this.baseUrl}${pathAndQuery}`, {
+            method,
+            headers: {
+              accept: 'application/json',
+              'content-type': 'application/json',
+              authorization: `Bearer ${this.apiKey}`,
+              'x-signature': signature,
+              ...this.userAgent,
+            },
+            ...(body === undefined ? {} : { body: bodyText }),
+            signal: AbortSignal.timeout(this.timeoutMs),
+          });
+        } catch (error) {
+          const timedOut =
+            error instanceof Error &&
+            (error.name === 'TimeoutError' || error.name === 'AbortError');
+          if (timedOut) {
+            console.warn(`[dynadot] ${method} ${endpoint} timed out`);
+          }
+          throw new DynadotError(
+            timedOut ? 'TIMEOUT' : 'NETWORK',
+            timedOut
+              ? 'Dynadot did not respond in time.'
+              : 'Could not reach Dynadot.',
+            0,
+          );
         }
-        throw new DynadotError(
-          timedOut ? 'TIMEOUT' : 'NETWORK',
-          timedOut
-            ? 'Dynadot did not respond in time.'
-            : 'Could not reach Dynadot.',
-          0,
-        );
-      }
-      return { response, raw: await response.text(), started };
-    });
-    const took = this.clock.now() - started;
+        const raw = await response.text();
+        const took = this.clock.now() - started;
+        let parsed: unknown;
+        try {
+          parsed = raw.trim() ? JSON.parse(raw) : undefined;
+        } catch {
+          parsed = undefined;
+        }
+        const status = responseStatus(response, parsed);
+        if (status === 429)
+          this.limiter.pauseForRetryAfter(
+            response.headers,
+            RATE_LIMIT_PAUSE_MS,
+          );
+        return { response, parsed, status, took };
+      },
+    );
     if (took > SLOW_CALL_MS) {
       console.warn(
         `[dynadot] ${method} ${endpoint} took ${Math.round(took / 1000)}s`,
       );
-    }
-    let parsed: unknown = undefined;
-    try {
-      parsed = raw.trim() ? JSON.parse(raw) : undefined;
-    } catch {
-      parsed = undefined;
-    }
-    // The envelope's code mirrors the status; trust whichever says failure.
-    const code = envelopeCode(parsed);
-    const status = !response.ok ? response.status : (code ?? response.status);
-    if (status === 429) {
-      this.limiter.pauseForRetryAfter(response.headers, RATE_LIMIT_PAUSE_MS);
     }
     if (status < 200 || status >= 300) {
       const message = messageOf(parsed) ?? `Dynadot answered HTTP ${status}.`;

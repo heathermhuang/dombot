@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RateLimiter, type Clock } from '../rate-limit';
 import { DynadotClient, dynadotLimiter, dynadotPacedFetch } from './client';
 import { DynadotError } from './errors';
@@ -469,6 +469,50 @@ describe('wire', () => {
 });
 
 describe('dynadotPacedFetch', () => {
+  it('applies the registrar cooldown before a queued marketplace read', async () => {
+    const { clock, sleeps } = fakeClock();
+    const start = clock.now();
+    const key = 'shared-lane-envelope-429';
+    const limiter = dynadotLimiter(key, clock);
+    const turns = vi.spyOn(limiter, 'run');
+    const response = Promise.withResolvers<Response>();
+    const queued = Promise.withResolvers<void>();
+    let marketStarted: number | undefined;
+    const registrarFetch = dynadotPacedFetch(key, () => {
+      queued.resolve();
+      return response.promise;
+    });
+    const market = new DynadotClient({
+      apiKey: KEY,
+      apiSecret: SECRET,
+      clock,
+      limiter,
+      fetch: async () => {
+        marketStarted = clock.now();
+        return Response.json(fx.accountInfo);
+      },
+    });
+
+    const registrarRead = registrarFetch(
+      'https://api.dynadot.com/restful/v2/x',
+    );
+    await queued.promise;
+    const marketRead = market.accountInfo();
+    try {
+      await vi.waitFor(() => expect(turns).toHaveBeenCalledTimes(2));
+    } finally {
+      response.resolve(
+        Response.json({ code: 429 }, { headers: { 'Retry-After': '8' } }),
+      );
+      turns.mockRestore();
+    }
+
+    expect(await (await registrarRead).json()).toEqual({ code: 429 });
+    await marketRead;
+    expect(marketStarted).toBe(start + 8000);
+    expect(sleeps).toEqual([8000]);
+  });
+
   it.each([
     ['2.5', 2500],
     [undefined, 60_000],

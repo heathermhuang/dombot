@@ -127,17 +127,16 @@ export function pacedFetch(
 ): typeof fetch {
   const rateLimited =
     options.rateLimited ?? ((response: Response) => response.status === 429);
-  return async (input, init) => {
-    const response = await limiter.run(async () => {
-      const r = await inner(input, init);
-      // On a serial limiter the body is read inside the turn, so the next
-      // request doesn't start while this one is still arriving.
-      return limiter.serial ? buffered(r) : r;
+  return (input, init) =>
+    limiter.run(async () => {
+      const received = await inner(input, init);
+      // A serial turn includes the body and any cooldown, so an admitted
+      // request cannot slip past a rate-limit decision on the previous one.
+      const response = limiter.serial ? await buffered(received) : received;
+      if (await rateLimited(response))
+        limiter.pauseForRetryAfter(response.headers, options.pauseMs);
+      return response;
     });
-    if (await rateLimited(response))
-      limiter.pauseForRetryAfter(response.headers, options.pauseMs);
-    return response;
-  };
 }
 
 /** Statuses whose responses can't carry a body. */
