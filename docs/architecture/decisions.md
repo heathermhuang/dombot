@@ -338,3 +338,15 @@ literal reference report. Partial identifier concatenations stay unresolved.
 The Sales restore insert codec demonstrates why this matters. The source
 does not place every table directly in the SQL template, and its typed
 target set is still available for ownership review.
+
+## A26. Provisioning uses one account-scoped Cloudflare transport
+
+Allocation, recovery and QA cleanup share the account endpoint, bearer
+header, 45-second request deadline and provider success-envelope decoder.
+Allocation records provider status and reference and accepts absence for
+reads. QA cleanup accepts absence for every method so it can reconcile
+repeated operations. Recovery keeps its HTTP read and resource-identity
+errors distinct, rejecting either before tenant qualification.
+
+Cloudflare documents bearer authentication for account-scoped APIs in its
+[Workers infrastructure as code guide](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/).

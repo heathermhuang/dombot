@@ -8,6 +8,10 @@ import {
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 import type { ProvisionReceipt } from './on-demand';
 import { readProvisioningArtifact } from './provisioning-artifact';
+import {
+  sendProvisioningRequest,
+  unwrapProvisioningResult,
+} from './provisioning-transport';
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const recoveryPlanSchema = z
@@ -71,15 +75,10 @@ export async function recoverPortfolio(
     '/scripts/dombot-wfp-' +
     plan.workspace;
   const get = async (suffix: string) => {
-    const response = await transport(
-      'https://api.cloudflare.com/client/v4/accounts/' +
-        env.CF_ACCOUNT_ID +
-        prefix +
-        suffix,
-      {
-        headers: { Authorization: 'Bearer ' + env.CF_PROVISIONING_TOKEN },
-        signal: AbortSignal.timeout(45000),
-      },
+    const response = await sendProvisioningRequest(
+      env,
+      transport,
+      prefix + suffix,
     );
     if (!response.ok) throw Error('Recovery provider read failed');
     return response;
@@ -94,26 +93,22 @@ export async function recoverPortfolio(
     const value = parts[0][1];
     module = typeof value === 'string' ? value : await value.text();
   } else module = await content.text();
-  const settings = (await (await get('/settings')).json()) as {
-    success: boolean;
-    result: {
-      bindings: {
-        name: string;
-        type: string;
-        id?: string;
-        namespace_id?: string;
-        text?: string;
-        service?: string;
-      }[];
-    };
-  };
-  const bindings = settings.result?.bindings ?? [];
+  const settings = await unwrapProvisioningResult<{
+    bindings: {
+      name: string;
+      type: string;
+      id?: string;
+      namespace_id?: string;
+      text?: string;
+      service?: string;
+    }[];
+  }>(await get('/settings'), 'Recovery resource identity changed');
+  const bindings = settings?.bindings ?? [];
   const binding = (name: string) => bindings.find((b) => b.name === name);
   const directory = template.bindings.find(
     (b) => b.name === 'DOMBOT_PUBLIC_DIRECTORY',
   );
   if (
-    !settings.success ||
     (await tokenHash(module)) !== template.moduleSha256 ||
     binding('DB')?.id !== plan.databaseId ||
     binding('WORKSPACE_COORDINATOR')?.namespace_id !==

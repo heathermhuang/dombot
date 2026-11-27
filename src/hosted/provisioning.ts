@@ -3,9 +3,14 @@ import { opaqueToken, tokenHash } from './crypto';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 import type { ProvisionReceipt } from './on-demand';
 import { readProvisioningArtifact } from './provisioning-artifact';
+import {
+  sendProvisioningRequest,
+  unwrapProvisioningResult,
+  type ProvisioningCredentials,
+} from './provisioning-transport';
 
-export interface ProvisioningEnv extends ProvisioningBindings {
-  CF_PROVISIONING_TOKEN: string;
+export interface ProvisioningEnv
+  extends ProvisioningBindings, ProvisioningCredentials {
   TENANT_SECRETS_JSON: string;
   /** Operator-approved one-allocation plan; unset outside a recovery window. */
   RECOVERY_PLAN_SHA256?: string;
@@ -182,19 +187,7 @@ export async function provisionPortfolio(
   )
     throw Error('Setup identity or artifact changed');
   const api = async (path: string, init: RequestInit = {}) => {
-    const response = await transport(
-      'https://api.cloudflare.com/client/v4/accounts/' +
-        env.CF_ACCOUNT_ID +
-        path,
-      {
-        ...init,
-        headers: {
-          ...Object.fromEntries(new Headers(init.headers)),
-          Authorization: 'Bearer ' + env.CF_PROVISIONING_TOKEN,
-        },
-        signal: AbortSignal.timeout(45000),
-      },
-    );
+    const response = await sendProvisioningRequest(env, transport, path, init);
     const reference = response.headers.get('cf-ray');
     await journal.diagnose?.({
       phase,
@@ -216,9 +209,10 @@ export async function provisionPortfolio(
   const json = async <T>(path: string, init: RequestInit = {}) => {
     const response = await api(path, init);
     if (!response) return null;
-    const data = (await response.json()) as { success: boolean; result: T };
-    if (!data.success) throw Error('Provisioning provider rejected request');
-    return data.result;
+    return unwrapProvisioningResult<T>(
+      response,
+      'Provisioning provider rejected request',
+    );
   };
   const name = 'dombot-wfp-' + workspace;
   await diagnose('database-inspection');

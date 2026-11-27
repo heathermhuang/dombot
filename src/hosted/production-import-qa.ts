@@ -1,4 +1,8 @@
 import {
+  sendProvisioningRequest,
+  unwrapProvisioningResult,
+} from './provisioning-transport';
+import {
   hold,
   QaHold,
   qaIdSchema,
@@ -182,17 +186,11 @@ export async function cleanupProductionImportQa(
     await freezeQaControl(env.CONTROL_DB, r, trigger);
     r = (await readQaRun(env.CONTROL_DB, id))!;
     const api = async (path: string, init: RequestInit = {}) => {
-      const response = await transport(
-        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}` +
-          path,
-        {
-          ...init,
-          headers: {
-            Authorization: 'Bearer ' + env.CF_PROVISIONING_TOKEN,
-            ...Object.fromEntries(new Headers(init.headers)),
-          },
-          signal: AbortSignal.timeout(45000),
-        },
+      const response = await sendProvisioningRequest(
+        env,
+        transport,
+        path,
+        init,
       );
       if (response.status === 404) {
         await response.body?.cancel();
@@ -204,9 +202,7 @@ export async function cleanupProductionImportQa(
     const json = async <T>(path: string, init: RequestInit = {}) => {
       const response = await api(path, init);
       if (!response) return null;
-      const data = (await response.json()) as { success: boolean; result: T };
-      if (!data.success) throw Error('provider_unavailable');
-      return data.result;
+      return unwrapProvisioningResult<T>(response, 'provider_unavailable');
     };
     const name = 'dombot-wfp-' + r.workspace_id,
       prefix =

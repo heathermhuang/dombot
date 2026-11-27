@@ -226,3 +226,9 @@
   retains all 40 computed sites. The fixture distinguishes a finite target
   set from an arbitrary string and an identifier joined with a suffix.
   Both architecture and lineage suites passed five tests.
+- Migrated allocation, recovery and QA cleanup to one Cloudflare account
+  transport and success-envelope decoder. A recovery baseline verified
+  distinct HTTP and settings errors before tenant qualification. All 56
+  provisioning, recovery, QA, RPC and transport cases passed after all
+  three callers moved. The account endpoint and bearer construction now
+  each have one source owner.
