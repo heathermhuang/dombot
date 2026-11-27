@@ -513,3 +513,8 @@
   current inventory wins and a missing name yields no row. All 175
   targeted cases passed, with typecheck, lint, architecture and `.55`
   engine admission.
+- Migrated repeated portfolio composition across MCP, Domains, CSV,
+  Activity, workspace, folders, metrics, Renewals, admin and notice
+  inputs. The fixture verifies synced rows, imports without a matching
+  account and history-only rows compose in that order. All 233 targeted
+  tests, typecheck, lint, architecture and engine `.56` passed.

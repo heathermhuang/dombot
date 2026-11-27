@@ -591,3 +591,10 @@ The direct lookup matches a normalized name in current inventory before
 falling back to Archive. Collection and direct lookups use the same
 historical row builder. MCP and Activity no longer allocate singleton
 collections to construct one row. Standing retains its existing rules.
+
+## A52. Views share portfolio membership before presentation overlays
+
+One inventory module supplies synced rows, imports that no account holds,
+and history-only Archive rows. MCP, renderer and admin paths use that
+membership rule. The display paths retain their own confirmed detail,
+market, registration and renewal-evidence projections.

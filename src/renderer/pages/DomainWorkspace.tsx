@@ -15,7 +15,7 @@ import {
   matchesRegistrarFilters,
   sortManagementRows,
 } from '../../shared/domain-catalog';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 const HIDDEN_FOLDER_ID = '__hidden__';
 import LegacyDomains from './Domains';
 import UseLander from './sales/UseLander';
@@ -104,10 +104,7 @@ function PublicPortfolioWorkspace({ area }: { area: 'domains' | 'page' }) {
   const syncedInventory = useAppStore((s) => s.portfolio);
   const importedInventory = useAppStore((s) => s.importedDomains);
   const inventory = useMemo(
-    () => [
-      ...syncedInventory,
-      ...importedRows(importedInventory, syncedInventory),
-    ],
+    () => livePortfolioInventory(syncedInventory, importedInventory).live,
     [syncedInventory, importedInventory],
   );
   const enriched = useAppStore(selectDisplayedDetail);

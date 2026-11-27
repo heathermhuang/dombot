@@ -1,11 +1,7 @@
 import { dynadotCircuitSchema } from '../shared/dynadot-rate-limit';
 import { z } from 'zod';
-import { importedRows } from '../shared/imported-domains';
-import {
-  ownershipByDomain,
-  archiveRows,
-  standingOf,
-} from '../shared/ownership';
+import { buildPortfolioInventory } from '../shared/portfolio-inventory';
+import { ownershipByDomain, standingOf } from '../shared/ownership';
 import { toAscii } from '../shared/domain-name';
 import type {
   Domain,
@@ -108,7 +104,12 @@ export function summarizeAdmin(
   at = Date.now(),
 ): AdminSnapshot {
   const ownership = ownershipByDomain(events);
-  const rows = [...domains, ...importedRows(imported, domains)];
+  const { live: rows, archived } = buildPortfolioInventory(
+    domains,
+    imported,
+    ownership,
+    metadata,
+  );
   const owned = new Set(
     rows
       .filter(
@@ -119,7 +120,7 @@ export function summarizeAdmin(
   return adminSnapshotSchema.parse({
     at,
     owned: owned.size,
-    archived: archiveRows(ownership, rows, metadata).filter(
+    archived: archived.filter(
       (d) => standingOf(d, ownership.get(toAscii(d.domainName))).archived,
     ).length,
     imported: rows.filter(

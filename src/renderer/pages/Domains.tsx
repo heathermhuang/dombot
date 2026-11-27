@@ -64,7 +64,6 @@ import { toast } from 'sonner';
 import { DomainEventType } from '../../shared/domain-events';
 import {
   ARCHIVE_LABELS,
-  archiveRows,
   ownershipByDomain,
   hasPastReportedExpiry,
   standingOf,
@@ -96,7 +95,7 @@ import { projectInventoryRows } from '../store/portfolio-snapshot';
 import { domainsCsvFilename } from '../../shared/domain-csv';
 import { inventoryCsv } from '../lib/domain-export';
 import { projectArchivedRegistration } from '../lib/archive-registration';
-import { importedRows } from '../../shared/imported-domains';
+import { buildPortfolioInventory } from '../../shared/portfolio-inventory';
 import { SALE_STEP_LABEL, saleSourceLabel } from '../lib/sales';
 import { nameserverGroup } from '../lib/nameservers';
 import {
@@ -1310,29 +1309,40 @@ export default function Domains() {
   // Overlay lazily-fetched per-domain detail (nameservers/privacy/lock) onto the
   // fast summary. Filtering, sorting, and rendering all use this merged view.
   // Names you added that no account reports join the registrar rows.
-  const importedList = useMemo(
-    () => importedRows(importedDomains, portfolio),
-    [importedDomains, portfolio],
+  const inventory = useMemo(
+    () =>
+      buildPortfolioInventory(
+        portfolio,
+        importedDomains,
+        ownership,
+        registrars,
+      ),
+    [portfolio, importedDomains, ownership, registrars],
   );
+  const importedList = inventory.imported;
   const merged = useMemo(
     () => [
       ...projectInventoryRows(portfolio, enriched),
       ...importedList,
       ...(listingsView
-        ? marketObservationRows(marketListings, [...portfolio, ...importedList])
+        ? marketObservationRows(marketListings, inventory.live)
         : []),
     ],
-    [portfolio, enriched, importedList, listingsView, marketListings],
+    [
+      portfolio,
+      enriched,
+      importedList,
+      inventory.live,
+      listingsView,
+      marketListings,
+    ],
   );
 
   // Names in Archive that no registrar reports any more. They're not in
   // `merged`; the Archive view is what shows them.
   const listed = useMemo(
-    () => [
-      ...merged,
-      ...archiveRows(ownership, [...portfolio, ...importedList], registrars),
-    ],
-    [merged, ownership, portfolio, importedList, registrars],
+    () => [...merged, ...inventory.archived],
+    [merged, inventory.archived],
   );
 
   // Archive asks RDAP for names that have left, so created and expires stay

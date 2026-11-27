@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { Domain } from '../../shared/ipc';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 import { ownedAndRenewing } from '../../shared/ownership';
 import { useAppStore } from '../store/app';
 import { StatCard, StatCardRow } from '../components/StatCard';
@@ -137,7 +137,7 @@ export default function Renewals() {
   const allDomains = useMemo(
     () =>
       ownedAndRenewing(
-        [...syncedDomains, ...importedRows(importedDomains, syncedDomains)],
+        livePortfolioInventory(syncedDomains, importedDomains).live,
         domainEvents,
         registrationLookups,
         undefined,

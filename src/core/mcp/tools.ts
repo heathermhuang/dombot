@@ -84,14 +84,16 @@ import {
   type FolderColor,
   type Portfolio,
 } from '../../shared/ipc';
-import { importedRows } from '../../shared/imported-domains';
 import {
-  archiveRows,
   portfolioRowFor,
   ownershipByDomain,
   standingOf,
 } from '../../shared/ownership';
 import { cachedRegistrationLookup } from '../services/registration-lookup';
+import {
+  buildPortfolioInventory,
+  livePortfolioInventory,
+} from '../../shared/portfolio-inventory';
 import {
   DEFAULT_LIMIT,
   MAX_LIMIT,
@@ -580,10 +582,15 @@ function runQuery(args: QueryArgs): QueryResult {
   const ownership = ownershipByDomain(listEvents(), marketSales());
   // As on the Domains page: synced names, then imported names no account
   // reports, then names in Archive that neither covers (from the event log).
-  const listed = [...domains, ...importedRows(getImportedDomains(), domains)];
   const meta = getRegistrarMetadata();
+  const inventory = buildPortfolioInventory(
+    domains,
+    getImportedDomains(),
+    ownership,
+    meta,
+  );
   const result = queryPortfolio(
-    [...listed, ...archiveRows(ownership, listed, meta)],
+    [...inventory.live, ...inventory.archived],
     folders,
     assignments,
     { fetchedAt, registrars, errors, staleAccounts: staleAccounts(meta) },
@@ -758,7 +765,10 @@ function assertInPortfolio(domain: string): string {
 function ownershipOf(key: string) {
   const o = ownershipByDomain(eventsFor(key), marketSales()).get(key);
   const { domains } = getMergedPortfolio();
-  const listed = [...domains, ...importedRows(getImportedDomains(), domains)];
+  const { live: listed } = livePortfolioInventory(
+    domains,
+    getImportedDomains(),
+  );
   const row = portfolioRowFor(key, listed, o);
   const s = row
     ? standingOf(row, o, cachedRegistrationLookup(key)?.registered)

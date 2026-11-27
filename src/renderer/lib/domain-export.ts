@@ -1,12 +1,8 @@
 import { toAscii } from '../../shared/domain-name';
 import { domainsCsvFilename, domainsToCsv } from '../../shared/domain-csv';
 import type { Domain } from '../../shared/ipc';
-import { importedRows } from '../../shared/imported-domains';
-import {
-  archiveRows,
-  ownershipByDomain,
-  standingOf,
-} from '../../shared/ownership';
+import { buildPortfolioInventory } from '../../shared/portfolio-inventory';
+import { ownershipByDomain, standingOf } from '../../shared/ownership';
 import { useAppStore } from '../store/app';
 import {
   confirmedInventoryRows,
@@ -21,13 +17,18 @@ import { projectArchivedRegistration } from './archive-registration';
 /** Every name DomBot lists: synced (with any loaded detail), imported, and Archive. */
 export function allDomainRows(s = useAppStore.getState()): Domain[] {
   const synced = projectInventoryRows(s.portfolio, s.enriched);
-  const imported = importedRows(s.importedDomains, s.portfolio);
   const ownership = ownershipByDomain(s.domainEvents, s.marketSales);
+  const inventory = buildPortfolioInventory(
+    s.portfolio,
+    s.importedDomains,
+    ownership,
+    s.registrars,
+  );
   return [
     ...synced,
-    ...imported,
-    ...archiveRows(ownership, [...s.portfolio, ...imported], s.registrars).map(
-      (row) => projectArchivedRegistration(row, s.registrationLookups),
+    ...inventory.imported,
+    ...inventory.archived.map((row) =>
+      projectArchivedRegistration(row, s.registrationLookups),
     ),
   ].sort((a, b) => toAscii(a.domainName).localeCompare(toAscii(b.domainName)));
 }

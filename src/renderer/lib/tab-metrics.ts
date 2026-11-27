@@ -7,7 +7,7 @@ import {
   DEFAULT_NUMBER_FORMAT,
   formatMoneyNumber,
 } from '../../shared/money';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 import { ownedAndRenewing } from '../../shared/ownership';
 import { isPending, useSaleRecords } from './sales';
 
@@ -52,7 +52,7 @@ export function useTabMetrics(): TabMetrics {
   return useMemo(() => {
     // The pages' own counts (docs/owned-and-archive.md).
     const { owned: portfolio, renewing } = ownedAndRenewing(
-      [...synced, ...importedRows(importedDomains, synced)],
+      livePortfolioInventory(synced, importedDomains).live,
       events,
       registrationLookups,
       undefined,

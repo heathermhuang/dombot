@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { toAscii, toUnicode } from '../../shared/domain-name';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 import { DomainEventType, type DomainEvent } from '../../shared/domain-events';
 import { SETTING_LABEL, SETTING_ORDER } from '../../shared/domain-changes';
 import type {
@@ -176,7 +176,7 @@ export default function Activity() {
   // Every name a dialog can open on: synced, and the imported names no account
   // reports.
   const domains = useMemo(
-    () => [...portfolio, ...importedRows(importedDomains, portfolio)],
+    () => livePortfolioInventory(portfolio, importedDomains).live,
     [portfolio, importedDomains],
   );
   const settings = useAppStore((s) => s.settings);
