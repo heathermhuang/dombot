@@ -48,12 +48,12 @@ domain-by-domain review.
 
 ## Follow-up scan
 
-At the end of the second batch series, the same top-level name-and-body
-scan of production source identified three remaining groups. They are
-`chunks` in Atom and Sedo, and `isRecord` and `str` in Atom, Dynadot and
-Spaceship. The earlier tenant coordinator duplicate is in a test fixture
-outside this production scan. The result does not cover duplicate logic
-that uses different names, structures or languages.
+The second batch series identified three matching groups still present
+in production source. The next provider pass consolidated all three and
+also migrated Afternic's structurally equivalent partitioner. The earlier
+tenant coordinator duplicate is in a test fixture. The name-and-body scan
+does not cover duplicate logic that uses different names, structures or
+languages.
 
 The desktop bridge was also bundled and executed against synthetic
 Electron transport stubs. All 104 request wrappers use the named channel

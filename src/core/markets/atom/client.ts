@@ -1,3 +1,5 @@
+import { splitIntoBatches } from '../batches';
+import { wireString } from '../wire-values';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -33,7 +35,6 @@ import {
   readListing,
   readSale,
   recordOf,
-  str,
 } from './wire';
 
 // A client for Atom's seller API (docs/atom-api.md), plus its appraisal
@@ -103,12 +104,6 @@ function dollars(value: number, label: string): number {
     throw new Error(`${label} must be a whole number of dollars.`);
   }
   return value;
-}
-
-function chunks<T>(xs: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
-  return out;
 }
 
 function isNotFound(error: unknown): boolean {
@@ -406,7 +401,7 @@ export class AtomClient {
   async submitForGrading(names: readonly string[]): Promise<AtomWriteAck[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: AtomWriteAck[] = [];
-    for (const batch of chunks(keys, GRADE_BATCH)) {
+    for (const batch of splitIntoBatches(keys, GRADE_BATCH)) {
       out.push(
         await this.write(
           '/upload-grade-domains',
@@ -484,7 +479,7 @@ export class AtomClient {
     method: 'GET' | 'POST' = 'GET',
   ): Promise<AtomWriteAck> {
     const body = await this.call(path, params, { method, write: true });
-    return { message: messageOf(body) ?? str(body) };
+    return { message: messageOf(body) ?? wireString(body) };
   }
 
   private async call(

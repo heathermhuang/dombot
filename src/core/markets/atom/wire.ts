@@ -1,3 +1,4 @@
+import { isWireRecord, wireString, type WireRecord } from '../wire-values';
 import { toAscii } from '../../../shared/domain-name';
 import { codeFor, type AtomErrorCode } from './errors';
 import type {
@@ -20,25 +21,13 @@ import type {
 
 export const ATOM_BASE_URL = 'https://www.atom.com/api/marketplace';
 
-type Rec = Record<string, unknown>;
-
-export function isRecord(v: unknown): v is Rec {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 /** The first of `keys` that `rec` has a non-empty value for. */
-function pick(rec: Rec, ...keys: string[]): unknown {
+function pick(rec: WireRecord, ...keys: string[]): unknown {
   for (const k of keys) {
     const v = rec[k];
     if (v !== undefined && v !== null && v !== '') return v;
   }
   return undefined;
-}
-
-export function str(v: unknown): string | null {
-  if (typeof v === 'string') return v.trim() || null;
-  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
-  return null;
 }
 
 /** A number, also from "1,500" or "$1500". */
@@ -86,7 +75,7 @@ const MONTHS = [
 ];
 
 export function isoDate(v: unknown): string | null {
-  const s = str(v);
+  const s = wireString(v);
   if (!s) return null;
   // Sales send "May 02, 2026 17:45:10" (observed); read as UTC too.
   const us =
@@ -120,7 +109,7 @@ export function dayOf(v: unknown): string | null {
 }
 
 export function listingTypeOf(v: unknown): AtomListingType | null {
-  const s = str(v)?.toLowerCase();
+  const s = wireString(v)?.toLowerCase();
   if (!s) return null;
   if (s.includes('premium') || s === 'curated') return 'premium';
   if (s.includes('plus')) return 'plus';
@@ -164,11 +153,11 @@ export interface AtomFailure {
  * ("Domain added successfully") is a success.
  */
 export function failureOf(body: unknown): AtomFailure | null {
-  if (!isRecord(body)) return null;
+  if (!isWireRecord(body)) return null;
   const message =
-    str(body.message) ??
-    str(body.error) ??
-    (Array.isArray(body.errors) ? body.errors.map(str).join(' ') : null);
+    wireString(body.message) ??
+    wireString(body.error) ??
+    (Array.isArray(body.errors) ? body.errors.map(wireString).join(' ') : null);
   const quota = {
     dailyLimit: num(body.daily_limit),
     usedToday: num(body.used_today),
@@ -178,7 +167,7 @@ export function failureOf(body: unknown): AtomFailure | null {
     return { code: codeFor(text), message: text, ...quota };
   };
   if (body.success === false) return said('Atom refused the request.');
-  const status = str(body.status)?.toLowerCase();
+  const status = wireString(body.status)?.toLowerCase();
   const envelopeOnly = Object.keys(body).every((k) => ENVELOPE_KEYS.has(k));
   if (
     envelopeOnly &&
@@ -199,7 +188,7 @@ export function failureOf(body: unknown): AtomFailure | null {
 
 /** The lone message of a successful write, if Atom sent one. */
 export function messageOf(body: unknown): string | null {
-  return isRecord(body) ? (str(body.message) ?? null) : null;
+  return isWireRecord(body) ? (wireString(body.message) ?? null) : null;
 }
 
 const ITEM_KEYS = [
@@ -216,11 +205,11 @@ const ITEM_KEYS = [
 /** The records in a response, wherever Atom put them. */
 export function itemsOf(body: unknown): unknown[] {
   if (Array.isArray(body)) return body;
-  if (!isRecord(body)) return [];
+  if (!isWireRecord(body)) return [];
   for (const k of ITEM_KEYS) {
     const v = body[k];
     if (Array.isArray(v)) return v;
-    if (isRecord(v)) {
+    if (isWireRecord(v)) {
       const inner = itemsOf(v);
       if (inner.length) return inner;
       if ('domain_name' in v) return [v];
@@ -230,21 +219,25 @@ export function itemsOf(body: unknown): unknown[] {
 }
 
 /** The first record in a response, for single-record calls. */
-export function recordOf(body: unknown): Rec | null {
-  if (isRecord(body) && isRecord(body.data) && !itemsOf(body.data).length) {
+export function recordOf(body: unknown): WireRecord | null {
+  if (
+    isWireRecord(body) &&
+    isWireRecord(body.data) &&
+    !itemsOf(body.data).length
+  ) {
     return body.data;
   }
   const [first] = itemsOf(body);
-  if (isRecord(first)) return first;
-  return isRecord(body) ? body : null;
+  if (isWireRecord(first)) return first;
+  return isWireRecord(body) ? body : null;
 }
 
 function pagingOf(body: unknown): Omit<AtomPage<never>, 'items'> {
   const none = { page: null, totalPages: null, total: null };
-  if (!isRecord(body)) return none;
-  const p = isRecord(body.pagination)
+  if (!isWireRecord(body)) return none;
+  const p = isWireRecord(body.pagination)
     ? body.pagination
-    : isRecord(body.meta)
+    : isWireRecord(body.meta)
       ? body.meta
       : body;
   return {
@@ -269,9 +262,11 @@ export function pageOf<T>(
 
 // Records
 
-function nameOf(rec: Rec): { name: string; displayName: string | null } | null {
+function nameOf(
+  rec: WireRecord,
+): { name: string; displayName: string | null } | null {
   // Sales spell it "Domain Name" (observed).
-  const raw = str(pick(rec, 'domain_name', 'Domain Name'));
+  const raw = wireString(pick(rec, 'domain_name', 'Domain Name'));
   if (!raw || !raw.includes('.')) return null;
   let name: string;
   try {
@@ -293,16 +288,16 @@ export function readListing(
   item: unknown,
   typeHint: AtomListingType | null = null,
 ): AtomListing | null {
-  if (!isRecord(item)) return null;
+  if (!isWireRecord(item)) return null;
   const named = nameOf(item);
   if (!named) return null;
-  const typeRaw = str(item.listing_type);
+  const typeRaw = wireString(item.listing_type);
   return {
     ...named,
-    id: str(item.id),
+    id: wireString(item.id),
     type: listingTypeOf(typeRaw) ?? typeHint,
     typeRaw,
-    status: str(item.status) ?? '',
+    status: wireString(item.status) ?? '',
     // `full_price` is the listing's price. `selling_price` matches it in the
     // account's own list, but the syndication list sends a partner price
     // there (about 10% higher, observed), so it's only a fallback.
@@ -310,8 +305,8 @@ export function readListing(
     // UNVERIFIED: no discounted listing seen yet; read as dollars off, as
     // add-discount takes it and Atom's Sheets column shows it.
     discount: positive(item.discount),
-    primaryCategory: str(item.primary_category),
-    description: str(item.description),
+    primaryCategory: wireString(item.primary_category),
+    description: wireString(item.description),
     // Not in listing records; a sale's `added_on` has it for sold names.
     listedAt: isoDate(item.added_on),
   };
@@ -324,7 +319,7 @@ export function readListing(
  * Sent" or null), `added_on`. No sale id, so the name and day make one.
  */
 export function readSale(item: unknown): AtomSale | null {
-  if (!isRecord(item)) return null;
+  if (!isWireRecord(item)) return null;
   const named = nameOf(item);
   if (!named) return null;
   const soldOn = dayOf(item.sale_date);
@@ -336,8 +331,8 @@ export function readSale(item: unknown): AtomSale | null {
     name: named.name,
     type: listingTypeOf(item.sales_type),
     soldOn,
-    terms: str(item.sale_terms),
-    transferStatus: str(item.transfer_status),
+    terms: wireString(item.sale_terms),
+    transferStatus: wireString(item.transfer_status),
     price: positive(item.sale_amount),
     commission: null,
     net: positive(item.sale_amount_net),
@@ -349,7 +344,7 @@ export function readSale(item: unknown): AtomSale | null {
 
 /** One name's counters (observed): total views, shortlists and offers. */
 export function readAnalytics(body: unknown, name: string): AtomAnalytics {
-  const rec = isRecord(body) ? body : {};
+  const rec = isWireRecord(body) ? body : {};
   return {
     name,
     views: num(rec.total_views),
@@ -366,27 +361,27 @@ export function readCategory(item: unknown): AtomCategory | null {
   if (typeof item === 'string') {
     return item.trim() ? { id: null, name: item.trim() } : null;
   }
-  if (!isRecord(item)) return null;
-  const name = str(item.name);
-  return name ? { id: str(item.id), name } : null;
+  if (!isWireRecord(item)) return null;
+  const name = wireString(item.name);
+  return name ? { id: wireString(item.id), name } : null;
 }
 
 /** A grading result, per the spec. UNVERIFIED: the account had none. */
 export function readGrade(item: unknown): AtomGradeResult | null {
-  if (!isRecord(item)) return null;
+  if (!isWireRecord(item)) return null;
   const named = nameOf(item);
   if (!named) return null;
   return {
     name: named.name,
     brandFit: bool(item.is_brand_fit),
     premiumFit: bool(item.premium_fit),
-    status: str(item.status) ?? '',
+    status: wireString(item.status) ?? '',
     submittedOn: dayOf(item.date_submitted),
   };
 }
 
 function strings(v: unknown): string[] {
-  return Array.isArray(v) ? v.flatMap((x) => str(x) ?? []) : [];
+  return Array.isArray(v) ? v.flatMap((x) => wireString(x) ?? []) : [];
 }
 
 /**
@@ -395,8 +390,8 @@ function strings(v: unknown): string[] {
  * what BIN, and `usage` (used today of the daily limit).
  */
 export function readAppraisal(body: unknown, name: string): AtomAppraisal {
-  const rec = isRecord(body) ? body : {};
-  const usage = isRecord(rec.usage) ? rec.usage : {};
+  const rec = isWireRecord(body) ? body : {};
+  const usage = isWireRecord(rec.usage) ? rec.usage : {};
   return {
     name,
     estimate: positive(rec.atom_appraisal),
@@ -411,6 +406,6 @@ export function readAppraisal(body: unknown, name: string): AtomAppraisal {
     binPrice: positive(rec.bin_price),
     usedToday: num(usage.used_today),
     dailyLimit: num(usage.daily_limit),
-    message: str(rec.external_message),
+    message: wireString(rec.external_message),
   };
 }

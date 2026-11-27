@@ -1,3 +1,4 @@
+import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -121,14 +122,6 @@ function list(values: readonly string[] | undefined): string | undefined {
   return values?.length ? values.join(',') : undefined;
 }
 
-function chunks<T>(items: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    out.push(items.slice(i, i + size));
-  }
-  return out;
-}
-
 export class AfternicClient {
   private readonly fetchImpl: typeof fetch;
   private readonly baseUrl: string;
@@ -242,7 +235,7 @@ export class AfternicClient {
   ): Promise<AfternicListing[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: AfternicListing[] = [];
-    for (const batch of chunks(keys, BATCH_SIZE)) {
+    for (const batch of splitIntoBatches(keys, BATCH_SIZE)) {
       const result = await this.request<WireDomainsList>(
         'POST',
         '/domains/$each/get',
@@ -694,7 +687,7 @@ export class AfternicClient {
     call: (batch: string[]) => Promise<WireOperationsMap | null>,
   ): Promise<ListingResult[]> {
     const results: ListingResult[] = [];
-    for (const batch of chunks(names, BATCH_SIZE)) {
+    for (const batch of splitIntoBatches(names, BATCH_SIZE)) {
       try {
         results.push(...toResults(batch, await call(batch)));
       } catch (error) {

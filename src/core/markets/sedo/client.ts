@@ -1,3 +1,4 @@
+import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -84,12 +85,6 @@ interface CallOptions {
   auth?: 'account' | 'partner' | 'none';
   /** Also retry network and 5xx failures (reads only). */
   idempotent?: boolean;
-}
-
-function chunks<T>(xs: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
-  return out;
 }
 
 /** Sedo's "no price" is 0; it takes amounts with a dot and no grouping. */
@@ -263,7 +258,7 @@ export class SedoClient {
   ): Promise<SedoListing[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: SedoListing[] = [];
-    for (const batch of chunks(keys, LIST_PAGE)) {
+    for (const batch of splitIntoBatches(keys, LIST_PAGE)) {
       out.push(...(await this.listedAmong(batch, extended)));
     }
     return out;
@@ -300,7 +295,7 @@ export class SedoClient {
   async domainStatus(names: readonly string[]): Promise<SedoDomainStatus[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: SedoDomainStatus[] = [];
-    for (const batch of chunks(keys, LIST_PAGE)) {
+    for (const batch of splitIntoBatches(keys, LIST_PAGE)) {
       const res = await this.call(
         'DomainStatus',
         { domainlist: batch },
@@ -534,7 +529,7 @@ export class SedoClient {
   async deleteListings(names: readonly string[]): Promise<SedoWriteResult[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: SedoWriteResult[] = [];
-    for (const batch of chunks(keys, WRITE_BATCH)) {
+    for (const batch of splitIntoBatches(keys, WRITE_BATCH)) {
       const res = await this.call('DomainDelete', { domains: batch });
       out.push(...items(res).map((i) => toWriteResult(readBatchResult(i))));
     }
@@ -547,7 +542,7 @@ export class SedoClient {
     toEntry: (input: SedoListingInput) => Record<string, FormValue>,
   ): Promise<SedoWriteResult[]> {
     const out: SedoWriteResult[] = [];
-    for (const batch of chunks(inputs, WRITE_BATCH)) {
+    for (const batch of splitIntoBatches(inputs, WRITE_BATCH)) {
       // An entry Sedo would refuse fails here, without being sent.
       const entries: Record<string, FormValue>[] = [];
       for (const input of batch) {

@@ -109,3 +109,7 @@
   The same 113 focused cases passed before and after the change, including
   registry and real tool schema acceptance. Typecheck, lint, architecture
   and admission of the `2.2.2-hosted.25` engine passed.
+- Unified market wire record and string conversion, and moved three
+  provider clients to one ordered batch partitioner. The baseline passed
+  283 client and adapter cases. After migration, those and two focused
+  wire-value cases passed, including the existing provider batching checks.

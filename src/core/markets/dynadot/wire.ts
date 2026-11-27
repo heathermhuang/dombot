@@ -1,3 +1,4 @@
+import { isWireRecord, wireString, type WireRecord } from '../wire-values';
 import { toAscii } from '../../../shared/domain-name';
 import type {
   DynadotAccountDomain,
@@ -24,18 +25,6 @@ import type {
 
 export const DYNADOT_BASE_URL = 'https://api.dynadot.com';
 
-type Rec = Record<string, unknown>;
-
-export function isRecord(v: unknown): v is Rec {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-export function str(v: unknown): string | null {
-  if (typeof v === 'string') return v.trim() || null;
-  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
-  return null;
-}
-
 /** Dynadot's "Yes"/"No" flags, and real booleans where it sends them. */
 export function yes(v: unknown): boolean {
   if (typeof v === 'boolean') return v;
@@ -47,7 +36,7 @@ export function yes(v: unknown): boolean {
  * "1500"), or null for blank or zero.
  */
 export function amount(v: unknown): string | null {
-  const s = (str(v) ?? '').replace(/[$,\s]/g, '');
+  const s = (wireString(v) ?? '').replace(/[$,\s]/g, '');
   if (!/^\d+(\.\d+)?$/.test(s)) return null;
   const [int, frac = ''] = s.split('.');
   const whole = int.replace(/^0+(?=\d)/, '');
@@ -68,7 +57,7 @@ export function isoFromMs(v: unknown): string | null {
  * or the other-registrar list's "Buy Now + Make Offer". Null for "Not Set".
  */
 export function listingTypeOf(v: unknown): DynadotListingType | null {
-  const s = (str(v) ?? '').toLowerCase().replace(/[_+]/g, ' ');
+  const s = (wireString(v) ?? '').toLowerCase().replace(/[_+]/g, ' ');
   const bin = /(^|\s)bin(\s|$)|buy\s*now/.test(s);
   const offer = /make\s*offer/.test(s);
   if (bin && offer) return 'bin_make_offer';
@@ -99,27 +88,29 @@ export function cents(amount: string): number {
 }
 
 /** The envelope's `data`, or null when there isn't one. */
-export function dataOf(body: unknown): Rec | null {
-  return isRecord(body) && isRecord(body.data) ? body.data : null;
+export function dataOf(body: unknown): WireRecord | null {
+  return isWireRecord(body) && isWireRecord(body.data) ? body.data : null;
 }
 
 /** What Dynadot said went wrong, from the envelope. */
 export function messageOf(body: unknown): string | null {
-  if (!isRecord(body)) return null;
-  const error = isRecord(body.error) ? str(body.error.description) : null;
-  return error ?? str(body.message);
+  if (!isWireRecord(body)) return null;
+  const error = isWireRecord(body.error)
+    ? wireString(body.error.description)
+    : null;
+  return error ?? wireString(body.message);
 }
 
 /** The envelope's own code (it mirrors the HTTP status). */
 export function envelopeCode(body: unknown): number | null {
-  if (!isRecord(body)) return null;
+  if (!isWireRecord(body)) return null;
   const n = Number(body.code);
   return Number.isFinite(n) ? n : null;
 }
 
 /** A name as DomBot keys it (lowercase punycode); null if it isn't one. */
 export function asciiName(v: unknown): string | null {
-  const s = str(v);
+  const s = wireString(v);
   if (!s) return null;
   try {
     return toAscii(s);
@@ -128,30 +119,30 @@ export function asciiName(v: unknown): string | null {
   }
 }
 
-export function readAccountInfo(data: Rec | null): DynadotAccountInfo {
-  const info = isRecord(data?.account_info) ? data.account_info : data;
+export function readAccountInfo(data: WireRecord | null): DynadotAccountInfo {
+  const info = isWireRecord(data?.account_info) ? data.account_info : data;
   return {
-    username: str(info?.username),
-    priceLevel: str(info?.price_level),
+    username: wireString(info?.username),
+    priceLevel: wireString(info?.price_level),
   };
 }
 
 export function readAccountDomain(item: unknown): DynadotAccountDomain | null {
-  if (!isRecord(item)) return null;
+  if (!isWireRecord(item)) return null;
   const n = asciiName(item.domain_name);
   return n ? { name: n, forSale: yes(item.is_for_sale) } : null;
 }
 
 export function readListing(item: unknown): DynadotListing | null {
-  if (!isRecord(item)) return null;
+  if (!isWireRecord(item)) return null;
   const n = asciiName(item.domain);
   if (!n) return null;
   return {
-    listingId: str(item.listing_id),
+    listingId: wireString(item.listing_id),
     name: n,
     price: amount(item.price),
     type: listingTypeOf(item.type),
-    typeRaw: str(item.type) ?? '',
+    typeRaw: wireString(item.type) ?? '',
     pendingSale: yes(item.is_pending_sale_locked),
   };
 }
@@ -159,45 +150,47 @@ export function readListing(item: unknown): DynadotListing | null {
 export function readExternalDomain(
   item: unknown,
 ): DynadotExternalDomain | null {
-  if (!isRecord(item)) return null;
+  if (!isWireRecord(item)) return null;
   const n = asciiName(item.domain_name);
   if (!n) return null;
-  const verifyStatusRaw = str(item.verify_status) ?? '';
+  const verifyStatusRaw = wireString(item.verify_status) ?? '';
   return {
     name: n,
-    registrar: str(item.registrar),
-    status: str(item.status) ?? '',
+    registrar: wireString(item.registrar),
+    status: wireString(item.status) ?? '',
     verified: /^verified$/i.test(verifyStatusRaw),
     verifyStatusRaw,
     listingType: listingTypeOf(item.for_sale_type),
-    listingTypeRaw: str(item.for_sale_type) ?? '',
+    listingTypeRaw: wireString(item.for_sale_type) ?? '',
     price: amount(item.price),
-    transferStatus: str(item.transfer_status),
+    transferStatus: wireString(item.transfer_status),
     updatedAt: isoFromMs(item.updated_date),
   };
 }
 
 export function readVerification(
-  data: Rec | null,
+  data: WireRecord | null,
   fallbackName: string,
 ): DynadotVerification {
   const list = Array.isArray(data?.nameserver_list) ? data.nameserver_list : [];
   return {
     name: asciiName(data?.domain_name) ?? fallbackName,
-    verified: /^verified$/i.test(str(data?.verify_status) ?? ''),
-    key: str(data?.open_market_key)?.toLowerCase() ?? null,
-    txt: str(data?.txt),
-    nameservers: list.flatMap((ns) => str(ns)?.toLowerCase() ?? []),
-    cname: str(data?.cname),
+    verified: /^verified$/i.test(wireString(data?.verify_status) ?? ''),
+    key: wireString(data?.open_market_key)?.toLowerCase() ?? null,
+    txt: wireString(data?.txt),
+    nameservers: list.flatMap((ns) => wireString(ns)?.toLowerCase() ?? []),
+    cname: wireString(data?.cname),
   };
 }
 
 /** Paging from `pagination_result`, when Dynadot sends it. */
-export function pagingOf(data: Rec | null): {
+export function pagingOf(data: WireRecord | null): {
   total: number | null;
   hasNext: boolean | null;
 } {
-  const p = isRecord(data?.pagination_result) ? data.pagination_result : null;
+  const p = isWireRecord(data?.pagination_result)
+    ? data.pagination_result
+    : null;
   if (!p) return { total: null, hasNext: null };
   const total = Number(p.total);
   return {
@@ -207,7 +200,7 @@ export function pagingOf(data: Rec | null): {
 }
 
 /** A list in `data` under the first of `keys` it has. */
-export function listOf(data: Rec | null, ...keys: string[]): unknown[] {
+export function listOf(data: WireRecord | null, ...keys: string[]): unknown[] {
   for (const k of keys) {
     const v = data?.[k];
     if (Array.isArray(v)) return v;

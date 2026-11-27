@@ -158,3 +158,16 @@ Deriving validators from the adapter registry would couple data contracts
 to provider construction. Keeping the identity set in the shared model
 allows independent clients and backends to use it, with compile-time
 evidence that every declared ID has an adapter.
+
+## A12. Share the proven market wire primitives
+
+The Atom, Dynadot and Spaceship wire decoders agree on record detection
+and conversion of trimmed text or finite numbers to strings. The common
+wire module owns those operations. The clients retain provider-specific
+date, amount, listing, and error decoding. The release parser's string
+reader uses a different empty-value contract and keeps its local owner.
+
+Afternic, Atom and Sedo use the same contiguous list partitioning. A
+market-owned batching function replaces the three implementations. The
+clients still choose their limits and issue their own requests. The market
+write service continues to own its sequential execution and result assembly.
