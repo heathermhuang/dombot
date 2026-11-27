@@ -1,4 +1,5 @@
 import { tldOf } from '../../shared/tlds';
+import { collectBoundedBytes } from '../../shared/bounded-bytes';
 import {
   RateLimitError,
   InvalidResponseError,
@@ -181,29 +182,18 @@ export function createDynadotFetch(
         headers.set('Retry-After', String(seconds));
       }
       const reader = response.body?.getReader();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
+      let body = new Uint8Array();
       if (reader) {
         try {
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > MAX_RESPONSE_BYTES) {
-              await reader.cancel();
-              throw new Error('Dynadot response exceeds the size limit.');
-            }
-            chunks.push(value);
+          const bytes = await collectBoundedBytes(reader, MAX_RESPONSE_BYTES);
+          if (!bytes) {
+            await reader.cancel();
+            throw new Error('Dynadot response exceeds the size limit.');
           }
+          body = bytes;
         } finally {
           reader.releaseLock();
         }
-      }
-      const body = new Uint8Array(size);
-      let offset = 0;
-      for (const chunk of chunks) {
-        body.set(chunk, offset);
-        offset += chunk.byteLength;
       }
       if (request && pricingContext) {
         let parsed:

@@ -138,6 +138,28 @@ describe('Park.io pilot read contract', () => {
       ),
     ).rejects.toThrow('export_rejected');
   });
+  it('checks the whole byte budget before strict UTF-8 decoding', async () => {
+    await expect(
+      readBounded(new Response(new Uint8Array([0xff]))),
+    ).rejects.toBeInstanceOf(TypeError);
+    let canceled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0xff]));
+        controller.enqueue(new Uint8Array(PARKIO_MAX_BYTES));
+      },
+      cancel() {
+        canceled++;
+      },
+    });
+    await expect(readBounded(new Response(body))).rejects.toThrow(
+      'export_too_large',
+    );
+    expect(canceled).toBe(1);
+    await expect(readBounded(new Response(null))).rejects.toThrow(
+      'empty_response',
+    );
+  });
   it('encrypts session data and binds it to an owner and root', async () => {
     const secret = 'synthetic-pilot-root-'.repeat(3);
     const sealed = await sealPilot(secret, 'owner-a', { cookies: [cookie] });

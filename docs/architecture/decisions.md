@@ -408,3 +408,16 @@ retains its header and date policy. Each translates quote violations to
 its existing `invalid_csv` error. The tolerant tokenizer remains available
 to spreadsheet imports. Pilot inspection uses the already validated rows
 and returns only counters and its existing safe header metadata.
+
+## A32. Bounded byte collection and protocol cleanup have distinct owners
+
+One bounded chunk consumer counts bytes before visiting them. Text
+readers decode incrementally, and byte readers collect the original bytes
+for hashing, signing, response replay or strict decoding. Each caller
+retains its reader cancellation and error behavior. The proxy scheduler
+still returns its existing validation response on an oversized command.
+
+The hosted and tenant Park.io readers use the same strict decoder after
+successful collection and cancellation. Each retains its original error
+class. The CDP browser function and provisioning asset deadline run under
+their own execution contracts.

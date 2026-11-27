@@ -3,6 +3,7 @@ import { hasStrictCsvQuoting, parseCsv } from './csv';
 import { assertDomainName, toAscii } from './domain-name';
 import { importedRow } from './imported-domains';
 import type { Domain } from './domain';
+import { collectBoundedBytes } from './bounded-bytes';
 
 export const PARKIO_MAX_BYTES = 2 * 1024 * 1024;
 export const PARKIO_MAX_ROWS = 10000;
@@ -14,6 +15,27 @@ export class ParkioError extends Error {
     super(code);
   }
 }
+/** Read a Park.io document within the byte budget before validating UTF-8. */
+export async function readParkioResponseText(
+  body: ReadableStream<Uint8Array> | null,
+  BodyError: new (
+    code: 'empty_response' | 'export_too_large',
+  ) => Error = ParkioError,
+): Promise<string> {
+  const reader = body?.getReader();
+  if (!reader) throw new BodyError('empty_response');
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await collectBoundedBytes(reader, PARKIO_MAX_BYTES);
+    if (!bytes) throw new BodyError('export_too_large');
+  } finally {
+    await reader.cancel();
+  }
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+    bytes,
+  );
+}
+
 const day = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)

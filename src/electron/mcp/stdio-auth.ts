@@ -5,6 +5,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import type { StdioConfig } from './stdio-config';
+import { collectBoundedBytes } from '../../shared/bounded-bytes';
 
 // The file key never crosses TCP. Authenticate each request and its complete
 // response, rather than trusting a reachability check followed by a bearer send.
@@ -40,30 +41,16 @@ function endpoint(value: string): string {
 async function bodyBytes(value: Request | Response): Promise<ArrayBuffer> {
   const reader = value.body?.getReader();
   if (!reader) return new ArrayBuffer(0);
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   try {
-    let chunk = await reader.read();
-    while (!chunk.done) {
-      const value = chunk.value;
-      size += value.byteLength;
-      if (size > MAX_MESSAGE_BYTES) {
-        await reader.cancel();
-        throw new Error('Local MCP message is too large');
-      }
-      chunks.push(value);
-      chunk = await reader.read();
+    const bytes = await collectBoundedBytes(reader, MAX_MESSAGE_BYTES);
+    if (!bytes) {
+      await reader.cancel();
+      throw new Error('Local MCP message is too large');
     }
+    return bytes.buffer;
   } finally {
     reader.releaseLock();
   }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes.buffer;
 }
 
 function requestMessage(

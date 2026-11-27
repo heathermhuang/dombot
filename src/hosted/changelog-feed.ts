@@ -9,6 +9,7 @@ import {
 } from './changelog-archive-schema';
 import type { ArchiveRoot, ArchivePart } from './changelog-archive-schema';
 import type { ChangelogEntry } from './changelog-schema';
+import { collectBoundedBytes } from '../shared/bounded-bytes';
 
 export const changelogRefreshMs = 5 * 60 * 1000;
 const retryDelayMs = 60 * 1000;
@@ -101,30 +102,17 @@ async function readBytes(
     await response.body?.cancel().catch(() => {});
     throw Error('Archive source unavailable');
   }
-  const reader = response.body.getReader(),
-    chunks: Uint8Array[] = [];
-  let size = 0;
+  const reader = response.body.getReader();
   try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > limit) throw Error('Archive document exceeds its safe size');
-      chunks.push(next.value);
-    }
+    const bytes = await collectBoundedBytes(reader, limit);
+    if (!bytes) throw Error('Archive document exceeds its safe size');
+    return bytes;
   } catch (error) {
     await reader.cancel().catch(() => {});
     throw error;
   } finally {
     reader.releaseLock();
   }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
 }
 const json = (bytes: Uint8Array): unknown =>
   JSON.parse(new TextDecoder().decode(bytes));

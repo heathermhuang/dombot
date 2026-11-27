@@ -1,5 +1,9 @@
 import { hasStrictCsvQuoting, parseCsv } from '../shared/csv';
-import { PARKIO_MAX_BYTES, PARKIO_MAX_ROWS } from '../shared/parkio';
+import {
+  PARKIO_MAX_BYTES,
+  PARKIO_MAX_ROWS,
+  readParkioResponseText,
+} from '../shared/parkio';
 import { assertDomainName } from '../shared/domain-name';
 
 export const PARKIO_ORIGIN = 'https://park.io';
@@ -232,30 +236,7 @@ export async function readBounded(
       response.status === 429 ? 'rate_limited' : 'export_rejected',
     );
   }
-  const reader = response.body?.getReader();
-  if (!reader) throw new PilotError('empty_response');
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      length += part.value.byteLength;
-      if (length > PARKIO_MAX_BYTES) throw new PilotError('export_too_large');
-      chunks.push(part.value);
-    }
-  } finally {
-    await reader.cancel();
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const part of chunks) {
-    bytes.set(part, offset);
-    offset += part.length;
-  }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
-    bytes,
-  );
+  return readParkioResponseText(response.body, PilotError);
 }
 
 async function key(secret: string, actor: string): Promise<CryptoKey> {

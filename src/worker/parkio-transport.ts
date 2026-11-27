@@ -4,7 +4,7 @@ import {
 } from '../shared/parkio-cookies';
 import {
   ParkioError,
-  PARKIO_MAX_BYTES,
+  readParkioResponseText,
   parkioCredentialSchema,
   parseParkioExport,
   type ParkioCredential,
@@ -19,32 +19,6 @@ export {
   parkioCookieHeader,
   rotateParkioCookies,
 } from '../shared/parkio-cookies';
-async function bounded(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new ParkioError('empty_response');
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      bytes += part.value.byteLength;
-      if (bytes > PARKIO_MAX_BYTES) throw new ParkioError('export_too_large');
-      chunks.push(part.value);
-    }
-  } finally {
-    await reader.cancel();
-  }
-  const all = new Uint8Array(bytes);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.byteLength;
-  }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
-    all,
-  );
-}
 export type ParkioReadResult = {
   credential: ParkioCredential | null;
   accountIdentityVerified?: boolean;
@@ -112,7 +86,7 @@ export async function readParkio(
       await response.body?.cancel();
       throw new ParkioError('sign_in_required');
     }
-    return bounded(response);
+    return readParkioResponseText(response.body);
   };
   try {
     const accountUrl = parkioAccountUrl(credential.accountPath),

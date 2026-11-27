@@ -301,3 +301,11 @@
   scanner matched on all 19,608 inputs. The local Park.io and CSV
   baseline passed 136 cases. After migration, all 142 cases passed,
   along with typecheck, lint and the architecture check.
+- Unified stream byte counting and assembly across Park.io, Dynadot,
+  changelog, local MCP and the proxy scheduler, and reused the same count
+  in the shared incremental UTF-8 decoder. The baseline and migrated
+  suites each passed 103 cases. Added fixtures prove that Park.io reports
+  an oversized body before decoding bad bytes, and preserves the existing
+  missing-body and malformed-text outcomes. Typecheck, lint, architecture
+  and engine package validation passed. `.35` and `.36` record the two
+  independently verified engine revisions.
