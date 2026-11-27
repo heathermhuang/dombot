@@ -376,6 +376,7 @@ export class SellerHubClient {
           0,
         );
       },
+      { preserveHttpErrorStatus: true },
     );
     const took = this.clock.now() - started;
     if (took > SLOW_CALL_MS) {

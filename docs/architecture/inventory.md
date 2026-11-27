@@ -138,3 +138,7 @@ owns fetch and text-body failure classification for five adapters.
 Adapters supply typed errors and retain wire parsing and provider status
 rules. The transport feeds the retry runner through each adapter's
 existing eligibility policy.
+
+Dynadot and Spaceship classify a known unsuccessful HTTP response using
+its received status and headers when its body is unreadable. The caller's
+existing retry decision and limiter then govern the next attempt.

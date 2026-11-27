@@ -499,6 +499,7 @@ export class DynadotClient {
               0,
             );
           },
+          { preserveHttpErrorStatus: true },
         );
         const took = this.clock.now() - started;
         let parsed: unknown;

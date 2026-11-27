@@ -703,3 +703,11 @@ request IDs and endpoint logging. Dynadot keeps body consumption inside
 the same serial turn. Dynadot and Spaceship reads now reach their existing
 typed retry policy when the response body fails. Their writes remain
 one-shot with the provider's typed transport error.
+
+## A66. Dynadot and Spaceship retain a received REST refusal
+
+If a failed HTTP response loses its body, Dynadot and Spaceship pass its
+status and headers through their existing rejection paths. That keeps an
+authentication refusal terminal and applies a confirmed 429's cooldown.
+A successful HTTP response whose body fails still uses the typed
+transport failure. Other adapters retain their body-failure policy.

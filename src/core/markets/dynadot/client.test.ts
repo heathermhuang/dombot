@@ -165,6 +165,37 @@ describe('transport', () => {
     },
   );
 
+  it.each([401, 429])(
+    'preserves HTTP %s when its response body times out',
+    async (status) => {
+      let attempt = 0;
+      const { dynadot, calls, sleeps } = client(() =>
+        attempt++ === 0
+          ? new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(
+                    new DOMException('Body timed out', 'TimeoutError'),
+                  );
+                },
+              }),
+              { status, headers: { 'Retry-After': '8' } },
+            )
+          : { body: fx.accountInfo },
+      );
+      const request = dynadot.accountInfo();
+      if (status === 429) {
+        await request;
+        expect(calls).toHaveLength(2);
+        expect(sleeps).toEqual([8000]);
+      } else {
+        await expect(request).rejects.toMatchObject({ code: 'AUTH', status });
+        expect(calls).toHaveLength(1);
+        expect(sleeps).toEqual([]);
+      }
+    },
+  );
+
   it('counts a paced retry toward the next exponential delay', async () => {
     const replies = [
       { status: 429, body: { code: 429 } },

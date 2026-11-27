@@ -674,3 +674,26 @@
   a no-response or 5xx check. Atom, Dynadot and Spaceship add the same
   typed rate-limit code, Afternic uses its HTTP status, and Sedo consults
   the provider busy-fault set.
+- The `.69` full suite passed 3,664 tests with two default skips. An
+  additional receipt exposed two gaps before final qualification. On
+  Dynadot and Spaceship, a body timeout after HTTP 401 could trigger
+  another attempt and a body timeout after HTTP 429 could retry at 2 s
+  despite an 8 s header. Both adapters now retain HTTP status and headers
+  from a known refusal. The four regressions passed along with all 218
+  market cases and 293 Node 22 market, write-coordinator and scheduler
+  tests. Typecheck, lint, architecture, changelog, engine `.70` admission
+  and the self-hosted, tenant and provisioner dry-runs passed. The four
+  packaged Web assets still match `.66`.
+- The final `.70` full suite passed 3,668 tests across 338 files with
+  two default skips. Security and relay suites passed four tests each
+  during this batch. The graph covered 708 files, 3,044 edges and 40
+  namespace owners with zero static cycles.
+- Reproduced the distinct local registrar SDK handoff through the same
+  wrappers used by a linked Dynadot market account. The inner registrar
+  transport recorded a received 429 with an 8 s header before its stream
+  failed. The market request on the same key started at 0 ms. The next
+  registrar read still saw a local 429 with the original delay and did
+  not send upstream. That establishes the remaining scope for a shared
+  cooldown handoff. The same probe reproduced on the pre-batch commit
+  `3595c467`. Hosted scheduler and circuit behavior have their own
+  existing admission contract.
