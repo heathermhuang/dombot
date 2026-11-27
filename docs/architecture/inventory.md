@@ -107,3 +107,11 @@ The [root-key module](../../src/shared/root-key.mjs) owns the Worker
 root's binary derivation and the shared CLI/Worker generation handshake.
 Worker key policy chooses purpose-specific labels and salts. Worker
 retirement owns D1 lease state and validates requests at the HTTP boundary.
+
+## Market request pacing
+
+The [market limiter](../../src/core/markets/rate-limit.ts) owns per-key
+budget, serial turns, cooldown and numeric Retry-After delays. Provider
+adapters classify terminal and retryable outcomes. The hosted Dynadot
+scheduler owns coordinated admission and its persisted cooldown across
+isolates.

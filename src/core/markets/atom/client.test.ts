@@ -122,18 +122,26 @@ describe('transport', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('pauses on 429 and reports a daily limit with its numbers', async () => {
-    const { atom } = client(() => ({
-      status: 429,
-      body: fx.dailyLimit,
-      headers: { 'retry-after': '5' },
-    }));
-    const error = await caught(atom.getAppraisal('brightloom.com'));
-    expect(error.code).toBe('DAILY_LIMIT');
-    expect(error.dailyLimit).toBe(10);
-    expect(error.usedToday).toBe(10);
-    expect(error.retryable).toBe(false);
-  });
+  it.each([
+    ['5', [5000]],
+    [undefined, []],
+  ])(
+    'reports a daily limit and honors Retry-After %s',
+    async (header, delay) => {
+      const { atom, sleeps } = client(() => ({
+        status: 429,
+        body: fx.dailyLimit,
+        headers: header === undefined ? undefined : { 'retry-after': header },
+      }));
+      const error = await caught(atom.getAppraisal('brightloom.com'));
+      expect(error.code).toBe('DAILY_LIMIT');
+      expect(error.dailyLimit).toBe(10);
+      expect(error.usedToday).toBe(10);
+      expect(error.retryable).toBe(false);
+      await caught(atom.getAppraisal('different.com'));
+      expect(sleeps).toEqual(delay);
+    },
+  );
 
   it('rejects a body that is not JSON', async () => {
     const { atom } = client(() => ({ body: '<html>maintenance</html>' }));

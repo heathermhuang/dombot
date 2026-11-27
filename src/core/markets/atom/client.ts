@@ -547,8 +547,7 @@ export class AtomClient {
       body = undefined;
     }
     if (response.status === 429) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      if (retryAfter > 0) this.limiter.pause(retryAfter * 1000);
+      this.limiter.pauseForRetryAfter(response.headers);
       const said = failureOf(body);
       const daily = said?.code === 'DAILY_LIMIT' || said?.dailyLimit != null;
       throw new AtomError(

@@ -37,7 +37,14 @@ describe('pacedFetch', () => {
     ]);
   });
 
-  it('pauses everyone on the limiter after a 429', async () => {
+  it.each([
+    ['30', 30_000],
+    ['1.5', 1500],
+    ['0', 60_000],
+    ['-2', 60_000],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', 60_000],
+    [null, 60_000],
+  ])('pauses the shared limiter for Retry-After %s', async (header, delay) => {
     const clock = fakeClock();
     const limiter = new RateLimiter(clock, 60);
     const fetch = pacedFetch(
@@ -45,14 +52,14 @@ describe('pacedFetch', () => {
       async () =>
         new Response('slow down', {
           status: 429,
-          headers: { 'retry-after': '30' },
+          headers: header === null ? {} : { 'retry-after': header },
         }),
       { pauseMs: 60_000 },
     );
     await fetch('https://api.dynadot.com/a');
     // The market client's next call waits out Retry-After.
     await limiter.take();
-    expect(clock.slept).toEqual([30_000]);
+    expect(clock.slept).toEqual([delay]);
   });
 });
 

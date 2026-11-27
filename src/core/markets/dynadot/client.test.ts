@@ -469,21 +469,25 @@ describe('wire', () => {
 });
 
 describe('dynadotPacedFetch', () => {
-  it('pauses the key’s limiter when Dynadot’s envelope says 429', async () => {
+  it.each([
+    ['2.5', 2500],
+    [undefined, 60_000],
+  ])('pauses on an envelope 429 with Retry-After %s', async (header, delay) => {
     const { clock, sleeps } = fakeClock();
     // The market client's limiter for this key, first made with a fake clock.
-    const limiter = dynadotLimiter('paced-test', clock);
+    const limiter = dynadotLimiter(`paced-test-${header}`, clock);
     const fetch = dynadotPacedFetch(
-      'paced-test',
+      `paced-test-${header}`,
       async () =>
         new Response(JSON.stringify({ code: 429, message: 'Too many' }), {
           status: 200,
+          headers: header === undefined ? {} : { 'Retry-After': header },
         }),
     );
     const response = await fetch('https://api.dynadot.com/restful/v2/x');
     // registrar-client still reads the body.
     expect(await response.json()).toEqual({ code: 429, message: 'Too many' });
     await limiter.take();
-    expect(sleeps).toEqual([60_000]);
+    expect(sleeps).toEqual([delay]);
   });
 });

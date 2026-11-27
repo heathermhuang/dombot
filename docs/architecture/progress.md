@@ -613,3 +613,12 @@
   Similar headers in the renderer, hosted observations and the Dynadot
   proxy also carry other deadline units or provider policies. The
   first comparison will use the market clients and the paced transport.
+
+## Market request pacing and response classification
+
+- Moved four numeric Retry-After callers onto the market limiter.
+  The 152 baseline and migrated targeted tests agree, including
+  fractional seconds, a date, zero, negatives, a missing delay and
+  Dynadot's successful HTTP response with an envelope limit. Atom still
+  adds no pause when the header is missing. Typecheck, lint, the
+  architecture scan, the Web build and engine `.64` admission passed.

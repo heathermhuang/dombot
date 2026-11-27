@@ -652,3 +652,12 @@ same raw-key primitive. The hosted Park.io pilot derives a non-exportable
 AES key from its actor-specific input using its existing contract. The
 rotation CLI generates the next secret; D1 remains the authority for
 admission, draining and retirement.
+
+## A60. A market limiter owns numeric Retry-After delays
+
+Atom, Spaceship, Dynadot and paced fetch use the same conversion from a
+positive numeric header to milliseconds. Callers choose when to treat a
+response as rate-limited and what to do when a delay is absent. In
+particular, Atom has no fallback pause. Afternic records its seconds on an
+error, while the Dynadot proxy layer and browser pricing consume their
+existing deadline contracts, including date-based cases.

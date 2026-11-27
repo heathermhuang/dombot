@@ -74,6 +74,13 @@ export class RateLimiter {
     this.pausedUntil = Math.max(this.pausedUntil, this.clock.now() + ms);
   }
 
+  /** Apply a numeric Retry-After once the caller has classified its response. */
+  pauseForRetryAfter(headers: Headers, fallbackMs?: number): void {
+    const seconds = Number(headers.get('Retry-After'));
+    const delayMs = seconds > 0 ? seconds * 1000 : fallbackMs;
+    if (delayMs !== undefined) this.pause(delayMs);
+  }
+
   private refill(): void {
     const now = this.clock.now();
     const perMs = this.capacity / 60_000;
@@ -127,10 +134,8 @@ export function pacedFetch(
       // request doesn't start while this one is still arriving.
       return limiter.serial ? buffered(r) : r;
     });
-    if (await rateLimited(response)) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      limiter.pause(retryAfter > 0 ? retryAfter * 1000 : options.pauseMs);
-    }
+    if (await rateLimited(response))
+      limiter.pauseForRetryAfter(response.headers, options.pauseMs);
     return response;
   };
 }

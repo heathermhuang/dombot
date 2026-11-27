@@ -518,10 +518,7 @@ export class DynadotClient {
     const code = envelopeCode(parsed);
     const status = !response.ok ? response.status : (code ?? response.status);
     if (status === 429) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      this.limiter.pause(
-        retryAfter > 0 ? retryAfter * 1000 : RATE_LIMIT_PAUSE_MS,
-      );
+      this.limiter.pauseForRetryAfter(response.headers, RATE_LIMIT_PAUSE_MS);
     }
     if (status < 200 || status >= 300) {
       const message = messageOf(parsed) ?? `Dynadot answered HTTP ${status}.`;

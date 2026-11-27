@@ -395,10 +395,7 @@ export class SellerHubClient {
       parsed = undefined;
     }
     if (response.status === 429) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      this.limiter.pause(
-        retryAfter > 0 ? retryAfter * 1000 : RATE_LIMIT_PAUSE_MS,
-      );
+      this.limiter.pauseForRetryAfter(response.headers, RATE_LIMIT_PAUSE_MS);
     }
     if (!response.ok) {
       const spaceshipCode = response.headers.get('spaceship-error-code');
