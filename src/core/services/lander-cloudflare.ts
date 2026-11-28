@@ -1,6 +1,9 @@
-import type { DocReadGuard } from '../storage/doc-store';
 import { z } from 'zod';
-import { landerDnsConnection, LanderDnsError } from './lander-dns-connection';
+import {
+  landerDnsConnection,
+  LanderDnsError,
+  type LanderDnsGuard,
+} from './lander-dns-connection';
 import { resolveNameservers } from '../dns';
 import { canonicalDomain } from '../../shared/publication';
 import {
@@ -57,7 +60,7 @@ export class LanderCloudflare {
   constructor(
     readonly accountId: string,
     readonly fetcher: typeof fetch = fetch,
-    lease?: DocReadGuard,
+    admission?: LanderDnsGuard,
   ) {
     // Worker fetch rejects an unrelated class instance as its receiver.
     this.fetcher = (input, init) => fetcher(input, init);
@@ -69,7 +72,7 @@ export class LanderCloudflare {
         idSchema.safeParse(credentials.accountId).success,
       'Connect an enabled Cloudflare DNS account with its exact account ID.',
       fetcher,
-      lease,
+      admission,
     );
   }
   async call(path: string, method = 'GET', body?: unknown) {

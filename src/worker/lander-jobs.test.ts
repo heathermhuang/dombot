@@ -371,8 +371,15 @@ describe('durable exact lander manifests and recovery', () => {
     },
     12000,
   );
-  it.each(['release the lease', 'request restore'] as const)(
-    'stops a real Lander write if another request can %s during connection admission',
+  it.each([
+    'release the lease',
+    'request restore',
+    'edit the draft',
+    'replace the publication',
+    'pause the page',
+    'refresh control',
+  ] as const)(
+    'qualifies a real Lander write if another request can %s during connection admission',
     async (action) => {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -466,13 +473,56 @@ describe('durable exact lander manifests and recovery', () => {
             )
             .bind(id)
             .run();
-        } else {
+        } else if (action === 'request restore') {
           const recovery = new LanderJobs(store, observation, fetcher);
           await recovery.restore(id);
+        } else {
+          const listing = review.items[0].publication!.id;
+          const saved = await store.get(listing);
+          if (action === 'edit the draft')
+            await store.save(
+              { ...saved.draft, description: 'new private terms' },
+              saved.revision,
+            );
+          else if (action === 'replace the publication') {
+            const next = await store.prepare(
+              [{ id: listing, revision: saved.revision }],
+              observation,
+            );
+            await store.publish(next.id, observation);
+            const changed = await store.get(listing);
+            expect(changed.revision).toBe(saved.revision);
+            expect(changed.published?.revision).not.toBe(
+              saved.published?.revision,
+            );
+          } else if (action === 'pause the page')
+            await store.availability(
+              listing,
+              saved.operationalRevision,
+              'paused',
+            );
+          else
+            await db
+              .prepare('UPDATE sale_drafts SET control_expires_at=? WHERE id=?')
+              .bind(Date.now() + 90_000, listing)
+              .run();
         }
         release.resolve();
         await work;
-        expect(writes).toBe(0);
+        expect(writes).toBe(action === 'refresh control' ? 1 : 0);
+        if (
+          [
+            'edit the draft',
+            'replace the publication',
+            'pause the page',
+          ].includes(action)
+        ) {
+          expect((await jobs.get(id)).items[0]).toMatchObject({
+            state: 'held',
+            reason: expect.stringContaining('listing or public terms changed'),
+            dnsProgress: { tracked: 0, verified: 0 },
+          });
+        }
         if (action === 'request restore') {
           const checkpoint = await db
             .prepare('SELECT state,sealed FROM lander_items WHERE job_id=?')
@@ -640,6 +690,29 @@ describe('durable exact lander manifests and recovery', () => {
     await expect(jobs.approve(id, review.digest!)).rejects.toThrow(/manifest/);
     expect(writes).toBe(0);
   });
+  it('can connect the already published revision while the approved draft has unpublished edits', async () => {
+    const draft = emptySale(domain, 'none');
+    draft.priceSource = null;
+    const originalRevision = await store.save(draft, null);
+    const publishing = await store.prepare(
+      [{ id: draft.id, revision: originalRevision }],
+      observation,
+    );
+    const [receipt] = await store.publish(publishing.id, observation);
+    await store.save(
+      { ...draft, description: 'private change before review' },
+      originalRevision,
+    );
+    const { id, review } = await prepared();
+    expect(review.items[0].publication?.revision).toBe(receipt.revision);
+    await jobs.approve(id, review.digest!);
+    await tick();
+    expect(writes).toBe(1);
+    expect((await store.get(draft.id)).published?.revision).toBe(
+      receipt.revision,
+    );
+  });
+
   it('restores exact changed web routing while preserving unrelated later edits', async () => {
     const { id, review } = await prepared(),
       original = structuredClone(records);
@@ -652,6 +725,11 @@ describe('durable exact lander manifests and recovery', () => {
       content: 'later-owner-edit',
       ttl: 1800,
     });
+    const latest = await store.get(review.items[0].publication!.id);
+    await store.save(
+      { ...latest.draft, description: 'draft edited after connection' },
+      latest.revision,
+    );
     await jobs.restore(id);
     for (let n = 0; n < 6; n++) await tick('detached');
     expect(records).toEqual([

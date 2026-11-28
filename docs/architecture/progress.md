@@ -1864,3 +1864,24 @@
   All four Web assets match `.130`, both migration streams are
   unchanged and the dependency graph has 717 sources, 3,104 edges,
   and no runtime or type-inclusive cycles.
+
+## Approved listing revision at DNS dispatch
+
+- The real Lander fixture blocked a late draft edit, replacement
+  publication and page pause. The step recorded a hold and cleared the
+  unsent intent. Refreshing control evidence without
+  changing the reviewed revisions was accepted.
+- An existing publication can still precede the approved private draft.
+  Automatic publication uses the resulting operational revision, and
+  restore remains executable after subsequent private edits.
+- An independent local fixture moved a Lander job to restore while its
+  automatic Sales publication was preparing. DNS stayed unsent, but the
+  old step still published the page. Publication transaction admission
+  is the next batch.
+- Final Node 22 verification covered 82 files with 1,591 passes and one
+  default skip, including the final 104 native DNS tests. Engine `.132`
+  provenance, architecture, lint, typecheck, D1 lineage, security,
+  Relay, Demo, site and seven Worker dry-runs passed. All four Web
+  assets match `.131`, both migration streams are unchanged, and
+  the graph has 717 sources, 3,101 edges and no runtime or type-inclusive
+  cycles.

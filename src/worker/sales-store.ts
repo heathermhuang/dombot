@@ -717,6 +717,20 @@ export class SalesStore {
       this.db.prepare('DELETE FROM published_sales WHERE id=?').bind(id),
     ]);
   }
+  /** Recheck the reviewed draft and published page at final DNS admission. */
+  checkDnsPublication(
+    id: string,
+    draftRevision: string,
+    operationalRevision: string,
+    publicationRevision: string,
+  ): D1PreparedStatement {
+    return this.db
+      .prepare(
+        "SELECT 1 FROM sale_drafts d JOIN published_sales p ON p.id=d.id WHERE d.id=? AND d.revision=? AND d.operational_revision=? AND d.availability='available' AND p.revision=?",
+      )
+      .bind(id, draftRevision, operationalRevision, publicationRevision);
+  }
+
   async removeNames(names: string[]): Promise<void> {
     const hashes = await Promise.all(
       [...new Set(names.map(canonicalDomain))].map((name) =>

@@ -82,17 +82,29 @@ export class DocumentCollectionChanged extends Error {
   }
 }
 
-/** A host-owned SELECT that can share a transaction with document admission. */
+/** Host-owned reads that can share the document admission transaction. */
 export class D1ReadGuard implements DocReadGuard {
   constructor(
     readonly db: D1Database,
-    readonly prepare: () => D1PreparedStatement,
+    private readonly prepare: () => D1PreparedStatement | D1PreparedStatement[],
     readonly isLive: () => boolean = () => true,
   ) {}
 
-  async isCurrent(): Promise<boolean> {
+  async isCurrent(
+    additional: readonly D1PreparedStatement[] = [],
+  ): Promise<boolean> {
+    if (!this.isLive()) return false;
+    const prepared = this.prepare();
+    const selected = Array.isArray(prepared) ? prepared : [prepared];
+    if (!selected.length) return false;
+    const statements = [...additional, ...selected];
+    if (statements.length === 1)
+      return Boolean(await statements[0].first()) && this.isLive();
+    const results = await this.db.batch(statements);
     return (
-      this.isLive() && Boolean(await this.prepare().first()) && this.isLive()
+      results.length === statements.length &&
+      results.every((result) => result.results.length > 0) &&
+      this.isLive()
     );
   }
 }
@@ -202,18 +214,9 @@ export class D1DocStore implements DocStore {
       if (expected === null) return false;
       const admission = this.versionAdmission(expected);
       if (!guard) return Boolean(await admission.first());
-      if (
-        !(guard instanceof D1ReadGuard) ||
-        guard.db !== this.db ||
-        !guard.isLive()
-      )
-        return false;
-      const results = await this.db.batch([admission, guard.prepare()]);
-      return (
-        results.length === 2 &&
-        results.every((result) => result.results.length > 0) &&
-        guard.isLive()
-      );
+      return guard instanceof D1ReadGuard && guard.db === this.db
+        ? guard.isCurrent([admission])
+        : false;
     };
     const commit: DocWriteCondition['commit'] = async (
       changes,

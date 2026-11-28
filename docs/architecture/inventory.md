@@ -404,3 +404,8 @@ Native DNS combines its saved registrar authority with a host-owned
 D1 lease SELECT in the final transaction. Lander jobs retain ownership
 of phase checks and intent, and the scoped Dynadot initialization
 retains ownership of its lock and deadline.
+
+Forward Lander dispatch includes an approved Sales draft and publication
+projection. The Sales store owns the D1 listing predicate. The DNS
+storage adapter combines it with the job lease and connection checks.
+Restore continues to use the retained recovery record.

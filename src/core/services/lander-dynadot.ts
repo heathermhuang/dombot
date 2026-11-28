@@ -1,8 +1,11 @@
-import type { DocReadGuard } from '../storage/doc-store';
 import { sha256Hex } from '../../shared/sha256';
 import { encodeBase64 } from '../../shared/base64.mjs';
 import { z } from 'zod';
-import { landerDnsConnection, LanderDnsError } from './lander-dns-connection';
+import {
+  landerDnsConnection,
+  LanderDnsError,
+  type LanderDnsGuard,
+} from './lander-dns-connection';
 import { createDynadotFetch } from './dynadot-transport';
 import { resolveNameservers } from '../dns';
 import { canonicalDomain } from '../../shared/publication';
@@ -45,7 +48,7 @@ export class LanderDynadot {
   constructor(
     readonly accountId: string,
     readonly fetcher: typeof fetch = fetch,
-    lease?: DocReadGuard,
+    admission?: LanderDnsGuard,
   ) {
     this.connection = landerDnsConnection(
       accountId,
@@ -53,7 +56,7 @@ export class LanderDynadot {
       (credentials) => Boolean(credentials.apiKey && credentials.apiSecret),
       'Connect the enabled Dynadot account controlling this domain.',
       fetcher,
-      lease,
+      admission,
     );
     // Run admission from the paced transport's send callback, after its queue.
     this.send = createDynadotFetch(this.connection.send);

@@ -1358,3 +1358,17 @@ lease still owns that checkpoint. The scoped Dynadot initialization
 checks its domain lock and the live
 configured scope through the same dispatch path. Recovery continues
 to preserve confirmed receipts and reconcile uncertain submissions.
+
+## A119. Check the approved publication with native DNS dispatch
+
+Forward DNS dispatch checks the approved draft revision, published
+revision and the observed available state in the same D1 transaction as
+the job lease and registrar connection. Draft and publication revisions
+are separate because an existing published page can precede the draft
+being reviewed. Publishing for the approved job refreshes its own
+operational revision before DNS admission. The observed ownership
+deadline still applies at handoff.
+
+Restore uses its existing retained plan and recovery authorization.
+Editing or pausing a page during forward admission stops the write
+with a publication diagnostic and clears its definitely unsent intent.

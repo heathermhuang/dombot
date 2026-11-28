@@ -17,11 +17,22 @@ export class LanderDnsError extends Error {
   }
 }
 
+export interface LanderDnsGuard extends DocReadGuard {
+  rejection?(): Promise<LanderDnsError>;
+}
+
+export function expiredDnsLease(): LanderDnsError {
+  return new LanderDnsError(
+    'DNS_LEASE',
+    'The connection lease is no longer valid. No DNS request was sent.',
+  );
+}
+
 /** These errors are raised by admission before dispatch, or by a stale read. */
 export function isDnsAdmissionError(error: unknown): error is LanderDnsError {
   return (
     error instanceof LanderDnsError &&
-    (error.code === 'DNS_CONNECTION' || error.code === 'DNS_LEASE')
+    ['DNS_CONNECTION', 'DNS_LEASE', 'DNS_PUBLICATION'].includes(error.code)
   );
 }
 
@@ -32,7 +43,7 @@ export function landerDnsConnection(
   configured: (credentials: RegistrarCredentials) => boolean,
   accountError: string,
   fetcher: typeof fetch,
-  lease?: DocReadGuard,
+  admission?: LanderDnsGuard,
 ) {
   const resolve = () => {
     const account = accountById(accountId);
@@ -53,14 +64,11 @@ export function landerDnsConnection(
   };
   let captured: ReturnType<typeof captureAuthority> | undefined;
   const capture = () => (captured ??= captureAuthority());
-  async function requireCurrent(guard?: DocReadGuard) {
+  async function requireCurrent(guard?: LanderDnsGuard) {
     const selected = await capture();
     if (!(await selected.authority?.isCurrent([], guard).catch(() => false))) {
       if (guard && !(await guard.isCurrent().catch(() => false)))
-        throw new LanderDnsError(
-          'DNS_LEASE',
-          'The connection lease is no longer valid. No DNS request was sent.',
-        );
+        throw (await guard.rejection?.()) ?? expiredDnsLease();
       throw new LanderDnsError(
         'DNS_CONNECTION',
         'The DNS account connection changed. Review the current account before continuing.',
@@ -77,7 +85,7 @@ export function landerDnsConnection(
       const { proxy } = await capture();
       const admit = async () => {
         await requireCurrent(
-          (init?.method ?? 'GET') === 'GET' ? undefined : lease,
+          (init?.method ?? 'GET') === 'GET' ? undefined : admission,
         );
       };
       return proxy

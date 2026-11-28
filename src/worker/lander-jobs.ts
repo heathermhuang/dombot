@@ -19,6 +19,7 @@ import {
 import {
   LanderDnsError,
   isDnsAdmissionError,
+  expiredDnsLease,
 } from '../core/services/lander-dns-connection';
 import { D1ReadGuard } from './storage/d1-doc-store';
 import {
@@ -549,16 +550,14 @@ export class LanderJobs {
     if (!r) return;
     const p = await this.store.open(r.sealed, payloadSchema),
       j = await this.job(r.job_id);
-    const leaseGuard = new D1ReadGuard(
-      this.store.db,
-      () =>
-        this.store.db
-          .prepare(
-            'SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>? AND j.state=?',
-          )
-          .bind(r.job_id, r.ordinal, r.generation, lease, Date.now(), j.state),
-      () => r.lease_until > Date.now(),
-    );
+    const readLease = () =>
+      this.store.db
+        .prepare(
+          'SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>? AND j.state=?',
+        )
+        .bind(r.job_id, r.ordinal, r.generation, lease, Date.now(), j.state);
+    const leaseIsLive = () => r.lease_until > Date.now();
+    const leaseGuard = new D1ReadGuard(this.store.db, readLease, leaseIsLive);
     const save = async (
       state: string,
       reason: string | null = null,
@@ -787,8 +786,8 @@ export class LanderJobs {
             'The approved parent or internal batch changed.',
             409,
           );
-        const saved = await this.store.get(plan.listing),
-          o = await this.observe(saved.draft);
+        let saved = await this.store.get(plan.listing);
+        const o = await this.observe(saved.draft);
         if (
           !o.available ||
           o.transactionState ||
@@ -810,10 +809,40 @@ export class LanderJobs {
             'The listing or public terms changed. Review a fresh connection.',
             409,
           );
+        const approvedPublication: { operationalRevision?: string } = {};
+        const publicationChanged = () =>
+          new LanderDnsError(
+            'DNS_PUBLICATION',
+            'The listing or public terms changed. Review a fresh connection.',
+          );
+        const forwardGuard = Object.assign(
+          new D1ReadGuard(
+            this.store.db,
+            () => [
+              readLease(),
+              this.store.checkDnsPublication(
+                plan.listing,
+                plan.revision,
+                approvedPublication.operationalRevision ?? '',
+                plan.publication.revision,
+              ),
+            ],
+            () =>
+              approvedPublication.operationalRevision !== undefined &&
+              leaseIsLive() &&
+              o.controlExpiresAt > Date.now(),
+          ),
+          {
+            rejection: async () =>
+              (await leaseGuard.isCurrent().catch(() => false))
+                ? publicationChanged()
+                : expiredDnsLease(),
+          },
+        );
         const provider = landerDnsProvider(
           plan.snapshot,
           this.fetcher,
-          leaseGuard,
+          j.state === 'restoring' ? leaseGuard : forwardGuard,
         );
         if (j.state !== 'restoring' && !this.dnsAllowed(plan.snapshot))
           throw new SalesError(
@@ -991,12 +1020,20 @@ export class LanderJobs {
             .bind(Date.now() + 120000, plan.publicationReview)
             .run();
           await this.store.publish(plan.publicationReview, this.observe);
-        } else if (saved.availability !== 'available')
+          saved = await this.store.get(plan.listing);
+        }
+        if (
+          saved.revision !== plan.revision ||
+          saved.published?.revision !== plan.publication.revision
+        )
+          throw publicationChanged();
+        if (saved.availability !== 'available')
           throw new SalesError(
             'PUBLICATION_PAUSED',
             'This page is paused or withdrawn. Review again.',
             409,
           );
+        approvedPublication.operationalRevision = saved.operationalRevision;
         let index = p.write?.index ?? 0;
         if (p.write?.state === 'verified') index++;
         for (let previous = 0; previous < index; previous++)
