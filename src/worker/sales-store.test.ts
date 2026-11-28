@@ -597,6 +597,79 @@ describe('sales transaction and privacy boundary', () => {
   });
 });
 describe('durable inquiry and outbox', () => {
+  it.each(['domain control', 'offer source'] as const)(
+    'checks the %s deadline at the inquiry write and preserves a committed receipt',
+    async (authority) => {
+      const draft = emptySale('fixture.example', sourcePriceFingerprint(price));
+      const offer =
+        authority === 'offer source'
+          ? { amount: '15000', currency: 'USD' }
+          : null;
+      if (offer) draft.mode = 'offer';
+      const revision = await store.save(draft, null);
+      const review = await store.prepare(
+        [{ id: draft.id, revision }],
+        observation,
+      );
+      await store.publish(review.id, observation);
+      const original = (await readPublicSale(db, draft.domain))!;
+      const previouslyAccepted = {
+        ...input(),
+        observedRevision: original.revision,
+        offer,
+      };
+      const existing = await inbox.intake(previouslyAccepted, original);
+
+      const { now } = (await db
+        .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+        .first<{ now: number }>())!;
+      const deadline = now + 500;
+      await db
+        .prepare(
+          offer
+            ? "UPDATE published_sales SET payload=json_set(payload,'$.sourceValidUntil',?) WHERE id=?"
+            : 'UPDATE sale_drafts SET control_expires_at=? WHERE id=?',
+        )
+        .bind(deadline, draft.id)
+        .run();
+      const observed = (await readPublicSale(db, draft.domain, now))!;
+      expect(observed.mode).toBe(offer ? 'offer' : 'inquiry');
+      const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const atomic = store.atomic.bind(store);
+      const delayed = vi
+        .spyOn(store, 'atomic')
+        .mockImplementationOnce(async (statements) => {
+          requestClock.mockRestore();
+          await waitForDeadline(deadline);
+          const current = await readPublicSale(db, draft.domain);
+          if (offer) expect(current?.mode).toBe('inquiry');
+          else expect(current).toBeNull();
+          return atomic(statements);
+        });
+      try {
+        await expect(
+          inbox.intake(
+            { ...input(), observedRevision: observed.revision, offer },
+            observed,
+          ),
+        ).rejects.toMatchObject({ code: 'REVISION_CHANGED', status: 409 });
+        expect(delayed).toHaveBeenCalledTimes(1);
+        expect(await inbox.intake(previouslyAccepted, observed)).toEqual(
+          existing,
+        );
+        expect(delayed).toHaveBeenCalledTimes(1);
+        for (const table of ['sales_leads', 'sales_tokens', 'sales_outbox'])
+          expect(
+            await db
+              .prepare(`SELECT count(*) AS total FROM ${table}`)
+              .first('total'),
+          ).toBe(1);
+      } finally {
+        requestClock.mockRestore();
+        delayed.mockRestore();
+      }
+    },
+  );
   it('accepts the full public form, uses signed original metadata, and returns only a receipt', async () => {
     const p = await live();
     const form = new URLSearchParams({

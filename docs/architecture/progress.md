@@ -2470,3 +2470,20 @@
   its price source expired. The public reader had already
   applied both deadlines. The work queue records the
   write-time cutoff as the next issue.
+
+## Public inquiry writes honor the database deadline
+
+- New inquiries check active domain control in the write
+  transaction. Offers also check the price-source deadline.
+  An expired request adds no lead, token or mail. An exact
+  retry returns a previously committed receipt.
+- The 70 Sales tests passed. On the installed `.147` package,
+  the public-route and publication-backup suites passed 31
+  tests with one skip. Architecture, typecheck, lint, D1
+  lineage, engine verification and seven Worker dry-runs
+  passed. All four packaged Web assets match `.146`. This
+  change adds no migration.
+- Separate Workerd fixtures delayed ordinary outbox claims
+  and acknowledgements until after their delivery lease
+  expired. Both still wrote. The work queue records the
+  same write-time cutoff for delivery mutations.

@@ -1794,3 +1794,14 @@ observations of the same loss avoid invalidating private drafts
 again. A restored DNS proof still requires fresh publication.
 Prior receipt replays remain acknowledgements and never apply
 their old effects to a newer publication.
+
+## A147. New public inquiries check eligibility at the D1 write
+
+The inquiry transaction compares control expiry and, for an
+offer, price-source expiry with the SQLite clock. The exact
+publication revision and eligible availability are checked in
+the same guard. A failed guard saves no inquiry, verification
+token or outbox entry.
+
+The request timestamp still records creation metadata. Exact
+retries of a previously accepted inquiry return its receipt.

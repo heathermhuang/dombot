@@ -282,8 +282,13 @@ export class SalesInquiryStore {
       await this.sales.atomic([
         ...('observedRevision' in input
           ? this.sales.guard(
-              `EXISTS(SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.id=? AND p.revision=? AND d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL}) AND d.control_expires_at>? AND (?=0 OR (d.availability='available' AND COALESCE(json_extract(p.payload,'$.sourceValidUntil'),9223372036854775807)>?)))`,
-              [listing, input.observedRevision, now, offer ? 1 : 0, now],
+              `EXISTS(
+                SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id
+                WHERE p.id=? AND p.revision=? AND d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL})
+                  AND d.control_expires_at>${SQLITE_NOW_MS}
+                  AND (?=0 OR (d.availability='available' AND COALESCE(json_extract(p.payload,'$.sourceValidUntil'),9223372036854775807)>${SQLITE_NOW_MS}))
+              )`,
+              [listing, input.observedRevision, offer ? 1 : 0],
             )
           : []),
         this.db

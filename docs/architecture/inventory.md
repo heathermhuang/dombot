@@ -537,3 +537,7 @@ observations. It commits the receipt, public eligibility and
 the publication revision fence together. Public availability
 states are shared by readers, directory discovery, inquiry
 admission and writers that act on the same states.
+
+The inquiry store checks current domain control and offer
+freshness in the D1 transaction that creates the inquiry,
+verification token and outbox entry.
