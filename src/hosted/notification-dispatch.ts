@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
-import { recipientEmailHash } from './verified-recipient';
+import {
+  recipientEmailHash,
+  verifiedWorkspaceRecipient,
+} from './verified-recipient';
 import {
   notificationPreferencesSchema,
   nextDailySlot,
@@ -16,12 +19,9 @@ import {
 } from './notification-preferences';
 
 const notificationFrom = 'accounts@mail.domains.domains';
-const notificationRecipient = `SELECT u.email FROM notification_preferences p
-  JOIN workspaces w ON w.id=p.workspace_id
-  JOIN users u ON u.workspace_id=w.id
-  JOIN sales_verified_recipients r ON r.workspace_id=p.workspace_id AND r.email_hash=p.email_hash
-  WHERE p.workspace_id=? AND p.revision=? AND p.email_hash=? AND w.enabled=1
-    AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)`;
+const notificationRecipient = `SELECT u.email ${verifiedWorkspaceRecipient}
+  AND r.email_hash=? AND EXISTS(
+    SELECT 1 FROM notification_preferences p WHERE p.workspace_id=w.id AND p.revision=? AND p.email_hash=r.email_hash)`;
 
 function notificationSender(env: HostedEnv) {
   return env.NOTIFICATION_POLICY_ENABLED === 'true' &&
@@ -270,7 +270,7 @@ export async function drainNotificationWorkspace(
     JSON.parse(saved.preferences),
   );
   if (!prefs.renewalReminders && !prefs.weeklyOverview) return;
-  const authority = [workspace, saved.revision, saved.email_hash];
+  const authority = [workspace, saved.email_hash, saved.revision];
   const owner = await env.CONTROL_DB.prepare(notificationRecipient)
     .bind(...authority)
     .first<{ email: string }>();

@@ -44,14 +44,6 @@ export async function pausePortfolioMailForRestore(
     .bind(crypto.randomUUID(), Date.now(), workspace)
     .run();
 }
-export async function ownerInquiryEmails(env: HostedEnv, workspace: string) {
-  if (env.NOTIFICATION_POLICY_ENABLED !== 'true') return true;
-  const saved = await getNotificationPreferences(env, workspace);
-  return saved
-    ? notificationPreferencesSchema.parse(JSON.parse(saved.preferences))
-        .inquiryEmails
-    : true;
-}
 export async function saveNotificationPreferences(
   env: HostedEnv,
   user: SessionUser,

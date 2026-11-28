@@ -559,3 +559,7 @@ retains preference, recipient and budget checks.
 The hosted notification dispatcher owns recipient admission
 through the provider boundary. Selection, reservation and the
 final send check use the same recipient and workspace predicate.
+
+Sales and portfolio notification dispatch share the verified
+workspace recipient query. Sales keeps per-message consent and
+outbox attempt identity in its own final admission.

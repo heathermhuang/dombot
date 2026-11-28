@@ -1861,3 +1861,14 @@ and message preparation and includes the exact sending attempt.
 A lost admission records known suppression on the attempt and
 uses the existing tenant acknowledgement workflow. The weekly
 delivery checkpoint advances on provider acceptance.
+
+## A152. Sales email shares the verified workspace recipient boundary
+
+The hosted dispatchers share one open-workspace and verified
+recipient query. Sales binds the current owner address and
+verification hash again after tenant claim and checks the exact
+sending attempt. Seller inquiry preferences apply to seller
+alerts. Buyer verification and replies keep their own rules.
+
+A denied provider admission records known suppression on the
+existing attempt and acknowledges the outcome to the tenant.

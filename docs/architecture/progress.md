@@ -2568,3 +2568,21 @@
 - Two separate Sales mail fixtures still reached the provider
   stub after closure and after recipient verification was
   removed during claim. Those cases are in the work queue.
+
+## Sales email rechecks authority at provider dispatch
+
+- Sales shares the open workspace and verified owner query
+  with portfolio notification dispatch. The final Sales read
+  rechecks the exact sending attempt after tenant claim.
+- Closure, changed owner address, lost verification and seller
+  opt-out suppress the affected email. Seller opt-out leaves
+  buyer verification and conversation replies available.
+  Known suppression is saved and acknowledged.
+- The Sales and portfolio notification suites passed 67 tests,
+  including six send admission races. Architecture, typecheck,
+  lint, D1 lineage and gateway dry-run passed. The `.149`
+  tenant engine verified unchanged. This adds no migration.
+- A separate gateway and tenant Workerd fixture lost an
+  acknowledgement after a provider acceptance. The gateway
+  retained the receipt while lease expiry left the tenant
+  outbox unknown. The fixture reached the provider stub once.

@@ -18,6 +18,7 @@ import {
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { createHash } from 'node:crypto';
 import { receiveSalesReply } from './sales-relay';
+import { notificationDefaults } from '../shared/notification-policy';
 
 let mf: Miniflare,
   db: D1Database,
@@ -110,6 +111,7 @@ afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   await db.batch(
     [
+      'notification_preferences',
       'sales_verified_recipients',
       'sales_dispatch_checkpoints',
       'closure_requests',
@@ -188,6 +190,89 @@ it('shares the auth campaign ceiling before sending inquiry mail', async () => {
   expect(sends).toBe(0);
   expect(acks.some((ack) => ack.state === 'retryable')).toBe(true);
 });
+it.each([
+  ['closure', 'verification', 'suppressed'],
+  ['address change', 'seller-alert', 'suppressed'],
+  ['verification loss', 'buyer-reply', 'suppressed'],
+  ['seller opt-out', 'seller-alert', 'suppressed'],
+  ['seller opt-out', 'verification', 'accepted'],
+  ['seller opt-out', 'buyer-reply', 'accepted'],
+] as const)(
+  'handles %s during claim of %s as %s',
+  async (change, kind, expected) => {
+    const e = await verified();
+    e.NOTIFICATION_POLICY_ENABLED = 'true';
+    const service = e.WORKSPACE_0 as Fetcher;
+    const original = service.fetch.bind(service);
+    let changed = false;
+    e.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith('/claim')) {
+          if (change === 'closure')
+            await db
+              .prepare(
+                'INSERT INTO closure_requests(workspace_id,user_id,requested_at,purge_after) VALUES(?,?,?,?)',
+              )
+              .bind(workspace, user, Date.now(), Date.now() + 86400_000)
+              .run();
+          else if (change === 'address change')
+            await db
+              .prepare('UPDATE users SET email=? WHERE id=?')
+              .bind('changed@example.com', user)
+              .run();
+          else if (change === 'verification loss')
+            await db
+              .prepare(
+                'DELETE FROM sales_verified_recipients WHERE workspace_id=?',
+              )
+              .bind(workspace)
+              .run();
+          else
+            await db
+              .prepare(
+                'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
+              )
+              .bind(
+                workspace,
+                recipientEmailHash(e, 'seller@example.com'),
+                crypto.randomUUID(),
+                JSON.stringify({
+                  ...notificationDefaults,
+                  inquiryEmails: false,
+                }),
+                Date.now(),
+              )
+              .run();
+          changed = true;
+        }
+        const response = await original(request);
+        if (!path.endsWith('/lease')) return response;
+        const body = (await response.json()) as {
+          items: { kind: string; mail: { recipient: string | null } }[];
+        };
+        body.items[0].kind = kind;
+        if (kind === 'seller-alert') body.items[0].mail.recipient = null;
+        return Response.json(body);
+      },
+    } as Fetcher;
+    await drainSalesWorkspace(e, workspace);
+    expect(changed).toBe(true);
+    expect(sends).toBe(expected === 'accepted' ? 1 : 0);
+    const receipt = expected === 'accepted' ? 'mock-provider-receipt' : null;
+    expect(acks).toEqual([
+      { id: outbox, lease, state: expected, receipt, retryAfter: 60_000 },
+    ]);
+    expect(
+      await db
+        .prepare(
+          'SELECT state,provider_receipt FROM sales_delivery_receipts WHERE outbox_id=?',
+        )
+        .bind(outbox)
+        .first(),
+    ).toEqual({ state: expected, provider_receipt: receipt });
+  },
+);
 describe('relay gateway admission', () => {
   const rawToken = 'ab'.repeat(24),
     address = `reply+11111111.${rawToken}@replies.example`;

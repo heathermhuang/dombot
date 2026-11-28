@@ -1,5 +1,7 @@
-import { ownerInquiryEmails } from './notification-preferences';
-import { recipientStatus } from './verified-recipient';
+import {
+  recipientEmailHash,
+  verifiedWorkspaceRecipient,
+} from './verified-recipient';
 import { z } from 'zod';
 import { reserveCampaignEmail } from './email-campaign';
 import { createHash } from 'node:crypto';
@@ -15,6 +17,43 @@ import {
   renderSalesEmail,
   salesEmailContextSchema,
 } from '../shared/sales-email';
+import { notificationPreferencesSchema } from '../shared/notification-policy';
+
+async function salesSendAdmission(
+  env: HostedEnv,
+  workspace: string,
+  owner: { email: string; email_hash: string },
+  sellerAlert: boolean,
+  attempt?: { key: string; outbox: string },
+) {
+  const preferences =
+    sellerAlert && env.NOTIFICATION_POLICY_ENABLED === 'true'
+      ? '(SELECT preferences FROM notification_preferences WHERE workspace_id=w.id)'
+      : 'NULL';
+  const current = await env.CONTROL_DB.prepare(
+    `SELECT ${preferences} AS preferences ${verifiedWorkspaceRecipient}
+     AND u.email=? AND r.email_hash=?
+     ${
+       attempt
+         ? `AND EXISTS(SELECT 1 FROM sales_delivery_receipts d WHERE d.attempt_key=?
+       AND d.workspace_id=w.id AND d.outbox_id=? AND d.state='sending')`
+         : ''
+     }`,
+  )
+    .bind(
+      workspace,
+      owner.email,
+      owner.email_hash,
+      ...(attempt ? [attempt.key, attempt.outbox] : []),
+    )
+    .first<{ preferences: string | null }>();
+  if (!current) return null;
+  return (
+    current.preferences === null ||
+    notificationPreferencesSchema.parse(JSON.parse(current.preferences))
+      .inquiryEmails
+  );
+}
 
 const leasedSchema = z
   .object({
@@ -130,12 +169,12 @@ export async function drainSalesWorkspace(
 ): Promise<void> {
   if (!salesMailReady(env)) return;
   const owner = await env.CONTROL_DB.prepare(
-    'SELECT u.email FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE w.id=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)',
+    `SELECT u.email,r.email_hash ${verifiedWorkspaceRecipient}`,
   )
     .bind(workspace)
-    .first<{ email: string }>();
-  if (!owner) return;
-  if (!(await recipientStatus(env, workspace, owner.email)).verified) return;
+    .first<{ email: string; email_hash: string }>();
+  if (!owner || recipientEmailHash(env, owner.email) !== owner.email_hash)
+    return;
   const due = await salesInternal(env, workspace, 'due');
   if (!due.ok) return;
   const dueAt = ((await due.json()) as { dueAt: number | null }).dueAt;
@@ -144,10 +183,15 @@ export async function drainSalesWorkspace(
   if (!response.ok) return;
   const batch = leasedSchema.parse(await response.json());
   for (const item of batch.items) {
-    if (
-      item.kind === 'seller-alert' &&
-      !(await ownerInquiryEmails(env, workspace))
-    ) {
+    const sellerAlert = item.kind === 'seller-alert';
+    const admitted = await salesSendAdmission(
+      env,
+      workspace,
+      owner,
+      sellerAlert,
+    );
+    if (admitted === null) return;
+    if (!admitted) {
       await salesInternal(env, workspace, 'ack', {
         id: item.id,
         lease: item.lease,
@@ -156,15 +200,6 @@ export async function drainSalesWorkspace(
       });
       continue;
     }
-    // Recheck suspension before each send; closure never enrolls another recipient.
-    if (
-      !(await env.CONTROL_DB.prepare(
-        'SELECT id FROM workspaces WHERE id=? AND enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=workspaces.id)',
-      )
-        .bind(workspace)
-        .first())
-    )
-      return;
     let state: 'accepted' | 'retryable' | 'unknown' | 'suppressed' | 'failed' =
         'unknown',
       receipt: string | null = null;
@@ -225,66 +260,78 @@ export async function drainSalesWorkspace(
           .run();
         continue;
       }
-      try {
-        const content = renderSalesEmail(item.mail, item.kind, {
-          replyByEmail: !!replyAddress,
-        });
-        const result = await env.SALES_EMAIL!.send({
-          from: { email: env.SALES_EMAIL_FROM!, name: 'domains.domains' },
-          to: item.kind === 'seller-alert' ? owner.email : item.mail.recipient!,
-          ...(replyAddress
-            ? {
-                replyTo: {
-                  email: replyAddress.address,
-                  name:
-                    item.kind === 'seller-alert'
-                      ? relayDisplayName(item.mail.context!.name)
-                      : 'Domain conversation · domains.domains',
-                },
-                headers: { 'X-Auto-Response-Suppress': 'All' },
-              }
-            : item.mail.context && item.kind === 'seller-alert'
+      const current = await salesSendAdmission(
+        env,
+        workspace,
+        owner,
+        sellerAlert,
+        { key: attempt, outbox: item.id },
+      );
+      if (!current || !salesMailReady(env)) {
+        state = 'suppressed';
+      } else {
+        try {
+          const content = renderSalesEmail(item.mail, item.kind, {
+            replyByEmail: !!replyAddress,
+          });
+          const result = await env.SALES_EMAIL!.send({
+            from: { email: env.SALES_EMAIL_FROM!, name: 'domains.domains' },
+            to:
+              item.kind === 'seller-alert' ? owner.email : item.mail.recipient!,
+            ...(replyAddress
               ? {
-                  replyTo: item.mail.context.email,
+                  replyTo: {
+                    email: replyAddress.address,
+                    name:
+                      item.kind === 'seller-alert'
+                        ? relayDisplayName(item.mail.context!.name)
+                        : 'Domain conversation · domains.domains',
+                  },
+                  headers: { 'X-Auto-Response-Suppress': 'All' },
                 }
-              : {}),
-          ...content,
-        });
-        state = 'accepted';
-        receipt = result.messageId;
-      } catch (error) {
-        const code =
-          error && typeof error === 'object' && 'code' in error
-            ? error.code
-            : null;
-        const temporary = ['E_RATE_LIMIT_EXCEEDED', 'E_DAILY_LIMIT_EXCEEDED'];
-        const rejected = [
-          'E_VALIDATION_ERROR',
-          'E_FIELD_MISSING',
-          'E_TOO_MANY_RECIPIENTS',
-          'E_TOO_MANY_ATTACHMENTS',
-          'E_SENDER_NOT_VERIFIED',
-          'E_RECIPIENT_NOT_ALLOWED',
-          'E_SENDER_DOMAIN_NOT_AVAILABLE',
-          'E_CONTENT_TOO_LARGE',
-          'E_HEADER_NOT_ALLOWED',
-          'E_HEADER_USE_API_FIELD',
-          'E_HEADER_VALUE_INVALID',
-          'E_HEADER_VALUE_TOO_LONG',
-          'E_HEADER_NAME_INVALID',
-          'E_HEADERS_TOO_LARGE',
-          'E_HEADERS_TOO_MANY',
-        ];
-        if (typeof code === 'string' && temporary.includes(code)) {
-          state = 'retryable';
-          receipt = code;
-        } else if (code === 'E_RECIPIENT_SUPPRESSED') {
-          state = 'suppressed';
-          receipt = code;
-        } else if (typeof code === 'string' && rejected.includes(code)) {
-          state = 'failed';
-          receipt = code;
-        } else state = 'unknown';
+              : item.mail.context && item.kind === 'seller-alert'
+                ? {
+                    replyTo: item.mail.context.email,
+                  }
+                : {}),
+            ...content,
+          });
+          state = 'accepted';
+          receipt = result.messageId;
+        } catch (error) {
+          const code =
+            error && typeof error === 'object' && 'code' in error
+              ? error.code
+              : null;
+          const temporary = ['E_RATE_LIMIT_EXCEEDED', 'E_DAILY_LIMIT_EXCEEDED'];
+          const rejected = [
+            'E_VALIDATION_ERROR',
+            'E_FIELD_MISSING',
+            'E_TOO_MANY_RECIPIENTS',
+            'E_TOO_MANY_ATTACHMENTS',
+            'E_SENDER_NOT_VERIFIED',
+            'E_RECIPIENT_NOT_ALLOWED',
+            'E_SENDER_DOMAIN_NOT_AVAILABLE',
+            'E_CONTENT_TOO_LARGE',
+            'E_HEADER_NOT_ALLOWED',
+            'E_HEADER_USE_API_FIELD',
+            'E_HEADER_VALUE_INVALID',
+            'E_HEADER_VALUE_TOO_LONG',
+            'E_HEADER_NAME_INVALID',
+            'E_HEADERS_TOO_LARGE',
+            'E_HEADERS_TOO_MANY',
+          ];
+          if (typeof code === 'string' && temporary.includes(code)) {
+            state = 'retryable';
+            receipt = code;
+          } else if (code === 'E_RECIPIENT_SUPPRESSED') {
+            state = 'suppressed';
+            receipt = code;
+          } else if (typeof code === 'string' && rejected.includes(code)) {
+            state = 'failed';
+            receipt = code;
+          } else state = 'unknown';
+        }
       }
       await env.CONTROL_DB.prepare(
         'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,updated_at=? WHERE attempt_key=?',

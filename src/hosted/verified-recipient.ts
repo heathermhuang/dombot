@@ -1,5 +1,11 @@
 import { createHmac } from 'node:crypto';
 
+export const verifiedWorkspaceRecipient = `FROM workspaces w
+  JOIN users u ON u.workspace_id=w.id
+  JOIN sales_verified_recipients r ON r.workspace_id=w.id
+  WHERE w.id=? AND w.enabled=1
+    AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)`;
+
 // Keep the v1 hash namespace: existing verification rows and notification preferences use it.
 export const recipientEmailHash = (env: HostedEnv, email: string) =>
   createHmac('sha256', env.AUTH_PEPPER)
