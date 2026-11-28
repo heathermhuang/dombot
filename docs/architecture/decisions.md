@@ -2078,3 +2078,20 @@ Both Worker binding definitions declare one SQL argument.
 Calls with multiple explicit arguments use a different prepare
 contract. The scanner retains spread arguments whose final
 argument count or SQL text remains unknown.
+
+## A170. Runtime policy follows authenticated and stateful boundaries
+
+Hosted sign-in owns account admission and account-session cookies.
+The tenant Worker selects and validates its configured auth mode,
+including signed gateway requests. Its configuration declares the
+required proof material for that mode.
+
+Marketplace attempts share a transport retry loop. Hosted signed
+observations renew their proof and cancellation per attempt.
+Sales delivery persists its retry authority in tenant leases and
+hosted receipts. Tenant sync diagnostics record source attempts.
+Gateway observations record read and validation outcomes.
+
+The D1 report retains runtime schema discovery, conditional SQL and
+manifest-driven bootstrap as computed evidence. The corresponding
+feature owners control their runtime admission and table choices.

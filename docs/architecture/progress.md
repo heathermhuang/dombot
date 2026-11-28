@@ -2875,3 +2875,12 @@
 - The fixture exercises a two-argument business operation and a
   spread SQL tuple. All seven lineage and architecture tests passed.
   The architecture and `.157` engine checks passed.
+
+## Runtime policy boundaries are recorded by owner
+
+- Reviewed hosted and tenant authentication, marketplace transport
+  retries, signed observations, durable Sales delivery and sync
+  diagnostics against their actual request and state boundaries.
+- The work queue preserves the design approval boundary, browser
+  execution boundary and runtime-derived D1 evidence. Each has a
+  concrete condition for reviewing a future change.

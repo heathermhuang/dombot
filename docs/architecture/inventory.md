@@ -646,3 +646,14 @@ their SQL text cannot be resolved.
 [`brand-font.ts`](../../src/shared/brand-font.ts) owns the immutable
 Archivo path and response. The surface declarations own their
 font fallbacks and layout use.
+
+## Runtime policy owners
+
+| Policy | Authority | Contract |
+| --- | --- | --- |
+| Hosted account sign-in | [`auth-policy.ts`](../../src/hosted/auth-policy.ts) and [`account-session.ts`](../../src/hosted/account-session.ts) | Bounded hosted email admission and account cookie identity and expiry. |
+| Tenant Worker access | [`auth.ts`](../../src/worker/auth.ts) | Configured password, Cloudflare Access, external or signed gateway authorization. |
+| Immediate marketplace retries | [`request-retry.ts`](../../src/core/markets/request-retry.ts) | Shared attempt budget with admission and classification supplied by each adapter. |
+| Hosted workspace observations | [`workspace-observation.ts`](../../src/hosted/workspace-observation.ts) | A fresh signed request and cancellation for each read attempt, plus allowlisted failure labels. |
+| Durable Sales delivery retry | [`sales-inquiry-store.ts`](../../src/worker/sales-inquiry-store.ts) and [`sales-notifications.ts`](../../src/hosted/sales-notifications.ts) | Tenant leases and hosted outcome checkpoints preserve the identity of each attempt. |
+| Source sync diagnostics | [`sync-diagnostics.ts`](../../src/core/services/sync-diagnostics.ts) | The tenant records bounded, ordered events with engine provenance for later observation. |
