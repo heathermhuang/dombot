@@ -1550,3 +1550,18 @@ verification. Concurrent callers can continue through readback as
 soon as the provider is visible. The intent stays private to the
 control plan. Lander keeps its own exact preparation intent, and
 the two creation paths exclude each other for the same binding.
+
+## A131. Replacing a Sales plan preserves pending provider creation
+
+The plan writer checks the expected binding epoch, state,
+provider ID and creation marker in the same D1 update.
+Concurrent activation therefore cannot lose its creation intent
+to an older plan write.
+
+An unresolved creation holds across detach and plan replacement.
+The same workspace and listing can recover it by reading one
+matching provider hostname. A replacement after that readback
+carries the provider ID into the new plan. Lander and Portfolio
+admission preserve unresolved Sales ownership, even when tenant
+routing has been detached. Proven unsent work can clear its exact
+marker after the binding epoch advances.

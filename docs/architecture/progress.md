@@ -2124,3 +2124,23 @@
   original epoch, then replaced the plan. The new epoch sent a
   second create while the first result was still unavailable.
   Retaining unresolved evidence across that replacement is next.
+
+## Retained Sales creation through plan replacement
+
+- Empty provider readback preserves the old epoch and intent.
+  Matching readback by the original listing owner supplies the
+  provider ID to the replacement plan. A plan composed before
+  a concurrent create cannot overwrite the newer intent.
+- Detach keeps unresolved evidence visible to Sales, Lander
+  and Portfolio admission. A fixture also advances the epoch
+  before dispatch and proves that clearing the exact unsent
+  marker permits a later create.
+- All 133 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 721 sources, 3,119 edges and
+  no cycles.
+- A detached readback probe simulated a missing tenant listing
+  and later exposed the matching provider hostname. The owner
+  plan route and scheduled maintenance left the result pending.
+  Recovery for that detached row is next.

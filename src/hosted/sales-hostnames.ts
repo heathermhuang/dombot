@@ -41,6 +41,17 @@ export function salesHostnameDetachStarted(status: string) {
   return status === 'detaching' || status === 'detached';
 }
 
+const salesProviderHostnameSchema = z
+  .object({
+    id: z.string().min(1),
+    hostname: z.string(),
+    status: z.string(),
+    ssl: z.object({ status: z.string() }).passthrough(),
+  })
+  .passthrough();
+const pendingHostnameCreation =
+  'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.';
+
 /** Renew existing approved bindings and resume revocations of retained bindings. */
 export async function refreshSalesHostnames(
   env: HostedEnv,
@@ -261,6 +272,7 @@ export class SalesHostnames {
     listing: string,
     hostname: string,
     domain: string,
+    source: 'sales' | 'lander' = 'sales',
   ) {
     hostname = canonicalDomain(hostname);
     domain = canonicalDomain(domain);
@@ -309,6 +321,28 @@ export class SalesHostnames {
       throw new Error(
         'The operator must renew the managed hostname observation.',
       );
+    const observedIntent = current
+      ? (JSON.parse(current.plan)?.[salesHostnameCreateIntentKey] ?? null)
+      : null;
+    const unresolved = observedIntent && !current?.provider_id;
+    const sameBinding =
+      current?.workspace_id === workspace &&
+      current.listing_id === listing &&
+      current.domain === domain;
+    const retainedIntent =
+      sameBinding && (unresolved || current.status !== 'detached')
+        ? observedIntent
+        : null;
+    if ((unresolved || retainedIntent) && source === 'lander')
+      throw Error(
+        'Review the retained Sales hostname setup before preparing a Lander connection.',
+      );
+    let providerId = retainedIntent ? (current?.provider_id ?? null) : null;
+    if (unresolved) {
+      if (!retainedIntent) throw Error(pendingHostnameCreation);
+      providerId = (await this.findProviderHostname(hostname))?.id ?? null;
+      if (!providerId) throw Error(pendingHostnameCreation);
+    }
     const epoch = (current?.epoch ?? 0) + 1,
       challenge = randomBytes(32).toString('base64url');
     const before = await Promise.all(
@@ -356,7 +390,7 @@ export class SalesHostnames {
       : '';
     await this.fence();
     const row = await this.env.CONTROL_DB.prepare(
-      `INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at) VALUES(?,?,?,?,?,'pending-proof',?,?,?) ON CONFLICT(hostname) DO UPDATE SET workspace_id=excluded.workspace_id,listing_id=excluded.listing_id,domain=excluded.domain,epoch=excluded.epoch,status=excluded.status,challenge_hash=excluded.challenge_hash,provider_id=NULL,plan=excluded.plan,updated_at=excluded.updated_at,control_expires_at=0,observed_revision=NULL${resetConnection} WHERE sales_hostnames.epoch=? RETURNING hostname`,
+      `INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,provider_id,plan,updated_at) VALUES(?,?,?,?,?,'pending-proof',?,?,?,?) ON CONFLICT(hostname) DO UPDATE SET workspace_id=excluded.workspace_id,listing_id=excluded.listing_id,domain=excluded.domain,epoch=excluded.epoch,status=excluded.status,challenge_hash=excluded.challenge_hash,provider_id=excluded.provider_id,plan=excluded.plan,updated_at=excluded.updated_at,control_expires_at=0,observed_revision=NULL${resetConnection} WHERE sales_hostnames.epoch=? AND sales_hostnames.status IS ? AND sales_hostnames.provider_id IS ? AND json_extract(sales_hostnames.plan,'${salesHostnameCreateIntentPath}') IS ? RETURNING hostname`,
     )
       .bind(
         hostname,
@@ -365,13 +399,32 @@ export class SalesHostnames {
         domain,
         epoch,
         digest(challenge),
-        JSON.stringify(plan),
+        providerId,
+        JSON.stringify(
+          retainedIntent
+            ? { ...plan, [salesHostnameCreateIntentKey]: retainedIntent }
+            : plan,
+        ),
         Date.now(),
         current?.epoch ?? 0,
+        current?.status ?? null,
+        current?.provider_id ?? null,
+        observedIntent,
       )
       .first();
     if (!row) throw new Error('The binding changed. Prepare a fresh plan.');
     return { ...plan, challenge };
+  }
+  private async findProviderHostname(hostname: string) {
+    const candidates = z
+      .array(salesProviderHostnameSchema)
+      .parse(await this.provider(`?hostname=${encodeURIComponent(hostname)}`));
+    const exact = candidates.filter(
+      (candidate) => candidate.hostname === hostname,
+    );
+    if (exact.length > 1)
+      throw Error('Provider hostname identity needs reconciliation.');
+    return exact[0];
   }
   /** One recheck per retained claim, including before routing cutover. */
   async recheckCertificate(
@@ -540,9 +593,7 @@ export class SalesHostnames {
       .first();
     if (!armed) {
       await this.requireCurrentBinding(row);
-      throw Error(
-        'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.',
-      );
+      throw Error(pendingHostnameCreation);
     }
     return this.provider('', {
       row,
@@ -561,11 +612,11 @@ export class SalesHostnames {
           .prepare(
             `
         UPDATE sales_hostnames SET plan=json_remove(plan,'${salesHostnameCreateIntentPath}')
-        WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=?
+        WHERE hostname=? AND workspace_id=? AND listing_id=? AND provider_id IS NULL
         AND json_extract(plan,'${salesHostnameCreateIntentPath}')=?
       `,
           )
-          .bind(...identity, intent)
+          .bind(row.hostname, row.workspace_id, row.listing_id, intent)
           .run(),
     });
   }
@@ -659,14 +710,6 @@ export class SalesHostnames {
       workspace,
       `${workspace}:${listing}:${epoch}`,
     );
-    const providerSchema = z
-      .object({
-        id: z.string(),
-        hostname: z.string(),
-        status: z.string(),
-        ssl: z.object({ status: z.string() }).passthrough(),
-      })
-      .passthrough();
     let provider;
     if (managed || policy) {
       provider = {
@@ -676,21 +719,14 @@ export class SalesHostnames {
         ssl: { status: 'active' },
       };
     } else if (r.provider_id)
-      provider = providerSchema.parse(await this.provider(`/${r.provider_id}`));
+      provider = salesProviderHostnameSchema.parse(
+        await this.provider(`/${r.provider_id}`),
+      );
     else {
       // Continue readback after a possible earlier send, even if discovery is empty.
-      const candidates = z
-        .array(providerSchema)
-        .parse(
-          await this.provider(`?hostname=${encodeURIComponent(hostname)}`),
-        );
-      const exact = candidates.filter(
-        (candidate) => candidate.hostname === hostname,
-      );
-      if (exact.length > 1)
-        throw Error('Provider hostname identity needs reconciliation.');
       provider =
-        exact[0] ?? providerSchema.parse(await this.createProviderHostname(r));
+        (await this.findProviderHostname(hostname)) ??
+        salesProviderHostnameSchema.parse(await this.createProviderHostname(r));
     }
     if (provider.hostname !== hostname)
       throw new Error('Provider hostname mismatch.');

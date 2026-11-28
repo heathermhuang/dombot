@@ -773,114 +773,262 @@ it('admits one provider create for simultaneous activation of the same Sales bin
   }
 });
 
-it('retains an ambiguous hostname creation until exact provider readback', async () => {
-  const hostname = 'fixture.example';
-  const known = {
-    id: 'provider-id',
-    hostname,
-    status: 'active',
-    ssl: { status: 'active' },
-  };
-  let visible = false,
-    creates = 0;
-  const controller = new SalesHostnames(env(), async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-    if (url.hostname === 'api.cloudflare.com') {
-      if (request.method === 'POST') {
-        creates++;
-        throw Error('connection closed after provider accepted the create');
-      }
-      if (url.searchParams.get('hostname') === hostname)
-        return Response.json({ success: true, result: visible ? [known] : [] });
-    }
-    return fetcher(request);
-  });
-  const plan = await controller.plan(workspace, listing, hostname, hostname);
-  challenge = plan.challenge;
-  const activate = () =>
-    controller.activate(
-      workspace,
-      listing,
+it.each([
+  'original plan',
+  'pending replacement',
+  'replacement after detach',
+] as const)(
+  'retains an ambiguous hostname creation until exact provider readback with %s',
+  async (mode) => {
+    const hostname = 'fixture.example';
+    const known = {
+      id: 'provider-id',
       hostname,
-      plan.epoch,
-      plan.challenge,
-      'published-fixture-revision',
+      status: 'active',
+      ssl: { status: 'active' },
+    };
+    let visible = false,
+      creates = 0;
+    const controller = new SalesHostnames(env(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.hostname === 'api.cloudflare.com') {
+        if (request.method === 'POST') {
+          creates++;
+          throw Error('connection closed after provider accepted the create');
+        }
+        if (url.searchParams.get('hostname') === hostname)
+          return Response.json({
+            success: true,
+            result: visible ? [known] : [],
+          });
+      }
+      return fetcher(request);
+    });
+    let plan = await controller.plan(workspace, listing, hostname, hostname);
+    challenge = plan.challenge;
+    const activate = () =>
+      controller.activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+        plan.challenge,
+        'published-fixture-revision',
+      );
+    await expect(activate()).rejects.toThrow('connection closed');
+    await expect(activate()).rejects.toThrow(
+      'awaiting provider reconciliation',
     );
-  await expect(activate()).rejects.toThrow('connection closed');
-  await expect(activate()).rejects.toThrow('awaiting provider reconciliation');
-  expect(creates).toBe(1);
-  expect(
-    await db
-      .prepare(
-        "SELECT provider_id,json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
-      )
-      .bind(hostname)
-      .first(),
-  ).toEqual({ provider_id: null, intent: 'text' });
-  visible = true;
-  await expect(activate()).resolves.toMatchObject({
-    status: 'active',
-    epoch: plan.epoch,
-  });
-  visible = false;
-  await expect(activate()).resolves.toMatchObject({
-    status: 'active',
-    epoch: plan.epoch,
-  });
-  expect(creates).toBe(1);
-  expect(
-    await db
-      .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
-      .bind(hostname)
-      .first(),
-  ).toEqual({ provider_id: known.id });
-});
+    expect(creates).toBe(1);
+    expect(
+      await db
+        .prepare(
+          "SELECT provider_id,json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
+        )
+        .bind(hostname)
+        .first(),
+    ).toEqual({ provider_id: null, intent: 'text' });
+    if (mode === 'replacement after detach') {
+      const detached = await controller.detach(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+      );
+      expect(detached.epoch).toBe(plan.epoch + 1);
+      await expect(
+        claimHostname(
+          db,
+          hostname,
+          'portfolio',
+          workspace,
+          'fixture-portfolio-owner',
+        ),
+      ).rejects.toBeInstanceOf(HostnameClaimError);
+      await expect(
+        controller.plan(workspace, crypto.randomUUID(), hostname, hostname),
+      ).rejects.toThrow('awaiting provider reconciliation');
+    }
+    if (mode !== 'original plan') {
+      await expect(
+        controller.plan(workspace, listing, hostname, hostname),
+      ).rejects.toThrow('awaiting provider reconciliation');
+      await expect(
+        controller.plan(workspace, listing, hostname, hostname, 'lander'),
+      ).rejects.toThrow('retained Sales hostname setup');
+      const retained = await db
+        .prepare(
+          "SELECT epoch,provider_id,json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
+        )
+        .bind(hostname)
+        .first();
+      expect(retained).toEqual({
+        epoch: plan.epoch + Number(mode === 'replacement after detach'),
+        provider_id: null,
+        intent: 'text',
+      });
+    }
+    visible = true;
+    if (mode !== 'original plan') {
+      const replacement = await controller.plan(
+        workspace,
+        listing,
+        hostname,
+        hostname,
+      );
+      expect(replacement.epoch).toBe(
+        plan.epoch + (mode === 'replacement after detach' ? 2 : 1),
+      );
+      visible = false;
+      plan = await controller.plan(workspace, listing, hostname, hostname);
+      expect(plan.epoch).toBe(replacement.epoch + 1);
+      challenge = plan.challenge;
+    }
+    await expect(activate()).resolves.toMatchObject({
+      status: 'active',
+      epoch: plan.epoch,
+    });
+    visible = false;
+    await expect(activate()).resolves.toMatchObject({
+      status: 'active',
+      epoch: plan.epoch,
+    });
+    expect(creates).toBe(1);
+    expect(
+      await db
+        .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
+        .bind(hostname)
+        .first(),
+    ).toEqual({ provider_id: known.id });
+  },
+);
 
-it('clears the exact creation intent when dispatch is denied before sending', async () => {
-  const configured = env(),
-    hostname = 'fixture.example';
-  let checks = 0,
-    creates = 0;
-  const transport: typeof fetch = async (input, init) => {
+it('rejects a replacement prepared before a concurrent creation intent was armed', async () => {
+  const hostname = 'fixture.example';
+  const configured = env();
+  const armedReady = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const interrupted = new SalesHostnames(configured, async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (
       new URL(request.url).hostname === 'api.cloudflare.com' &&
       request.method === 'POST'
     )
-      creates++;
+      throw Error('fixture create response unavailable');
     return fetcher(request);
-  };
-  const current = new SalesHostnames(configured, transport);
-  const blocked = new SalesHostnames(configured, transport, async () => {
-    if (++checks === 2) throw Error('creation revoked before send');
   });
-  const plan = await current.plan(workspace, listing, hostname, hostname);
-  challenge = plan.challenge;
-  const activate = (controller: SalesHostnames) =>
-    controller.activate(
-      workspace,
-      listing,
-      hostname,
-      plan.epoch,
-      plan.challenge,
-      'published-fixture-revision',
-    );
-  await expect(activate(blocked)).rejects.toThrow(
-    'creation revoked before send',
+  const paused = new SalesHostnames(configured, fetcher, async () => {
+    armedReady.resolve();
+    await resume.promise;
+  });
+  const original = await interrupted.plan(
+    workspace,
+    listing,
+    hostname,
+    hostname,
   );
-  expect(creates).toBe(0);
-  expect(
-    await db
-      .prepare(
-        "SELECT json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
-      )
-      .bind(hostname)
-      .first(),
-  ).toEqual({ intent: null });
-  await expect(activate(current)).resolves.toMatchObject({ status: 'active' });
-  expect(creates).toBe(1);
+  challenge = original.challenge;
+  const replacement = paused
+    .plan(workspace, listing, hostname, hostname)
+    .catch((error: unknown) => error);
+  try {
+    await Promise.race([
+      armedReady.promise,
+      replacement.then(() => {
+        throw Error('Replacement did not reach its commit');
+      }),
+    ]);
+    await expect(
+      interrupted.activate(
+        workspace,
+        listing,
+        hostname,
+        original.epoch,
+        original.challenge,
+        'published-fixture-revision',
+      ),
+    ).rejects.toThrow('fixture create response unavailable');
+    resume.resolve();
+    expect(await replacement).toMatchObject({
+      message: expect.stringContaining('binding changed'),
+    });
+    expect(
+      await db
+        .prepare(
+          "SELECT epoch,json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
+        )
+        .bind(hostname)
+        .first(),
+    ).toEqual({ epoch: original.epoch, intent: 'text' });
+  } finally {
+    resume.resolve();
+    await replacement;
+  }
 });
+
+it.each(['current epoch', 'after detach'] as const)(
+  'clears the exact creation intent when dispatch is denied before sending %s',
+  async (mode) => {
+    const configured = env(),
+      hostname = 'fixture.example';
+    let checks = 0,
+      creates = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        new URL(request.url).hostname === 'api.cloudflare.com' &&
+        request.method === 'POST'
+      )
+        creates++;
+      return fetcher(request);
+    };
+    const current = new SalesHostnames(configured, transport);
+    const blocked = new SalesHostnames(configured, transport, async () => {
+      if (++checks !== 2) return;
+      if (mode === 'after detach') {
+        await current.detach(workspace, listing, hostname, plan.epoch);
+        return;
+      }
+      throw Error('creation revoked before send');
+    });
+    let plan = await current.plan(workspace, listing, hostname, hostname);
+    challenge = plan.challenge;
+    const activate = (controller: SalesHostnames) =>
+      controller.activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+        plan.challenge,
+        'published-fixture-revision',
+      );
+    await expect(activate(blocked)).rejects.toThrow(
+      mode === 'after detach'
+        ? 'Hostname claim changed'
+        : 'creation revoked before send',
+    );
+    expect(creates).toBe(0);
+    expect(
+      await db
+        .prepare(
+          "SELECT json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
+        )
+        .bind(hostname)
+        .first(),
+    ).toEqual({ intent: null });
+    if (mode === 'after detach') {
+      plan = await current.plan(workspace, listing, hostname, hostname);
+      challenge = plan.challenge;
+    }
+    await expect(activate(current)).resolves.toMatchObject({
+      status: 'active',
+    });
+    expect(creates).toBe(1);
+  },
+);
 
 it('leaves provider creation to hosting preparation for a Lander binding', async () => {
   const hostname = 'fixture.example';

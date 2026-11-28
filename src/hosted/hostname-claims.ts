@@ -71,7 +71,10 @@ export async function claimHostname(
       OR EXISTS(SELECT 1 FROM public_hostname_claims WHERE hostname=?1 AND kind=?4 AND owner_key=?3 AND held=1))
     AND (?4!='sales' OR EXISTS(${currentSalesHostname}))
     AND (?4='portfolio' OR NOT EXISTS(SELECT 1 FROM portfolio_hostnames p WHERE p.hostname=?1 AND p.status!='detached'))
-    AND (?4='sales' OR NOT EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND s.status NOT IN ('detached','pending-proof')))
+    AND (?4='sales' OR NOT EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND (
+      s.status NOT IN ('detached','pending-proof') OR
+      (s.provider_id IS NULL AND json_type(s.plan,'${salesHostnameCreateIntentPath}') IS NOT NULL)
+    )))
     ON CONFLICT(hostname) DO UPDATE SET kind=excluded.kind,workspace_id=excluded.workspace_id,
       owner_key=excluded.owner_key,held=1,updated_at=excluded.updated_at
     WHERE public_hostname_claims.held=0 OR (public_hostname_claims.kind=excluded.kind AND public_hostname_claims.owner_key=excluded.owner_key)

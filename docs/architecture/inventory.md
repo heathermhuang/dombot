@@ -462,3 +462,8 @@ The Sales hostname controller owns a private creation intent
 in the existing control plan. It retains the result boundary
 through provider readback, while Lander owns its qualified
 preparation intent for bindings assigned to a Lander connection.
+
+Sales plan replacement uses the same retained provider evidence
+as activation. Its D1 compare protects the provider ID and intent
+through refresh. Lander and Portfolio respect unresolved Sales
+creation independently of tenant routing status.
