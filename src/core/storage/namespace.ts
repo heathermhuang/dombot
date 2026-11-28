@@ -51,22 +51,24 @@ let failed = false;
 function enqueue<Result>(
   label: string,
   write: () => Promise<Result>,
+  reportFailure = true,
 ): Promise<Result> {
   const p = tail.then(write);
   // Keep the queue alive past a failure, and mark the rejection handled so a
   // fire-and-forget caller doesn't trip an unhandled-rejection warning. An
-  // awaiting caller still receives the rejection from `p`; everyone else
-  // learns of it from the next `flushWrites()`.
+  // awaiting caller still receives the rejection from `p`. Required writes
+  // also report their failures through the next `flushWrites()`.
   tail = p.then(
     () => undefined,
     (err) => {
-      if (!failed) {
+      if (reportFailure && !failed) {
         failed = true;
         unreportedFailure = err;
       }
     },
   );
-  p.catch((err) => console.error(`[storage] ${label} failed`, err));
+  if (reportFailure)
+    p.catch((err) => console.error(`[storage] ${label} failed`, err));
   return p;
 }
 
@@ -259,48 +261,80 @@ export class Namespace<T> {
     await this.merge(key, transform);
   }
 
-  /** Return the merged value. A null result is a rejected dependency check. */
+  /** Return the merged value. A null result means the merge was not committed. */
   async merge(
     key: string,
     transform: (value: T | undefined) => T | undefined,
     condition?: DocWriteCondition,
+    onFailure?: (error: unknown) => void,
+  ): Promise<{ value: T | undefined } | null> {
+    try {
+      return await this.mergeQueued(key, transform, condition, !onFailure);
+    } catch (error) {
+      if (!onFailure) throw error;
+      onFailure(error);
+      return null;
+    }
+  }
+
+  private async mergeQueued(
+    key: string,
+    transform: (value: T | undefined) => T | undefined,
+    condition: DocWriteCondition | undefined,
+    reportFailure: boolean,
   ): Promise<{ value: T | undefined } | null> {
     const update = store.update?.bind(store);
     if (!condition && !update) {
       const current = this.get(key);
       const next = transform(current);
-      if (next !== undefined) await this.set(key, next);
+      if (next !== undefined) await this.scheduleSet(key, next, reportFailure);
       return { value: next === undefined ? current : next };
     }
     const finish = this.stagePublication(key);
-    return enqueue(`${storageLogKey(this.name, key)} update`, async () => {
-      let saved: DocUpdateResult | null = null;
-      try {
-        const apply = async (current: unknown) =>
-          transform((current ?? undefined) as T | undefined);
-        saved = condition
-          ? await condition.update(this.name, key, apply)
-          : { value: await update!(this.name, key, apply) };
-        return saved && { value: (saved.value ?? undefined) as T | undefined };
-      } finally {
-        const committed = saved;
-        finish(
-          committed
-            ? (data) => {
-                if (committed.value === null) data.delete(key);
-                else data.set(key, committed.value as T);
-              }
-            : undefined,
-        );
-      }
-    });
+    return enqueue(
+      `${storageLogKey(this.name, key)} update`,
+      async () => {
+        let saved: DocUpdateResult | null = null;
+        try {
+          const apply = async (current: unknown) =>
+            transform((current ?? undefined) as T | undefined);
+          saved = condition
+            ? await condition.update(this.name, key, apply)
+            : { value: await update!(this.name, key, apply) };
+          return (
+            saved && { value: (saved.value ?? undefined) as T | undefined }
+          );
+        } finally {
+          const committed = saved;
+          finish(
+            committed
+              ? (data) => {
+                  if (committed.value === null) data.delete(key);
+                  else data.set(key, committed.value as T);
+                }
+              : undefined,
+          );
+        }
+      },
+      reportFailure,
+    );
   }
 
   set(key: string, value: T): Promise<void> {
+    return this.scheduleSet(key, value);
+  }
+
+  private scheduleSet(
+    key: string,
+    value: T,
+    reportFailure?: boolean,
+  ): Promise<void> {
     this.ensure().set(key, value);
     this.pendingPuts.delete(key);
-    return enqueue(`${storageLogKey(this.name, key)} put`, () =>
-      store.put(this.name, key, value),
+    return enqueue(
+      `${storageLogKey(this.name, key)} put`,
+      () => store.put(this.name, key, value),
+      reportFailure,
     );
   }
 

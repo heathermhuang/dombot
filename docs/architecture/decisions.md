@@ -914,3 +914,14 @@ A changed detail row retries the transform and preserves a newer renewal
 quote. A changed connection rejects the observation. RDAP enrichment keeps
 the existing detail age. An empty lookup can return the last known detail
 while its connection is current. A pure cache read keeps its snapshot path.
+
+## A88. Confirmed registrar controls project through the original connection
+
+The domain operation prepares one connection for the provider call and any
+readback. Cache projection merges fields into existing inventory and detail
+through that connection's credential condition. It retains the detail age
+and unrelated quote fields from the current row. The cache operation owns
+its optional write failure so the caller can still return the confirmed
+provider outcome and record history. Required writes keep their flush
+failure reporting. An unknown outcome remains unknown when its original
+connection can no longer be used to verify it.

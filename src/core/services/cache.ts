@@ -82,9 +82,10 @@ export function mergeCacheEntry<T>(
   key: string,
   transform: (entry: CacheEntry<T> | undefined) => CacheEntry<T> | undefined,
   condition?: DocWriteCondition,
+  onFailure?: (error: unknown) => void,
 ): Promise<{ value: CacheEntry<T> | undefined } | null> {
   const store = stores[ns] as Namespace<CacheEntry<T>>;
-  return store.merge(key, transform, condition);
+  return store.merge(key, transform, condition, onFailure);
 }
 
 /**

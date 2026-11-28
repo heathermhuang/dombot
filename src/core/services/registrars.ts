@@ -2485,6 +2485,7 @@ export async function getDomainDetail(
   refresh = false,
   accountId?: string,
   cacheOnly = false,
+  originalConnection?: DomainControlConnection,
 ): Promise<Partial<Domain> | null> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   const client = getRegistrarClient(name, accountId);
@@ -2497,6 +2498,10 @@ export async function getDomainDetail(
       );
   };
   const beginRead = async () => {
+    if (originalConnection) {
+      requireCurrent(await originalConnection.isCurrent());
+      return originalConnection.condition;
+    }
     const pending = captureRegistrarCredentialCondition(accountId);
     const condition = pending && (await pending);
     requireCurrent(condition !== null);
@@ -2725,46 +2730,75 @@ export function getMergedPortfolio(): {
   };
 }
 
-/**
- * Applies a known field change to both the portfolio slice and the per-domain
- * detail cache (each entry's `fetchedAt` preserved), so a relaunch — and an open
- * Domains table (via the `portfolioChanged` event) — reflect the new value
- * without waiting for the next full sync. No-op for entries that don't exist.
- */
-/** Overlay confirmed field values on a domain's cached rows. */
-export function patchCachedDomain(
-  name: RegistrarName,
-  domainName: string,
-  patch: Partial<Domain>,
-  accountId?: string,
-): void {
-  patchDomainInCaches(
-    name,
-    domainName,
-    patch,
-    resolveDomainAccount(name, domainName, accountId).id,
-  );
+export interface DomainControlConnection {
+  accountId: string;
+  condition?: DocWriteCondition;
+  isCurrent(): Promise<boolean>;
 }
 
-function patchDomainInCaches(
-  name: RegistrarName,
+/** Keep the connection used by a registrar operation through any later readback. */
+export async function prepareDomainControlConnection(
+  accountId: string,
+): Promise<DomainControlConnection> {
+  const credentials = getStoredCredentials(accountId);
+  const pending = captureRegistrarCredentialCondition(accountId);
+  const condition = pending && (await pending);
+  if (condition === null || getStoredCredentials(accountId) !== credentials)
+    throw new Error(
+      'Account changed before starting the registrar operation. Refresh the portfolio.',
+    );
+  return {
+    accountId,
+    condition,
+    isCurrent: async () =>
+      getStoredCredentials(accountId) === credentials &&
+      (!condition || (await condition.isCurrent())),
+  };
+}
+
+/** Overlay a confirmed field change on the current cached rows and keep their age. */
+export async function patchCachedDomain(
+  connection: DomainControlConnection,
   domainName: string,
   patch: Partial<Domain>,
-  accountId: string,
-): void {
-  patchEntryData<RegistrarPortfolioEntry>('portfolio', accountId, (e) => ({
-    ...e,
-    domains: e.domains.map((d) =>
-      d.domainName === domainName ? { ...d, ...patch } : d,
-    ),
-  }));
-  patchEntryData<Partial<Domain>>(
+): Promise<void> {
+  const { accountId, condition } = connection;
+  if (!condition && !(await connection.isCurrent())) return;
+  const reportFailure = (error: unknown) =>
+    console.warn(
+      '[registrars] confirmed control cache projection failed:',
+      errorSummary(error),
+    );
+  const portfolio = await mergeCacheEntry<RegistrarPortfolioEntry>(
+    'portfolio',
+    accountId,
+    (current) => {
+      if (
+        !current ||
+        !current.data.domains.some((domain) => domain.domainName === domainName)
+      )
+        return undefined;
+      return {
+        ...current,
+        data: {
+          ...current.data,
+          domains: current.data.domains.map((domain) =>
+            domain.domainName === domainName ? { ...domain, ...patch } : domain,
+          ),
+        },
+      };
+    },
+    condition,
+    reportFailure,
+  );
+  if (portfolio === null || (!condition && !(await connection.isCurrent())))
+    return;
+  await mergeCacheEntry<DetailRecord>(
     'detail',
     detailKey(accountId, domainName),
-    (d) => ({
-      ...d,
-      ...patch,
-    }),
+    (current) => current && { ...current, data: { ...current.data, ...patch } },
+    condition,
+    reportFailure,
   );
 }
 
@@ -2781,15 +2815,17 @@ export async function setAutoRenewCached(
   enabled: boolean,
   opts?: RequestOptions,
   accountId?: string,
+  connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
+  connection ??= await prepareDomainControlConnection(accountId);
   const result = await getRegistrarClient(name, accountId).setAutoRenew(
     domainName,
     enabled,
     opts,
   );
   if (result.success)
-    patchDomainInCaches(name, domainName, { autoRenew: enabled }, accountId);
+    await patchCachedDomain(connection, domainName, { autoRenew: enabled });
   return result;
 }
 
@@ -2801,14 +2837,16 @@ export async function setLockCached(
   locked: boolean,
   opts?: RequestOptions,
   accountId?: string,
+  connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
+  connection ??= await prepareDomainControlConnection(accountId);
   const client = getRegistrarClient(name, accountId);
   const result = await (locked
     ? client.lockDomain(domainName, opts)
     : client.unlockDomain(domainName, opts));
   if (result.success)
-    patchDomainInCaches(name, domainName, { locked }, accountId);
+    await patchCachedDomain(connection, domainName, { locked });
   return result;
 }
 
@@ -2820,8 +2858,10 @@ export async function setPrivacyCached(
   enabled: boolean,
   opts?: RequestOptions,
   accountId?: string,
+  connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
+  connection ??= await prepareDomainControlConnection(accountId);
   let request: SetPrivacyOptions | undefined = opts;
   // Turning privacy off is the user's agreement to show their contact details,
   // which some registrars record with their IP address.
@@ -2841,7 +2881,7 @@ export async function setPrivacyCached(
     request,
   );
   if (result.success)
-    patchDomainInCaches(name, domainName, { privacy: enabled }, accountId);
+    await patchCachedDomain(connection, domainName, { privacy: enabled });
   return result;
 }
 
@@ -2853,15 +2893,17 @@ export async function setNameserversCached(
   nameservers: string[],
   opts?: RequestOptions,
   accountId?: string,
+  connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
+  connection ??= await prepareDomainControlConnection(accountId);
   const result = await getRegistrarClient(name, accountId).updateNameservers(
     domainName,
     nameservers,
     opts,
   );
   if (result.success && !result.pending)
-    patchDomainInCaches(name, domainName, { nameservers }, accountId);
+    await patchCachedDomain(connection, domainName, { nameservers });
   return result;
 }
 
@@ -2877,13 +2919,16 @@ export async function resetNameserversCached(
   domainName: string,
   opts?: RequestOptions,
   accountId?: string,
+  connection?: DomainControlConnection,
 ): Promise<{ result: OperationResult; nameservers: string[] | null }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
+  connection ??= await prepareDomainControlConnection(accountId);
   const client = getRegistrarClient(name, accountId);
   const result = await client.resetNameservers(domainName, opts);
   if (!result.success || result.pending) return { result, nameservers: null };
   let nameservers: string[] | null = null;
   try {
+    if (!(await connection.isCurrent())) return { result, nameservers: null };
     const read = normalizeNameservers(
       await client.getNameservers(domainName, opts),
     );
@@ -2892,7 +2937,7 @@ export async function resetNameserversCached(
     // The reset went through; the next sync picks up the hosts.
   }
   if (nameservers)
-    patchDomainInCaches(name, domainName, { nameservers }, accountId);
+    await patchCachedDomain(connection, domainName, { nameservers });
   return { result, nameservers };
 }
 
@@ -2913,8 +2958,10 @@ export async function renewDomainCached(
   years?: number,
   opts?: RequestOptions,
   accountId?: string,
+  connection?: DomainControlConnection,
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
+  connection ??= await prepareDomainControlConnection(accountId);
   const result = await getRegistrarClient(name, accountId).renewDomain(
     domainName,
     years,
@@ -2923,13 +2970,20 @@ export async function renewDomainCached(
   const patch: Partial<Domain> = {};
   if (result.success) {
     try {
-      const detail = await getDomainDetail(name, domainName, true, accountId);
+      const detail = await getDomainDetail(
+        name,
+        domainName,
+        true,
+        accountId,
+        false,
+        connection,
+      );
       if (detail?.expirationDate != null)
         patch.expirationDate = detail.expirationDate;
       if (detail?.renewalDate != null) patch.renewalDate = detail.renewalDate;
       if (detail?.status != null) patch.status = detail.status;
       if (Object.keys(patch).length > 0)
-        patchDomainInCaches(name, domainName, patch, accountId);
+        await patchCachedDomain(connection, domainName, patch);
     } catch {
       // Renewal succeeded; leave the cached expiry for the next Sync to correct.
     }

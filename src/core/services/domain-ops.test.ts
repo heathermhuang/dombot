@@ -70,6 +70,10 @@ vi.mock('./registrars', () => ({
   getCachedDomainDetail: () => getCachedDomainDetail(),
   getDomainDetail: (...a: unknown[]) => getDomainDetail(...a),
   patchCachedDomain: (...a: unknown[]) => patchCachedDomain(...a),
+  prepareDomainControlConnection: async (accountId: string) => ({
+    accountId,
+    isCurrent: async () => true,
+  }),
 }));
 
 const broadcastPortfolioChanged = vi.fn();
@@ -188,6 +192,7 @@ describe('applyDomainOp — happy paths and patches', () => {
       true,
       { signal: undefined },
       'dynadot',
+      expect.objectContaining({ accountId: 'dynadot' }),
     );
     expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
   });
@@ -333,6 +338,7 @@ describe('applyDomainOp — renew', () => {
       2,
       { signal: undefined },
       'dynadot',
+      expect.objectContaining({ accountId: 'dynadot' }),
     );
     expect(recordRenewals).toHaveBeenCalledWith(
       [
@@ -519,12 +525,13 @@ describe('applyDomainOp — a write whose outcome is unknown', () => {
         'example.com',
         true,
         'dynadot',
+        false,
+        expect.objectContaining({ accountId: 'dynadot' }),
       );
       expect(patchCachedDomain).toHaveBeenCalledWith(
-        'dynadot',
+        expect.objectContaining({ accountId: 'dynadot' }),
         'example.com',
         { autoRenew: true },
-        'dynadot',
       );
       expect(broadcastPortfolioChanged).toHaveBeenCalledOnce();
       expect(setAutoRenewCached).toHaveBeenCalledOnce();

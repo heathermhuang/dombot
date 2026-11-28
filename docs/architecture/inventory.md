@@ -253,3 +253,8 @@ Direct domain detail uses the same connection admission as inventory. The
 document adapter checks both the credentials and the latest detail during a
 merge. Public registry evidence keeps its separate history and freshness
 contract.
+
+The domain-operation dispatcher retains the connection used by a control
+through confirmation and readback. Inventory and detail updates merge
+into current rows while that connection is valid. The confirmed outcome
+and domain history have their own persistence contract.

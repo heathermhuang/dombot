@@ -1153,3 +1153,25 @@
   four packaged Web hashes match `.92`; both migration streams have an
   empty diff. The graph reports 713 sources, 3,072 import edges and zero
   cycles including types.
+
+## Confirmed registrar controls and cache projection
+
+- The original shared-D1 cases left cached inventory and detail after a
+  removal or credential replacement. An active connection's slow patch
+  overwrote a newer quote and detail age. An unknown result after rotation
+  already stayed unknown and provided the control case.
+- Auto-renew, privacy, transfer lock, nameserver updates and renewal share
+  the original connection through their cache projection and readback.
+  D1 merges only existing rows. Shared-D1 tests preserve confirmed history,
+  reject the old connection's projection and retain a newer quote. An
+  injected cache error still returns provider success and writes history.
+- A separate synthetic rotation began before the old connection synced.
+  New credentials committed while the prior inventory and detail rows
+  remained. Logged-in `listPortfolio(false)` then returned the old domain.
+  Credential publication and cache invalidation are the next scope.
+- Final local verification passed 769 Node 22 tests in 39 files, with
+  one default skip. Engine `.94` provenance, typecheck, lint, changelog,
+  security, Relay, Web, Demo, site and seven Worker dry-runs passed.
+  The four packaged Web hashes match `.93`. Both migration streams have
+  an empty diff. The graph reports 713 sources, 3,072 import edges and
+  zero cycles including types.

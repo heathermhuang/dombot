@@ -53,6 +53,8 @@ import {
   getRegistrarClient,
   getDomainFeatures,
   patchCachedDomain,
+  prepareDomainControlConnection,
+  type DomainControlConnection,
   renewDomainCached,
   setAutoRenewCached,
   setLockCached,
@@ -141,7 +143,12 @@ export async function applyDomainOp(
     // of unknown outcome took effect, and what a setting was before.
     const before = cachedDomain(target);
     const known = knownSettings(before, account.id, target.domainName);
-    const seen: Seen = { known };
+    let connection: Promise<DomainControlConnection> | undefined;
+    const seen: Seen = {
+      known,
+      connection: () =>
+        (connection ??= prepareDomainControlConnection(account.id)),
+    };
     let result: DomainOpResult;
     try {
       result = await dispatch(target, op, request, done, seen);
@@ -150,7 +157,14 @@ export async function applyDomainOp(
       result = done('unknown', err.message);
     }
     if (result.status === 'unknown') {
-      result = await settleUnknown(target, op, before, request, done);
+      result = await settleUnknown(
+        target,
+        op,
+        before,
+        request,
+        done,
+        await connection,
+      );
       // A reset confirmed by re-reading: the history gets the hosts read.
       if (
         op.kind === 'nameservers' &&
@@ -194,6 +208,7 @@ export async function applyDomainOp(
  * after), in place of the one the op implies.
  */
 interface Seen {
+  connection(): Promise<DomainControlConnection>;
   charge?: ConfirmedRenewal['charge'];
   change?: SettingChange | null;
   /** What DomBot knew going in, for a write that works out its own change. */
@@ -329,6 +344,7 @@ async function settleUnknown(
   before: Domain | undefined,
   request: RequestOptions,
   done: Done,
+  connection?: DomainControlConnection,
 ): Promise<DomainOpResult> {
   // Asking for the code again is harmless, and there is nothing to re-read.
   if (op.kind === 'authCode')
@@ -381,19 +397,17 @@ async function settleUnknown(
       target.domainName,
       true,
       target.accountId,
+      false,
+      connection,
     );
   } catch {
     return done('unknown', UNCONFIRMED);
   }
   if (!now) return done('unknown', UNCONFIRMED);
 
-  const confirmed = (patch: Partial<Domain>) => {
-    patchCachedDomain(
-      target.registrar,
-      target.domainName,
-      patch,
-      target.accountId,
-    );
+  const confirmed = async (patch: Partial<Domain>) => {
+    if (connection)
+      await patchCachedDomain(connection, target.domainName, patch);
     return done(
       'ok',
       `${opSummary(op)} (the response was lost, so this was confirmed by re-reading the domain)`,
@@ -497,6 +511,7 @@ async function dispatch(
           op.enabled,
           request,
           accountId,
+          await seen.connection(),
         ),
         { autoRenew: op.enabled },
       );
@@ -508,6 +523,7 @@ async function dispatch(
           op.enabled,
           request,
           accountId,
+          await seen.connection(),
         ),
         { privacy: op.enabled },
       );
@@ -519,6 +535,7 @@ async function dispatch(
           op.locked,
           request,
           accountId,
+          await seen.connection(),
         ),
         { locked: op.locked },
       );
@@ -529,6 +546,7 @@ async function dispatch(
           domainName,
           request,
           accountId,
+          await seen.connection(),
         );
         // The history records the hosts the registrar now reports; without
         // them there is no `after` to record.
@@ -549,6 +567,7 @@ async function dispatch(
           op.nameservers,
           request,
           accountId,
+          await seen.connection(),
         ),
         { nameservers: op.nameservers },
       );
@@ -563,6 +582,7 @@ async function dispatch(
         op.years,
         request,
         accountId,
+        await seen.connection(),
       );
       if (result.success) seen.charge = chargeOf(result);
       return fromResult(result, patch);

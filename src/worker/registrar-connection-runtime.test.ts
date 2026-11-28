@@ -74,7 +74,8 @@ async function withFixture<T>(
       | 'shopper rate'
       | 'detail'
       | 'dns fallback'
-      | 'registry',
+      | 'registry'
+      | 'domain control',
   ) => Promise<boolean | void> = async () => {},
 ): Promise<T> {
   let validations = 0;
@@ -131,14 +132,25 @@ async function withFixture<T>(
             });
           }
           if (url.origin === 'https://api.name.com') {
+            if (
+              url.pathname === '/core/v1/domains/fixture.ai' &&
+              request.method === 'PATCH'
+            ) {
+              expect(await request.json()).toEqual({ autorenewEnabled: true });
+              if ((await beforeFollowup('domain control')) === false)
+                return new Response(null, { status: 503 });
+              return Response.json({ domainName: 'fixture.ai' });
+            }
             if (url.pathname === '/core/v1/domains/fallback.ai')
               return new Response(null, { status: 404 });
             if (url.pathname === '/core/v1/domains/fixture.ai') {
-              await beforeFollowup('detail');
+              const autorenewEnabled =
+                (await beforeFollowup('detail')) === true;
               return Response.json({
                 domainName: 'fixture.ai',
                 createDate: '2024-01-01T00:00:00Z',
                 expireDate: '2030-01-01T00:00:00Z',
+                autorenewEnabled,
                 nameservers: ['ns1.fixture.example'],
               });
             }
@@ -1267,6 +1279,164 @@ it.each([
         entered.resolve();
         await release.promise;
         if (action === 'remove with no delegation') return false;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each([
+  'remove',
+  'replace',
+  'replace during an unknown outcome',
+  'same connection',
+  'cache write fails',
+] as const)(
+  'keeps registrar control outcomes separate from the cached projection during %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sends = 0;
+    let readbacks = 0;
+    const unknown = action === 'replace during an unknown outcome';
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const inventory = await api('one', 'syncRegistrar', [
+          'namecom',
+          'namecom',
+        ]);
+        expect(inventory.status).toBe(200);
+        await inventory.body?.cancel();
+        const control = api('one', 'applyDomainOp', [
+          {
+            registrar: 'namecom',
+            domainName: 'fixture.ai',
+            accountId: 'namecom',
+          },
+          { kind: 'autoRenew', enabled: true },
+        ]);
+        let cacheFault = false;
+        try {
+          await Promise.race([
+            entered.promise,
+            control.then(() => {
+              throw Error('Expected the mock registrar control');
+            }),
+          ]);
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          const key = 'namecom:fixture.ai';
+          if (action === 'same connection') {
+            const refreshed = await api('two', 'syncRegistrar', [
+              'namecom',
+              'namecom',
+            ]);
+            expect(refreshed.status).toBe(200);
+            await refreshed.body?.cancel();
+            await store.put('registrar-details', key, {
+              data: { renewalQuote: { renewal: 132, currency: 'USD' } },
+              fetchedAt: 1234,
+            });
+          } else if (action === 'cache write fails') {
+            await db.exec(
+              "CREATE TRIGGER reject_confirmed_cache BEFORE UPDATE ON docs WHEN NEW.ns = 'registrar-domains' AND NEW.key = 'namecom' BEGIN SELECT RAISE(ABORT, 'synthetic cache fault'); END",
+            );
+            cacheFault = true;
+          } else {
+            const mutation =
+              action === 'remove'
+                ? await api('two', 'removeRegistrarAccount', ['namecom'])
+                : await api('two', 'saveRegistrarCredentials', [
+                    'namecom',
+                    { username: 'fixture', apiToken: 'replacement' },
+                    'namecom',
+                  ]);
+            expect(mutation.status).toBe(200);
+            await mutation.body?.cancel();
+            expect(await store.get('registrar-details', key)).toBeNull();
+            expect(await store.get('registrar-domains', 'namecom')).toBeNull();
+          }
+          release.resolve();
+          const completed = await control;
+          expect(completed.status).toBe(200);
+          const { result } = await completed.json<{
+            result: { status: string };
+          }>();
+          expect(result.status).toBe(unknown ? 'unknown' : 'ok');
+          expect(sends).toBe(1);
+          expect(readbacks).toBe(0);
+          const events = Object.values(await store.list('domain-events'));
+          if (unknown) {
+            expect(events).not.toContainEqual(
+              expect.objectContaining({ type: 'changed' }),
+            );
+          } else {
+            expect(events).toContainEqual(
+              expect.objectContaining({
+                domain: 'fixture.ai',
+                accountId: 'namecom',
+                type: 'changed',
+                setting: 'autoRenew',
+                before: false,
+                after: true,
+              }),
+            );
+          }
+          if (action === 'same connection') {
+            expect(await store.get('registrar-details', key)).toMatchObject({
+              data: {
+                autoRenew: true,
+                renewalQuote: { renewal: 132, currency: 'USD' },
+              },
+              fetchedAt: 1234,
+            });
+            expect(
+              await store.get('registrar-domains', 'namecom'),
+            ).toMatchObject({
+              data: { domains: [expect.objectContaining({ autoRenew: true })] },
+            });
+          } else if (action === 'cache write fails') {
+            expect(
+              await store.get('registrar-domains', 'namecom'),
+            ).toMatchObject({
+              data: {
+                domains: [expect.objectContaining({ autoRenew: false })],
+              },
+            });
+            expect(await store.get('registrar-details', key)).toMatchObject({
+              data: { renewalQuote: { renewal: 80, currency: 'USD' } },
+            });
+          } else {
+            expect(await store.get('registrar-details', key)).toBeNull();
+            expect(await store.get('registrar-domains', 'namecom')).toBeNull();
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([control]);
+          if (cacheFault) await db.exec('DROP TRIGGER reject_confirmed_cache');
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read === 'detail') {
+          readbacks++;
+          return true;
+        }
+        if (read !== 'domain control') return;
+        sends++;
+        entered.resolve();
+        await release.promise;
+        if (unknown) return false;
       },
     );
   },
