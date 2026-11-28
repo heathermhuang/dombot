@@ -25,6 +25,7 @@ import { saveProxyProfile } from '../core/services/proxies';
 import {
   connectRegistrarAccount,
   saveRegistrarCredentials,
+  setAutoRenewCached,
   testRegistrarAccount,
 } from '../core/services/registrars';
 import { MemoryDocStore } from '../core/storage/doc-store';
@@ -1157,6 +1158,136 @@ describe('admission through a shared proxy lease', () => {
         expect(
           (await store.get('market-accounts', 'fixture')) ?? {},
         ).not.toHaveProperty('registrarAccountId');
+        expect(commands.map(({ action }) => action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it('keeps a saved request unsent when a single-writer store rotates credentials during enablement', async () => {
+    const store = new MemoryDocStore();
+    configureStore(store);
+    await hydrateStores();
+    await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+    await createAccount(
+      'namecheap',
+      'Fixture',
+      { username: 'fixture', apiKey: 'synthetic-before' },
+      'default',
+      'namecheap',
+    );
+    const { transport, commands } = scheduler();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const read = store.get.bind(store);
+    let paused = false;
+    const spy = vi.spyOn(store, 'get').mockImplementation(async (ns, key) => {
+      if (
+        ns === 'registrars' &&
+        key === 'disabled' &&
+        commands.some(({ action }) => action === 'acquire') &&
+        paused === false
+      ) {
+        paused = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return read(ns, key);
+    });
+    configureProxyTransport(transport);
+    mock.fetch.mockResolvedValue(
+      new Response(
+        '<ApiResponse Status="OK"><CommandResponse><DomainGetListResult></DomainGetListResult><Paging><TotalItems>0</TotalItems><CurrentPage>1</CurrentPage><PageSize>100</PageSize></Paging></CommandResponse></ApiResponse>',
+      ),
+    );
+    const pending = testRegistrarAccount('namecheap', 'namecheap');
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw Error('Expected to pause during final enablement.');
+        }),
+      ]);
+      await store.put('registrar-credentials', 'namecheap', {
+        username: 'fixture',
+        apiKey: 'synthetic-after',
+      });
+      release.resolve();
+      await expect(pending).rejects.toThrow(/connection changed/);
+      expect(mock.options).toHaveLength(0);
+      expect(mock.fetch).not.toHaveBeenCalled();
+      expect(commands.map(({ action }) => action)).toEqual([
+        'acquire',
+        'release',
+      ]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+      spy.mockRestore();
+      configureProxyTransport();
+    }
+  });
+
+  it.each(['before tunnel handoff', 'after tunnel handoff'] as const)(
+    'keeps the saved auto-renew dispatch contract when the credential changes %s',
+    async (stage) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const original = { username: 'fixture', apiToken: 'synthetic-original' };
+      await createAccount('namecom', 'Fixture', original, 'default', 'namecom');
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stop = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const { transport, commands } = scheduler(
+        stage === 'before tunnel handoff' ? stop : undefined,
+      );
+      configureProxyTransport(transport);
+      mock.fetch.mockImplementation(async () => {
+        if (stage === 'after tunnel handoff') await stop();
+        return Response.json({
+          domainName: 'fixture.ai',
+          autorenewEnabled: true,
+        });
+      });
+
+      const pending = setAutoRenewCached(
+        'namecom',
+        'fixture.ai',
+        true,
+        undefined,
+        'namecom',
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected the saved mutation to pause.');
+          }),
+        ]);
+        await store.put('registrar-credentials', 'namecom', {
+          ...original,
+          apiToken: 'synthetic-replacement',
+        });
+        release.resolve();
+        if (stage === 'before tunnel handoff') {
+          await expect(pending).rejects.toThrow(/connection changed/i);
+          expect(mock.options).toHaveLength(0);
+          expect(mock.fetch).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toMatchObject({ success: true });
+          expect(mock.fetch).toHaveBeenCalledOnce();
+        }
         expect(commands.map(({ action }) => action)).toEqual([
           'acquire',
           'release',

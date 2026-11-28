@@ -391,3 +391,7 @@ Registrar and market draft validation now use the same transport permit
 as saved operations. A draft first connection checks its proposed route.
 A saved market draft also checks the target metadata and linked credential
 used to build the candidate adapter.
+
+Saved registrar authority is checked jointly before SDK sends. Owner
+helpers use the scoped read and mutation services for forwarding,
+privacy and nameserver updates as well as paid operations.

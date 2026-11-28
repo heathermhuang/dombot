@@ -53,7 +53,7 @@ namespaces, including two with both flags.
 | `registrars`                     | [core/services/registrar-state.ts](../../src/core/services/registrar-state.ts#L5)         | —     | —     |
 | `registry-creation-dates`        | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L18) | Yes   | —     |
 | `renewal-decisions`              | [core/services/renewal-decisions.ts](../../src/core/services/renewal-decisions.ts#L12)     | —     | —     |
-| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L346)                  | Yes   | Yes   |
+| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L345)                  | Yes   | Yes   |
 | `settings`                       | [core/services/settings.ts](../../src/core/services/settings.ts#L28)                       | —     | —     |
 | `sync-monitor`                   | [core/services/sync-diagnostics.ts](../../src/core/services/sync-diagnostics.ts#L13)       | —     | Yes   |
 

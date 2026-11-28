@@ -618,9 +618,13 @@ async function dispatch(
         ...f,
         url: expandTemplate(f.url, domainName),
       }));
-      const client = await connection.forDispatch();
       return fromResult(
-        await client.setDomainForwarding(domainName, forwards, request),
+        await sendRegistrarMutation(
+          connection,
+          (client, options) =>
+            client.setDomainForwarding(domainName, forwards, options),
+          request,
+        ),
       );
     }
     case 'emailForwarding': {
@@ -641,9 +645,13 @@ async function dispatch(
         ...f,
         forwardTo: expandTemplate(f.forwardTo, domainName),
       }));
-      const client = await connection.forDispatch();
       return fromResult(
-        await client.setEmailForwarding(domainName, forwards, request),
+        await sendRegistrarMutation(
+          connection,
+          (client, options) =>
+            client.setEmailForwarding(domainName, forwards, options),
+          request,
+        ),
       );
     }
     case 'authCode': {
@@ -657,10 +665,14 @@ async function dispatch(
       return done('ok', opSummary(op), { data: { authCode } });
     }
     case 'approveTransfer': {
-      const client = await connection.forDispatch();
       // Extended, like the auth code: reach through to the provider.
       return fromResult(
-        await client.provider.approveTransferOut(domainName, request),
+        await sendRegistrarMutation(
+          connection,
+          (client, options) =>
+            client.provider.approveTransferOut(domainName, options),
+          request,
+        ),
       );
     }
     case 'txtRecords': {

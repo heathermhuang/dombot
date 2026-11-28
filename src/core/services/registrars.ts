@@ -120,7 +120,6 @@ import { resolveNameservers } from '../dns';
 import { isRateLimitMessage } from '../../shared/rate-limit';
 import {
   isRegistrarEnabled,
-  isRegistrarEnabledForDispatch,
   refreshRegistrarEnablement,
   registrarEnablementCheck,
   setRegistrarEnabled,
@@ -3083,11 +3082,12 @@ async function authorizeRegistrarClient(
         throw new AbortError(
           'The bulk job no longer owns this target. No operation was sent.',
         );
-      if (!(await authority.routeIsCurrent())) throw changed();
-      if (!(await isRegistrarEnabledForDispatch(accountId)))
+      if (!(await authority.isCurrent())) {
+        if (!(await authority.routeIsCurrent())) throw changed();
         throw new Error(
           'The registrar account is disabled or its status could not be verified. No operation was sent.',
         );
+      }
       return client;
     },
   };
@@ -3189,8 +3189,11 @@ export async function setAutoRenewCached(
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = await connection.forDispatch();
-  const result = await client.setAutoRenew(domainName, enabled, opts);
+  const result = await sendRegistrarMutation(
+    connection,
+    (client, options) => client.setAutoRenew(domainName, enabled, options),
+    opts,
+  );
   if (result.success)
     await patchCachedDomain(connection, domainName, { autoRenew: enabled });
   return result;
@@ -3208,10 +3211,14 @@ export async function setLockCached(
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = await connection.forDispatch();
-  const result = await (locked
-    ? client.lockDomain(domainName, opts)
-    : client.unlockDomain(domainName, opts));
+  const result = await sendRegistrarMutation(
+    connection,
+    (client, options) =>
+      locked
+        ? client.lockDomain(domainName, options)
+        : client.unlockDomain(domainName, options),
+    opts,
+  );
   if (result.success)
     await patchCachedDomain(connection, domainName, { locked });
   return result;
@@ -3242,8 +3249,11 @@ export async function setPrivacyCached(
       };
     }
   }
-  const client = await connection.forDispatch();
-  const result = await client.setPrivacy(domainName, enabled, request);
+  const result = await sendRegistrarMutation(
+    connection,
+    (client, options) => client.setPrivacy(domainName, enabled, options),
+    request,
+  );
   if (result.success)
     await patchCachedDomain(connection, domainName, { privacy: enabled });
   return result;
@@ -3261,8 +3271,12 @@ export async function setNameserversCached(
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = await connection.forDispatch();
-  const result = await client.updateNameservers(domainName, nameservers, opts);
+  const result = await sendRegistrarMutation(
+    connection,
+    (client, options) =>
+      client.updateNameservers(domainName, nameservers, options),
+    opts,
+  );
   if (result.success && !result.pending)
     await patchCachedDomain(connection, domainName, { nameservers });
   return result;
@@ -3284,14 +3298,20 @@ export async function resetNameserversCached(
 ): Promise<{ result: OperationResult; nameservers: string[] | null }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = await connection.forDispatch();
-  const result = await client.resetNameservers(domainName, opts);
+  const result = await sendRegistrarMutation(
+    connection,
+    (client, options) => client.resetNameservers(domainName, options),
+    opts,
+  );
   if (!result.success || result.pending) return { result, nameservers: null };
   let nameservers: string[] | null = null;
   try {
-    if (!(await connection.isCurrent())) return { result, nameservers: null };
     const read = normalizeNameservers(
-      await client.getNameservers(domainName, opts),
+      await readOnRegistrarConnection(
+        connection,
+        (client, options) => client.getNameservers(domainName, options),
+        opts,
+      ),
     );
     if (read.length > 0) nameservers = read;
   } catch {

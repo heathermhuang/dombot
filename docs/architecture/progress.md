@@ -1796,3 +1796,28 @@
   dry-runs passed. All four Web assets match `.127`, both migration
   streams are unchanged and the graph has 717 sources, 3,092 edges
   and no runtime or type-inclusive cycles.
+
+## One saved registrar dispatch predicate
+
+- The two-Worker D1 baseline sent a provider request after credential
+  rotation or target disablement during the separate enablement read.
+  The combined predicate stops both requests. A sibling toggle
+  refreshes the shared projection and allows the selected account.
+- Desktop-style storage rejected the earlier synthetic late credential
+  replacement. Existing diagnostics retain their unsent meaning and
+  dispatch never falls through after failed admission.
+- Routine registrar writes use the scoped sender and preserve
+  confirmed receipts. A synthetic auto-renew fixture covers rotation
+  before tunnel handoff and after a provider send.
+- An independent shared-D1 fixture expired a bulk claim while its
+  final account admission was waiting. The second Worker recovered
+  the job before the first Worker sent the queued mutation. Combining
+  claim ownership with connection admission is next.
+- Final serial Node 22 verification covered 81 files with 1,576
+  passes and one default skip. The finalized proxy fixture was
+  separately rerun with all 43 tests passing. Engine `.129`
+  provenance, architecture, lint, typecheck, D1 lineage, security,
+  Relay, Demo, site and the seven Worker dry-runs passed. All four
+  Web assets match `.128`, both migration streams are unchanged
+  and the dependency graph has 717 sources, 3,092 edges and no
+  runtime or type-inclusive cycles.

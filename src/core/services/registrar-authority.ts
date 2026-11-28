@@ -17,7 +17,13 @@ export async function captureRoutedRegistrarAuthority(
   return {
     ...authority,
     routeIsCurrent: authority.isCurrent,
-    isCurrent: () => authority.isCurrent([enablement]),
+    async isCurrent() {
+      if (await authority.isCurrent([enablement])) return true;
+      // A sibling toggle can replace the shared enablement row while the
+      // predicates are being assembled. Refresh the projections once, with
+      // the original credential version still pinned.
+      return authority.condition ? authority.isCurrent([enablement]) : false;
+    },
     async version(): Promise<string | null> {
       const credentials = await authority.version();
       return credentials

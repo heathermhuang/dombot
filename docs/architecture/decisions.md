@@ -1310,3 +1310,18 @@ candidate validation path. It checks the captured market record, route
 and linked registrar credential before dispatch and at publication. The
 existing uniqueness, label and transactional publication contracts
 remain in place.
+
+## A116. Use one saved registrar predicate for dispatch
+
+Saved registrar dispatch and readback share the combined credential,
+route and enablement predicate. A failed check may inspect the route
+again to retain the existing diagnostic, and that read cannot
+authorize a send. On D1, a conflicting shared enablement row can be
+projected again once while the original credential version stays
+pinned. The desktop store checks its persisted credential after the
+queued route and enablement reads.
+
+Auto-renew, transfer lock, privacy, nameservers, forwarding and
+transfer approvals use the existing scoped mutation sender. The
+optional default-nameserver readback uses the scoped reader and
+preserves the provider's confirmed reset when the read is interrupted.

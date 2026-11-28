@@ -59,17 +59,28 @@ beforeAll(async () => {
               const source = readFileSync(path, 'utf8');
               const admission =
                 'const check = () => this.versionAdmission(expected);';
-              if (!source.includes(admission))
+              const snapshot =
+                'const value = (await this.readRow(ns, key))?.value ?? null;';
+              if (!source.includes(admission) || !source.includes(snapshot))
                 throw new Error('Expected conditional D1 admission');
               return {
-                contents: source.replace(
-                  admission,
-                  admission +
-                    `
+                contents: source
+                  .replace(
+                    admission,
+                    admission +
+                      `
                 if (scoped && projected?.some(({ns}) => ns === 'registrar-proxies'))
                   await fetch('https://publication.fixture/candidate-batch');
               `,
-                ),
+                  )
+                  .replace(
+                    snapshot,
+                    snapshot +
+                      `
+                if (ns === 'registrars' && key === 'disabled')
+                  await fetch('https://publication.fixture/registrar-enablement');
+              `,
+                  ),
                 loader: 'ts',
                 resolveDir: 'src/worker/storage',
               };
@@ -106,6 +117,7 @@ async function withFixture<T>(
     read:
       | 'inventory'
       | 'candidate batch'
+      | 'registrar enablement'
       | 'ownership'
       | 'quote'
       | 'shopper rate'
@@ -144,6 +156,10 @@ async function withFixture<T>(
           if (url.origin === 'https://publication.fixture') {
             if (url.pathname === '/candidate-batch') {
               await beforeFollowup('candidate batch');
+              return new Response(null);
+            }
+            if (url.pathname === '/registrar-enablement') {
+              await beforeFollowup('registrar enablement');
               return new Response(null);
             }
             await pauseMutation(++mutations);
@@ -3883,6 +3899,85 @@ it.each([
       undefined,
       async (kind) => {
         if (kind !== stage || ++calls !== 1) return;
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each(['rotate credentials', 'disable account', 'disable sibling'] as const)(
+  'checks saved dispatch against a concurrent D1 change to %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let enablementReads = 0;
+    let inventoryCalls = 0;
+    await withFixture(
+      async ({ api, proxyEgresses }) => {
+        const profile = await api('one', 'saveProxySettings', [
+          { url: 'https://proxy:fixture@1.1.1.1:8080/', egressIp: '1.0.0.1' },
+        ]);
+        expect(profile.status, await profile.text()).toBe(200);
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic-original' },
+          'namecom',
+          true,
+        ]);
+        expect(setup.status, await setup.text()).toBe(200);
+
+        const pending = api('one', 'testRegistrarAccount', [
+          'namecom',
+          'namecom',
+        ]);
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw new Error('Expected the final enablement read to pause.');
+            }),
+          ]);
+          const changed =
+            action === 'rotate credentials'
+              ? await api('two', 'saveRegistrarCredentials', [
+                  'namecom',
+                  { username: 'fixture', apiToken: 'synthetic-replacement' },
+                  'namecom',
+                ])
+              : await api('two', 'setRegistrarEnabled', [
+                  action === 'disable sibling' ? 'gandi' : 'namecom',
+                  false,
+                  action === 'disable sibling' ? 'gandi' : 'namecom',
+                ]);
+          expect(changed.status, await changed.text()).toBe(200);
+          release.resolve();
+          const response = await pending;
+          const body = await response.json();
+          if (action === 'disable sibling') {
+            expect(response.status).toBe(200);
+            expect(body).toMatchObject({ result: { success: true } });
+            expect(inventoryCalls).toBe(1);
+            expect(proxyEgresses).toEqual(['1.0.0.1']);
+          } else {
+            expect(response.status).toBe(500);
+            expect(body).toMatchObject({
+              error: expect.stringMatching(/connection changed while reading/i),
+            });
+            expect(inventoryCalls).toBe(0);
+            expect(proxyEgresses).toEqual([]);
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read === 'inventory') inventoryCalls++;
+        if (read !== 'registrar enablement' || ++enablementReads !== 2) return;
         entered.resolve();
         await release.promise;
       },

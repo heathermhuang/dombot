@@ -74,9 +74,9 @@ export async function captureRegistrarConnection(
         ? await condition.isCurrent(checks)
         : stillSelected() &&
           (await matchPersistedDocuments([
-            ...(credentials ? [check] : []),
             ...projected,
             ...checks,
+            ...(credentials ? [check] : []),
           ])) &&
           stillSelected()) && localCurrent(),
     async version(): Promise<string | null> {
