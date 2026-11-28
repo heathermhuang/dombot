@@ -2785,3 +2785,16 @@
 - All seven lineage and architecture tests passed. The real report
   matched the previous report byte for byte, including trigger
   lineage and the 78 computed sites.
+
+## Provisioning and recovery share bounded byte counting
+
+- Replaced the private artifact read loop's byte counter with the
+  existing bounded chunk consumer. Setup and recovery retain the
+  same reader entry point, cancellation and error contract.
+- The new stalled-body fixture rejects on the deadline while the
+  source's cancellation promise is still pending. Native Worker
+  RPC tests cover stalled headers and body, cleanup and prevention
+  of late resource writes. All 27 related tests passed.
+- Reviewed the isolated Park.io CDP reader. The caller supplies the
+  shared export limit, and the browser owns the authenticated fetch
+  and strict decoding. The browser realm boundary is recorded.

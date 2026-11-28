@@ -605,3 +605,8 @@ prepared statement owner.
 The lineage scanner uses SQLite token boundaries for statements,
 fragments and trigger bodies. SQL examples inside literals and
 comments do not create table references.
+
+The shared bounded chunk consumer enforces byte limits for
+immutable provisioning artifacts. The provisioning artifact
+reader owns the deadline and service-binding cancellation for
+both setup and recovery.

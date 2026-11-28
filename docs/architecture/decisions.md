@@ -2002,3 +2002,17 @@ accepts single quotes at that position for historical compatibility.
 Leading comments and comments between SQL tokens preserve the
 statement's role. The report keeps its computed-site inventory for
 references beyond the analyzer's static evidence.
+
+## A163. Provisioning artifacts use the shared byte counter
+
+Setup and recovery stream their immutable artifacts through the
+same bounded chunk consumer as other Worker readers. The artifact
+owner retains UTF-8 decoding, the deadline, cancellation and the
+disposal of late service-binding responses. An expired read takes
+precedence over stream completion and size errors.
+
+The Park.io browser download executes in a separate CDP realm and
+shares the Park.io size limit as a call argument. Sharing its
+Worker implementation would require building or serializing code
+across the browser boundary. Its self-contained read remains part
+of the browser transport.
