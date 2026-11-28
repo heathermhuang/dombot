@@ -2141,6 +2141,7 @@ it.each([
   'rotate after list',
   'rotate after delist',
   'cache write fault',
+  'route reassignment',
 ] as const)(
   'preserves the confirmed market result without stale cache changes during %s',
   async (action) => {
@@ -2228,6 +2229,8 @@ it.each([
             expect(saved.status).toBe(200);
             await saved.body?.cancel();
             await store.put('market-listings', key, newerListing);
+          } else if (action === 'route reassignment') {
+            await assignDynadotFixtureProxy(db);
           } else {
             await db.exec(
               "CREATE TRIGGER fail_market_cache BEFORE INSERT ON docs WHEN NEW.ns='market-listings' BEGIN SELECT RAISE(ABORT, 'synthetic cache write fault'); END",
@@ -2269,7 +2272,29 @@ it.each([
   20_000,
 );
 
-it.each(['credential replacement', 'market rename'] as const)(
+async function assignDynadotFixtureProxy(db: D1Database) {
+  const { store } = await openTenantDocuments(db, new Uint8Array(32).fill(10));
+  const account = await store.get('registrar-accounts', 'dynadot');
+  await store.put('registrar-proxies', 'default', {
+    id: 'default',
+    label: 'Fixture',
+    url: 'https://fixture:synthetic@1.1.1.1:8080/',
+    egressIp: '1.0.0.1',
+  });
+  await store.put('registrar-accounts', 'dynadot', {
+    ...(account as object),
+    id: 'dynadot',
+    registrar: 'dynadot',
+    label: 'Default',
+    proxyId: 'default',
+  });
+}
+
+it.each([
+  'credential replacement',
+  'market rename',
+  'route reassignment',
+] as const)(
   'keeps a resumed market job bound to its queued connection during %s',
   async (mutation) => {
     let writes = 0;
@@ -2324,24 +2349,31 @@ it.each(['credential replacement', 'market rename'] as const)(
         });
         expect(JSON.stringify(checkpoint)).not.toContain('synthetic');
         expect(writes).toBe(0);
-        const changed =
-          mutation === 'credential replacement'
-            ? await api('two', 'saveRegistrarCredentials', [
-                'dynadot',
-                { apiKey: 'next-synthetic', apiSecret: 'synthetic' },
-                'dynadot',
-              ])
-            : await api('two', 'renameMarketAccount', [account.id, 'Renamed']);
-        expect(changed.status).toBe(200);
-        await changed.body?.cancel();
+        if (mutation === 'route reassignment')
+          await assignDynadotFixtureProxy(db);
+        else {
+          const changed =
+            mutation === 'credential replacement'
+              ? await api('two', 'saveRegistrarCredentials', [
+                  'dynadot',
+                  { apiKey: 'next-synthetic', apiSecret: 'synthetic' },
+                  'dynadot',
+                ])
+              : await api('two', 'renameMarketAccount', [
+                  account.id,
+                  'Renamed',
+                ]);
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+        }
         const advanced = await api('two', 'advanceMarketBulk', []);
         expect(advanced.status).toBe(200);
         const { result } = await advanced.json<{
           result: { status: string; counts: unknown; results: unknown[] };
         }>();
         expect(result.status).toBe('done');
-        expect(writes).toBe(mutation === 'credential replacement' ? 0 : 1);
-        if (mutation === 'credential replacement') {
+        expect(writes).toBe(mutation === 'market rename' ? 1 : 0);
+        if (mutation !== 'market rename') {
           expect(result.counts).toMatchObject({ failed: 1, ok: 0 });
           expect(result.results).toMatchObject([
             { code: 'CONNECTION_CHANGED' },

@@ -354,3 +354,8 @@ Registrar connection authority includes the selected proxy assignment,
 profile address and egress, or the captured host-managed route. The
 account and proxy owners supply projected predicates for registrar
 reads, queued writes and cache publication.
+
+Market observations and candidate account publication use the shared
+proxy snapshot. The connection owner supplies the adapter for market
+sync and writes, an opaque version for queued work, and projected
+route checks for dependent cache updates.

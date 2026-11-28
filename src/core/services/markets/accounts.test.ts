@@ -3,6 +3,7 @@ import { MemoryDocStore } from '../../storage/doc-store';
 import {
   configureStore,
   flushWrites,
+  getStore,
   hydrateStores,
 } from '../../storage/namespace';
 import { configureManagedProxy } from '../managed-proxy';
@@ -16,7 +17,12 @@ import {
 import { getStoredCredentials, setStoredCredentials } from '../credentials';
 import {
   connectMarketAccount,
+  captureMarketObservation,
+  getMarketConnectionVersion,
+  marketAccount,
   getMarketCredentials,
+  prepareMarketVerification,
+  renameMarketAccount,
   linkMarketAccount,
   marketAccountViews,
   marketAdapter,
@@ -53,6 +59,69 @@ beforeEach(async () => {
       deleteListings: async () => [],
     };
   });
+});
+
+it.each(['linked', 'standalone'] as const)(
+  'pins the physical route for a %s market connection and ignores display metadata',
+  async (kind) => {
+    await saveProxyProfile({
+      url: 'https://old:fixture@1.1.1.1:8080/',
+      egressIp: '1.0.0.1',
+    });
+    const key = { apiKey: 'synthetic-key', apiSecret: 'synthetic-secret' };
+    const registrar =
+      kind === 'linked'
+        ? await createAccount('dynadot', 'Linked', key, 'default')
+        : undefined;
+    const view = await connectMarketAccount(
+      'dynadot',
+      registrar ? {} : key,
+      'Market',
+      'route-fixture',
+      registrar?.id,
+      !registrar,
+    );
+    const account = marketAccount(view.id);
+    const observed = await captureMarketObservation(account);
+    const original = await getMarketConnectionVersion(account.id);
+    expect(observed).not.toBeNull();
+    const store = getStore();
+    const profile = (await store.get('registrar-proxies', 'default')) as object;
+    await store.put('registrar-proxies', 'default', {
+      ...profile,
+      label: 'Renamed',
+    });
+    await saveProxyProfile(
+      { url: 'https://other:fixture@8.8.8.8:8080/', egressIp: '8.8.4.4' },
+      'another',
+    );
+    expect(await observed?.isCurrent()).toBe(true);
+    expect(await getMarketConnectionVersion(account.id)).toBe(original);
+
+    await saveProxyProfile({
+      url: 'https://new:fixture@8.8.8.8:8080/',
+      egressIp: '8.8.4.4',
+    });
+    expect(await observed?.isCurrent()).toBe(false);
+    expect(await getMarketConnectionVersion(account.id)).not.toBe(original);
+  },
+);
+
+it('does not replace edited market metadata even when the route stays current', async () => {
+  const view = await connectMarketAccount(
+    'dynadot',
+    { apiKey: 'synthetic-key', apiSecret: 'synthetic-secret' },
+    'Before',
+    'metadata-fixture',
+  );
+  const account = marketAccount(view.id);
+  const observation = await captureMarketObservation(account);
+  expect(observation).not.toBeNull();
+  const staleVerification = prepareMarketVerification(account, '');
+  await renameMarketAccount(account.id, 'After');
+  expect(await observation?.isCurrent()).toBe(true);
+  expect(await observation?.publish([staleVerification])).toBe(false);
+  expect(marketAccount(account.id).label).toBe('After');
 });
 
 describe('a registrar’s market on its own key', () => {

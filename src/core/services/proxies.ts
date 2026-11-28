@@ -67,25 +67,27 @@ export function accountProxyRoute(account: {
   return { url: profile.url, ip: profile.egressIp };
 }
 
-/** Bind the route selected for a registrar operation without using display fields. */
-export function registrarRouteSnapshot(
-  account: RegistrarAccount,
+type ProxyRouteSelection = Parameters<typeof accountProxyRoute>[0];
+
+/** Capture the physical proxy and its projected storage dependency. */
+export function proxyRouteSnapshot(
+  account: ProxyRouteSelection,
   managedOnly = false,
 ) {
   const profileId = managedOnly ? null : (account.proxyId ?? null);
-  const proxy = managedOnly
-    ? managedProxyFor(account.registrar)
-    : accountProxyRoute(account);
-  const checks = [registrarRouteWriteCheck(account, !managedOnly)];
-  if (profileId && proxy) {
-    checks.push(
-      store.writeCheck(profileId, (value) => {
-        if (!value || typeof value !== 'object') return false;
-        const profile = value as ProxyProfile;
-        return profile.url === proxy.url && profile.egressIp === proxy.ip;
-      }),
-    );
-  }
+  const managed = () =>
+    account.registrar ? managedProxyFor(account.registrar) : null;
+  const proxy = managedOnly ? managed() : accountProxyRoute(account);
+  const checks =
+    profileId && proxy
+      ? [
+          store.writeCheck(profileId, (value) => {
+            if (!value || typeof value !== 'object') return false;
+            const profile = value as ProxyProfile;
+            return profile.url === proxy.url && profile.egressIp === proxy.ip;
+          }),
+        ]
+      : [];
   return {
     proxy,
     checks,
@@ -97,9 +99,21 @@ export function registrarRouteSnapshot(
     ],
     isHostCurrent: () => {
       if (profileId) return true;
-      const current = managedProxyFor(account.registrar);
+      const current = managed();
       return current?.url === proxy?.url && current?.ip === proxy?.ip;
     },
+  };
+}
+
+/** Include the registrar's durable proxy assignment alongside the physical route. */
+export function registrarRouteSnapshot(
+  account: RegistrarAccount,
+  managedOnly = false,
+) {
+  const route = proxyRouteSnapshot(account, managedOnly);
+  return {
+    ...route,
+    checks: [registrarRouteWriteCheck(account, !managedOnly), ...route.checks],
   };
 }
 

@@ -1628,3 +1628,27 @@
   dry-runs passed. All four Web assets match `.120`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,075
   import edges and no runtime or type-inclusive cycles.
+
+## Market connection route version admission
+
+- Linked and standalone route fixtures now invalidate the captured
+  observation and queued version after proxy replacement. Profile
+  renames and unrelated profile changes retain the version. Concurrent
+  market metadata edits survive a stale verification update.
+- The dual-Worker queue fixture reports a changed connection with zero
+  provider writes after route reassignment. A separate in-flight write
+  returns its confirmed result and leaves stale cache data unpublished.
+- Late-sync regressions initially timed out. A local admission rejection
+  was classified as a retryable network failure, delaying successive
+  reads. The transport now preserves the interruption, and all 15
+  targeted Worker regressions passed after the fix.
+- A separate native Afternic fixture paused the Core listing-defaults
+  handler and replaced the selected proxy. It still returned the old
+  route's settings. Direct market read admission is next.
+- Final Node 22 verification passed 1,374 tests across 68 files with
+  one default skip, including the five supported market client suites.
+  Engine `.122` provenance, architecture, lint, typecheck, security,
+  Relay, Demo, site, changelog and seven Worker dry-runs passed.
+  All four Web assets match `.121`. Both D1 migration streams have an
+  empty diff. The graph has 713 sources, 3,076 import edges and no
+  runtime or type-inclusive cycles.

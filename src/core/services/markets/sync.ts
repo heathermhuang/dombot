@@ -26,7 +26,6 @@ import {
   getMarketSyncState,
   listMarketAccounts,
   marketAccount,
-  marketAdapter,
   registerMarketAccountCleanup,
   prepareMarketSyncState,
   prepareMarketVerification,
@@ -156,15 +155,15 @@ export async function refreshMarketListings(
   const keys = [...new Set(names.map((n) => toAscii(n)))];
   for (const account of activeMarketAccounts()) {
     const prefix = `${account.id}:`;
-    const adapter = marketAdapter(account.id);
+    const observation = await captureMarketObservation(account);
+    if (!observation || !(await observation.isCurrent())) continue;
+    const adapter = observation.adapter();
     const caps = adapter.capabilities;
     const ask =
       caps.writeBatch > 1
         ? keys
         : keys.filter((name) => listings.get(prefix + name));
     if (ask.length === 0) continue;
-    const observation = await captureMarketObservation(account);
-    if (!observation || !(await observation.isCurrent())) continue;
     let read: MarketListing[];
     try {
       read = await adapter.getListings(ask);
@@ -307,7 +306,7 @@ async function runMarketSync(accountId: string): Promise<void> {
     ]);
   let saved = false;
   try {
-    const adapter = marketAdapter(accountId);
+    const adapter = observation.adapter();
     const caps = adapter.capabilities;
 
     // Listings: replace the account's rows, unless the read may be torn, in

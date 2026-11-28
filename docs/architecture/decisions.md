@@ -1193,3 +1193,18 @@ Single-writer admission reads the same projected values from storage.
 Queued registrar jobs bind an opaque route-and-credential version.
 Credential-only jobs from older engines require re-queuing when a
 pending command cannot prove its route.
+
+## A109. Market observations own the selected route and adapter
+
+A market observation captures the linked registrar route or its own
+profile, together with credential authority. It builds the adapter from
+that snapshot and checks the route before network sends and at cache
+publication. Public route and account labels stay outside the projected
+match. A publication that replaces market-account metadata also checks
+the original metadata to preserve concurrent user edits.
+
+Queued writes bind the effective route and credential together. Older
+credential-only jobs cannot prove that route and remain unsent.
+Confirmed replies still return if a cache projection loses admission.
+An interrupted transport send remains a local admission error, so it
+bypasses provider network retry classification.

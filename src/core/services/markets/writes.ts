@@ -18,7 +18,6 @@ import {
   activeMarketAccounts,
   captureMarketObservation,
   marketAccount,
-  marketAdapter,
   type MarketObservation,
 } from './accounts';
 import { errorSummary } from '../error-summary';
@@ -62,17 +61,13 @@ function enabledAccount(accountId: string) {
   return account;
 }
 
-function enabledAdapter(accountId: string): AnyMarketAdapter {
-  return marketAdapter(enabledAccount(accountId).id);
-}
-
 interface MarketWriteConnection {
   adapter: AnyMarketAdapter;
   observation: MarketObservation;
   beforeSend?: () => Promise<boolean>;
 }
 
-const CONNECTION_CHANGED = 'The market account or its credentials changed.';
+const CONNECTION_CHANGED = 'The market account or its connection changed.';
 
 export class MarketConnectionChangedError extends Error {
   constructor() {
@@ -92,7 +87,6 @@ async function beginMarketWrite(
   beforeSend?: () => Promise<boolean>,
 ): Promise<MarketWriteConnection> {
   const account = enabledAccount(accountId);
-  const adapter = marketAdapter(accountId);
   const observation = await captureMarketObservation(account);
   if (
     !observation ||
@@ -102,7 +96,7 @@ async function beginMarketWrite(
   )
     throw new MarketConnectionChangedError();
   if (beforeSend && !(await beforeSend())) throw new MarketWriteNotSentError();
-  return { adapter, observation, beforeSend };
+  return { adapter: observation.adapter(beforeSend), observation, beforeSend };
 }
 
 async function canSend({
@@ -609,7 +603,7 @@ export async function setMarketListingDefaults(
   accountId: string,
   settings: AccountSettingsInput,
 ): Promise<void> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.accountSettings || !adapter.setListingDefaults) {
     throw new Error(
       `Listing defaults are not supported for ${adapter.market}.`,
@@ -640,7 +634,7 @@ export async function setSaleAuthCode(
   saleId: string,
   authCode?: string,
 ): Promise<{ name: string; fetched: boolean }> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter, observation } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.saleAuthCode || !adapter.setSaleAuthCode) {
     throw new Error(
       `Sending an auth code is not supported for ${adapter.market}.`,
@@ -664,11 +658,15 @@ export async function setSaleAuthCode(
       );
     }
   }
+  if (!(await canContinue(observation)))
+    throw new MarketConnectionChangedError();
   await adapter.setSaleAuthCode(saleId, code);
   // The code went through either way: a failed read keeps the stored sale
   // until the next sync.
   try {
-    const fresh = await adapter.getSale?.(saleId);
+    const fresh = (await canContinue(observation))
+      ? await adapter.getSale?.(saleId)
+      : undefined;
     if (fresh) putMarketSale(fresh);
   } catch (err) {
     console.error('[markets] reading the sale back failed', err);
@@ -683,7 +681,7 @@ export async function sendSaleMessage(
   saleId: string,
   message: string,
 ): Promise<void> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.saleMessages || !adapter.sendSaleMessage) {
     throw new Error(`Sale messages are not supported for ${adapter.market}.`);
   }
@@ -746,8 +744,6 @@ export async function listVerifiedListings(
 ): Promise<void> {
   const wanted = new Set(names.map((n) => toAscii(n)));
   for (const account of activeMarketAccounts()) {
-    const adapter = marketAdapter(account.id);
-    if (!adapter.listVerified) continue;
     const rows = marketListings().filter(
       (l) =>
         l.accountId === account.id &&
@@ -758,6 +754,8 @@ export async function listVerifiedListings(
     if (!rows.length) continue;
     const observation = await captureMarketObservation(account);
     if (!observation || !(await canContinue(observation))) continue;
+    const adapter = observation.adapter();
+    if (!adapter.listVerified) continue;
     const results = await adapter.listVerified(rows);
     await cacheListings(
       observation,

@@ -63,6 +63,7 @@ export interface AdapterContext {
   limiterKey?: string;
   /** Through the account's proxy, or its registrar account's. */
   fetch?: typeof fetch;
+  proxied?: boolean;
 }
 
 /** An adapter, plus whichever market-only actions its market has. */
@@ -115,7 +116,7 @@ const MARKETS: { [Id in MarketId]: MarketEntry<Id> } = {
       createAfternicAdapter(accountId, credentials, {
         fetch: context.fetch,
         // Proxied responses stop at 2 MB (MAX_PROXY_RESPONSE_BYTES).
-        ...(context.fetch && { listingsPage: PROXIED_AFTERNIC_PAGE }),
+        ...(context.proxied && { listingsPage: PROXIED_AFTERNIC_PAGE }),
       }),
   },
   // Checked live, reads and writes (docs/atom-api.md).

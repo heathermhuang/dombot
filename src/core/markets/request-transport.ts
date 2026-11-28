@@ -1,5 +1,13 @@
 export type MarketTransportFailure = 'TIMEOUT' | 'NETWORK';
 
+/** Admission stopped this send before reaching the provider. */
+export class MarketRequestInterruptedError extends Error {
+  constructor() {
+    super('The market connection changed. No further request was sent.');
+    this.name = 'MarketRequestInterruptedError';
+  }
+}
+
 /** Keep the response body within the same transport failure boundary as fetch. */
 export async function requestMarketText(
   send: () => Promise<Response>,
@@ -13,6 +21,7 @@ export async function requestMarketText(
     response = await send();
     return { response, text: await response.text() };
   } catch (error) {
+    if (error instanceof MarketRequestInterruptedError) throw error;
     if (preserveHttpErrorStatus && response && !response.ok)
       return { response, text: '' };
     const timedOut =
