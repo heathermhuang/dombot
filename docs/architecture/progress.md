@@ -2080,3 +2080,27 @@
   still submit a provider create after its acquired claim is
   released by detach. Provider admission at request time is
   the next boundary.
+
+## Sales hostname authority at dispatch
+
+- Claim acquisition and dispatch now share the exact open
+  workspace and current Sales generation rules. The controller
+  checks the held claim before provider creation, certificate
+  refresh and tenant enablement. Lander retains its existing
+  tenant work check at the same handoff.
+- Workerd fixtures cover a detach, release or workspace disable
+  during provider discovery. They also cover a stale tenant
+  enable and loss of the claim after a certificate attempt was
+  reserved. The latter clears only the unsent marker. Normal
+  creation and uncertain certificate responses retain their
+  existing behavior.
+- All 125 focused tests passed. The parallel Node 22 matrix
+  passed 3,981 tests and skipped two. Three files reported 11
+  failures during localhost `EADDRNOTAVAIL` errors. All 123
+  tests in those files passed on a serial rerun. Architecture,
+  lint, typecheck, D1 lineage, security, Relay, engine `.139`
+  provenance and the gateway and Lander Worker dry-runs passed.
+  The graph has 721 sources, 3,119 edges and no cycles.
+- A separate synthetic probe let both activations of the same
+  live generation complete empty discovery. Both sent a create.
+  A retained creation intent is the next boundary.

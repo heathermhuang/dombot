@@ -6,6 +6,36 @@ export class HostnameClaimError extends Error {}
 export async function hostnameClaimsExist(db: D1Database): Promise<boolean> {
   return hasSqliteTable(db, 'public_hostname_claims');
 }
+
+const openHostingWorkspace = `w.enabled=1
+  AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)`;
+const currentSalesHostname = `SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1
+  AND s.workspace_id=?2 AND s.status NOT IN ('detaching','detached')
+  AND s.workspace_id||':'||s.listing_id||':'||s.epoch=?3`;
+
+export async function canWriteSalesHostname(
+  db: D1Database,
+  hostname: string,
+  workspace: string,
+  ownerKey: string,
+): Promise<boolean> {
+  const claims = await hostnameClaimsExist(db);
+  if (!claims && (await hasSqliteTable(db, 'portfolio_hostnames')))
+    return false;
+  const heldClaim = claims
+    ? "AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE c.hostname=?1 AND c.workspace_id=?2 AND c.owner_key=?3 AND c.kind='sales' AND c.held=1)"
+    : '';
+  return !!(await db
+    .prepare(
+      `
+    SELECT 1 FROM workspaces w WHERE w.id=?2 AND ${openHostingWorkspace}
+    AND EXISTS(${currentSalesHostname}) ${heldClaim}
+  `,
+    )
+    .bind(hostname, workspace, ownerKey)
+    .first());
+}
+
 export async function claimHostname(
   db: D1Database,
   hostname: string,
@@ -24,15 +54,12 @@ export async function claimHostname(
     .prepare(
       `
     INSERT INTO public_hostname_claims(hostname,kind,workspace_id,owner_key,held,updated_at)
-    SELECT ?1,?2,?3,?4,1,?5 FROM workspaces w WHERE w.id=?3 AND w.enabled=1
-    AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
-    AND (?2='sales' OR (SELECT COUNT(*) FROM public_hostname_claims WHERE kind='portfolio' AND held=1)<?6
-      OR EXISTS(SELECT 1 FROM public_hostname_claims WHERE hostname=?1 AND kind=?2 AND owner_key=?4 AND held=1))
-    AND (?2!='sales' OR EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1
-      AND s.workspace_id=?3 AND s.status NOT IN ('detaching','detached')
-      AND s.workspace_id||':'||s.listing_id||':'||s.epoch=?4))
-    AND (?2='portfolio' OR NOT EXISTS(SELECT 1 FROM portfolio_hostnames p WHERE p.hostname=?1 AND p.status!='detached'))
-    AND (?2='sales' OR NOT EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND s.status NOT IN ('detached','pending-proof')))
+    SELECT ?1,?4,?2,?3,1,?5 FROM workspaces w WHERE w.id=?2 AND ${openHostingWorkspace}
+    AND (?4='sales' OR (SELECT COUNT(*) FROM public_hostname_claims WHERE kind='portfolio' AND held=1)<?6
+      OR EXISTS(SELECT 1 FROM public_hostname_claims WHERE hostname=?1 AND kind=?4 AND owner_key=?3 AND held=1))
+    AND (?4!='sales' OR EXISTS(${currentSalesHostname}))
+    AND (?4='portfolio' OR NOT EXISTS(SELECT 1 FROM portfolio_hostnames p WHERE p.hostname=?1 AND p.status!='detached'))
+    AND (?4='sales' OR NOT EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND s.status NOT IN ('detached','pending-proof')))
     ON CONFLICT(hostname) DO UPDATE SET kind=excluded.kind,workspace_id=excluded.workspace_id,
       owner_key=excluded.owner_key,held=1,updated_at=excluded.updated_at
     WHERE public_hostname_claims.held=0 OR (public_hostname_claims.kind=excluded.kind AND public_hostname_claims.owner_key=excluded.owner_key)
@@ -44,9 +71,9 @@ export async function claimHostname(
     )
     .bind(
       hostname,
-      kind,
       workspace,
       ownerKey,
+      kind,
       Date.now(),
       portfolioLimit,
       ownerKey.slice(0, ownerKey.lastIndexOf(':') + 1),

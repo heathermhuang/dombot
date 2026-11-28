@@ -1074,6 +1074,32 @@ it('requests one fenced certificate recheck before web routing changes, and repo
     ),
   ).rejects.toThrow('generation cancelled after claim');
   expect(patches).toBe(0);
+  let claimChecks = 0;
+  const lostHostnameClaim = new LanderHosting(
+    environment(),
+    transport,
+    async () => {
+      if (++claimChecks === 2)
+        await db
+          .prepare(
+            "UPDATE public_hostname_claims SET held=0 WHERE hostname=? AND kind='sales'",
+          )
+          .bind(domain)
+          .run();
+    },
+  );
+  await expect(
+    lostHostnameClaim.verify(
+      workspace,
+      listing,
+      domain,
+      generation,
+      updatedPlans,
+      revision,
+    ),
+  ).rejects.toThrow('Hostname claim changed');
+  expect(patches).toBe(0);
+  await port.prepare(workspace, listing, domain, generation);
   await Promise.all([
     port.verify(workspace, listing, domain, generation, updatedPlans, revision),
     port.verify(workspace, listing, domain, generation, updatedPlans, revision),

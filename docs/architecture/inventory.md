@@ -452,3 +452,8 @@ The hosted hostname claim owner commits the acknowledged Sales
 revocation and eligible claim release together. Its acquisition
 write also checks the current Sales registry generation. The
 binding controller and domain deletion handoff use that owner.
+
+Sales provider writes and tenant enablement use the same
+current Sales registry and workspace rule as claim acquisition.
+The dispatch check also requires the held claim when the claim
+table is present. The Sales controller owns that handoff.

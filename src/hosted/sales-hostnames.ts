@@ -1,6 +1,7 @@
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import {
   claimHostname,
+  canWriteSalesHostname,
   finishAcknowledgedSalesDetach,
   rememberHostnameProvider,
 } from './hostname-claims';
@@ -224,6 +225,19 @@ export class SalesHostnames {
     readonly fetcher: typeof fetch = (...args) => fetch(...args),
     readonly fence: () => Promise<void> = async () => {},
   ) {}
+  private async requireCurrentBinding(row: HostBinding) {
+    await this.fence();
+    const { hostname, workspace_id, listing_id, epoch } = row;
+    if (
+      !(await canWriteSalesHostname(
+        this.env.CONTROL_DB,
+        hostname,
+        workspace_id,
+        `${workspace_id}:${listing_id}:${epoch}`,
+      ))
+    )
+      throw Error('Hostname claim changed. Prepare a fresh plan.');
+  }
   async list(workspace: string, listing: string) {
     const rows = await this.env.CONTROL_DB.prepare(
       'SELECT * FROM sales_hostnames WHERE workspace_id=? AND listing_id=? ORDER BY hostname LIMIT 10',
@@ -422,54 +436,71 @@ export class SalesHostnames {
     // cannot replay a refresh. A new hostname epoch has a separate budget.
     const attempt = Date.now();
     const claimed = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status!='detached' AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
+      "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
     )
       .bind(attempt, hostname, workspace, listing, epoch)
       .first();
     if (!claimed) return { ...progress, recheck: 'already-attempted' };
-    try {
-      await this.fence();
-    } catch (error) {
-      await this.env.CONTROL_DB.prepare(
-        "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND json_extract(plan,'$.dcvRecheckAt')=?",
-      )
-        .bind(hostname, workspace, listing, epoch, attempt)
-        .run();
-      throw error;
-    }
     const ssl = {
       method: dcv.data.method,
       type: dcv.data.type,
       ...(dcv.data.settings ? { settings: dcv.data.settings } : {}),
     };
-    try {
-      await this.provider(`/${provider.id}`, { ssl }, 'PATCH');
-    } catch {
-      // Keep normal read-only status polling. An uncertain request is never
-      // replayed or treated as evidence of certificate readiness.
-    }
+    await this.provider(`/${provider.id}`, {
+      row,
+      method: 'PATCH',
+      body: { ssl },
+      // Keep normal polling if the request might have reached the provider.
+      allowUnknownOutcome: true,
+      clearUnsentIntent: () =>
+        this.env.CONTROL_DB.prepare(
+          "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND json_extract(plan,'$.dcvRecheckAt')=?",
+        )
+          .bind(hostname, workspace, listing, epoch, attempt)
+          .run(),
+    });
     return { ...progress, recheck: 'attempted' };
   }
   async provider(
     path: string,
-    body?: unknown,
-    method: 'POST' | 'PATCH' = 'POST',
+    mutation?: {
+      row: HostBinding;
+      method: 'POST' | 'PATCH';
+      body: unknown;
+      allowUnknownOutcome?: true;
+      clearUnsentIntent?: () => Promise<unknown>;
+    },
   ): Promise<unknown> {
-    const config = salesHostingProvider(this.env);
-    const r = await sendCloudflareZoneRequest(
-      this.fetcher,
-      config,
-      `/custom_hostnames${path}`,
-      body ? method : 'GET',
-      { body },
-    );
-    if (!r.ok) throw new Error('Custom hostname provider refused the request.');
-    const result = (await r.json()) as { success?: boolean; result?: unknown };
-    if (!r.ok || !result.success)
-      throw new Error(
-        'Custom hostname provider refused the request. Check provider access and certificate/DNS settings.',
+    if (mutation) {
+      try {
+        await this.requireCurrentBinding(mutation.row);
+      } catch (error) {
+        await mutation.clearUnsentIntent?.();
+        throw error;
+      }
+    }
+    try {
+      const r = await sendCloudflareZoneRequest(
+        this.fetcher,
+        salesHostingProvider(this.env),
+        `/custom_hostnames${path}`,
+        mutation?.method ?? 'GET',
+        { body: mutation?.body },
       );
-    return result.result;
+      if (!r.ok)
+        throw new Error('Custom hostname provider refused the request.');
+      const result = (await r.json()) as {
+        success?: boolean;
+        result?: unknown;
+      };
+      if (!result.success)
+        throw new Error(
+          'Custom hostname provider refused the request. Check provider access and certificate/DNS settings.',
+        );
+      return result.result;
+    } catch (error) {
+      if (!mutation?.allowUnknownOutcome) throw error;
+    }
   }
   async activate(
     workspace: string,
@@ -588,14 +619,17 @@ export class SalesHostnames {
         );
       provider = candidates.find((v) => v.hostname === hostname);
       if (!provider) {
-        await this.fence();
         provider = providerSchema.parse(
           await this.provider('', {
-            hostname,
-            ssl: {
-              method: 'txt',
-              type: 'dv',
-              settings: { min_tls_version: '1.2' },
+            row: r,
+            method: 'POST',
+            body: {
+              hostname,
+              ssl: {
+                method: 'txt',
+                type: 'dv',
+                settings: { min_tls_version: '1.2' },
+              },
             },
           }),
         );
@@ -656,7 +690,7 @@ export class SalesHostnames {
       listing,
       epoch,
       true,
-      this.fence,
+      () => this.requireCurrentBinding(r),
     );
     // The edge allows checking-page only for a signed controller probe, handled by the registry status below.
     const probe = new Request(`https://${hostname}/`, {

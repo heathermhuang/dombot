@@ -582,6 +582,133 @@ describe('controlled hostname lifecycle', () => {
   });
 });
 
+it.each(['detached', 'claim released', 'workspace disabled'] as const)(
+  'stops provider creation when the owner is %s during lookup',
+  async (change) => {
+    const hostname = 'fixture.example',
+      configured = env();
+    const controller = new SalesHostnames(configured, fetcher);
+    const plan = await controller.plan(workspace, listing, hostname, hostname);
+    challenge = plan.challenge;
+    const lookup = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let creates = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(req.url);
+      if (url.hostname === 'api.cloudflare.com') {
+        if (
+          req.method === 'GET' &&
+          url.searchParams.get('hostname') === hostname
+        ) {
+          lookup.resolve();
+          await resume.promise;
+        }
+        if (req.method === 'POST') creates++;
+      }
+      return fetcher(req);
+    };
+    const paused = new SalesHostnames(configured, transport);
+    const activation = paused
+      .activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+        plan.challenge,
+        'published-fixture-revision',
+      )
+      .catch((error: unknown) => error);
+    try {
+      await Promise.race([
+        lookup.promise,
+        activation.then(() => {
+          throw Error('Activation did not reach provider lookup');
+        }),
+      ]);
+      if (change === 'detached')
+        await controller.detach(workspace, listing, hostname, plan.epoch);
+      else if (change === 'claim released')
+        await db
+          .prepare('UPDATE public_hostname_claims SET held=0 WHERE hostname=?')
+          .bind(hostname)
+          .run();
+      else
+        await db
+          .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+          .bind(workspace)
+          .run();
+      resume.resolve();
+      expect(await activation).toBeInstanceOf(Error);
+      expect(creates).toBe(0);
+      expect(bindingWrites).not.toContainEqual(
+        expect.objectContaining({ enabled: true }),
+      );
+    } finally {
+      resume.resolve();
+      await activation;
+      if (change === 'workspace disabled')
+        await db
+          .prepare('UPDATE workspaces SET enabled=1 WHERE id=?')
+          .bind(workspace)
+          .run();
+    }
+  },
+);
+
+it('does not send a tenant enable for an epoch detached after the provider read', async () => {
+  const configured = env(),
+    hostname = 'fixture.example';
+  const controller = new SalesHostnames(configured, fetcher);
+  const plan = await controller.plan(workspace, listing, hostname, hostname);
+  challenge = plan.challenge;
+  await db
+    .prepare(
+      "UPDATE sales_hostnames SET provider_id='provider-id' WHERE hostname=?",
+    )
+    .bind(hostname)
+    .run();
+  const ready = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const paused = new SalesHostnames(configured, fetcher, async () => {
+    const status = await db
+      .prepare('SELECT status FROM sales_hostnames WHERE hostname=?')
+      .bind(hostname)
+      .first('status');
+    if (status === 'checking-page') {
+      ready.resolve();
+      await resume.promise;
+    }
+  });
+  const activation = paused
+    .activate(
+      workspace,
+      listing,
+      hostname,
+      plan.epoch,
+      plan.challenge,
+      'published-fixture-revision',
+    )
+    .catch((error: unknown) => error);
+  try {
+    await Promise.race([
+      ready.promise,
+      activation.then(() => {
+        throw Error('Activation did not attempt tenant binding');
+      }),
+    ]);
+    await controller.detach(workspace, listing, hostname, plan.epoch);
+    resume.resolve();
+    expect(await activation).toBeInstanceOf(Error);
+    expect(bindingWrites).toEqual([
+      { hostname, listing, enabled: false, epoch: plan.epoch + 1 },
+    ]);
+  } finally {
+    resume.resolve();
+    await activation;
+  }
+});
+
 describe('bounded certificate validation recheck', () => {
   it.each([false, true])(
     'rechecks once only after every current TXT value is public, including an ambiguous response: %s',

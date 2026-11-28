@@ -1518,3 +1518,18 @@ still commits the binding state.
 Sales claim acquisition matches the exact current registry
 generation in the write itself. A paused activation cannot
 acquire an old claim after detachment.
+
+## A129. Sales provider mutations revalidate the current hostname claim at dispatch
+
+Sales claim acquisition and dispatch share the open workspace
+and exact binding generation rules. When the claim table exists,
+dispatch also requires the held Sales claim for that generation.
+The pre-claim schema keeps its exact registry check.
+
+Provider reads can gather observations. Create, certificate
+refresh and tenant enablement revalidate before sending, after
+any asynchronous discovery. Lander dispatch also keeps its
+existing work and workspace checks. A rejected certificate
+attempt clears its exact unsent marker. Once a request may have
+reached the provider, the existing readback and reconciliation
+rules apply.
