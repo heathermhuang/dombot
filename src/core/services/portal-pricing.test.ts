@@ -72,7 +72,11 @@ it('clears only the reset account snapshots while preserving user overrides', as
   pricing.setManualPrice('unrelated.io', { amount: '80', currency: 'USD' });
   pricing.setTldRate('godaddy', 'work', 50, 'account-a');
   pricing.setTldRate('godaddy', 'work', 55, 'account-b');
-  await pricing.clearRegistrarPricesForAccount('account-a', 'durable');
+  await Promise.all(
+    pricing
+      .prepareRegistrarPriceRemoval('account-a', 'durable')
+      .map((change) => change.write()),
+  );
   expect(
     pricing.resolvePricing('godaddy', 'premium.work', undefined, 'account-a')
       .source,

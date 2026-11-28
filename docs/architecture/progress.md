@@ -1175,3 +1175,27 @@
   The four packaged Web hashes match `.93`. Both migration streams have
   an empty diff. The graph reports 713 sources, 3,072 import edges and
   zero cycles including types.
+
+## Registrar credential rotation cache handoff
+
+- Promoted the logged-in cached-portfolio repro to a shared-D1 regression.
+  The previous runtime accepted rotation without clearing inventory or
+  detail committed after hydration. It also returned success when an
+  injected cleanup fault was in place. A rotation now changes credentials
+  and invalidates account observations in one D1 transaction. A failed
+  delete rolls the credential replacement back as well.
+- Namecheap continuity uses the credential version seen at commit.
+  Shared-D1 cases retain cache for the same key, discard it when another
+  credential won first and recover from an unreadable credential envelope.
+  History, manual prices and adjacent account partitions remain intact.
+- A synthetic Dynadot market connection waited at provider validation
+  while the other Worker retired the registrar account. It returned 200
+  and left a persisted market link to the tombstone. This isolates the
+  next account-lifecycle scope.
+- The 39-file Node 22 run passed 761 tests with one default skip and 13
+  timeouts in the Worker fixture during the interrupted session. The
+  affected file then passed all 42 tests on the same Node version and
+  timeouts. Engine `.95` provenance, typecheck, lint, changelog, security,
+  Relay, Web, Demo, site and seven Worker dry-runs passed. The packaged
+  Web hashes match `.94`; both migration streams have an empty diff.
+  The graph reports 713 sources, 3,073 import edges and zero cycles.

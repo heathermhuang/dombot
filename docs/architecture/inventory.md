@@ -258,3 +258,7 @@ The domain-operation dispatcher retains the connection used by a control
 through confirmation and readback. Inventory and detail updates merge
 into current rows while that connection is valid. The confirmed outcome
 and domain history have their own persistence contract.
+
+Credential replacement uses the account transaction for its cache handoff.
+The account, cache and pricing services prepare writes for the same durable
+commit. The prior credential row supplies the Namecheap continuity decision.

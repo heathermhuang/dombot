@@ -37,6 +37,19 @@ export function captureRegistrarCredentialCondition(id: string) {
   );
 }
 
+/** Read the credential snapshot used to plan an account's replacement. */
+export function registrarCredentialWriteCheck(
+  id: string,
+  read: (credentials: RegistrarCredentials) => void,
+) {
+  return store.writeCheck(id, (value) => {
+    if (value != null && (typeof value !== 'object' || Array.isArray(value)))
+      return false;
+    read((value ?? {}) as RegistrarCredentials);
+    return true;
+  });
+}
+
 /** Every value saved for every registrar account, for scrubbing diagnostics
  *  (see stored-secrets.ts). Empty until storage is hydrated. */
 export function storedCredentialValues(): string[] {

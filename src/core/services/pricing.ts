@@ -134,14 +134,15 @@ export function cleanRenewalPrice(
 const tldRates = new Namespace<number>('registrar-tld-rates', { cache: true });
 
 /** Invalidate the account's portal evidence and authenticated shopper rates. */
-export async function clearRegistrarPricesForAccount(
+export function prepareRegistrarPriceRemoval(
   accountId: string,
   scope: NamespaceDeleteScope,
-): Promise<void> {
+) {
   const prefix = registrarAccountKeyPrefix(accountId);
-  const writes = [portalQuotes.deletePrefix(prefix, scope)];
-  if (scope === 'durable') writes.push(tldRates.deletePrefix(prefix, scope));
-  await Promise.all(writes);
+  const changes = [portalQuotes.prepareDeletePrefix(prefix, scope)];
+  if (scope === 'durable')
+    changes.push(tldRates.prepareDeletePrefix(prefix, scope));
+  return changes;
 }
 
 /**

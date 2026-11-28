@@ -122,14 +122,17 @@ export function clearEntry(ns: CacheNamespace, key: string): void {
   void stores[ns].delete(key);
 }
 
-export async function clearRegistrarAccountCache(
+export function prepareRegistrarAccountCacheRemoval(
   accountId: string,
   scope: NamespaceDeleteScope,
-): Promise<void> {
-  await Promise.all([
-    stores.portfolio.delete(accountId, scope),
-    stores.detail.deletePrefix(registrarAccountKeyPrefix(accountId), scope),
-  ]);
+) {
+  return [
+    stores.portfolio.prepareDelete(accountId, scope),
+    stores.detail.prepareDeletePrefix(
+      registrarAccountKeyPrefix(accountId),
+      scope,
+    ),
+  ];
 }
 
 /** Drops one namespace's cache. */

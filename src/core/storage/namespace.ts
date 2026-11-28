@@ -6,6 +6,7 @@ import {
   type DocPut,
   type DocStore,
   type DocUpdateResult,
+  type DocWriteCheck,
   type DocWriteCondition,
 } from './doc-store';
 import { sanitizeBundleDiagnostics } from './sanitize-diagnostics';
@@ -111,6 +112,10 @@ export type NamespacePut = NamespaceChange<DocPut>;
 /** Durable selection is required for a lifecycle change spanning Worker snapshots. */
 export type NamespaceDeleteScope = 'hydrated' | 'durable';
 
+export function captureNamespaceCondition(...checks: DocWriteCheck[]) {
+  return store.captureWriteCondition?.(checks);
+}
+
 export function supportsNamespaceBatches(): boolean {
   return typeof store.putBatch === 'function';
 }
@@ -195,9 +200,11 @@ export class Namespace<T> {
     key: string,
     matches: (value: unknown) => boolean,
   ): Promise<DocWriteCondition | null> | undefined {
-    return store.captureWriteCondition?.(this.name, key, async (value) =>
-      matches(value),
-    );
+    return captureNamespaceCondition(this.writeCheck(key, matches));
+  }
+
+  writeCheck(key: string, matches: (value: unknown) => boolean): DocWriteCheck {
+    return { ns: this.name, key, matches: async (value) => matches(value) };
   }
 
   has(key: string): boolean {
@@ -249,6 +256,26 @@ export class Namespace<T> {
         const finish = this.stagePublication(key);
         return (committed) =>
           finish(committed ? (data) => data.delete(key) : undefined);
+      },
+    };
+  }
+
+  prepareDeletePrefix(
+    prefix: string,
+    scope: NamespaceDeleteScope,
+  ): NamespaceChange<DocDelete> {
+    return {
+      document: { ns: this.name, key: prefix, delete: true, prefix: true },
+      write: () => this.deletePrefix(prefix, scope),
+      stage: () => {
+        const entries = this.keysWithPrefix(prefix).map((key) => ({
+          key,
+          finish: this.stagePublication(key),
+        }));
+        return (committed) => {
+          for (const { key, finish } of entries)
+            finish(committed ? (data) => data.delete(key) : undefined);
+        };
       },
     };
   }
@@ -365,10 +392,8 @@ export class Namespace<T> {
     prefix: string,
     scope: NamespaceDeleteScope,
   ): Promise<void> {
-    if (!prefix) throw new Error('A document key prefix must be nonempty.');
     const data = this.ensure();
-    const keys = new Set([...data.keys(), ...this.pendingPuts.keys()]);
-    const matches = [...keys].filter((key) => key.startsWith(prefix));
+    const matches = this.keysWithPrefix(prefix);
     const deletePrefix =
       scope === 'durable' ? store.deletePrefix?.bind(store) : undefined;
     if (!deletePrefix) {
@@ -382,6 +407,12 @@ export class Namespace<T> {
     await enqueue(`${this.name} delete by prefix`, () =>
       deletePrefix(this.name, prefix),
     );
+  }
+
+  private keysWithPrefix(prefix: string): string[] {
+    if (!prefix) throw new Error('A document key prefix must be nonempty.');
+    const keys = new Set([...this.ensure().keys(), ...this.pendingPuts.keys()]);
+    return [...keys].filter((key) => key.startsWith(prefix));
   }
 
   async take(key: string): Promise<T | undefined> {

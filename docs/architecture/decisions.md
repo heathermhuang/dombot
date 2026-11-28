@@ -925,3 +925,14 @@ its optional write failure so the caller can still return the confirmed
 provider outcome and record history. Required writes keep their flush
 failure reporting. An unknown outcome remains unknown when its original
 connection can no longer be used to verify it.
+
+## A89. Credential replacement and cache invalidation share a commit
+
+The account service plans invalidation from the durable account and prior
+credential versions. Cache owners prepare exact and literal-prefix deletes
+for the account's observations. D1 checks the original versions through the
+transaction and replaces checked rows together in its final statement.
+Namecheap retains observations when the checked username and key match.
+Unreadable prior credentials qualify for replacement and full invalidation.
+User-entered prices, history and sibling account partitions keep their
+existing owners.

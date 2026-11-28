@@ -1,10 +1,12 @@
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import { tenantDataCipher } from '../keys';
 import type {
+  DocChange,
   DocPut,
   DocStore,
   DocUpdate,
   DocUpdateResult,
+  DocWriteCheck,
   DocWriteCondition,
 } from '../../core/storage/doc-store';
 
@@ -44,9 +46,22 @@ const UPSERT_WHERE_CURRENT =
   'SELECT ?1, ?2, ?3, ?4 WHERE (SELECT value FROM docs WHERE ns = ?5 AND key = ?6) IS ?7 ';
 const UPSERT_IF_CURRENT =
   UPSERT_WHERE_CURRENT + UPSERT_SUFFIX + ' RETURNING key';
-const UPSERT_IF_BOTH_CURRENT =
+// Raw values contain the authenticated envelope and act as row versions.
+function versionsMatch(parameter: number): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM json_each(?${parameter}) AS expected
+    WHERE (
+      SELECT value FROM docs
+      WHERE ns = json_extract(expected.value, '$.ns')
+        AND key = json_extract(expected.value, '$.key')
+    ) IS NOT json_extract(expected.value, '$.value')
+  )`;
+}
+const UPSERT_WITH_DEPENDENCIES =
   UPSERT_WHERE_CURRENT +
-  'AND (SELECT value FROM docs WHERE ns = ?8 AND key = ?9) IS ?10 ' +
+  'AND ' +
+  versionsMatch(8) +
+  ' ' +
   UPSERT_SUFFIX +
   ' RETURNING key';
 
@@ -142,67 +157,116 @@ export class D1DocStore implements DocStore {
   }
 
   async captureWriteCondition(
-    ns: string,
-    key: string,
-    matches: (value: unknown) => Promise<boolean>,
+    checks: readonly DocWriteCheck[],
   ): Promise<DocWriteCondition | null> {
-    const original = (await this.readRow(ns, key))?.value ?? null;
-    if (!(await matches(original === null ? null : JSON.parse(original))))
-      return null;
-    const isCurrent = async () =>
-      ((await this.readRow(ns, key))?.value ?? null) === original;
+    if (!checks.length)
+      throw new Error('A write condition needs at least one document.');
+    const originals = await Promise.all(
+      checks.map(async ({ ns, key, matches }) => {
+        const value = (await this.readRow(ns, key))?.value ?? null;
+        return (await matches(value === null ? null : JSON.parse(value)))
+          ? { ns, key, value }
+          : null;
+      }),
+    );
+    if (originals.some((version) => version === null)) return null;
+    const versions = JSON.stringify(originals);
+    const admission = () => this.versionAdmission(versions);
+    const isCurrent = async () => Boolean(await admission().first());
     const commit: DocWriteCondition['commit'] = async (changes) => {
       if (this.guardedScope || this.collectionScope)
         throw new Error('Conditional publication requires an unguarded store.');
       if (!changes.length) return isCurrent();
-      const selectsCondition = (change: D1DocumentKey) =>
-        change.ns === ns && change.key === key;
-      const dependencyChanges = changes.filter(selectsCondition);
-      if (dependencyChanges.length > 1)
-        throw new Error(
-          'A conditional batch can change its condition row only once.',
+
+      const dependent = (change: DocChange) =>
+        checks.some(
+          ({ ns, key }) =>
+            change.ns === ns &&
+            ('delete' in change && change.prefix
+              ? key.startsWith(change.key)
+              : change.key === key),
         );
-      // Keep the precondition stable until the final change in the transaction.
-      const ordered = [
-        ...changes.filter((change) => !selectsCondition(change)),
-        ...dependencyChanges,
-      ];
-      const admission = this.db
-        .prepare(
-          'SELECT 1 WHERE (SELECT value FROM docs WHERE ns = ?1 AND key = ?2) IS ?3',
-        )
-        .bind(ns, key, original);
-      const upsert = this.db.prepare(UPSERT_IF_CURRENT);
-      const remove = this.db.prepare(
-        'DELETE FROM docs WHERE ns = ?1 AND key = ?2 AND (SELECT value FROM docs WHERE ns = ?3 AND key = ?4) IS ?5',
-      );
+      const finalChanges = changes.filter(dependent);
+      if (new Set(finalChanges.map(documentId)).size !== finalChanges.length)
+        throw new Error(
+          'A conditional batch can change each condition row only once.',
+        );
+
       const now = Date.now();
-      const statements = ordered.map((change) =>
-        'delete' in change
-          ? remove.bind(change.ns, change.key, ns, key, original)
-          : upsert.bind(
-              change.ns,
-              change.key,
-              JSON.stringify(change.value),
-              now,
-              ns,
-              key,
-              original,
-            ),
-      );
-      const [result] = await this.db.batch([admission, ...statements]);
+      const statement = (change: DocChange): D1PreparedStatement => {
+        if ('delete' in change) {
+          if (change.prefix && !change.key)
+            throw new Error('A document key prefix must be nonempty.');
+          const selection = change.prefix
+            ? 'substr(key, 1, length(?2)) = ?2'
+            : 'key = ?2';
+          return this.db
+            .prepare(
+              `DELETE FROM docs WHERE ns = ?1 AND ${selection} AND ${versionsMatch(3)}`,
+            )
+            .bind(change.ns, change.key, versions);
+        }
+        return this.db
+          .prepare(
+            UPSERT_PREFIX +
+              'SELECT ?1, ?2, ?3, ?4 WHERE ' +
+              versionsMatch(5) +
+              ' ' +
+              UPSERT_SUFFIX,
+          )
+          .bind(
+            change.ns,
+            change.key,
+            JSON.stringify(change.value),
+            now,
+            versions,
+          );
+      };
+
+      // Observe the same original versions until the final statement. If the
+      // batch replaces two condition rows, a single multi-row upsert changes
+      // them together.
+      const writes = changes
+        .filter((change) => !dependent(change))
+        .map(statement);
+      if (finalChanges.length <= 1) {
+        writes.push(...finalChanges.map(statement));
+      } else {
+        if (finalChanges.some((change) => 'delete' in change))
+          throw new Error('Multiple condition rows must be replaced together.');
+        const rows = (finalChanges as DocPut[]).map(({ ns, key, value }) => ({
+          ns,
+          key,
+          value: JSON.stringify(value),
+        }));
+        writes.push(
+          this.db
+            .prepare(
+              `
+          WITH admission AS MATERIALIZED (SELECT ${versionsMatch(2)} AS allowed)
+          INSERT INTO docs (ns, key, value, updated_at)
+          SELECT json_extract(input.value, '$.ns'), json_extract(input.value, '$.key'),
+                 json_extract(input.value, '$.value'), ?3
+          FROM json_each(?1) AS input, admission WHERE allowed
+          ${UPSERT_SUFFIX}
+        `,
+            )
+            .bind(JSON.stringify(rows), versions, now),
+        );
+      }
+      const [result] = await this.db.batch([admission(), ...writes]);
       return result.results.length > 0;
     };
     return {
       isCurrent,
       commit,
-      update: (targetNamespace, targetKey, transform) =>
-        this.updateDocument(targetNamespace, targetKey, transform, {
-          ns,
-          key,
-          value: original,
-        }),
+      update: (ns, key, transform) =>
+        this.updateDocument(ns, key, transform, versions),
     };
+  }
+
+  private versionAdmission(versions: string): D1PreparedStatement {
+    return this.db.prepare('SELECT 1 WHERE ' + versionsMatch(1)).bind(versions);
   }
 
   async update(
@@ -217,17 +281,14 @@ export class D1DocStore implements DocStore {
     ns: string,
     key: string,
     transform: DocUpdate,
-    dependency?: D1DocumentVersion,
+    dependencies?: string,
   ): Promise<DocUpdateResult | null> {
     if (this.guardedScope || this.collectionScope)
       throw new Error('Guarded document changes require a batch.');
 
     const statement = this.db.prepare(
-      dependency ? UPSERT_IF_BOTH_CURRENT : UPSERT_IF_CURRENT,
+      dependencies ? UPSERT_WITH_DEPENDENCIES : UPSERT_IF_CURRENT,
     );
-    const dependencyArgs = dependency
-      ? [dependency.ns, dependency.key, dependency.value]
-      : [];
     for (let attempt = 0; attempt < 3; attempt++) {
       const row = await this.readRow(ns, key);
       const current = row ? (JSON.parse(row.value) as unknown) : null;
@@ -242,16 +303,12 @@ export class D1DocStore implements DocStore {
             ns,
             key,
             row?.value ?? null,
-            ...dependencyArgs,
+            ...(dependencies ? [dependencies] : []),
           )
           .first();
         if (changed) return { value: next };
       }
-      if (
-        dependency &&
-        ((await this.readRow(dependency.ns, dependency.key))?.value ?? null) !==
-          dependency.value
-      )
+      if (dependencies && !(await this.versionAdmission(dependencies).first()))
         return null;
       if (next === undefined) return { value: current };
     }
@@ -288,14 +345,7 @@ export class D1DocStore implements DocStore {
           SELECT
             (SELECT COUNT(*) FROM docs WHERE ns IN (SELECT value FROM json_each(?2)))
               = json_array_length(?3)
-            AND NOT EXISTS (
-              SELECT 1 FROM json_each(?3) AS expected
-              WHERE (
-                SELECT value FROM docs
-                WHERE ns = json_extract(expected.value, '$.ns')
-                  AND key = json_extract(expected.value, '$.key')
-              ) IS NOT json_extract(expected.value, '$.value')
-            ) AS allowed
+            AND ${versionsMatch(3)} AS allowed
         )
         INSERT INTO docs (ns, key, value, updated_at)
         SELECT json_extract(put.value, '$.ns'), json_extract(put.value, '$.key'),

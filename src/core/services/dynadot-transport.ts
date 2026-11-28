@@ -47,8 +47,16 @@ export async function clearDynadotPricingCapabilities(
   accountId: string,
   scope?: NamespaceDeleteScope,
 ): Promise<void> {
-  if (pricingCapabilities.loaded)
-    await pricingCapabilities.delete(accountId, scope);
+  await prepareDynadotPricingReset(accountId, scope)?.write();
+}
+
+export function prepareDynadotPricingReset(
+  accountId: string,
+  scope?: NamespaceDeleteScope,
+) {
+  return pricingCapabilities.loaded
+    ? pricingCapabilities.prepareDelete(accountId, scope)
+    : undefined;
 }
 async function pricingRequest(
   { url, method, route }: DynadotRequest,

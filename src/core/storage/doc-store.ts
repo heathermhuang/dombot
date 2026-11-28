@@ -17,9 +17,17 @@ export interface DocDelete {
   ns: string;
   key: string;
   delete: true;
+  prefix?: true;
 }
 
 export type DocChange = DocPut | DocDelete;
+
+export interface DocWriteCheck {
+  ns: string;
+  key: string;
+  /** Null denotes an absent row. Undefined can denote unreadable ciphertext. */
+  matches(value: unknown): Promise<boolean>;
+}
 
 /** Return undefined to retain the latest value. Implementations may retry this function. */
 export type DocUpdate = (current: unknown | null) => Promise<unknown>;
@@ -61,9 +69,7 @@ export interface DocStore {
   ): Promise<unknown | null>;
   /** Capture a validated version for a later conditional batch. */
   captureWriteCondition?(
-    ns: string,
-    key: string,
-    matches: (value: unknown) => Promise<boolean>,
+    checks: readonly DocWriteCheck[],
   ): Promise<DocWriteCondition | null>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;

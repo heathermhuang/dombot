@@ -73,12 +73,16 @@ vi.mock('./cache', () => ({
   },
   patchEntryData: (ns: string, key: string, u: (d: unknown) => unknown) =>
     patchEntryData(ns, key, u),
-  clearRegistrarAccountCache: async (accountId: string) => {
-    delete store.portfolio[accountId];
-    for (const key of Object.keys(store.detail)) {
-      if (key.startsWith(`${accountId}:`)) delete store.detail[key];
-    }
-  },
+  prepareRegistrarAccountCacheRemoval: (accountId: string) => [
+    {
+      write: async () => {
+        delete store.portfolio[accountId];
+        for (const key of Object.keys(store.detail)) {
+          if (key.startsWith(`${accountId}:`)) delete store.detail[key];
+        }
+      },
+    },
+  ],
   isStale: () => false,
 }));
 
@@ -166,7 +170,7 @@ vi.mock('./registrar-state', () => ({
 const setTldRate = vi.fn();
 const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
-  clearRegistrarPricesForAccount: vi.fn(),
+  prepareRegistrarPriceRemoval: () => [],
   usesPerNameQuote: () => false,
   prepareTldRate: (...a: unknown[]) => ({
     write: async () => {

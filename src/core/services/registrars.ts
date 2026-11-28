@@ -75,6 +75,7 @@ import { namecomTransferEvidence } from './namecom-transfer-evidence';
 import {
   createDynadotFetch,
   clearDynadotPricingCapabilities,
+  prepareDynadotPricingReset,
 } from './dynadot-transport';
 import {
   commitNamespacePuts,
@@ -107,7 +108,7 @@ import { isRateLimitMessage } from '../../shared/rate-limit';
 import { isRegistrarEnabled, setRegistrarEnabled } from './registrar-state';
 import {
   prepareCachePut,
-  clearRegistrarAccountCache,
+  prepareRegistrarAccountCacheRemoval,
   isStale,
   mergeCacheEntry,
   patchEntryData,
@@ -118,7 +119,7 @@ import {
 } from './cache';
 import {
   resolvePricing,
-  clearRegistrarPricesForAccount,
+  prepareRegistrarPriceRemoval,
   prepareTldRate,
   usesPerNameQuote,
   supportsOwnedRenewalQuote,
@@ -1959,11 +1960,22 @@ async function clearRegistrarData(
   accountId: string,
   scope: NamespaceDeleteScope = 'hydrated',
 ): Promise<void> {
-  await Promise.all([
-    clearRegistrarPricesForAccount(accountId, scope),
-    renewalJobs.delete(accountId, scope),
-    clearRegistrarAccountCache(accountId, scope),
-  ]);
+  await Promise.all(
+    prepareRegistrarDataRemoval(accountId, scope).map((change) =>
+      change.write(),
+    ),
+  );
+}
+
+function prepareRegistrarDataRemoval(
+  accountId: string,
+  scope: NamespaceDeleteScope,
+) {
+  return [
+    ...prepareRegistrarPriceRemoval(accountId, scope),
+    renewalJobs.prepareDelete(accountId, scope),
+    ...prepareRegistrarAccountCacheRemoval(accountId, scope),
+  ];
 }
 
 /** The cached portfolio (revived), or null when nothing has ever synced. */
@@ -2415,13 +2427,6 @@ export async function saveRegistrarCredentials(
       .filter(([, v]) => typeof v === 'string' && v.trim())
       .map(([k, v]) => [k, (v as string).trim()]),
   );
-  const previous = getStoredCredentials(account.id);
-  const sameNamecheapAccount =
-    name === 'namecheap' &&
-    Boolean(previous.username && previous.apiKey) &&
-    ['username', 'apiKey'].every(
-      (field) => previous[field]?.trim() === creds[field]?.trim(),
-    );
   const proxy = useProxy
     ? account.proxyId
       ? accountProxyRoute(account)
@@ -2457,10 +2462,25 @@ export async function saveRegistrarCredentials(
       : useProxy
         ? (account.proxyId ?? DEFAULT_PROXY_ID)
         : null,
+    (previous) => {
+      const sameNamecheapAccount =
+        name === 'namecheap' &&
+        Boolean(previous.username && previous.apiKey) &&
+        ['username', 'apiKey'].every(
+          (field) => previous[field]?.trim() === clean[field],
+        );
+      if (sameNamecheapAccount) return [];
+      const changes = prepareRegistrarDataRemoval(account.id, 'durable');
+      if (
+        name === 'dynadot' &&
+        (!clean.apiKey || previous.apiKey?.trim() !== clean.apiKey)
+      ) {
+        const capabilities = prepareDynadotPricingReset(account.id, 'durable');
+        if (capabilities) changes.push(capabilities);
+      }
+      return changes;
+    },
   );
-  if (name === 'dynadot' && previous.apiKey?.trim() !== clean.apiKey?.trim())
-    await clearDynadotPricingCapabilities(account.id);
-  if (!sameNamecheapAccount) await clearRegistrarData(account.id);
 }
 
 /**

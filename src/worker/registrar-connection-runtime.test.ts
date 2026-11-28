@@ -1442,3 +1442,238 @@ it.each([
   },
   20_000,
 );
+
+it.each(['rotate', 'rollback'] as const)(
+  'publishes credential rotation and old cache invalidation together during %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'old-synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        await store.put('registrar-accounts', 'namecom', {
+          id: 'namecom',
+          registrar: 'namecom',
+          label: 'Before',
+        });
+        const rotation = api(
+          'one',
+          'saveRegistrarCredentials',
+          [
+            'namecom',
+            { username: 'replacement', apiToken: 'new-synthetic' },
+            'namecom',
+            false,
+          ],
+          true,
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            rotation.then(() => {
+              throw Error('Expected hydrated rotation');
+            }),
+          ]);
+          const inventory = await api('two', 'syncRegistrar', [
+            'namecom',
+            'namecom',
+          ]);
+          expect(inventory.status).toBe(200);
+          await inventory.body?.cancel();
+          expect(
+            await store.get('registrar-domains', 'namecom'),
+          ).not.toBeNull();
+          expect(
+            await store.get('registrar-details', 'namecom:fixture.ai'),
+          ).not.toBeNull();
+          const priorPortfolio = await store.get(
+            'registrar-domains',
+            'namecom',
+          );
+          const priorDetail = await store.get(
+            'registrar-details',
+            'namecom:fixture.ai',
+          );
+          const priorHistory = await store.get(
+            'registrar-last-sync',
+            'namecom',
+          );
+          const userPrice = { amount: '53', currency: 'USD' };
+          const siblingQuote = {
+            data: { renewalQuote: { renewal: 90, currency: 'USD' } },
+            fetchedAt: 1,
+          };
+          await store.put('domain-prices', 'fixture.ai', userPrice);
+          await store.put(
+            'registrar-details',
+            'namecom-sibling:fixture.ai',
+            siblingQuote,
+          );
+          await store.put('registrar-portal-quotes', 'namecom:fixture.ai', {
+            renewal: 47,
+            currency: 'USD',
+          });
+          if (action === 'rollback')
+            await db.exec(
+              "CREATE TRIGGER fail_rotation_cleanup BEFORE DELETE ON docs WHEN OLD.ns='registrar-details' AND OLD.key='namecom:fixture.ai' BEGIN SELECT RAISE(ABORT, 'synthetic rotation cleanup fault'); END",
+            );
+          release.resolve();
+          const completed = await rotation;
+          if (action === 'rollback') {
+            expect(completed.status).toBe(500);
+            expect((await completed.json<{ error: string }>()).error).toContain(
+              'synthetic rotation cleanup fault',
+            );
+          } else {
+            expect(completed.status).toBe(200);
+            await completed.body?.cancel();
+          }
+          const current = await store.get('registrar-credentials', 'namecom');
+          expect(current).toMatchObject({
+            username: action === 'rotate' ? 'replacement' : 'fixture',
+          });
+          expect(await store.get('registrar-domains', 'namecom')).toEqual(
+            action === 'rotate' ? null : priorPortfolio,
+          );
+          expect(
+            await store.get('registrar-details', 'namecom:fixture.ai'),
+          ).toEqual(action === 'rotate' ? null : priorDetail);
+          const cachedResponse = await api('two', 'listPortfolio', [false]);
+          expect(cachedResponse.status).toBe(200);
+          const cached = await cachedResponse.json<{
+            result: { domains: unknown[] };
+          }>();
+          expect(cached.result.domains).toHaveLength(
+            action === 'rotate' ? 0 : 1,
+          );
+          expect(await store.get('registrar-last-sync', 'namecom')).toEqual(
+            priorHistory,
+          );
+          expect(await store.get('domain-prices', 'fixture.ai')).toEqual(
+            userPrice,
+          );
+          expect(
+            await store.get('registrar-details', 'namecom-sibling:fixture.ai'),
+          ).toEqual(siblingQuote);
+          if (action === 'rotate')
+            expect(
+              await store.get('registrar-portal-quotes', 'namecom:fixture.ai'),
+            ).toBeNull();
+        } finally {
+          release.resolve();
+          await Promise.allSettled([rotation]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20000,
+);
+
+it.each([
+  'same live credentials',
+  'different live credentials',
+  'unreadable live credentials',
+] as const)(
+  'evaluates Namecheap cache retention using %s',
+  async (state) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api }) => {
+        const credentials = {
+          username: 'fixture',
+          apiKey: 'synthetic-key',
+          clientIp: '192.0.2.25',
+        };
+        const initial = await api('one', 'saveRegistrarCredentials', [
+          'namecheap',
+          credentials,
+          'namecheap',
+        ]);
+        expect(initial.status).toBe(200);
+        await initial.body?.cancel();
+        const update = api(
+          'one',
+          'saveRegistrarCredentials',
+          [
+            'namecheap',
+            { ...credentials, clientIp: '192.0.2.26' },
+            'namecheap',
+          ],
+          true,
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            update.then(() => {
+              throw Error('Expected the hydrated Namecheap save');
+            }),
+          ]);
+          if (state === 'different live credentials') {
+            const rotated = await api('two', 'saveRegistrarCredentials', [
+              'namecheap',
+              { ...credentials, apiKey: 'another-key' },
+              'namecheap',
+            ]);
+            expect(rotated.status).toBe(200);
+            await rotated.body?.cancel();
+          }
+          const { store, raw } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          if (state === 'unreadable live credentials') {
+            await raw.put('registrar-credentials', 'namecheap', {
+              __sealed: 1,
+              alg: 'aes-gcm',
+              ct: 'AAAA',
+            });
+          }
+          const key = 'namecheap:fixture.ai';
+          const detail = {
+            data: { renewalQuote: { renewal: 58, currency: 'USD' } },
+            fetchedAt: 123,
+          };
+          await store.put('registrar-details', key, detail);
+          release.resolve();
+          const saved = await update;
+          expect(saved.status).toBe(200);
+          await saved.body?.cancel();
+          expect(await store.get('registrar-details', key)).toEqual(
+            state === 'same live credentials' ? detail : null,
+          );
+          expect(
+            await store.get('registrar-credentials', 'namecheap'),
+          ).toMatchObject({
+            apiKey: 'synthetic-key',
+            clientIp: '192.0.2.26',
+          });
+        } finally {
+          release.resolve();
+          await Promise.allSettled([update]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);

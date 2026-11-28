@@ -150,11 +150,14 @@ it.each(['target', 'dependency'] as const)(
     const { store: writer } = await openTenantDocuments(db, root);
     await store.put('connections', 'account', { configured: true });
     await store.put('detail', 'domain', { quote: 1 });
-    const condition = await store.captureWriteCondition!(
-      'connections',
-      'account',
-      async (value) => (value as { configured?: boolean })?.configured === true,
-    );
+    const condition = await store.captureWriteCondition!([
+      {
+        ns: 'connections',
+        key: 'account',
+        matches: async (value) =>
+          (value as { configured?: boolean })?.configured === true,
+      },
+    ]);
     expect(condition).not.toBeNull();
     let calls = 0;
     const result = await condition!.update(
