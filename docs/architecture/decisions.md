@@ -1608,3 +1608,20 @@ receipt. The next normal attempt still checks its authority,
 provider discovery and capacity. Duplicate, malformed, conflicting
 and uncertain results retain their existing recovery state.
 [Cloudflare custom hostname status codes](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/reference/status-codes/custom-hostnames/)
+
+## A135. Worker route creation preserves unconfirmed operations
+
+Portfolio and Lander read Worker route create receipts through
+one bounded decoder. The documented HTTP 200 response must
+carry a successful, complete route ID, pattern and script
+without conflicting errors. The owning controller checks the
+exact expected pattern and Worker. Other replies preserve the
+durable operation. A subsequent visible route needs ownership
+reconciliation before adoption. [Cloudflare Create Worker Route](https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/create/)
+
+Portfolio revalidates the workspace, binding epoch, DNS check
+generation, certificate, held claim and exact operation after
+route discovery. An unsent operation can close if authority
+changes. A valid receipt from a request already sent can still
+be stored for the same detaching operation so cleanup can
+remove that exact route.

@@ -10,6 +10,7 @@ import type {
 import {
   claimHostname,
   HostnameClaimError,
+  openHostingWorkspace,
   ownsHostname,
   releaseHostname,
   rememberHostnameProvider,
@@ -590,13 +591,41 @@ export class PortfolioDomains {
             )
           )
             throw new DomainServiceError('provider-mismatch');
+          const current = await this.env.CONTROL_DB.prepare(
+            `SELECT 1 FROM portfolio_hostnames h JOIN workspaces w ON w.id=h.workspace_id
+             WHERE h.hostname=? AND h.workspace_id=? AND h.epoch=? AND h.check_generation=?
+               AND h.operation=? AND h.owner_key=? AND h.provider_id=? AND h.route_id IS NULL
+               AND h.status NOT IN ('detaching','detached','needs-review') AND ${openHostingWorkspace}
+               AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE c.hostname=h.hostname
+                 AND c.workspace_id=h.workspace_id AND c.kind='portfolio' AND c.owner_key=h.owner_key AND c.held=1)`,
+          )
+            .bind(
+              hostname,
+              workspace,
+              row.epoch,
+              row.check_generation,
+              operation,
+              row.owner_key,
+              row.provider_id,
+            )
+            .first();
+          if (!current) throw new DomainServiceError('stale');
           writeStarted = true;
           const route = await this.provider.createRoute(hostname);
-          await this.env.CONTROL_DB.prepare(
-            "UPDATE portfolio_hostnames SET route_id=?,operation=NULL,status=CASE WHEN status='detaching' THEN status ELSE 'pending-routing' END,updated_at=? WHERE hostname=? AND epoch=? AND operation=?",
+          const saved = await this.env.CONTROL_DB.prepare(
+            "UPDATE portfolio_hostnames SET route_id=?,operation=NULL,status=CASE WHEN status='detaching' THEN status ELSE 'pending-routing' END,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND owner_key=? AND operation=? RETURNING hostname",
           )
-            .bind(route.id, Date.now(), hostname, row.epoch, operation)
-            .run();
+            .bind(
+              route.id,
+              Date.now(),
+              hostname,
+              workspace,
+              row.epoch,
+              row.owner_key,
+              operation,
+            )
+            .first();
+          if (!saved) throw new DomainServiceError('stale', true);
         } catch (error) {
           const uncertain =
             error instanceof DomainServiceError

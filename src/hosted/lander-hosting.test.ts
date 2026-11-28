@@ -275,6 +275,43 @@ it.each([
   },
 );
 
+it.each(['partial HTTP response', 'contradictory receipt'] as const)(
+  'preserves the Lander route intent after a %s',
+  async (reply) => {
+    let submissions = 0;
+    const port = new LanderHosting(environment(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const response = await fetcher(request);
+      if (
+        !new URL(request.url).pathname.endsWith('/workers/routes') ||
+        request.method !== 'POST'
+      )
+        return response;
+      submissions++;
+      if (reply === 'partial HTTP response')
+        return new Response(await response.text(), { status: 206 });
+      return Response.json({
+        ...(await response.json()),
+        errors: [{ code: 1000 }],
+      });
+    });
+    const prepare = () => port.prepare(workspace, listing, domain, generation);
+    await expect(prepare()).rejects.toThrow();
+    expect(
+      await db
+        .prepare(
+          'SELECT connection_route_id,connection_intent FROM sales_hostnames WHERE hostname=?',
+        )
+        .bind(domain)
+        .first(),
+    ).toEqual({ connection_route_id: null, connection_intent: 'create-route' });
+    await expect(prepare()).rejects.toThrow('ownership reconciliation');
+    expect(submissions).toBe(1);
+    expect(routes).toHaveLength(1);
+  },
+);
+
 it('does not require unqualified premium metadata and holds uncorrelated unknown creates', async () => {
   const env = environment();
   env.LANDER_CUSTOM_METADATA_QUALIFIED = 'false';

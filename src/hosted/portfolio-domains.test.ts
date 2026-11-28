@@ -562,6 +562,157 @@ describe('portfolio custom domains', () => {
     },
   );
 
+  it.each([
+    { status: 403, body: '<html>Fixture intermediary denial</html>' },
+    {
+      status: 403,
+      body: JSON.stringify({ success: false, errors: [{ code: 1405 }] }),
+    },
+    {
+      status: 404,
+      body: JSON.stringify({ success: false, errors: [{ code: 1436 }] }),
+    },
+    {
+      status: 200,
+      body: JSON.stringify({ success: true, result: { id: '' } }),
+    },
+    {
+      status: 200,
+      body: JSON.stringify({
+        success: true,
+        result: {
+          id: 'contradictory-route',
+          pattern: hostname + '/*',
+          script: 'portfolio-edge',
+        },
+        errors: [{ code: 1000 }],
+      }),
+    },
+  ])(
+    'retains an unconfirmed Portfolio route create after HTTP $status ($body)',
+    async ({ status, body }) => {
+      let routeAttempts = 0;
+      const { controller, plan } = await planned(
+        new PortfolioDomains(env(), async (input, init) => {
+          const request =
+            input instanceof Request ? input : new Request(input, init);
+          if (
+            new URL(request.url).pathname.endsWith('/workers/routes') &&
+            request.method === 'POST'
+          ) {
+            routeAttempts++;
+            return new Response(body, { status });
+          }
+          return fetcher(request);
+        }),
+      );
+      proof = true;
+      await controller.verify(workspace, hostname, plan.revision);
+      providerReady = tlsReady = true;
+      await expect(
+        controller.verify(workspace, hostname, plan.revision),
+      ).rejects.toMatchObject({ uncertain: true });
+      const read = () =>
+        db
+          .prepare(
+            'SELECT status,operation,route_id FROM portfolio_hostnames WHERE hostname=?',
+          )
+          .bind(hostname)
+          .first();
+      const retained = await read();
+      expect(retained).toEqual({
+        status: 'needs-review',
+        operation: expect.stringMatching(/^route:/),
+        route_id: null,
+      });
+      await controller.verify(workspace, hostname, plan.revision);
+      routes.push({
+        id: 'unattributed-route',
+        pattern: hostname + '/*',
+        script: env().PORTFOLIO_EDGE_WORKER!,
+      });
+      await controller.verify(workspace, hostname, plan.revision);
+      expect(routeAttempts).toBe(1);
+      expect(await read()).toEqual(retained);
+    },
+  );
+
+  it.each(['route lookup', 'route submission'] as const)(
+    'handles detach during %s with the exact Portfolio route intent',
+    async (phase) => {
+      const configured = env();
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let paused = false;
+      const transport: typeof fetch = async (input, init) => {
+        const request =
+          input instanceof Request ? input : new Request(input, init);
+        if (
+          !paused &&
+          new URL(request.url).pathname.endsWith('/workers/routes') &&
+          request.method === (phase === 'route lookup' ? 'GET' : 'POST')
+        ) {
+          paused = true;
+          entered.resolve();
+          await resume.promise;
+        }
+        return fetcher(request);
+      };
+      const { controller, plan } = await planned(
+        new PortfolioDomains(configured, transport),
+      );
+      proof = true;
+      const prepared = await controller.verify(
+        workspace,
+        hostname,
+        plan.revision,
+      );
+      providerReady = tlsReady = true;
+      const verifying = controller
+        .verify(workspace, hostname, plan.revision)
+        .catch((error: unknown) => error);
+      try {
+        await Promise.race([
+          entered.promise,
+          verifying.then(() => {
+            throw Error('Verification missed the pause');
+          }),
+        ]);
+        await controller.detach(workspace, hostname, prepared.domain!.epoch);
+        resume.resolve();
+        const result = await verifying;
+        const submitted = phase === 'route submission';
+        if (!submitted)
+          expect(result).toMatchObject({ code: 'stale', uncertain: false });
+        expect(
+          await db
+            .prepare(
+              'SELECT status,operation,route_id FROM portfolio_hostnames WHERE hostname=?',
+            )
+            .bind(hostname)
+            .first(),
+        ).toEqual({
+          status: 'detaching',
+          operation: null,
+          route_id: submitted ? 'route-fixture' : null,
+        });
+        expect(routePosts).toBe(submitted ? 1 : 0);
+        await refreshPortfolioDomains(configured, transport);
+        expect(
+          await db
+            .prepare('SELECT status FROM portfolio_hostnames WHERE hostname=?')
+            .bind(hostname)
+            .first(),
+        ).toEqual({ status: 'detached' });
+        expect(routes).toHaveLength(0);
+        expect(certificateExists).toBe(false);
+      } finally {
+        resume.resolve();
+        await verifying;
+      }
+    },
+  );
+
   it('only connects after the successful HTTPS visit, and removes the verification token from the URL', async () => {
     const { controller, domain } = await checking();
     expect(

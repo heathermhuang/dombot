@@ -2206,3 +2206,25 @@
   403, then verified that the controller sent a second route
   create while the first outcome was unconfirmed. The route
   endpoint contract is the next boundary.
+
+## Exact Worker route receipts and uncertain operation retention
+
+- Portfolio and Lander use a bounded reader for the documented
+  Worker route create response. Unqualified HTTP errors,
+  partial success and conflicting receipts preserve their
+  existing operation. A later route listing alone leaves
+  attribution pending.
+- Portfolio checks its current route operation, binding,
+  certificate and open workspace after discovery. Workerd
+  fixtures prove that detach before dispatch prevents the
+  send. Detach during a submitted request still permits its
+  exact receipt so cleanup can remove the retained route.
+- All 169 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 723 sources, 3,126 edges and
+  no cycles.
+- A separate certificate probe paused capacity discovery,
+  detached the Portfolio binding and then observed one
+  certificate create after revocation. That dispatch handoff
+  is the next boundary.

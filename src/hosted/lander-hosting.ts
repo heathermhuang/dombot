@@ -22,6 +22,7 @@ import {
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
+import { readCloudflareWorkerRouteReceipt } from './cloudflare-worker-route-receipt';
 
 interface ConnectionHost extends HostBinding {
   connection_key: string | null;
@@ -149,6 +150,15 @@ export class LanderHosting {
       if ((await readCloudflareCustomHostnameFailure(r)) === 'rejected')
         await releaseIntent?.();
       throw new HostingProviderReplyError(r.status);
+    }
+    if (method === 'POST' && path === '/workers/routes') {
+      const route = await readCloudflareWorkerRouteReceipt(r);
+      if (!route) throw new HostingProviderReplyError(r.status);
+      return {
+        result: route,
+        result_info: undefined,
+        responseStatus: r.status,
+      };
     }
     if (
       r.status === 404 &&

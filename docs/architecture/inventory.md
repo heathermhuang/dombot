@@ -481,3 +481,7 @@ The Cloudflare custom hostname outcome reader owns the evidence
 for definitive create rejection across Sales, Lander and
 Portfolio. Each controller still owns its exact durable intent
 and its normal retry or reconciliation path.
+
+The Cloudflare Worker route receipt reader owns create response
+validation. Portfolio and Lander each check their expected route
+and retain their own operation when the result is unconfirmed.
