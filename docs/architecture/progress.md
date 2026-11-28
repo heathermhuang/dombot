@@ -2351,3 +2351,22 @@
 - A separate reviewed-manifest probe accepted an old approval
   after deletion, then held the queued item before forward
   work. Approval-time listing authority is next.
+
+## Lander approval checks ready listing authority
+
+- The tenant reuses its current listing predicate in the D1
+  transaction that approves a manifest. A missing, retired,
+  mismatched or unbound ready item leaves the review unqueued.
+- Workerd tests cover deletion during the approval transaction,
+  listing ID reuse and valid approval with an existing held
+  item. Accepted retry and deadline behavior remain covered.
+- The 78 Lander tests and 51 packaged tenant, gateway and
+  runtime tests passed. Architecture, lint, typecheck, D1
+  lineage, security, Relay, engine `.142` provenance and all
+  seven Worker dry-runs passed. All four Web assets match
+  `.141` and the graph has 723 sources, 3,128 edges and no
+  cycles.
+- A separate draft revision probe kept the listing identity
+  and edited the draft. Its old manifest still received both
+  approval and hosted authority before the DNS step held it.
+  Exact revision checks earlier in that handoff are next.

@@ -511,3 +511,7 @@ The Lander job controller applies one forward listing predicate
 at scheduling, hosted authority validation and lease claim.
 Sales retirement also covers unbound frozen work for the exact
 domain, and discovery draft creation checks that same authority.
+
+Lander manifest approval uses the same listing authority for
+ready items inside the queue transaction. Held items retain
+their review state.

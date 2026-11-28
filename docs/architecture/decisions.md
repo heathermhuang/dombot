@@ -1712,3 +1712,13 @@ for its exact domain. Discovery creates any missing draft inside
 the current item and listing guard. This prevents a suspended
 discovery request from recreating the removed draft. Restore
 continues through the retained recovery state.
+
+## A142. Lander approval rechecks ready listings in D1
+
+The approval transaction combines the exact manifest and
+confirmation deadline with the current listing predicate for
+every ready item. A missing, mismatched, unbound or retired
+listing leaves the reviewed manifest unqueued. The comparison
+applies at commit, including when a deletion races approval.
+Preexisting held items stay outside the queue, and retries of
+an already accepted manifest retain their existing result.

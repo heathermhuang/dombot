@@ -783,6 +783,87 @@ describe('durable exact lander manifests and recovery', () => {
     12000,
   );
 
+  it.each([
+    'removed listing',
+    'reused listing ID',
+    'listing from another domain',
+    'unbound item',
+    'removal during approval',
+  ] as const)(
+    'leaves the reviewed manifest unqueued after %s',
+    async (change) => {
+      const { id, work, review } = await prepared();
+      const atomic = store.atomic.bind(store);
+      const deleteListing = () => store.removeNames([domain]);
+      const before = async () =>
+        db
+          .prepare('SELECT state,digest FROM lander_items WHERE job_id=?')
+          .bind(id)
+          .first();
+      const ready = await before();
+      if (change === 'removed listing' || change === 'reused listing ID') {
+        await deleteListing();
+        if (change === 'reused listing ID') {
+          const replacement = emptySale(domain, 'fixture-replacement');
+          replacement.id = work.listing;
+          await store.save(replacement, null);
+        }
+      } else if (change === 'listing from another domain')
+        await db
+          .prepare(
+            "UPDATE sale_drafts SET domain_hash='unrelated-domain' WHERE id=?",
+          )
+          .bind(work.listing)
+          .run();
+      else if (change === 'unbound item')
+        await db
+          .prepare('UPDATE lander_items SET listing_id=NULL WHERE job_id=?')
+          .bind(id)
+          .run();
+      const inFlight =
+        change === 'removal during approval'
+          ? vi
+              .spyOn(store, 'atomic')
+              .mockImplementationOnce(async (statements) => {
+                await deleteListing();
+                return atomic(statements);
+              })
+          : null;
+      try {
+        await expect(jobs.approve(id, review.digest!)).rejects.toMatchObject({
+          code: 'REVISION_CHANGED',
+          status: 409,
+        });
+      } finally {
+        inFlight?.mockRestore();
+      }
+      expect(await before()).toEqual(ready);
+      expect((await jobs.get(id)).state).toBe('awaiting-review');
+      expect(await jobs.work()).toBeNull();
+      expect(writes).toBe(0);
+    },
+  );
+
+  it('approves current ready items while preserving a hold already in the review', async () => {
+    const id = crypto.randomUUID();
+    const domains = [domain, 'withheld.example'];
+    await jobs.create({ kind: 'domains', domains }, id, async () => domains);
+    const first = (await jobs.work())!;
+    expect(first.domain).toBe(domain);
+    await jobs.step(first, hosts());
+    expect(await jobs.work()).toBeNull();
+    const review = await jobs.get(id);
+    expect(review.state).toBe('awaiting-review');
+    expect(review.items.map(({ state }) => state)).toEqual(['ready', 'held']);
+    const approved = await jobs.approve(id, review.digest!);
+    expect(approved.state).toBe('running');
+    expect(approved.items.map(({ state }) => state)).toEqual([
+      'queued',
+      'held',
+    ]);
+    expect(writes).toBe(0);
+  });
+
   it('requires the exact combined digest, keeps neutral publication private before approval and survives controller recreation', async () => {
     const { id, work, review } = await prepared();
     expect((await store.get(work.listing)).published).toBeNull();

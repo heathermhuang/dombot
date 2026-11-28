@@ -656,10 +656,16 @@ export class LanderJobs {
       );
     // Each internal batch is signed into the parent digest at freeze time and
     // revalidated immediately before it can write.
+    const receiptsEnabled = await hasSqliteTable(
+      this.store.db,
+      listingRetirementsTable,
+    );
     await this.store.atomic([
       ...this.store.guard(
-        `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND digest=? AND state='awaiting-review' AND expires_at>${SQLITE_NOW_MS})`,
-        [id, digest],
+        `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND digest=? AND state='awaiting-review' AND expires_at>${SQLITE_NOW_MS})
+         AND NOT EXISTS(SELECT 1 FROM lander_items i WHERE i.job_id=? AND i.state='ready'
+           AND (i.listing_id IS NULL OR NOT ${currentWorkListing('i', receiptsEnabled)}))`,
+        [id, digest, id],
       ),
       this.store.db
         .prepare(
