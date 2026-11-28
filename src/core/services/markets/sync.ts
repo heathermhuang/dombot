@@ -25,7 +25,7 @@ import {
   listMarketAccounts,
   marketAccount,
   marketAdapter,
-  onMarketAccountRemoved,
+  registerMarketAccountCleanup,
   setMarketSyncState,
   setMarketVerification,
 } from './accounts';
@@ -36,7 +36,7 @@ import {
   saleKey,
 } from './sale-events';
 import {
-  dropAccountTraffic,
+  prepareAccountTrafficRemoval,
   snapshotSearches,
   syncDomainTraffic,
 } from './traffic';
@@ -58,13 +58,11 @@ const stats = new Namespace<Record<string, MarketStatsDay>>(
   MARKET_STATS_NAMESPACE,
 );
 
-onMarketAccountRemoved((accountId) => {
-  for (const key of Object.keys(listings.all())) {
-    if (key.startsWith(`${accountId}:`)) void listings.delete(key);
-  }
-  void stats.delete(accountId);
-  dropAccountTraffic(accountId);
-});
+registerMarketAccountCleanup((accountId) => [
+  listings.prepareDeletePrefix(`${accountId}:`, 'durable'),
+  stats.prepareDelete(accountId, 'durable'),
+  ...prepareAccountTrafficRemoval(accountId),
+]);
 
 /** A sale is re-read for this long after it sold, while its status moves. */
 const SALES_OVERLAP_DAYS = 45;

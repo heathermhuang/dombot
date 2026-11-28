@@ -235,12 +235,10 @@ export function storedTraffic(
 }
 
 /** Drop an account's traffic and snapshots (it was removed). */
-export function dropAccountTraffic(accountId: string): void {
-  for (const ns of [traffic, searches] as Namespace<unknown>[]) {
-    for (const k of Object.keys(ns.all())) {
-      if (k.startsWith(`${accountId}:`)) void ns.delete(k);
-    }
-  }
+export function prepareAccountTrafficRemoval(accountId: string) {
+  return [traffic, searches].map((namespace) =>
+    namespace.prepareDeletePrefix(`${accountId}:`, 'durable'),
+  );
 }
 
 /** Traffic for the Markets page and MCP, over the enabled accounts. */

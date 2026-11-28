@@ -1199,3 +1199,24 @@
   Relay, Web, Demo, site and seven Worker dry-runs passed. The packaged
   Web hashes match `.94`; both migration streams have an empty diff.
   The graph reports 713 sources, 3,073 import edges and zero cycles.
+
+## Market links and registrar retirement
+
+- Promoted the shared-D1 probe to cover both orderings. Validation
+  finishing after registrar retirement or key replacement cannot publish
+  a link. A rejected conversion retains the standalone market's key.
+  If publication wins first, retirement finds the durable link even
+  when it was absent from the request's original snapshot.
+- Market account deletion batches credentials, sync status and owned
+  caches under the current row version. The link-first test confirms
+  sales history survives. Settings updates merge only into existing
+  accounts, including the verification value learned during market sync.
+- A concurrent same-registrar duplication probe returned two successful
+  responses and read two durable links. The next receipt covers the
+  single-link rule across different market account ids.
+- Final local verification passed 966 Node 22 tests across 48 files,
+  with one default skip. Engine `.96` provenance, typecheck, lint,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. All four packaged Web hashes match `.95` and both migration
+  streams have an empty diff. The graph reports 713 sources, 3,073 import
+  edges and zero cycles including types.

@@ -2,6 +2,7 @@ import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
 import { CREDENTIALS_NAMESPACE } from '../storage/names';
 import {
   commitNamespacePuts,
+  captureNamespaceCondition,
   Namespace,
   supportsNamespaceBatches,
   type NamespaceChange,
@@ -30,8 +31,12 @@ export function getStoredCredentials(name: string): RegistrarCredentials {
 
 /** Fence publications made using the currently hydrated connection. */
 export function captureRegistrarCredentialCondition(id: string) {
+  return captureNamespaceCondition(registrarConnectionWriteCheck(id));
+}
+
+export function registrarConnectionWriteCheck(id: string) {
   const expected = JSON.stringify(store.get(id));
-  return store.captureWriteCondition(
+  return store.writeCheck(
     id,
     (value) => value != null && JSON.stringify(value) === expected,
   );

@@ -936,3 +936,14 @@ Namecheap retains observations when the checked username and key match.
 Unreadable prior credentials qualify for replacement and full invalidation.
 User-entered prices, history and sibling account partitions keep their
 existing owners.
+
+## A90. Linked market publication follows registrar revocation
+
+Market connection and linkage capture the original registrar credential
+and market account rows before checking the provider. D1 checks those
+versions while publishing account data and the credential handoff.
+Standalone credential changes use the same market account guard.
+Registrar retirement revokes its credentials, then reads durable links
+and rechecks each current account before deleting it. The market account
+and its owned cache partitions share one deletion transaction. Sales
+remain historical. Later settings merges require an existing account.

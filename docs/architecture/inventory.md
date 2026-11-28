@@ -262,3 +262,9 @@ and domain history have their own persistence contract.
 Credential replacement uses the account transaction for its cache handoff.
 The account, cache and pricing services prepare writes for the same durable
 commit. The prior credential row supplies the Namecheap continuity decision.
+
+The market account service owns publication of registrar-backed market
+links. It checks the credential version used for validation. Registrar
+retirement discovers links from persisted rows. Market services prepare
+their own cache partitions for the account's deletion transaction while
+sales history stays with its owner.

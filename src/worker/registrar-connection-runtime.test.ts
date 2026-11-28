@@ -216,6 +216,11 @@ async function withFixture<T>(
               },
             });
           }
+          if (url.pathname.startsWith('/restful/v2/aftermarket/'))
+            return Response.json({
+              code: 200,
+              data: { total_pages: 1, total_count: 0 },
+            });
           expect(url.pathname).toBe('/restful/v2/accounts/info');
           expect(request.method).toBe('GET');
           await validate(++validations);
@@ -1669,6 +1674,140 @@ it.each([
         }
       },
       undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each([
+  'retire first',
+  'link first',
+  'replace first',
+  'existing market account',
+] as const)(
+  'orders market link publication against registrar lifecycle during %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let validating = false;
+    await withFixture(
+      async ({ db, api }) => {
+        const registrarKey = { apiKey: 'synthetic', apiSecret: 'synthetic' };
+        const creds = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          registrarKey,
+          'dynadot',
+        ]);
+        expect(creds.status).toBe(200);
+        await creds.body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const directKey = {
+          apiKey: 'synthetic-independent',
+          apiSecret: 'synthetic-independent',
+        };
+        let existingId: string | undefined;
+        if (action === 'existing market account') {
+          const own = await api('one', 'connectMarketAccount', [
+            'dynadot',
+            directKey,
+            'Standalone',
+            null,
+          ]);
+          expect(own.status, await own.clone().text()).toBe(200);
+          existingId = (await own.json<{ result: { id: string }[] }>())
+            .result[0].id;
+        }
+        const connect = () =>
+          existingId
+            ? api('one', 'linkMarketAccount', [existingId, 'dynadot'])
+            : api('one', 'connectMarketAccount', [
+                'dynadot',
+                {},
+                'Fixture market',
+                'dynadot',
+              ]);
+        const retire = (pause = false) =>
+          api('two', 'removeRegistrarAccount', ['dynadot'], pause);
+        const linkWins = action === 'link first';
+        validating = !linkWins;
+        const waiting = linkWins ? retire(true) : connect();
+        try {
+          await Promise.race([
+            entered.promise,
+            waiting.then(() => {
+              throw Error('Expected the lifecycle barrier');
+            }),
+          ]);
+          if (linkWins) {
+            const linked = await connect();
+            expect(linked.status).toBe(200);
+            const { result } = await linked.json<{
+              result: { id: string; registrarAccountId: string }[];
+            }>();
+            expect(result[0].registrarAccountId).toBe('dynadot');
+            const marketId = result[0].id;
+            const cacheKey = marketId + ':fixture.ai';
+            await store.put('market-listings', cacheKey, {});
+            await store.put('market-sales', marketId + ':confirmed-sale', {
+              domain: 'fixture.ai',
+            });
+            release.resolve();
+            const removed = await waiting;
+            expect(removed.status).toBe(200);
+            await removed.body?.cancel();
+            expect(await store.list('market-accounts')).toEqual({});
+            expect(await store.get('market-last-sync', marketId)).toBeNull();
+            expect(await store.get('market-listings', cacheKey)).toBeNull();
+            expect(
+              await store.get('market-sales', marketId + ':confirmed-sale'),
+            ).toEqual({ domain: 'fixture.ai' });
+          } else {
+            const mutation =
+              action === 'replace first'
+                ? await api('two', 'saveRegistrarCredentials', [
+                    'dynadot',
+                    { ...registrarKey, apiKey: 'synthetic-replacement' },
+                    'dynadot',
+                  ])
+                : await retire();
+            expect(mutation.status).toBe(200);
+            await mutation.body?.cancel();
+            release.resolve();
+            const linked = await waiting;
+            expect(linked.status).toBe(500);
+            expect((await linked.json<{ error: string }>()).error).toMatch(
+              /connection changed during validation/,
+            );
+            if (existingId) {
+              expect(
+                await store.get('market-accounts', existingId),
+              ).not.toHaveProperty('registrarAccountId');
+              expect(await store.get('market-credentials', existingId)).toEqual(
+                directKey,
+              );
+            } else {
+              expect(await store.list('market-accounts')).toEqual({});
+              expect(await store.list('market-last-sync')).toEqual({});
+            }
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([waiting]);
+        }
+      },
+      async () => {
+        if (!validating) return;
+        validating = false;
+        entered.resolve();
+        await release.promise;
+      },
       async () => {
         entered.resolve();
         await release.promise;

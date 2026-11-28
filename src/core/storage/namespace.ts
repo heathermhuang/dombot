@@ -173,6 +173,14 @@ export class Namespace<T> {
     this.replace(await store.list(this.name));
   }
 
+  /** Read persisted rows without replacing the request's existing snapshot. */
+  readPersisted(): Promise<Record<string, T>> {
+    return enqueue(
+      this.name + ' read',
+      async () => (await store.list(this.name)) as Record<string, T>,
+    );
+  }
+
   /** Installs a namespace's entries wholesale (used by hydrateStores). */
   replace(entries: Record<string, unknown>): void {
     this.pendingPuts.clear();
