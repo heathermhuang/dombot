@@ -316,3 +316,8 @@ Direct held-name renewal quotes and MCP live estimates share registrar
 observation admission. Pricing owns one precedence rule for hydrated
 and committed estimates. Detail and portfolio cache owners supply the
 committed rows when a live estimate loses admission.
+
+Live detail, delegation fallback, and registrar-backed creation-date
+recovery share the registrar observation. The document merge owner
+checks the enabled account predicate together with credential and cache
+versions while preserving concurrent quote data.

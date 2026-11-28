@@ -113,6 +113,12 @@ export type NamespacePut = NamespaceChange<DocPut>;
 /** Durable selection is required for a lifecycle change spanning Worker snapshots. */
 export type NamespaceDeleteScope = 'hydrated' | 'durable';
 
+export interface NamespaceMergeOptions {
+  condition?: DocWriteCondition;
+  collection?: DocCollectionCheck;
+  onFailure?: (error: unknown) => void;
+}
+
 export function captureNamespaceCondition(...checks: DocWriteCheck[]) {
   return store.captureWriteCondition?.(checks);
 }
@@ -330,11 +336,11 @@ export class Namespace<T> {
   async merge(
     key: string,
     transform: (value: T | undefined) => T | undefined,
-    condition?: DocWriteCondition,
-    onFailure?: (error: unknown) => void,
+    options: NamespaceMergeOptions = {},
   ): Promise<{ value: T | undefined } | null> {
+    const { onFailure } = options;
     try {
-      return await this.mergeQueued(key, transform, condition, !onFailure);
+      return await this.mergeQueued(key, transform, options);
     } catch (error) {
       if (!onFailure) throw error;
       onFailure(error);
@@ -345,8 +351,7 @@ export class Namespace<T> {
   private async mergeQueued(
     key: string,
     transform: (value: T | undefined) => T | undefined,
-    condition: DocWriteCondition | undefined,
-    reportFailure: boolean,
+    { condition, collection, onFailure }: NamespaceMergeOptions,
   ): Promise<{ value: T | undefined } | null> {
     const update = store.update?.bind(store);
     const finish = this.stagePublication(key);
@@ -357,7 +362,14 @@ export class Namespace<T> {
         try {
           const apply = async (current: unknown) =>
             transform((current ?? undefined) as T | undefined);
-          if (condition) saved = await condition.update(this.name, key, apply);
+          if (
+            !condition &&
+            collection &&
+            !(await collection.matches(await store.list(collection.ns)))
+          )
+            return null;
+          if (condition)
+            saved = await condition.update(this.name, key, apply, collection);
           else if (update)
             saved = { value: await update(this.name, key, apply) };
           else {
@@ -381,7 +393,7 @@ export class Namespace<T> {
           );
         }
       },
-      reportFailure,
+      !onFailure,
     );
   }
 

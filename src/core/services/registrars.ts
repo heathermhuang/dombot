@@ -1464,18 +1464,20 @@ function registrarObservation(
   accountId: string,
   generation: () => number,
   condition?: DocWriteCondition,
+  connectionIsCurrent?: () => Promise<boolean>,
 ) {
   let discarded = false;
   const enabled = registrarEnablementCheck(accountId);
   const active = () =>
     !discarded && (generations.get(accountId) ?? 0) === generation();
+  const checkConnection =
+    connectionIsCurrent ??
+    (async () =>
+      (!condition || (await condition.isCurrent())) &&
+      (await isRegistrarEnabledForDispatch(accountId)));
   const isCurrent = async () => {
     if (!active()) return false;
-    if (
-      (condition && !(await condition.isCurrent())) ||
-      !(await isRegistrarEnabledForDispatch(accountId))
-    )
-      discarded = true;
+    if (!(await checkConnection())) discarded = true;
     return active();
   };
   const publish = async (
@@ -1499,6 +1501,7 @@ function registrarObservation(
     active,
     isCurrent,
     publish,
+    mergeOptions: { condition, collection: enabled },
     async write(prepare: () => NamespacePut | null) {
       if (!active()) return;
       const change = prepare();
@@ -2591,51 +2594,61 @@ export async function getDomainDetail(
   name: RegistrarName,
   domainName: string,
   refresh = false,
-  accountId?: string,
+  requestedAccountId?: string,
   cacheOnly = false,
   originalConnection?: DomainControlConnection,
 ): Promise<Partial<Domain> | null> {
-  accountId = resolveDomainAccount(name, domainName, accountId).id;
-  const client =
-    originalConnection?.client ?? getRegistrarClient(name, accountId);
-  const generation = generations.get(accountId) ?? 0;
+  const accountId = resolveDomainAccount(
+    name,
+    domainName,
+    requestedAccountId,
+  ).id;
   const key = detailKey(accountId, domainName);
-  const requireCurrent = (admitted = true) => {
-    if (!admitted || (generations.get(accountId) ?? 0) !== generation)
+  const requireCurrent = (admitted: boolean) => {
+    if (!admitted)
       throw new Error(
         'Account changed while loading detail; refresh the portfolio.',
       );
   };
-  const beginRead = async () => {
-    if (originalConnection) {
-      requireCurrent(await originalConnection.isCurrent());
-      return originalConnection.condition;
-    }
-    const pending = captureRegistrarCredentialCondition(accountId);
-    const condition = pending && (await pending);
-    requireCurrent(condition !== null);
-    return condition ?? undefined;
+  const checkRead = async (observation: RegistrarObservation) => {
+    requireCurrent(await observation.isCurrent());
   };
-  const checkRead = async (condition?: DocWriteCondition) => {
-    requireCurrent(condition ? await condition.isCurrent() : true);
+  const beginRead = async () => {
+    const client =
+      originalConnection?.client ?? getRegistrarClient(name, accountId);
+    const generation = generations.get(accountId) ?? 0;
+    const pending = originalConnection
+      ? originalConnection.condition
+      : captureRegistrarCredentialCondition(accountId);
+    const condition = await pending;
+    requireCurrent(condition !== null);
+    const observation = registrarObservation(
+      accountId,
+      () => generation,
+      condition ?? undefined,
+      originalConnection && (() => originalConnection.isCurrent()),
+    );
+    await checkRead(observation);
+    return { client, observation };
   };
   const mergeDetail = async (
-    condition: DocWriteCondition | undefined,
+    observation: RegistrarObservation,
     transform: (
       current: CacheEntry<DetailRecord> | undefined,
     ) => CacheEntry<DetailRecord> | undefined,
   ) => {
-    requireCurrent();
+    requireCurrent(observation.active());
     const saved = await mergeCacheEntry<DetailRecord>(
       'detail',
       key,
       (current) => {
-        requireCurrent();
+        requireCurrent(observation.active());
         return transform(current);
       },
-      condition,
+      observation.mergeOptions,
     );
     requireCurrent(saved !== null);
+    await checkRead(observation);
     return saved?.value;
   };
   const withQuote = (
@@ -2672,14 +2685,14 @@ export async function getDomainDetail(
           qualified,
         );
       if (!cacheOnly && qualified.createdDateIssue) {
-        const condition = await beginRead();
+        const { observation } = await beginRead();
         [qualified] = await recoverCreationDates([
           { ...qualified, domainName },
         ]);
         const { createdDate, createdDateSource } = qualified;
         if (createdDateSource) {
           await mergeDetail(
-            condition,
+            observation,
             (prior) =>
               prior && {
                 ...prior,
@@ -2693,7 +2706,7 @@ export async function getDomainDetail(
               },
           );
         } else {
-          await checkRead(condition);
+          await checkRead(observation);
         }
       }
       return {
@@ -2706,7 +2719,7 @@ export async function getDomainDetail(
     }
   }
   if (cacheOnly) return null;
-  const condition = await beginRead();
+  const { client, observation } = await beginRead();
 
   let domain: CachedDomain | null = null;
   try {
@@ -2715,22 +2728,25 @@ export async function getDomainDetail(
     // Out of quota: the other lookups would fail the same way, and saving
     // what DNS alone can tell would replace the lock and privacy an earlier
     // read found. Leave the cache as it is so the caller can try later.
-    if (isRateLimited(err))
+    if (isRateLimited(err)) {
+      await checkRead(observation);
       throw new RateLimitError(
         `${registrars[name].displayName} rate limit reached. Try again in a few minutes.`,
       );
+    }
     // Detail unavailable for this TLD — fall through to registry-only lookups.
   }
 
+  await checkRead(observation);
   let nameservers = domain?.nameservers ?? [];
   if (nameservers.length === 0) {
-    await checkRead(condition);
     try {
       const fromRegistrar = await client.getNameservers(domainName);
       if (fromRegistrar.length > 0) nameservers = fromRegistrar;
     } catch {
       // registrar can't supply them via this endpoint either
     }
+    await checkRead(observation);
   }
 
   // Fall back to a live DNS query only for nameservers the registrar can't
@@ -2739,11 +2755,12 @@ export async function getDomainDetail(
   // (e.g. NameBright) stay blank rather than triggering an extra lookup.
   if (nameservers.length === 0) {
     nameservers = await lookupNameservers(domainName);
+    await checkRead(observation);
   }
 
   if (domain) {
     [domain] = await recoverCreationDates([domain], refresh);
-    requireCurrent();
+    requireCurrent(observation.active());
     const listed = getCachedPortfolio()?.domains.find(
       (d) =>
         d.accountId === accountId &&
@@ -2756,7 +2773,7 @@ export async function getDomainDetail(
       ...identity,
       nameservers,
     });
-    const saved = await mergeDetail(condition, (current) => {
+    const saved = await mergeDetail(observation, (current) => {
       const prior = current?.data;
       const known = mergeDomainDetail(
         listed ?? {},
@@ -2779,11 +2796,11 @@ export async function getDomainDetail(
   // A DNS answer can update delegation while keeping the last known registrar
   // detail and quote. An empty answer leaves that cache available for retry.
   if (!nameservers.length) {
-    const prior = (await mergeDetail(condition, () => undefined))?.data;
+    const prior = (await mergeDetail(observation, () => undefined))?.data;
     const known = prior ? detailView(name, prior) : null;
     return known ? reviveCachedDomain(known) : null;
   }
-  const saved = await mergeDetail(condition, (current) => {
+  const saved = await mergeDetail(observation, (current) => {
     const prior = current?.data;
     const known = prior ? detailView(name, prior) : null;
     return {
@@ -2923,8 +2940,7 @@ export async function patchCachedDomain(
         },
       };
     },
-    condition,
-    reportFailure,
+    { condition, onFailure: reportFailure },
   );
   if (portfolio === null || (!condition && !(await connection.isCurrent())))
     return;
@@ -2932,8 +2948,7 @@ export async function patchCachedDomain(
     'detail',
     detailKey(accountId, domainName),
     (current) => current && { ...current, data: { ...current.data, ...patch } },
-    condition,
-    reportFailure,
+    { condition, onFailure: reportFailure },
   );
 }
 

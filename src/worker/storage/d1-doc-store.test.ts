@@ -155,6 +155,52 @@ it('retains ciphertext that cannot be opened by a guarded merge', async () => {
   expect(await raw.get('registrar-accounts', 'fixture')).toEqual(damaged);
 });
 
+it.each(['account', 'unrelated'] as const)(
+  'rechecks a current eligibility collection when a %s toggle races a document merge',
+  async (changed) => {
+    const root = new Uint8Array(32).fill(23);
+    const { store } = await openTenantDocuments(db, root);
+    const { store: writer } = await openTenantDocuments(db, root);
+    await store.put('connections', 'account', { configured: true });
+    await store.put('detail', 'name', { quote: 1 });
+    const condition = await store.captureWriteCondition!([
+      {
+        ns: 'connections',
+        key: 'account',
+        matches: async (row) =>
+          (row as { configured?: boolean })?.configured === true,
+      },
+    ]);
+    expect(condition).not.toBeNull();
+    let calls = 0;
+    const saved = await condition!.update(
+      'detail',
+      'name',
+      async (current) => {
+        if (++calls === 1)
+          await writer.put('enablement', 'disabled', [changed]);
+        return { ...(current as object), nameservers: ['ns.example'] };
+      },
+      {
+        ns: 'enablement',
+        matches: async ({ disabled }) =>
+          !Array.isArray(disabled) || !disabled.includes('account'),
+      },
+    );
+    expect(calls).toBe(changed === 'account' ? 1 : 2);
+    expect(saved).toEqual(
+      changed === 'account'
+        ? null
+        : {
+            value: { quote: 1, nameservers: ['ns.example'] },
+          },
+    );
+    expect(await store.get('detail', 'name')).toEqual(
+      changed === 'account' ? { quote: 1 } : saved?.value,
+    );
+  },
+);
+
 it.each(['target', 'dependency'] as const)(
   'merges against the current target while enforcing the dependency version after a %s edit',
   async (changed) => {

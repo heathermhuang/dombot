@@ -1086,3 +1086,16 @@ per-name quote, override, portal observation and shopper rate. The same
 selector owns both hydrated and persisted estimates. Existing evidence
 retains its age and an invalidated cache entry drops out of selection.
 Neither direct quote path writes quote caches.
+
+## A101. Live domain detail shares registrar observation
+
+The detail reader captures one client and checks its connection before
+external reads, between registrar, DNS and registry phases, and before
+accepting the result. Renewal and uncertain-operation readback reuse
+their original connection. Cache-only detail remains a local projection.
+
+The detail cache merges the latest row while checking both the captured
+credential version and the current enabled account predicate. A merge
+rechecks the eligibility collection after a competing change, preserving
+detail and pricing fields written by independent work. Conditional
+batches and merges use the same encrypted collection boundary.

@@ -1,7 +1,13 @@
 import { decodeBase64, encodeBase64 } from '../../shared/base64.mjs';
 import { sha256Hex } from '../../shared/sha256';
 import { storageLogKey } from './names';
-import type { DocPut, DocStore, DocUpdate, DocWriteCheck } from './doc-store';
+import type {
+  DocCollectionCheck,
+  DocPut,
+  DocStore,
+  DocUpdate,
+  DocWriteCheck,
+} from './doc-store';
 
 // Encryption-at-rest decorator for a DocStore. Values in the chosen namespaces
 // are sealed before they reach the inner store and opened on the way back, so
@@ -97,29 +103,14 @@ export class EncryptedDocStore implements DocStore {
                     'delete' in change ? change : this.sealPut(change),
                   ),
                 ),
-                collection && {
-                  ns: collection.ns,
-                  matches: async (raw) =>
-                    collection.matches(
-                      Object.fromEntries(
-                        await Promise.all(
-                          Object.entries(raw).map(
-                            async ([key, value]) =>
-                              [
-                                key,
-                                await this.open(collection.ns, key, value),
-                              ] as const,
-                          ),
-                        ),
-                      ),
-                    ),
-                },
+                this.openCollection(collection),
               ),
-            update: async (ns, key, transform) => {
+            update: async (ns, key, transform, collection) => {
               const saved = await condition.update(
                 ns,
                 key,
                 this.sealedUpdate(ns, key, transform),
+                this.openCollection(collection),
               );
               return (
                 saved && {
@@ -169,6 +160,27 @@ export class EncryptedDocStore implements DocStore {
     if (!isEnvelope(raw) || !(await matches(await this.open(ns, key, raw))))
       return null;
     return sha256Hex(JSON.stringify(raw));
+  }
+
+  private openCollection(
+    collection?: DocCollectionCheck,
+  ): DocCollectionCheck | undefined {
+    if (!collection) return;
+    const { ns } = collection;
+    return {
+      ns,
+      matches: async (raw) =>
+        collection.matches(
+          Object.fromEntries(
+            await Promise.all(
+              Object.entries(raw).map(
+                async ([key, value]) =>
+                  [key, await this.open(ns, key, value)] as const,
+              ),
+            ),
+          ),
+        ),
+    };
   }
 
   private sealedUpdate(

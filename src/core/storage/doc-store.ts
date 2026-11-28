@@ -55,6 +55,7 @@ export interface DocWriteCondition {
     ns: string,
     key: string,
     transform: DocUpdate,
+    collection?: DocCollectionCheck,
   ): Promise<DocUpdateResult | null>;
 }
 

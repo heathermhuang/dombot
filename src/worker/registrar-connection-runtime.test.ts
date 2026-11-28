@@ -1207,12 +1207,21 @@ it.each([
   ['detail', 'replace'],
   ['detail', 'sync'],
   ['registry', 'sync'],
+  ['detail', 'disable before dispatch'],
+  ['detail', 'disable'],
+  ['dns fallback', 'disable'],
+  ['registry', 'disable'],
+  ['detail', 'disable another account'],
 ] as const)(
   'admits %s results against the connection during %s',
   async (phase, action) => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let observed = false;
+    let requests = 0;
+    const beforeDispatch = action === 'disable before dispatch';
+    const disabled = action === 'disable' || beforeDispatch;
+    const succeeds = action === 'sync' || action === 'disable another account';
     await withFixture(
       async ({ db, api }) => {
         const creds = { username: 'fixture', apiToken: 'synthetic' };
@@ -1240,12 +1249,13 @@ it.each([
             fetchedAt,
           });
         }
-        const detail = api('one', 'getDomainDetail', [
-          'namecom',
-          domain,
-          phase !== 'registry',
-          'namecom',
-        ]);
+        const initialDetail = await store.get('registrar-details', key);
+        const detail = api(
+          'one',
+          'getDomainDetail',
+          ['namecom', domain, phase !== 'registry', 'namecom'],
+          beforeDispatch,
+        );
         try {
           await Promise.race([
             entered.promise,
@@ -1264,7 +1274,12 @@ it.each([
                   replacement,
                   'namecom',
                 ])
-              : await api('two', 'syncRegistrar', ['namecom', 'namecom']);
+              : action.startsWith('disable')
+                ? await api('two', 'setRegistrarEnabled', [
+                    action === 'disable another account' ? 'gandi' : 'namecom',
+                    false,
+                  ])
+                : await api('two', 'syncRegistrar', ['namecom', 'namecom']);
           expect(mutation.status).toBe(200);
           await mutation.body?.cancel();
           if (action === 'sync') {
@@ -1272,11 +1287,14 @@ it.each([
               data: { renewalQuote: { renewal: 80, currency: 'USD' } },
             });
           } else {
-            expect(await store.get('registrar-details', key)).toBeNull();
+            expect(await store.get('registrar-details', key)).toEqual(
+              action.startsWith('disable') ? initialDetail : null,
+            );
           }
           release.resolve();
           const result = await detail;
-          if (action === 'sync') {
+          expect(requests).toBe(beforeDispatch ? 0 : 1);
+          if (succeeds) {
             expect(result.status).toBe(200);
             await result.body?.cancel();
             expect(await store.get('registrar-details', key)).toMatchObject({
@@ -1286,8 +1304,12 @@ it.each([
                     ? 'ns1.cached.example'
                     : 'ns1.fixture.example',
                 ],
-                renewalQuote: { renewal: 80, currency: 'USD' },
-                renewalQuoteFetchedAt: expect.any(Number),
+                ...(action === 'sync'
+                  ? {
+                      renewalQuote: { renewal: 80, currency: 'USD' },
+                      renewalQuoteFetchedAt: expect.any(Number),
+                    }
+                  : {}),
               },
             });
             if (phase === 'registry') {
@@ -1301,9 +1323,11 @@ it.each([
             expect((await result.json<{ error: string }>()).error).toMatch(
               /Account changed while loading detail/,
             );
-            expect(await store.get('registrar-details', key)).toBeNull();
+            expect(await store.get('registrar-details', key)).toEqual(
+              disabled ? initialDetail : null,
+            );
             expect(await store.get('registrar-credentials', 'namecom')).toEqual(
-              action === 'replace' ? replacement : null,
+              disabled ? creds : action === 'replace' ? replacement : null,
             );
           }
         } finally {
@@ -1312,12 +1336,18 @@ it.each([
         }
       },
       undefined,
-      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
       async (read) => {
         if (read !== phase || observed) return;
         observed = true;
-        entered.resolve();
-        await release.promise;
+        requests++;
+        if (!beforeDispatch) {
+          entered.resolve();
+          await release.promise;
+        }
         if (action === 'remove with no delegation') return false;
       },
     );

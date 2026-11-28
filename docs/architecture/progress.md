@@ -1449,3 +1449,27 @@
   dry-runs passed. All four Web assets match `.110`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,080
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for live domain detail
+
+- The two-Worker baseline sent a hydrated detail refresh after
+  disablement and returned late registrar, DNS and registry results.
+  The final fixture sends zero requests once disabled, rejects those
+  late results, and preserves the preexisting detail. An unrelated
+  account toggle still admits the result.
+- D1 encrypted document merges now enforce the enabled account
+  predicate together with the captured credential and current cache
+  row. A synthetic toggle inside the merge prevents publication for
+  the affected account and retries successfully for an unrelated
+  account. Existing tests cover quote preservation, cached-only reads,
+  credential rotation, and confirmed operation outcomes.
+- A separate authenticated two-Worker fixture confirmed that an
+  already hydrated Dynadot URL forwarding read still sent one
+  synthetic provider request and returned a rule after disablement.
+  Direct forwarding and transfer-status admission are next.
+- Final Node 22 verification passed 1,093 tests across 55 files with
+  one default skip. Engine `.112` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.111`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,079
+  import edges and no runtime or type-inclusive cycles.
