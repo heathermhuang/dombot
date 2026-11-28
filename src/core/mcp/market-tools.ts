@@ -1,3 +1,4 @@
+import { jsonToolResult } from '../../shared/mcp-json';
 import { applyDomainOp } from '../services/domain-ops';
 import { findRegistrarsForDomain } from '../services/registrars';
 import {
@@ -28,9 +29,13 @@ import {
   getMarketSyncState,
   marketAccount,
   marketAccountViews,
-  marketAdapter,
+  readOnMarketConnection,
+  getMarketListingDefaults,
 } from '../services/markets/accounts';
-import { marketInfo } from '../services/markets/registry';
+import {
+  marketInfo,
+  marketOffersAppraisal,
+} from '../services/markets/registry';
 import {
   advanceMarketBulk,
   cancelMarketBulk,
@@ -44,11 +49,13 @@ import {
   sendSaleMessage,
   setMarketDiscount,
   setMarketListingDefaults,
+  submitMarketGrading,
   setSaleAuthCode,
   requestMarketVerification,
   writeMarketListings,
 } from '../services/markets/writes';
 import {
+  MARKET_IDS,
   searchesOf,
   type AfternicExtraChange,
   type AtomExtraChange,
@@ -72,12 +79,6 @@ import {
 // sync stored, except domain_stats_get and market_settings_get, which ask the
 // market. Written for every market: one a market can't support says so.
 
-function json(data: unknown) {
-  return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
-  };
-}
-
 const MAX_LIMIT = 500;
 
 const accountId = z
@@ -87,10 +88,7 @@ const accountId = z
   .describe(
     'A market account id from market_list. Defaults to every enabled account.',
   );
-const marketId = z
-  .enum(['afternic', 'atom', 'dynadot', 'sedo', 'spaceship'])
-  .optional()
-  .describe('Only this market.');
+const marketId = z.enum(MARKET_IDS).optional().describe('Only this market.');
 const limit = z
   .number()
   .int()
@@ -144,7 +142,7 @@ export function registerMarketTools(
         annotations: { readOnlyHint: true },
       },
       async () =>
-        json({
+        jsonToolResult({
           accounts: marketAccountViews().map((a) => ({
             accountId: a.id,
             market: a.market,
@@ -182,7 +180,7 @@ export function registerMarketTools(
             (l) => l.name === name && l.accountId === accountId,
           );
         if (!listing)
-          return json({
+          return jsonToolResult({
             error:
               'No cached listing on the selected enabled account. Sync it through the existing authorized workflow.',
           });
@@ -190,7 +188,7 @@ export function registerMarketTools(
           listing,
           getMarketSyncState(accountId),
         );
-        return json({
+        return jsonToolResult({
           domain: name,
           proposal: {
             priceSource: offer.source,
@@ -231,7 +229,7 @@ export function registerMarketTools(
       async ({ accountId: id }) => {
         if (id) await syncMarketAccount(marketAccount(id).id);
         else await syncMarkets();
-        return json({
+        return jsonToolResult({
           accounts: marketAccountViews().map((a) => ({
             accountId: a.id,
             market: a.market,
@@ -328,7 +326,7 @@ export function registerMarketTools(
           return (x < y ? -1 : 1) * dir;
         });
         const start = args.offset ?? 0;
-        return json({
+        return jsonToolResult({
           total: rows.length,
           rows: rows.slice(start, start + (args.limit ?? 50)),
         });
@@ -350,7 +348,7 @@ export function registerMarketTools(
       },
       async ({ domain, market }) => {
         const name = toAscii(domain);
-        return json({
+        return jsonToolResult({
           domain: name,
           listings: marketListings().filter(
             (l) => l.name === name && (!market || l.market === market),
@@ -405,7 +403,7 @@ export function registerMarketTools(
           return true;
         });
         const start = args.offset ?? 0;
-        return json({
+        return jsonToolResult({
           total: rows.length,
           totals: {
             price: totals(rows, 'price'),
@@ -445,7 +443,7 @@ export function registerMarketTools(
         const rows = marketAccountStats(account.id).slice(-(days ?? 365));
         const sum = (f: 'views' | 'leads') =>
           rows.reduce((n, d) => n + (d[f] ?? 0), 0);
-        return json({
+        return jsonToolResult({
           accountId: account.id,
           days: rows,
           totals: { views: sum('views'), leads: sum('leads') },
@@ -491,8 +489,8 @@ export function registerMarketTools(
         }
         const accounts = [];
         for (const accountId of ids) {
-          const adapter = marketAdapter(accountId);
-          if (adapter.capabilities.domainStats === 'snapshot') {
+          const info = marketInfo(marketAccount(accountId).market);
+          if (info.capabilities.domainStats === 'snapshot') {
             const kept = storedTraffic(accountId, name);
             const since = new Date(Date.now() - ((days ?? 30) - 1) * 86_400_000)
               .toISOString()
@@ -513,12 +511,16 @@ export function registerMarketTools(
             });
             continue;
           }
-          if (!adapter.domainStats) {
-            throw new Error(
-              `Per-domain stats are not supported for ${adapter.market}.`,
-            );
-          }
-          const rows = await adapter.domainStats(name, days ?? 30);
+          const rows = await readOnMarketConnection(
+            accountId,
+            async (adapter) => {
+              if (!adapter.domainStats)
+                throw new Error(
+                  `Per-domain stats are not supported for ${adapter.market}.`,
+                );
+              return adapter.domainStats(name, days ?? 30);
+            },
+          );
           accounts.push({
             accountId,
             days: rows,
@@ -528,7 +530,7 @@ export function registerMarketTools(
             },
           });
         }
-        return json({ domain: name, accounts });
+        return jsonToolResult({ domain: name, accounts });
       },
     );
 
@@ -544,15 +546,8 @@ export function registerMarketTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.getListingDefaults) {
-          throw new Error(
-            `Listing defaults are not supported for ${adapter.market}.`,
-          );
-        }
-        return json(await adapter.getListingDefaults());
-      },
+      async ({ accountId: id }) =>
+        jsonToolResult(await getMarketListingDefaults(id)),
     );
 
   if (allow('market_categories_get'))
@@ -567,25 +562,29 @@ export function registerMarketTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id }) => {
-        const adapter = marketAdapter(id);
-        if (adapter.primaryCategories) {
-          const categories = await adapter.primaryCategories();
-          return json({
-            categories: categories.map((c) => ({ ...c, parentId: null })),
-            languages: [],
-          });
-        }
-        if (!adapter.categories || !adapter.languages) {
-          throw new Error(
-            `Categories are not supported for ${adapter.market}.`,
-          );
-        }
-        return json({
-          categories: await adapter.categories(),
-          languages: await adapter.languages(),
-        });
-      },
+      async ({ accountId: id }) =>
+        jsonToolResult(
+          await readOnMarketConnection(id, async (adapter) => {
+            if (adapter.primaryCategories) {
+              const categories = await adapter.primaryCategories();
+              return {
+                categories: categories.map((category) => ({
+                  ...category,
+                  parentId: null,
+                })),
+                languages: [],
+              };
+            }
+            if (!adapter.categories || !adapter.languages)
+              throw new Error(
+                `Categories are not supported for ${adapter.market}.`,
+              );
+            return {
+              categories: await adapter.categories(),
+              languages: await adapter.languages(),
+            };
+          }),
+        ),
     );
 
   if (allow('market_payments_get'))
@@ -604,18 +603,22 @@ export function registerMarketTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id, month }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.capabilities.parkingEarnings || !adapter.parkingPayments) {
-          throw new Error(
-            `Parking payments are not supported for ${adapter.market}.`,
-          );
-        }
-        return json({
-          accountId: id,
-          payments: await adapter.parkingPayments(month),
-        });
-      },
+      async ({ accountId: id, month }) =>
+        jsonToolResult(
+          await readOnMarketConnection(id, async (adapter) => {
+            if (
+              !adapter.capabilities.parkingEarnings ||
+              !adapter.parkingPayments
+            )
+              throw new Error(
+                `Parking payments are not supported for ${adapter.market}.`,
+              );
+            return {
+              accountId: id,
+              payments: await adapter.parkingPayments(month),
+            };
+          }),
+        ),
     );
 
   if (allow('market_traffic'))
@@ -660,7 +663,7 @@ export function registerMarketTools(
                 a.domain.localeCompare(b.domain),
           );
         const start = args.offset ?? 0;
-        return json({
+        return jsonToolResult({
           days,
           coverage: { withTraffic: totals.size, listed: listed.size },
           total: rows.length,
@@ -688,7 +691,7 @@ export function registerMarketTools(
           exchangeRates(),
         );
         const listings = marketListings().filter((l) => ids.has(l.accountId));
-        return json({
+        return jsonToolResult({
           currency,
           salesByYear: years,
           salesTotal: salesTotal(years, currency),
@@ -852,7 +855,7 @@ const DIRECT_NAMES = 10;
 /** Whether a write this big to this account should run as a market job. */
 function asJob(accountId: string, count: number): boolean {
   return (
-    marketAdapter(accountId).capabilities.writeBatch === 1 &&
+    marketInfo(marketAccount(accountId).market).capabilities.writeBatch === 1 &&
     count > DIRECT_NAMES
   );
 }
@@ -926,7 +929,7 @@ export function registerMarketWriteTools(
               toChange(toAscii(domain), change as ChangeArgs),
             ]);
         if (!result.ok) throw new Error(result.error?.message ?? 'Failed.');
-        return json({ accountId: account, ...result });
+        return jsonToolResult({ accountId: account, ...result });
       },
     );
 
@@ -944,7 +947,7 @@ export function registerMarketWriteTools(
         const account = listingAccount(domain, id);
         const [result] = await deleteMarketListings(account, [toAscii(domain)]);
         if (!result.ok) throw new Error(result.error?.message ?? 'Failed.');
-        return json({ accountId: account, ...result });
+        return jsonToolResult({ accountId: account, ...result });
       },
     );
 
@@ -972,16 +975,16 @@ export function registerMarketWriteTools(
           if (!domains?.length)
             throw new Error('Pass `domains` with fromAskingPrice.');
           if (asJob(id, domains.length)) {
-            return json(
+            return jsonToolResult(
               jobSummary(
-                startMarketBulk(
+                await startMarketBulk(
                   domains.map((name) => ({ accountId: id, name })),
                   { kind: 'pushAskingPrices' },
                 ),
               ),
             );
           }
-          return json(summary(await pushAskingPrices(id, domains)));
+          return jsonToolResult(summary(await pushAskingPrices(id, domains)));
         }
         if (!changes?.length) {
           throw new Error(
@@ -989,9 +992,9 @@ export function registerMarketWriteTools(
           );
         }
         if (asJob(id, changes.length)) {
-          return json(
+          return jsonToolResult(
             jobSummary(
-              startMarketBulk(
+              await startMarketBulk(
                 changes.map(({ name, ...c }) => ({
                   accountId: id,
                   name,
@@ -1002,7 +1005,7 @@ export function registerMarketWriteTools(
             ),
           );
         }
-        return json(
+        return jsonToolResult(
           summary(
             await writeMarketListings(
               id,
@@ -1027,15 +1030,17 @@ export function registerMarketWriteTools(
       },
       async ({ accountId: id, domains }) =>
         asJob(id, domains.length)
-          ? json(
+          ? jsonToolResult(
               jobSummary(
-                startMarketBulk(
+                await startMarketBulk(
                   domains.map((name) => ({ accountId: id, name })),
                   { kind: 'delete' },
                 ),
               ),
             )
-          : json(summary(await deleteMarketListings(id, domains.map(toAscii)))),
+          : jsonToolResult(
+              summary(await deleteMarketListings(id, domains.map(toAscii))),
+            ),
     );
 
   if (allow('market_job_get'))
@@ -1053,8 +1058,8 @@ export function registerMarketWriteTools(
         },
       },
       async ({ cancel }) => {
-        if (cancel) cancelMarketBulk();
-        return json(jobSummary(await advanceMarketBulk(20_000)));
+        if (cancel) await cancelMarketBulk();
+        return jsonToolResult(jobSummary(await advanceMarketBulk(20_000)));
       },
     );
 
@@ -1080,7 +1085,7 @@ export function registerMarketWriteTools(
           off && Number(off) > 0 ? off : null,
         );
         if (!result.ok) throw new Error(result.error?.message ?? 'Failed.');
-        return json({ accountId: account, ...result });
+        return jsonToolResult({ accountId: account, ...result });
       },
     );
 
@@ -1098,7 +1103,7 @@ export function registerMarketWriteTools(
         const account = listingAccount(domain, id);
         const [result] = await requestMarketVerification(account, [domain]);
         if (!result.ok) throw new Error(result.error?.message ?? 'Failed.');
-        return json({ accountId: account, ...result });
+        return jsonToolResult({ accountId: account, ...result });
       },
     );
 
@@ -1111,13 +1116,8 @@ export function registerMarketWriteTools(
           'Send names to the market’s AI grading (Atom: brand fit and Premium fit), up to 20,000, 100 a call. Results come later: read them with market_grading_get. The names don’t have to be listed. Markets without grading say so.',
         inputSchema: { accountId: requiredAccount, domains: names },
       },
-      async ({ accountId: id, domains }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.submitForGrading) {
-          throw new Error(`Grading is not supported for ${adapter.market}.`);
-        }
-        return json(await adapter.submitForGrading(domains.map(toAscii)));
-      },
+      async ({ accountId: id, domains }) =>
+        jsonToolResult(await submitMarketGrading(id, domains)),
     );
 
   if (allow('market_grading_get'))
@@ -1134,13 +1134,16 @@ export function registerMarketWriteTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id, page, brandFitOnly }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.gradingResults) {
-          throw new Error(`Grading is not supported for ${adapter.market}.`);
-        }
-        return json(await adapter.gradingResults({ page, brandFitOnly }));
-      },
+      async ({ accountId: id, page, brandFitOnly }) =>
+        jsonToolResult(
+          await readOnMarketConnection(id, async (adapter) => {
+            if (!adapter.gradingResults)
+              throw new Error(
+                `Grading is not supported for ${adapter.market}.`,
+              );
+            return adapter.gradingResults({ page, brandFitOnly });
+          }),
+        ),
     );
 
   if (allow('domain_appraisal_get'))
@@ -1157,8 +1160,8 @@ export function registerMarketWriteTools(
         const ids = id
           ? [marketAccount(id).id]
           : activeMarketAccounts()
-              .map((a) => a.id)
-              .filter((a) => marketAdapter(a).appraisal);
+              .filter((account) => marketOffersAppraisal(account.market))
+              .map((account) => account.id);
         if (ids.length !== 1) {
           throw new Error(
             ids.length
@@ -1166,14 +1169,16 @@ export function registerMarketWriteTools(
               : 'No connected market account can appraise names.',
           );
         }
-        const adapter = marketAdapter(ids[0]);
-        if (!adapter.appraisal) {
-          throw new Error(`Appraisal is not supported for ${adapter.market}.`);
-        }
-        return json({
-          accountId: ids[0],
-          ...(await adapter.appraisal(domain)),
-        });
+        const accountId = ids[0];
+        return jsonToolResult(
+          await readOnMarketConnection(accountId, async (adapter) => {
+            if (!adapter.appraisal)
+              throw new Error(
+                `Appraisal is not supported for ${adapter.market}.`,
+              );
+            return { accountId, ...(await adapter.appraisal(domain)) };
+          }),
+        );
       },
     );
 
@@ -1192,7 +1197,7 @@ export function registerMarketWriteTools(
         annotations: { idempotentHint: true },
       },
       async ({ accountId: id, domains, mode }) =>
-        json(
+        jsonToolResult(
           summary(await relistMarketListings(id, domains.map(toAscii), mode)),
         ),
     );
@@ -1217,7 +1222,7 @@ export function registerMarketWriteTools(
       },
       async ({ accountId: id, saleId, authCode }) => {
         const result = await setSaleAuthCode(id, saleId, authCode);
-        return json({
+        return jsonToolResult({
           saleId,
           domain: result.name,
           sent: true,
@@ -1241,7 +1246,7 @@ export function registerMarketWriteTools(
       },
       async ({ accountId: id, saleId, message }) => {
         await sendSaleMessage(id, saleId, message);
-        return json({ saleId, sent: true });
+        return jsonToolResult({ saleId, sent: true });
       },
     );
 
@@ -1268,7 +1273,7 @@ export function registerMarketWriteTools(
       },
       async ({ accountId: id, ...settings }) => {
         await setMarketListingDefaults(id, settings);
-        return json({ accountId: id, saved: settings });
+        return jsonToolResult({ accountId: id, saved: settings });
       },
     );
   if (allow('domain_verification_apply'))
@@ -1327,7 +1332,7 @@ export function registerMarketWriteTools(
           { kind: 'txtRecords', values },
           { source: DomainEventSource.Agent },
         );
-        return json({
+        return jsonToolResult({
           accountIds: accounts.map((a) => a.id),
           registrar: held[0],
           success: r.status === 'ok',
@@ -1352,7 +1357,7 @@ export function registerMarketWriteTools(
       },
       async ({ accountId: id, value }) => {
         await setMarketVerification(id, value);
-        return json({
+        return jsonToolResult({
           accountId: id,
           verificationId: marketAccount(id).verificationId ?? null,
         });

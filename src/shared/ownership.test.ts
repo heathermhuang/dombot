@@ -5,11 +5,13 @@ import type { MarketSale } from './markets';
 import {
   IMPORTED_ARCHIVE_DAYS,
   archiveRows,
+  portfolioRowFor,
   ownedAndRenewing,
   ownershipByDomain,
   removalExpiry,
   standingOf,
 } from './ownership';
+import { buildPortfolioInventory } from './portfolio-inventory';
 
 let n = 0;
 const event = (patch: Partial<DomainEvent>): DomainEvent => ({
@@ -435,4 +437,44 @@ describe('ownedAndRenewing', () => {
     expect(names(owned)).toEqual(['lapsed.net']);
     expect(names(renewing)).toEqual(['lapsed.net']);
   });
+});
+
+it('shares the historical projection for direct and collection reads while preferring current inventory', () => {
+  const history = ownershipByDomain([
+    event({ type: 'removed', expires: '2026-10-01' }),
+  ]);
+  const historical = history.get('a.com');
+  const held = row({ domainName: 'a.com' });
+  expect(portfolioRowFor('A.COM', [held], historical)).toBe(held);
+  expect(portfolioRowFor('A.COM', [], historical)).toEqual(
+    archiveRows(history, [], null)[0],
+  );
+  expect(portfolioRowFor('absent.com', [], undefined)).toBeUndefined();
+});
+
+it('uses synced then imported membership before adding history-only rows', () => {
+  const history = ownershipByDomain(
+    ['a.com', 'manual.com', 'archive.com'].map((domain) =>
+      event({ type: 'removed', domain }),
+    ),
+  );
+  const held = row({ domainName: 'a.com' });
+  const imported = { registrar: null, addedAt: 1, updatedAt: 1 };
+  const inventory = buildPortfolioInventory(
+    [held],
+    { 'a.com': imported, 'manual.com': imported },
+    history,
+    null,
+  );
+  expect(inventory.live.map((domain) => domain.domainName)).toEqual([
+    'a.com',
+    'manual.com',
+  ]);
+  expect(inventory.live[0]).toBe(held);
+  expect(inventory.imported.map((domain) => domain.domainName)).toEqual([
+    'manual.com',
+  ]);
+  expect(inventory.archived.map((domain) => domain.domainName)).toEqual([
+    'archive.com',
+  ]);
 });

@@ -1,5 +1,32 @@
-import { describe, expect, it } from 'vitest';
-import { bodyBytes, framedHeaders } from './proxy-transport';
+import { describe, expect, it, vi } from 'vitest';
+import { bodyBytes, desktopProxyFetch, framedHeaders } from './proxy-transport';
+
+const network = vi.hoisted(() => vi.fn());
+vi.mock('node:https', () => ({ request: network }));
+
+it('checks admission after reading a streamed body and before opening a proxy connection', async () => {
+  let bodyRead = false;
+  const stale = new Error('Connection changed during body preparation');
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      bodyRead = true;
+      controller.enqueue(new Uint8Array([1]));
+      controller.close();
+    },
+  });
+  await expect(
+    desktopProxyFetch.withAdmission!(
+      { url: 'https://fixture:synthetic@1.1.1.1:8080/', ip: '1.0.0.1' },
+      'https://fixture.example/',
+      { method: 'POST', body },
+      async () => {
+        expect(bodyRead).toBe(true);
+        throw stale;
+      },
+    ),
+  ).rejects.toBe(stale);
+  expect(network).not.toHaveBeenCalled();
+});
 
 describe('framedHeaders', () => {
   it('frames a body with Content-Length, never chunked', async () => {

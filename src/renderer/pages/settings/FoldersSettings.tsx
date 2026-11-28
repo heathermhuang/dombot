@@ -16,12 +16,8 @@ import type {
   FolderInput,
 } from '../../../shared/ipc';
 import { FOLDER_COLORS } from '../../../shared/ipc';
-import { importedRows } from '../../../shared/imported-domains';
-import {
-  archiveRows,
-  ownershipByDomain,
-  standingOf,
-} from '../../../shared/ownership';
+import { buildPortfolioInventory } from '../../../shared/portfolio-inventory';
+import { ownershipByDomain, standingOf } from '../../../shared/ownership';
 import { toAscii } from '../../../shared/domain-name';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -72,8 +68,13 @@ export default function FoldersSettings() {
   // so an assignment left on a name DomBot no longer shows isn't counted.
   const counts = useMemo(() => {
     const ownership = ownershipByDomain(domainEvents, marketSales);
-    const live = [...portfolio, ...importedRows(importedDomains, portfolio)];
-    const rows = [...live, ...archiveRows(ownership, live, registrars)];
+    const inventory = buildPortfolioInventory(
+      portfolio,
+      importedDomains,
+      ownership,
+      registrars,
+    );
+    const rows = [...inventory.live, ...inventory.archived];
     const archived = (d: Domain) => {
       const key = toAscii(d.domainName);
       return standingOf(d, ownership.get(key), lookups[key]?.registered)

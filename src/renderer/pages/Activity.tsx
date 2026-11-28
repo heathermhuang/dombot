@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { toAscii, toUnicode } from '../../shared/domain-name';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 import { DomainEventType, type DomainEvent } from '../../shared/domain-events';
 import { SETTING_LABEL, SETTING_ORDER } from '../../shared/domain-changes';
 import type {
@@ -39,7 +39,7 @@ import type {
 } from '../../shared/ipc';
 import { DEFAULT_CURRENCY, DEFAULT_NUMBER_FORMAT } from '../../shared/money';
 import {
-  archiveRows,
+  portfolioRowFor,
   ownershipByDomain,
   standingOf,
   type Ownership,
@@ -176,7 +176,7 @@ export default function Activity() {
   // Every name a dialog can open on: synced, and the imported names no account
   // reports.
   const domains = useMemo(
-    () => [...portfolio, ...importedRows(importedDomains, portfolio)],
+    () => livePortfolioInventory(portfolio, importedDomains).live,
     [portfolio, importedDomains],
   );
   const settings = useAppStore((s) => s.settings);
@@ -519,9 +519,7 @@ export default function Activity() {
   /** Whether Domains shows the name in Archive (shared/ownership.ts). */
   const inArchive = (e: DomainEvent) => {
     const o = stateOf(e);
-    const row =
-      domains.find((d) => toAscii(d.domainName) === e.domain) ??
-      (o ? archiveRows(new Map([[e.domain, o]]), domains, null)[0] : undefined);
+    const row = portfolioRowFor(e.domain, domains, o);
     return !!row && standingOf(row, o, lookups[e.domain]?.registered).archived;
   };
   /** The alert a new state answers: the row's own, unless sync closed it. */

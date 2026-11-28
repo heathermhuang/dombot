@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions, Request } from 'miniflare';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -312,6 +312,21 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
         .first('unavailable'),
     ).toBe(1);
   });
+  it('uses the same case-insensitive account selection for the list and refresh', async () => {
+    const list = await call('/admin?q=%20ADMIN%40EXAMPLE.TEST%20');
+    expect(list.status).toBe(200);
+    const html = await list.text();
+    expect(html).toContain('href="/admin/users/admin"');
+    expect(html).not.toContain('href="/admin/users/user"');
+
+    const refresh = await call('/admin/refresh', 'admin', 'POST', {
+      q: ' ADMIN@EXAMPLE.TEST ',
+    });
+    expect(refresh.status).toBe(303);
+    expect(refresh.headers.get('Location')).toBe(
+      '/admin?q=ADMIN%40EXAMPLE.TEST&offset=0&refreshed=1&unavailable=0',
+    );
+  });
   it('escapes user content, supports search and returns 404 for missing users', async () => {
     await db
       .prepare('UPDATE users SET email=? WHERE id=?')
@@ -408,6 +423,29 @@ describe('admin metric meaning', () => {
     ]);
     expect(JSON.stringify(s)).not.toContain('private');
     expect(failureCode('proxy timed out')).toBe('network');
+  });
+  it('classifies imported ownership at the supplied metric snapshot time', () => {
+    const at = Date.parse('2026-01-20T00:00:00Z');
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.parse('2026-11-27T00:00:00Z'));
+    try {
+      const imported = {
+        'import.test': {
+          registrar: null,
+          expirationDate: '2026-01-19',
+          addedAt: at,
+          updatedAt: null,
+        },
+      };
+      expect(summarizeAdmin([], imported, [], [], 60, [], at)).toMatchObject({
+        at,
+        owned: 1,
+        imported: 1,
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
   it('keeps unknown, stale and disabled users separate from observed totals', () => {
     const s = summarizeAdmin([], {}, [], [], 1440, [], 1);

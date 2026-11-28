@@ -1,3 +1,9 @@
+import { retryMarketRequest } from '../request-retry';
+import {
+  requestMarketText,
+  type MarketTransportFailure,
+} from '../request-transport';
+import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -86,12 +92,6 @@ interface CallOptions {
   idempotent?: boolean;
 }
 
-function chunks<T>(xs: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
-  return out;
-}
-
 /** Sedo's "no price" is 0; it takes amounts with a dot and no grouping. */
 function priceParam(value: string | null | undefined): string {
   if (value == null || value === '') return '0';
@@ -153,7 +153,7 @@ export class SedoClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: SedoClientOptions) {
@@ -183,7 +183,7 @@ export class SedoClient {
         `sedo:${this.credentials.partnerId}:${this.credentials.username}`,
         () => new RateLimiter(this.clock, REQUESTS_PER_MINUTE),
       );
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   }
 
@@ -263,7 +263,7 @@ export class SedoClient {
   ): Promise<SedoListing[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: SedoListing[] = [];
-    for (const batch of chunks(keys, LIST_PAGE)) {
+    for (const batch of splitIntoBatches(keys, LIST_PAGE)) {
       out.push(...(await this.listedAmong(batch, extended)));
     }
     return out;
@@ -300,7 +300,7 @@ export class SedoClient {
   async domainStatus(names: readonly string[]): Promise<SedoDomainStatus[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: SedoDomainStatus[] = [];
-    for (const batch of chunks(keys, LIST_PAGE)) {
+    for (const batch of splitIntoBatches(keys, LIST_PAGE)) {
       const res = await this.call(
         'DomainStatus',
         { domainlist: batch },
@@ -534,7 +534,7 @@ export class SedoClient {
   async deleteListings(names: readonly string[]): Promise<SedoWriteResult[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: SedoWriteResult[] = [];
-    for (const batch of chunks(keys, WRITE_BATCH)) {
+    for (const batch of splitIntoBatches(keys, WRITE_BATCH)) {
       const res = await this.call('DomainDelete', { domains: batch });
       out.push(...items(res).map((i) => toWriteResult(readBatchResult(i))));
     }
@@ -547,7 +547,7 @@ export class SedoClient {
     toEntry: (input: SedoListingInput) => Record<string, FormValue>,
   ): Promise<SedoWriteResult[]> {
     const out: SedoWriteResult[] = [];
-    for (const batch of chunks(inputs, WRITE_BATCH)) {
+    for (const batch of splitIntoBatches(inputs, WRITE_BATCH)) {
       // An entry Sedo would refuse fails here, without being sent.
       const entries: Record<string, FormValue>[] = [];
       for (const input of batch) {
@@ -584,47 +584,34 @@ export class SedoClient {
       output_method: 'xml',
       ...params,
     });
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send(fn, body);
-      } catch (error) {
-        const retry =
-          error instanceof SedoError &&
-          error.retryable &&
-          // A busy fault means Sedo didn't do it, so any call may go again;
-          // a lost response might have been applied, so only reads do.
-          (/^E\d+$/.test(error.code) || options.idempotent) &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        await this.clock.sleep(2000 * 2 ** attempt);
-      }
-    }
+    return retryMarketRequest(() => this.send(fn, body), {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure(error) {
+        if (!(error instanceof SedoError)) return 'stop';
+        return (options.idempotent ? error.retryable : error.busyFault)
+          ? 'backoff'
+          : 'stop';
+      },
+    });
   }
 
   private async send(fn: string, body: string): Promise<ParsedResponse> {
     await this.limiter.take();
-    let response: Response;
-    try {
-      response = await this.fetchImpl(this.baseUrl + fn, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/x-www-form-urlencoded',
-          accept: 'application/xml, text/xml',
-          ...this.userAgent,
-        },
-        body,
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      throw transportError(error);
-    }
-    let raw: string;
-    try {
-      // The timeout covers the body too: a big page can stall mid-download.
-      raw = await response.text();
-    } catch (error) {
-      throw transportError(error);
-    }
+    const { response, text: raw } = await requestMarketText(
+      () =>
+        this.fetchImpl(this.baseUrl + fn, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            accept: 'application/xml, text/xml',
+            ...this.userAgent,
+          },
+          body,
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      transportError,
+    );
     // A fault document wins over the status. Sedo sends faults with HTTP 200
     // (checked live), but a proxy or outage may not.
     let res: ParsedResponse | null = null;
@@ -662,12 +649,10 @@ export class SedoClient {
 }
 
 /** No answer, or none in time. */
-function transportError(error: unknown): SedoError {
-  const timedOut =
-    error instanceof Error &&
-    (error.name === 'TimeoutError' || error.name === 'AbortError');
+function transportError(code: MarketTransportFailure): SedoError {
+  const timedOut = code === 'TIMEOUT';
   return new SedoError(
-    timedOut ? 'TIMEOUT' : 'NETWORK',
+    code,
     timedOut ? 'Sedo did not respond in time.' : 'Could not reach Sedo.',
     0,
   );

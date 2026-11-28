@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import { assertDomainName, toAscii } from '../../../shared/domain-name';
 import {
   SellerHubClient,
@@ -284,21 +285,6 @@ export function inputFor(
   return input;
 }
 
-function failed(
-  name: string,
-  code: string,
-  message: string,
-): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
-}
-
 function failedFrom(name: string, error: unknown): MarketWriteResult {
   const code =
     error instanceof MarketUnsupportedError
@@ -306,7 +292,7 @@ function failedFrom(name: string, error: unknown): MarketWriteResult {
       : error instanceof SpaceshipError
         ? error.code
         : 'UNKNOWN';
-  return failed(
+  return failedMarketWrite(
     name,
     code,
     error instanceof Error ? error.message : String(error),
@@ -314,7 +300,7 @@ function failedFrom(name: string, error: unknown): MarketWriteResult {
 }
 
 function onHold(name: string, status: string): MarketWriteResult {
-  return failed(
+  return failedMarketWrite(
     name,
     'ON_HOLD',
     `A sale or deal is under way on SellerHub (${status}), so the listing stays as it is.`,
@@ -433,7 +419,9 @@ export class SpaceshipAdapter implements MarketAdapter {
           continue;
         }
         if (current?.status === 'sold') {
-          out.push(failed(name, 'SOLD', `${name} has sold on SellerHub.`));
+          out.push(
+            failedMarketWrite(name, 'SOLD', `${name} has sold on SellerHub.`),
+          );
           continue;
         }
         const input = inputFor(change, current);

@@ -26,7 +26,7 @@ import { getListPrices } from '../core/services/list-prices';
 import { listEvents } from '../core/services/domain-events';
 import { ownershipByDomain } from '../shared/ownership';
 import { canonicalDomain } from '../shared/publication';
-import { salesControlClockToleranceMs } from '../shared/sales-domain-control';
+import { readSalesControlLease } from './sales-control-leases';
 import type { SaleDraft } from '../shared/hosted-sales';
 import {
   SalesStore,
@@ -158,24 +158,8 @@ function createControlObserver(env: Env): SaleObserver {
     const record = ownershipByDomain(listEvents()).get(draft.domain);
     if (record?.sale || record?.removal) return normal;
     storage ??= SalesStore.from(env);
-    const store = await storage;
-    const row = await env.DB.prepare(
-      'SELECT c.domain_hash,c.proof_id,c.epoch,c.observed_at,c.expires_at FROM sales_control_leases c JOIN sale_drafts d ON d.id=c.listing_id WHERE d.domain_hash=? AND c.domain_hash=d.domain_hash AND c.revoked_at IS NULL AND c.observed_at<=? AND c.expires_at>?',
-    )
-      .bind(
-        await store.hash('domain', draft.domain),
-        Date.now() + salesControlClockToleranceMs,
-        Date.now(),
-      )
-      .first<{
-        domain_hash: string;
-        proof_id: string;
-        epoch: number;
-        observed_at: number;
-        expires_at: number;
-      }>();
-    if (!row || row.domain_hash !== (await store.hash('domain', draft.domain)))
-      return normal;
+    const row = await readSalesControlLease(await storage, draft.domain);
+    if (!row) return normal;
     return {
       ...normal,
       available: true,

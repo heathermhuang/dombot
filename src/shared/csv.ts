@@ -82,6 +82,36 @@ export function parseCsv(text: string, delimiter: string = ','): string[][] {
   return rows;
 }
 
+/** Validate comma-separated quoting before applying the tolerant tokenizer. */
+export function hasStrictCsvQuoting(text: string): boolean {
+  let quoted = false;
+  let fieldStart = true;
+  let closedQuote = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') i++;
+        else {
+          quoted = false;
+          closedQuote = true;
+        }
+      }
+    } else if (c === ',' || c === '\r' || c === '\n') {
+      fieldStart = true;
+      closedQuote = false;
+    } else if (c === '"') {
+      if (!fieldStart) return false;
+      quoted = true;
+      fieldStart = false;
+    } else {
+      if (closedQuote) return false;
+      fieldStart = false;
+    }
+  }
+  return !quoted;
+}
+
 /**
  * The delimiter that splits the start of a file most consistently: the most
  * lines with the same number of cells (more than one), counted outside

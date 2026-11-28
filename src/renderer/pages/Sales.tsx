@@ -1,3 +1,4 @@
+import { domainSuffix } from '../../shared/tlds';
 import { supportsPublishing } from '../lib/platform';
 import { DOWNLOAD_PREFIX } from '../../shared/product-brand';
 import { useEffect, useMemo, useState } from 'react';
@@ -33,11 +34,12 @@ import {
   filterSaleRecords,
   recordIn,
   saleRecordsCsv,
-  saleTld,
   type SaleRecord,
   type SaleSource,
 } from '../../shared/sales';
 import { useAppStore } from '../store/app';
+import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRow } from '../store/portfolio-snapshot';
 import { accountName } from '../lib/domain-history';
 import {
   PAST_DATE_PRESETS,
@@ -187,7 +189,7 @@ export default function Sales() {
       rows: byDate.records.filter(
         (r) =>
           (!currencies.length || currencies.includes(r.currency ?? '')) &&
-          (!tlds.length || tlds.includes(saleTld(r))) &&
+          (!tlds.length || tlds.includes(domainSuffix(r.name))) &&
           (!registrarIds.length ||
             registrarIds.includes(r.registrarAccountId ?? '')) &&
           (!q ||
@@ -206,7 +208,7 @@ export default function Sales() {
   // be so. A name in more than one account gets neither: like Send auth
   // code, DomBot won't guess which.
   const portfolio = useAppStore((s) => s.portfolio);
-  const enriched = useAppStore((s) => s.enriched);
+  const enriched = useAppStore(selectDisplayedDetail);
   const enrichVisible = useAppStore((s) => s.enrichVisible);
   const heldDomains = useMemo(() => {
     const pending = new Set(records.filter(isPending).map((r) => r.name));
@@ -228,7 +230,11 @@ export default function Sales() {
     if (!d) return undefined;
     // A list with nameservers reports the lock too (enrichVisible's rule).
     const detail = enriched[domainKey(d)];
-    return detail ?? (d.nameservers.length > 0 ? d : undefined);
+    return detail
+      ? projectInventoryRow(d, detail)
+      : d.nameservers.length > 0
+        ? d
+        : undefined;
   };
 
   const pendingCount = useMemo(() => rows.filter(isPending).length, [rows]);
@@ -311,7 +317,7 @@ export default function Sales() {
   const tldOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of records) {
-      const tld = saleTld(r);
+      const tld = domainSuffix(r.name);
       counts.set(tld, (counts.get(tld) ?? 0) + 1);
     }
     return [...counts]

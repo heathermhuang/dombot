@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryDocStore, type DocStore } from './doc-store';
 import {
   Namespace,
+  commitNamespacePuts,
   configureStore,
   flushWrites,
   hydrateStores,
@@ -72,6 +73,36 @@ describe('Namespace over a DocStore', () => {
     await flushWrites();
   });
 
+  it('publishes durable batches in order without superseding newer optimistic writes', async () => {
+    const first = new Namespace<number>('t-atomic-first');
+    const second = new Namespace<number>('t-atomic-second');
+    await hydrateStores();
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const putBatch = store.putBatch.bind(store);
+    vi.spyOn(store, 'putBatch').mockImplementationOnce(async (puts) => {
+      entered.resolve();
+      await release.promise;
+      await putBatch(puts);
+    });
+    const atomic = commitNamespacePuts([
+      first.prepareSet('key', 1),
+      second.prepareSet('key', 2),
+    ]);
+    await entered.promise;
+    expect(first.get('key')).toBeUndefined();
+    expect(second.get('key')).toBeUndefined();
+    const later = first.set('key', 3);
+    release.resolve();
+    await atomic;
+    expect(first.get('key')).toBe(3);
+    expect(second.get('key')).toBe(2);
+    await later;
+    expect(await store.get('t-atomic-first', 'key')).toBe(3);
+    expect(await store.get('t-atomic-second', 'key')).toBe(2);
+  });
+
   it('persists writes in order and survives a failed write', async () => {
     const puts: string[] = [];
     const flaky: DocStore = {
@@ -119,5 +150,28 @@ describe('Namespace over a DocStore', () => {
     expect(ns.loaded).toBe(false);
     await hydrateStores();
     expect(ns.get('a')).toBeUndefined();
+  });
+
+  it('does not carry a failed merge into the next single-writer merge', async () => {
+    const ns = new Namespace<string[]>('t-committed-merge');
+    await hydrateStores();
+    await ns.set('members', ['original']);
+    vi.spyOn(store, 'put').mockRejectedValueOnce(new Error('disk full'));
+    const failed = ns.update('members', (current) => [
+      ...(current ?? []),
+      'failed',
+    ]);
+    const saved = ns.update('members', (current) => [
+      ...(current ?? []),
+      'saved',
+    ]);
+    await expect(failed).rejects.toThrow('disk full');
+    await saved;
+    await expect(flushWrites()).rejects.toThrow('disk full');
+    expect(await store.get('t-committed-merge', 'members')).toEqual([
+      'original',
+      'saved',
+    ]);
+    expect(ns.get('members')).toEqual(['original', 'saved']);
   });
 });

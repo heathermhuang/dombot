@@ -26,7 +26,7 @@ import {
 } from '../services/registrars';
 import { listAccounts } from '../services/accounts';
 import { EncryptedDocStore, aesGcmCipher } from './encrypted';
-import { sealBundle } from '../../shared/bundle-seal';
+import { sealBundle } from '../../shared/bundle-seal.mjs';
 import { bumpRevision, getRevisions } from '../revision';
 import { onCoreEvent } from '../events';
 

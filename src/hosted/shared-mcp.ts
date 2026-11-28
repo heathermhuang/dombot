@@ -1,3 +1,5 @@
+import { verifyPkce } from '../shared/pkce';
+import { readSessionCookie } from './account-session';
 import { PRODUCT_NAME } from '../shared/product-brand';
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
@@ -7,7 +9,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { Accounts, type SessionUser } from './accounts';
 import { opaqueToken, tokenHash } from './crypto';
 import { Passkeys } from './passkeys';
-import { escapeHtml as e, page } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { mcpPolicyDenial } from './mcp-policy';
 import {
@@ -99,19 +102,6 @@ export const sharedMcpNext = (value: unknown): value is string =>
   /^\/oauth\/consent\?id=[a-f0-9]{64}$/.test(value);
 const origin = (c: Context) => new URL(c.req.url).origin;
 const resource = (c: Context) => origin(c) + '/mcp';
-const session = (request: Request) =>
-  request.headers
-    .get('cookie')
-    ?.split(';')
-    .map((s) => s.trim())
-    .find((s) =>
-      s.startsWith(
-        new URL(request.url).protocol === 'https:'
-          ? '__Host-dd_session='
-          : 'dd_session=',
-      ),
-    )
-    ?.split('=')[1];
 const fail = (
   c: Context,
   error: string,
@@ -146,15 +136,7 @@ function redirectMatches(requested: string, registered: string) {
 }
 async function pkce(verifier: string, challenge: string) {
   if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
-  );
-  return (
-    btoa(String.fromCharCode(...bytes))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '') === challenge
-  );
+  return verifyPkce(verifier, challenge);
 }
 async function clientFor(env: HostedEnv, id: string) {
   return env.CONTROL_DB.prepare(
@@ -429,7 +411,7 @@ export function sharedMcpRoutes() {
     const user = await new Accounts(
       c.env.CONTROL_DB,
       c.env.AUTH_PEPPER,
-    ).session(session(c.req.raw));
+    ).session(readSessionCookie(c.req.raw));
     if (!user)
       return c.redirect('/login?next=' + encodeURIComponent(next), 303);
     const row = await c.env.CONTROL_DB.prepare(
@@ -461,7 +443,7 @@ export function sharedMcpRoutes() {
     )
       .bind(
         user.id,
-        await tokenHash(session(c.req.raw)!),
+        await tokenHash(readSessionCookie(c.req.raw)!),
         await tokenHash(csrf),
         id,
       )
@@ -481,7 +463,7 @@ export function sharedMcpRoutes() {
     const user = await new Accounts(
       c.env.CONTROL_DB,
       c.env.AUTH_PEPPER,
-    ).session(session(c.req.raw));
+    ).session(readSessionCookie(c.req.raw));
     if (!user) return fail(c, 'access_denied', 'Sign in again.', 401);
     if (!(await new Passkeys(c.env).fresh(user)))
       return fail(c, 'access_denied', 'Confirm your identity again.', 403);
@@ -504,7 +486,7 @@ export function sharedMcpRoutes() {
         body.decision === 'deny' ? now : null,
         body.id ?? '',
         user.id,
-        await tokenHash(session(c.req.raw)!),
+        await tokenHash(readSessionCookie(c.req.raw)!),
         await tokenHash(body.csrf ?? ''),
         now,
       )

@@ -1,3 +1,4 @@
+import { domainSuffix } from './tlds';
 import {
   canonicalDomain,
   privateListing,
@@ -144,10 +145,7 @@ export function matchesRegistrarFilters(
       (record.accountId ?? record.registrar) === filters.account,
   );
   if (filters.account && !records.length) return false;
-  if (
-    filters.tld &&
-    entry.listing.domain.split('.').slice(1).join('.') !== filters.tld
-  )
+  if (filters.tld && domainSuffix(entry.listing.domain) !== filters.tld)
     return false;
   if (
     filters.expiry &&

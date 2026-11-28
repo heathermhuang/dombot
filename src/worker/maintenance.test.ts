@@ -49,6 +49,43 @@ it('reminder choices and mail ledgers do not restart registrar polling for an em
   const result = await readMaintenanceState(env);
   expect(result.state).toBe('empty');
 });
+it('keeps an account with Lander review and recovery records out of registrar maintenance', async () => {
+  sqlite.exec(`
+    INSERT INTO lander_jobs(id,selection_hash,state,total,expires_at,created_at,updated_at)
+      VALUES('job','selection','finished',1,0,0,0);
+    INSERT INTO lander_items(job_id,ordinal,domain_hash,listing_id,state,sealed,digest,generation)
+      VALUES('job',0,'domain','listing','held','fixture','digest','generation');
+    INSERT INTO lander_listing_retirements(job_id,ordinal,generation,listing_id,domain_hash)
+      VALUES('job',0,'generation','listing','domain');
+    INSERT INTO lander_reviewed_listings(job_id,ordinal,generation,item_digest,listing_id,draft_revision,publication_revision)
+      VALUES('job',0,'generation','digest','listing','draft','publication');
+  `);
+  expect(await readMaintenanceState(env)).toMatchObject({
+    state: 'empty',
+    reason: 'no-maintenance-work',
+  });
+});
+
+it('keeps every non-work namespace out of the bounded read and empty revision', async () => {
+  const empty = await readMaintenanceState(env);
+  expect(empty.state).toBe('empty');
+  const ignored = [
+    'settings',
+    'folders',
+    'mcp',
+    'sync-monitor',
+    'renewal-decisions',
+    'notification-preference-drafts',
+  ];
+  const write = sqlite.prepare(
+    'INSERT INTO docs(ns,key,value,updated_at) VALUES(?,?,?,0)',
+  );
+  for (const name of ignored)
+    for (let index = 0; index < 101; index++)
+      write.run(name, 'fixture:' + index, '{}');
+  expect(await readMaintenanceState(env)).toEqual(empty);
+});
+
 async function doc(ns: string, key: string, value: unknown) {
   const cipher = await aesGcmCipher(
     await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),

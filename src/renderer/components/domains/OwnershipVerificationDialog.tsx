@@ -1,6 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { CircleAlert, CircleCheck } from 'lucide-react';
-import { domainKey } from '../../../shared/account-key';
 import { toAscii } from '../../../shared/domain-name';
 import type { Domain, DomainOp, DomainTarget } from '../../../shared/ipc';
 import type {
@@ -14,6 +13,7 @@ import {
   txtValueOf,
 } from '../../lib/ownership-verification';
 import { useAppStore } from '../../store/app';
+import { confirmedInventoryRows } from '../../store/portfolio-snapshot';
 import { MarketLogo } from '../RegistrarLogo';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -129,7 +129,12 @@ export function VerificationTxtDialog({
 }) {
   const accounts = txtAccounts(useAppStore((s) => s.marketAccounts) ?? []);
   const registrars = useAppStore((s) => s.registrars);
+  const portfolio = useAppStore((s) => s.portfolio);
   const enriched = useAppStore((s) => s.enriched);
+  const readConfirmed = useMemo(
+    () => confirmedInventoryRows(portfolio, enriched),
+    [portfolio, enriched],
+  );
   const bulk = useAppStore((s) => s.bulk);
   const startBulk = useAppStore((s) => s.startBulk);
   const [ticked, onTick] = useTicks(() => accounts.map((a) => a.id));
@@ -147,7 +152,7 @@ export function VerificationTxtDialog({
     ? { kind: 'txtRecords', values }
     : null;
   const buckets = op
-    ? bucketSelection(held, op, registrars, (d) => domainKey(d) in enriched)
+    ? bucketSelection(held, op, registrars, readConfirmed)
     : null;
   const n = buckets?.eligible.length ?? 0;
   const anotherRunning = bulk?.status === 'running';

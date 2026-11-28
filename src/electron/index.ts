@@ -211,7 +211,7 @@ function runApp(): void {
     // running by a crash/quit is closed out (never silently resumed — renew
     // is money); a market job carries on with the names it hadn't sent.
     setBulkAutoDrive(true);
-    abandonInterruptedBulk();
+    await abandonInterruptedBulk();
     forwardCoreEventsToWindows();
     registerIpcHandlers();
     setAppMenu(createWindow);
@@ -249,7 +249,9 @@ function runApp(): void {
 
   app.on('will-quit', () => {
     // Abort any bulk job; what already completed at the registrars stays done.
-    cancelBulk();
+    void cancelBulk().catch((error) =>
+      console.error('[bulk] cancellation failed:', error),
+    );
     stopAutoSync();
     void stopMcpServer();
   });

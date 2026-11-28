@@ -34,7 +34,7 @@ import { verifyTenantAdmission } from '../shared/gateway-proof';
 import { SalesError } from '../shared/sales-review';
 import { SalesStore, readPublicSale } from './sales-store';
 import { SalesInquiryStore, tokenHash } from './sales-inquiry-store';
-import { brandFontBytes, brandFontPath } from '../shared/brand-font';
+import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 
 export function createPublicSalesRoutes() {
   const app = new Hono<{
@@ -51,16 +51,7 @@ export function createPublicSalesRoutes() {
       'Cache-Control': 'public,max-age=3600',
     }),
   );
-  app.get(
-    brandFontPath,
-    () =>
-      new Response(brandFontBytes, {
-        headers: {
-          'Content-Type': 'font/woff2',
-          'Cache-Control': 'public,max-age=31536000,immutable',
-        },
-      }),
-  );
+  app.get(brandFontPath, brandFontResponse);
   const patterns = ['/d/*', '/i/*', '/t/*', '/shop/*', '/request-domain'];
   for (const path of patterns)
     app.use(path, async (c, next) => {

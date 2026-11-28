@@ -8,15 +8,9 @@ import {
 import { salesFormScriptPath } from './sales-form-script';
 import { publicPageStyles } from './public-page-style';
 import { validateSalesDestination } from './sales-provider';
+import { escapeHtml } from './html-escape';
 
-export const salesEscape = (value: unknown) =>
-  String(value ?? '').replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        c
-      ]!,
-  );
+export const salesEscape = (value: unknown) => escapeHtml(String(value ?? ''));
 export const salesHeaders = {
   'Cache-Control': 'no-store',
   // Keep native POST Origin intact while withholding private paths across origins.

@@ -1,3 +1,4 @@
+import { escapeHtml as esc } from '../../shared/html-escape';
 import { PRODUCT_NAME } from '../../shared/product-brand';
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
@@ -417,18 +418,6 @@ async function bearer(
 // ── browser waiting page ─────────────────────────────────────────────────────
 
 function waitingPage(req: PendingApproval, basePath = '', nonce = ''): string {
-  const esc = (s: string) =>
-    s.replace(
-      /[&<>"']/g,
-      (ch) =>
-        ({
-          '&': '&amp;',
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#39;',
-        })[ch]!,
-    );
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>Connecting · Domains.Domains</title>
 <style>

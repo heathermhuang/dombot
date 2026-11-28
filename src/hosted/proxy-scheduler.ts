@@ -7,6 +7,7 @@ import {
   type ProxyQueueCommand,
   type ProxyQueueState,
 } from '../shared/proxy-scheduler';
+import { consumeBoundedChunks } from '../shared/bounded-bytes';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function commandOf(value: unknown): ProxyQueueCommand | null {
@@ -154,19 +155,15 @@ export default {
       return new Response('Invalid queue request', { status: 400 });
     const reader = request.body?.getReader();
     if (!reader) return new Response('Invalid queue request', { status: 400 });
-    let text = '',
-      size = 0;
+    let text = '';
     const decoder = new TextDecoder();
     try {
-      for (;;) {
-        const part = await reader.read();
-        if (part.done) break;
-        size += part.value.byteLength;
-        if (size > 1024) {
-          await reader.cancel();
-          return new Response('Invalid queue request', { status: 400 });
-        }
-        text += decoder.decode(part.value, { stream: true });
+      const size = await consumeBoundedChunks(reader, 1024, (chunk) => {
+        text += decoder.decode(chunk, { stream: true });
+      });
+      if (size === null) {
+        await reader.cancel();
+        return new Response('Invalid queue request', { status: 400 });
       }
       text += decoder.decode();
     } finally {

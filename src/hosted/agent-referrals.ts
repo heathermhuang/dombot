@@ -1,7 +1,9 @@
+import { sha256 } from '../shared/sha256';
+import { encodeHex } from '../shared/hex';
 import { timingSafeEqual } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
-import { boundedText } from '../agent-readiness/scan';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { saleDomainSchema, saleMoneySchema } from '../shared/hosted-sales';
 import { agentCatalogEnabled, readAgentListing } from './agent-catalog';
 import { catalogHeaders } from './agent-projection';
@@ -223,17 +225,10 @@ export async function bindReferralOffer(
   )
     return null;
   // Bind retries to this verified partner grant, independently of a direct offer.
-  const digest = new Uint8Array(
-    await crypto.subtle.digest(
-      'SHA-256',
-      encoder.encode(grant.grant + ':' + key.data),
-    ),
-  );
+  const digest = await sha256(encoder.encode(grant.grant + ':' + key.data));
   digest[6] = (digest[6] & 0x0f) | 0x50;
   digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = Array.from(digest.slice(0, 16), (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
+  const hex = encodeHex(digest.slice(0, 16));
   form.set(
     'idempotencyKey',
     [
@@ -262,7 +257,7 @@ export async function recordReferral(
 ) {
   if (response.status !== 202) return;
   const receipt = id.safeParse(
-    (await boundedText(response, 65536)).match(
+    (await readBoundedUtf8(response.body, 65536)).match(
       /<p class="receipt">Inquiry reference: ([a-f0-9-]{36})<\/p>/i,
     )?.[1],
   );

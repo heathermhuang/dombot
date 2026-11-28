@@ -10,12 +10,18 @@ import {
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MemoryDocStore } from '../core/storage/doc-store';
-import { configureStore, hydrateStores } from '../core/storage/namespace';
+import {
+  configureStore,
+  getStore,
+  hydrateStores,
+} from '../core/storage/namespace';
 import { createAccount } from '../core/services/accounts';
 import { LanderCloudflare } from '../core/services/lander-cloudflare';
 import { LanderDynadot } from '../core/services/lander-dynadot';
 import { SalesStore } from './sales-store';
 import { LanderJobs } from './lander-jobs';
+import { D1ReadGuard, openTenantDocuments } from './storage/d1-doc-store';
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { emptySale } from '../shared/hosted-sales';
 import type {
   NativeDnsRecord,
@@ -226,6 +232,266 @@ async function tick(state = 'tls-ready') {
   if (work) await jobs.step(work, undefined, state);
   return work;
 }
+
+it.each(['removed listing', 'reused listing ID', 'wrong domain'] as const)(
+  'retires preparing hosted authority after a %s while preserving cleanup',
+  async (mode) => {
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    const forward = (await jobs.work())!;
+    expect(forward.state).toBe('preparing');
+    expect(await jobs.isWorkCurrent(forward)).toBe(true);
+    if (mode === 'wrong domain') {
+      await db
+        .prepare(
+          "UPDATE sale_drafts SET domain_hash='unrelated-domain' WHERE id=?",
+        )
+        .bind(forward.listing)
+        .run();
+    } else {
+      await store.removeNames([domain]);
+      expect(
+        await db
+          .prepare(
+            'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+          )
+          .bind(id)
+          .first(),
+      ).toEqual({ listing_id: forward.listing });
+      if (mode === 'reused listing ID') {
+        const replacement = emptySale(domain, 'fixture-recreated');
+        replacement.id = forward.listing;
+        await store.save(replacement, null);
+      }
+    }
+    expect(await jobs.isWorkCurrent(forward)).toBe(false);
+    await jobs.step(forward, hosts(), undefined, forward.authority);
+    expect(await jobs.work()).toBeNull();
+    expect((await jobs.get(id)).items[0]).toMatchObject({
+      state: 'held',
+      reason: expect.stringContaining('Sales listing was removed'),
+    });
+    expect(await jobs.due()).toBeNull();
+    await jobs.restore(id);
+    const cleanup = (await jobs.work())!;
+    expect(cleanup.state).toBe('cleanup');
+    expect(await jobs.isWorkCurrent(cleanup)).toBe(true);
+    await jobs.step(cleanup, undefined, 'detached', cleanup.authority);
+    expect((await jobs.get(id)).items[0].state).toBe('restored');
+    expect(writes).toBe(0);
+  },
+);
+
+it.each(['before discovery', 'during discovery'] as const)(
+  'prevents an unbound Lander item from recreating a listing removed %s',
+  async (when) => {
+    const original = emptySale(domain, 'fixture-original');
+    await store.save(original, null);
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    if (when === 'before discovery') await store.removeNames([domain]);
+    const open = store.open.bind(store);
+    let opens = 0;
+    const discovery = vi
+      .spyOn(store, 'open')
+      .mockImplementation(async (sealed, schema) => {
+        const payload = await open(sealed, schema);
+        if (when === 'during discovery' && ++opens === 2)
+          await store.removeNames([domain]);
+        return payload;
+      });
+    try {
+      expect(await jobs.work()).toBeNull();
+    } finally {
+      discovery.mockRestore();
+    }
+    expect(await jobs.work()).toBeNull();
+    expect(
+      await db.prepare('SELECT count(*) n FROM sale_drafts').first('n'),
+    ).toBe(0);
+    expect(
+      await db
+        .prepare(
+          'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+        )
+        .bind(id)
+        .first(),
+    ).toEqual({ listing_id: original.id });
+    expect((await jobs.get(id)).items[0].state).toBe('held');
+    expect((await jobs.restore(id)).items[0].state).toBe('restored');
+    expect(writes).toBe(0);
+  },
+);
+
+it('checks the exact listing again after validating a running work token', async () => {
+  const { id, review } = await prepared();
+  await jobs.approve(id, review.digest!);
+  const forward = (await jobs.work())!;
+  const hash = store.hash.bind(store);
+  let removed = false;
+  const hashing = vi
+    .spyOn(store, 'hash')
+    .mockImplementation(async (purpose, value) => {
+      if (!removed && purpose === 'lander-work') {
+        removed = true;
+        await store.removeNames([domain]);
+      }
+      return hash(purpose, value);
+    });
+  try {
+    expect(await jobs.isWorkCurrent(forward)).toBe(false);
+    expect(removed).toBe(true);
+  } finally {
+    hashing.mockRestore();
+  }
+  expect(await jobs.work()).toBeNull();
+  expect((await jobs.get(id)).items[0].state).toBe('held');
+  await jobs.restore(id);
+  const restore = (await jobs.work())!;
+  expect(restore.state).toBe('restore');
+  expect(await jobs.isWorkCurrent(restore)).toBe(true);
+  expect(writes).toBe(0);
+});
+
+it.each([
+  'acknowledged deletion',
+  'unrecorded deletion',
+  'successor listing',
+  'reused listing ID',
+  'pending sale',
+  'changed DNS authority',
+  'uncertain submission',
+  'forward work',
+] as const)('scopes Lander recovery after %s', async (mode) => {
+  const original = structuredClone(records);
+  const { id, review, work } = await prepared();
+  await jobs.approve(id, review.digest!);
+  if (mode === 'uncertain submission') fail = 'before';
+  await tick();
+  expect(writes).toBe(1);
+  if (mode === 'unrecorded deletion')
+    await db
+      .prepare('DELETE FROM sale_drafts WHERE id=?')
+      .bind(work.listing)
+      .run();
+  else await store.removeNames([domain]);
+  expect(
+    await db
+      .prepare(
+        'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+      )
+      .bind(id)
+      .first(),
+  ).toEqual(
+    mode === 'unrecorded deletion' ? null : { listing_id: work.listing },
+  );
+  if (mode === 'successor listing' || mode === 'reused listing ID') {
+    const draft = emptySale(domain, 'fixture-replacement');
+    if (mode === 'reused listing ID') draft.id = work.listing;
+    await store.save(draft, null);
+  }
+  if (mode === 'changed DNS authority') nameservers = ['elsewhere.example.'];
+  jobs = new LanderJobs(
+    store,
+    () => ({
+      ...observation(),
+      available: false,
+      controlExpiresAt: 0,
+      transactionState: mode === 'pending sale' ? 'pending' : null,
+    }),
+    fetcher,
+  );
+  if (mode !== 'forward work') await jobs.restore(id);
+  await tick('detached');
+  if (mode === 'acknowledged deletion') {
+    expect(writes).toBe(2);
+    await tick('detached');
+    expect((await jobs.get(id)).items[0].state).toBe('restored');
+    expect(records).toEqual(original);
+    expect(
+      await db
+        .prepare('SELECT count(*) n FROM lander_domain_locks WHERE job_id=?')
+        .bind(id)
+        .first('n'),
+    ).toBe(0);
+  } else {
+    expect(writes).toBe(1);
+    expect((await jobs.get(id)).items[0].state).toBe('held');
+    if (mode === 'uncertain submission')
+      expect((await jobs.get(id)).items[0].reason).toContain(
+        'may arrive later',
+      );
+    expect(
+      await db
+        .prepare('SELECT count(*) n FROM lander_domain_locks WHERE job_id=?')
+        .bind(id)
+        .first('n'),
+    ).toBe(1);
+  }
+});
+
+it('rolls a Lander retirement receipt back when listing deletion fails', async () => {
+  const { id, work } = await prepared();
+  await db.exec(
+    "CREATE TRIGGER refuse_fixture_sale_delete BEFORE DELETE ON sale_drafts BEGIN SELECT RAISE(ABORT,'fixture sale deletion failed'); END;",
+  );
+  try {
+    await expect(store.removeNames([domain])).rejects.toThrow(
+      'fixture sale deletion failed',
+    );
+    expect(
+      await db
+        .prepare(
+          'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+        )
+        .bind(id)
+        .first(),
+    ).toBeNull();
+    expect((await store.get(work.listing)).draft.domain).toBe(domain);
+  } finally {
+    await db.exec('DROP TRIGGER refuse_fixture_sale_delete');
+  }
+});
+
+it.each(['retired', 'live'] as const)(
+  'stops %s listing recovery when a successor appears during DNS readback',
+  async (source) => {
+    const { id, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    await tick();
+    expect(writes).toBe(1);
+    if (source === 'retired') await store.removeNames([domain]);
+    await jobs.restore(id);
+    let added = false;
+    const replaceDuringRead: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        !added &&
+        request.method === 'GET' &&
+        new URL(request.url).pathname.endsWith('/dns_records')
+      ) {
+        added = true;
+        if (source === 'live') await store.removeNames([domain]);
+        await store.save(emptySale(domain, 'fixture-successor'), null);
+      }
+      return fetcher(request);
+    };
+    jobs = new LanderJobs(store, observation, replaceDuringRead);
+    await tick('detached');
+    expect(added).toBe(true);
+    expect(writes).toBe(1);
+    expect((await jobs.get(id)).items[0]).toMatchObject({
+      state: 'held',
+      reason: expect.stringContaining('recovery authority changed'),
+    });
+  },
+);
+
 describe('native Cloudflare qualification', () => {
   it('enumerates multiple DNS pages with all metadata intact', async () => {
     records = Array.from({ length: 205 }, (_, i) => ({
@@ -292,6 +558,564 @@ describe('durable exact lander manifests and recovery', () => {
     expect((await jobs.get(id)).total).toBe(521);
     expect((await jobs.get(id, 499)).items).toHaveLength(21);
   }, 30000);
+  it.each(['live discovery', 'expired reply', 'expired failure'] as const)(
+    'preserves the preparation checkpoint during %s',
+    async (action) => {
+      const id = crypto.randomUUID();
+      await jobs.create(
+        { kind: 'domains', domains: [domain] },
+        id,
+        async () => [domain],
+      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stepEntered = Promise.withResolvers<void>();
+      const releaseStep = Promise.withResolvers<void>();
+      const discovery = new LanderJobs(
+        store,
+        observation,
+        async (input, init) => {
+          const response = await fetcher(input, init);
+          if (String(input).endsWith('/settings/cname_flattening')) {
+            entered.resolve();
+            await release.promise;
+            if (action === 'expired failure')
+              throw new Error('The old DNS read failed.');
+          }
+          return response;
+        },
+      );
+      const old = discovery.work();
+      let active: Promise<void> | undefined;
+      const checkpoint = () =>
+        db
+          .prepare(
+            'SELECT ordinal,generation,sealed,lease,state FROM lander_items WHERE job_id=?',
+          )
+          .bind(id)
+          .first<{
+            ordinal: number;
+            generation: string;
+            sealed: string;
+            lease: string | null;
+            state: string;
+          }>();
+      try {
+        await Promise.race([
+          entered.promise,
+          old.then(() => {
+            throw new Error('Expected discovery to pause.');
+          }),
+        ]);
+        const held = (await checkpoint())!;
+        expect(held.lease).toBeTruthy();
+        const contender = new LanderJobs(store, observation, fetcher);
+        if (action === 'live discovery') {
+          expect(await contender.work()).toBeNull();
+          await contender.step(
+            { job: id, ordinal: held.ordinal, generation: held.generation },
+            hosts(),
+          );
+          expect(await checkpoint()).toEqual(held);
+          release.resolve();
+          const current = await old;
+          expect(current?.job).toBe(id);
+          expect((await checkpoint())!.lease).toBeNull();
+          expect(
+            JSON.parse(await store.cipher.open((await checkpoint())!.sealed))
+              .snapshot,
+          ).toBeDefined();
+          return;
+        }
+
+        const extra = {
+          id: 'e'.repeat(32),
+          type: 'TXT',
+          name: 'later.fixture.example',
+          content: 'new observation',
+          ttl: 1800,
+        };
+        records.push(extra);
+        await db
+          .prepare('UPDATE lander_items SET lease_until=1 WHERE job_id=?')
+          .bind(id)
+          .run();
+        const current = await contender.work();
+        expect(current?.job).toBe(id);
+        const step = new LanderJobs(
+          store,
+          async () => {
+            stepEntered.resolve();
+            await releaseStep.promise;
+            return observation();
+          },
+          fetcher,
+        );
+        active = step.step(current!, hosts());
+        await Promise.race([
+          stepEntered.promise,
+          active.then(() => {
+            throw new Error('Expected the new step to pause.');
+          }),
+        ]);
+        const owned = (await checkpoint())!;
+        expect(owned.lease).toBeTruthy();
+        expect(
+          JSON.parse(await store.cipher.open(owned.sealed)).snapshot.records,
+        ).toContainEqual(extra);
+        release.resolve();
+        expect(await old).toBeNull();
+        expect(await checkpoint()).toEqual(owned);
+        releaseStep.resolve();
+        await active;
+        expect((await contender.get(id)).state).toBe('awaiting-review');
+      } finally {
+        release.resolve();
+        releaseStep.resolve();
+        await Promise.allSettled([old, active]);
+      }
+    },
+    12000,
+  );
+
+  it('drops a prepared work hint when the job is cancelled while its snapshot is opening', async () => {
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    expect((await jobs.work())?.job).toBe(id);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const open = store.open.bind(store);
+    const pause = vi
+      .spyOn(store, 'open')
+      .mockImplementationOnce(async (sealed, schema) => {
+        const payload = await open(sealed, schema);
+        entered.resolve();
+        await release.promise;
+        return payload;
+      });
+    const pending = jobs.work();
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error('Expected the work hint to wait.');
+        }),
+      ]);
+      expect((await jobs.cancel(id)).state).toBe('cancelled');
+      release.resolve();
+      expect(await pending).toBeNull();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+      pause.mockRestore();
+    }
+  });
+
+  it.each(['expires in queue', 'remains current'] as const)(
+    'checks the stored Lander confirmation deadline when it %s',
+    async (action) => {
+      const { id, review } = await prepared();
+      const { expires_at: deadline } = (await db
+        .prepare(
+          `UPDATE lander_jobs SET expires_at=${SQLITE_NOW_MS}+? WHERE id=? RETURNING expires_at`,
+        )
+        .bind(action === 'expires in queue' ? 1500 : 60_000, id)
+        .first<{ expires_at: number }>())!;
+      const checkpoint = () =>
+        db
+          .prepare('SELECT state,digest FROM lander_items WHERE job_id=?')
+          .bind(id)
+          .first<{ state: string; digest: string }>();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const atomic = store.atomic.bind(store);
+      const pause = vi
+        .spyOn(store, 'atomic')
+        .mockImplementationOnce(async (statements) => {
+          entered.resolve();
+          await release.promise;
+          await atomic(statements);
+        });
+      const approving = jobs.approve(id, review.digest!);
+      try {
+        await Promise.race([
+          entered.promise,
+          approving.then(() => {
+            throw new Error('Expected confirmation to wait before the batch.');
+          }),
+        ]);
+        const before = await checkpoint();
+        expect(before?.state).toBe('ready');
+        expect((await jobs.get(id)).state).toBe('awaiting-review');
+        if (action === 'expires in queue') {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+          );
+          const clock = await db
+            .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+            .first<{ now: number }>();
+          expect(clock!.now).toBeGreaterThanOrEqual(deadline);
+          release.resolve();
+          await expect(approving).rejects.toMatchObject({ status: 409 });
+          expect((await jobs.get(id)).state).toBe('awaiting-review');
+          expect(await checkpoint()).toEqual(before);
+        } else {
+          release.resolve();
+          expect((await approving).state).toBe('running');
+          expect(await checkpoint()).toEqual({ ...before, state: 'queued' });
+          await db
+            .prepare('UPDATE lander_jobs SET expires_at=1 WHERE id=?')
+            .bind(id)
+            .run();
+          expect((await jobs.approve(id, review.digest!)).state).toBe(
+            'running',
+          );
+        }
+        expect(writes).toBe(0);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([approving]);
+        pause.mockRestore();
+      }
+    },
+    12000,
+  );
+
+  it.each([
+    'removed listing',
+    'reused listing ID',
+    'listing from another domain',
+    'unbound item',
+    'removal during approval',
+  ] as const)(
+    'leaves the reviewed manifest unqueued after %s',
+    async (change) => {
+      const { id, work, review } = await prepared();
+      const atomic = store.atomic.bind(store);
+      const deleteListing = () => store.removeNames([domain]);
+      const before = async () =>
+        db
+          .prepare('SELECT state,digest FROM lander_items WHERE job_id=?')
+          .bind(id)
+          .first();
+      const ready = await before();
+      if (change === 'removed listing' || change === 'reused listing ID') {
+        await deleteListing();
+        if (change === 'reused listing ID') {
+          const replacement = emptySale(domain, 'fixture-replacement');
+          replacement.id = work.listing;
+          await store.save(replacement, null);
+        }
+      } else if (change === 'listing from another domain')
+        await db
+          .prepare(
+            "UPDATE sale_drafts SET domain_hash='unrelated-domain' WHERE id=?",
+          )
+          .bind(work.listing)
+          .run();
+      else if (change === 'unbound item')
+        await db
+          .prepare('UPDATE lander_items SET listing_id=NULL WHERE job_id=?')
+          .bind(id)
+          .run();
+      const inFlight =
+        change === 'removal during approval'
+          ? vi
+              .spyOn(store, 'atomic')
+              .mockImplementationOnce(async (statements) => {
+                await deleteListing();
+                return atomic(statements);
+              })
+          : null;
+      try {
+        await expect(jobs.approve(id, review.digest!)).rejects.toMatchObject({
+          code: 'REVISION_CHANGED',
+          status: 409,
+        });
+      } finally {
+        inFlight?.mockRestore();
+      }
+      expect(await before()).toEqual(ready);
+      expect((await jobs.get(id)).state).toBe('awaiting-review');
+      expect(await jobs.work()).toBeNull();
+      expect(writes).toBe(0);
+    },
+  );
+
+  it('approves current ready items while preserving a hold already in the review', async () => {
+    const id = crypto.randomUUID();
+    const domains = [domain, 'withheld.example'];
+    await jobs.create({ kind: 'domains', domains }, id, async () => domains);
+    const first = (await jobs.work())!;
+    expect(first.domain).toBe(domain);
+    await jobs.step(first, hosts());
+    expect(await jobs.work()).toBeNull();
+    const review = await jobs.get(id);
+    expect(review.state).toBe('awaiting-review');
+    expect(review.items.map(({ state }) => state)).toEqual(['ready', 'held']);
+    const approved = await jobs.approve(id, review.digest!);
+    expect(approved.state).toBe('running');
+    expect(approved.items.map(({ state }) => state)).toEqual([
+      'queued',
+      'held',
+    ]);
+    expect(writes).toBe(0);
+  });
+
+  it.each([
+    ['draft edit', 'before approval'],
+    ['draft edit', 'during approval'],
+    ['draft edit', 'after approval'],
+    ['draft edit', 'during authority validation'],
+    ['replacement publication', 'before approval'],
+    ['replacement publication', 'after approval'],
+    ['withdrawal', 'after approval'],
+    ['pause', 'before approval'],
+    ['pause', 'during approval'],
+    ['pause', 'after approval'],
+  ] as const)(
+    'binds hosted authority to the reviewed versions after a %s %s',
+    async (change, phase) => {
+      const draft = emptySale(domain, 'none');
+      draft.priceSource = null;
+      const revision = await store.save(draft, null);
+      const publish = async () => {
+        const review = await store.prepare(
+          [{ id: draft.id, revision }],
+          observation,
+        );
+        await store.publish(review.id, observation);
+      };
+      await publish();
+      const { id, review } = await prepared();
+      const changeListing = async () => {
+        if (change === 'draft edit')
+          await store.save(
+            { ...draft, description: 'Edited after Lander review' },
+            revision,
+          );
+        else if (change === 'replacement publication') {
+          await publish();
+          const current = await store.get(draft.id);
+          expect(current.revision).toBe(revision);
+          expect(current.published?.revision).not.toBe(
+            review.items[0].publication?.revision,
+          );
+        } else if (change === 'withdrawal') {
+          await store.unpublish(draft.id, revision);
+        } else {
+          const current = await store.get(draft.id);
+          await store.availability(
+            draft.id,
+            current.operationalRevision,
+            'paused',
+          );
+          const paused = await store.get(draft.id);
+          expect(paused.revision).toBe(revision);
+          expect(paused.published?.revision).toBe(
+            review.items[0].publication?.revision,
+          );
+        }
+      };
+      const approve = () => jobs.approve(id, review.digest!);
+      if (
+        phase === 'after approval' ||
+        phase === 'during authority validation'
+      ) {
+        await approve();
+        const work = (await jobs.work())!;
+        expect(await jobs.isWorkCurrent(work)).toBe(true);
+        if (phase === 'during authority validation') {
+          const hash = store.hash.bind(store);
+          vi.spyOn(store, 'hash').mockImplementationOnce(
+            async (purpose, value) => {
+              const authority = await hash(purpose, value);
+              await changeListing();
+              return authority;
+            },
+          );
+        } else {
+          await changeListing();
+        }
+        expect(await jobs.isWorkCurrent(work)).toBe(false);
+        await jobs.step(work, hosts(), 'tls-ready', work.authority);
+        expect(await jobs.work()).toBeNull();
+        expect((await jobs.get(id)).items[0]).toMatchObject({
+          state: 'held',
+          reason: expect.stringContaining('listing or public terms changed'),
+        });
+        await jobs.restore(id);
+        const recovery = (await jobs.work())!;
+        expect(recovery.state).toBe('restore');
+        expect(await jobs.isWorkCurrent(recovery)).toBe(true);
+        await jobs.step(recovery, undefined, 'detached', recovery.authority);
+        expect((await tick('detached'))?.state).toBe('restored-dns');
+        expect((await jobs.get(id)).items[0].state).toBe('restored');
+      } else {
+        if (phase === 'before approval') await changeListing();
+        else {
+          const atomic = store.atomic.bind(store);
+          vi.spyOn(store, 'atomic').mockImplementationOnce(
+            async (statements) => {
+              await changeListing();
+              return atomic(statements);
+            },
+          );
+        }
+        await expect(approve()).rejects.toMatchObject({
+          code: 'REVISION_CHANGED',
+        });
+        expect((await jobs.get(id)).items[0].state).toBe('ready');
+        expect((await jobs.get(id)).state).toBe('awaiting-review');
+      }
+      expect(writes).toBe(0);
+    },
+  );
+
+  it.each(['before approval', 'after approval'] as const)(
+    'stops first publication when the Sales operational revision changes %s',
+    async (when) => {
+      const { id, work, review } = await prepared();
+      const original = await store.get(work.listing);
+      const pause = async () => {
+        await store.availability(
+          work.listing,
+          original.operationalRevision,
+          'paused',
+        );
+        const current = await store.get(work.listing);
+        expect(current).toMatchObject({
+          revision: original.revision,
+          availability: original.availability,
+          published: null,
+        });
+        expect(current.operationalRevision).not.toBe(
+          original.operationalRevision,
+        );
+      };
+      if (when === 'before approval') {
+        await pause();
+        await expect(jobs.approve(id, review.digest!)).rejects.toMatchObject({
+          code: 'REVISION_CHANGED',
+        });
+        expect((await jobs.get(id)).items[0].state).toBe('ready');
+      } else {
+        await jobs.approve(id, review.digest!);
+        const forward = (await jobs.work())!;
+        expect(await jobs.isWorkCurrent(forward)).toBe(true);
+        await pause();
+        expect(await jobs.isWorkCurrent(forward)).toBe(false);
+        await jobs.step(forward, undefined, 'tls-ready', forward.authority);
+        expect(await jobs.work()).toBeNull();
+        expect((await jobs.get(id)).items[0].state).toBe('held');
+      }
+      expect((await store.get(work.listing)).published).toBeNull();
+      expect(writes).toBe(0);
+    },
+  );
+
+  it('uses the Sales review operation revision when it changes during Lander preparation', async () => {
+    const prepare = store.prepare.bind(store);
+    vi.spyOn(store, 'prepare').mockImplementationOnce(
+      async (ids, observe, shop) => {
+        const { id } = ids[0];
+        const saved = await store.get(id);
+        await store.availability(id, saved.operationalRevision, 'paused');
+        return prepare(ids, observe, shop);
+      },
+    );
+    const { id, work, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    await tick();
+    expect((await store.get(work.listing)).published?.revision).toBe(
+      review.items[0].publication?.revision,
+    );
+    expect(writes).toBe(1);
+  });
+
+  it('recovers the reviewed versions of existing ready and running items from their sealed plans', async () => {
+    const { id, work, review } = await prepared();
+    const dropLookup = () =>
+      db
+        .prepare('DELETE FROM lander_reviewed_listings WHERE job_id=?')
+        .bind(id)
+        .run();
+    const lookup = () =>
+      db
+        .prepare(
+          'SELECT listing_id,draft_revision,publication_revision,private_operational_revision FROM lander_reviewed_listings WHERE job_id=?',
+        )
+        .bind(id)
+        .first();
+    const expected = {
+      listing_id: work.listing,
+      draft_revision: (await store.get(work.listing)).revision,
+      publication_revision: review.items[0].publication?.revision,
+      private_operational_revision: (await store.get(work.listing))
+        .operationalRevision,
+    };
+    expect(await lookup()).toEqual(expected);
+    await db
+      .prepare(
+        'UPDATE lander_reviewed_listings SET private_operational_revision=NULL WHERE job_id=?',
+      )
+      .bind(id)
+      .run();
+    await jobs.approve(id, review.digest!);
+    expect(await lookup()).toEqual(expected);
+    await dropLookup();
+    const recovered = (await jobs.work())!;
+    expect(await jobs.isWorkCurrent(recovered)).toBe(true);
+    expect(await lookup()).toEqual(expected);
+    await jobs.step(recovered, undefined, 'tls-ready', recovered.authority);
+    expect(writes).toBe(1);
+  });
+
+  it.each(['missing table', 'older lookup table'] as const)(
+    'pauses approval and forward work with a %s while admitting restore',
+    async (schema) => {
+      const { id, review } = await prepared();
+      const remove = () =>
+        db.exec(
+          schema === 'missing table'
+            ? 'ALTER TABLE lander_reviewed_listings RENAME TO reviewed_listings_fixture'
+            : 'ALTER TABLE lander_reviewed_listings DROP COLUMN private_operational_revision',
+        );
+      const restore = () =>
+        db.exec(
+          schema === 'missing table'
+            ? 'ALTER TABLE reviewed_listings_fixture RENAME TO lander_reviewed_listings'
+            : 'ALTER TABLE lander_reviewed_listings ADD COLUMN private_operational_revision TEXT',
+        );
+      await remove();
+      try {
+        await expect(jobs.approve(id, review.digest!)).rejects.toMatchObject({
+          code: 'SCHEMA_UNAVAILABLE',
+        });
+      } finally {
+        await restore();
+      }
+      await jobs.approve(id, review.digest!);
+      const forward = (await jobs.work())!;
+      await remove();
+      try {
+        expect(await jobs.due()).toBeNull();
+        expect(await jobs.work()).toBeNull();
+        expect(await jobs.isWorkCurrent(forward)).toBe(false);
+        expect((await jobs.get(id)).items[0].state).toBe('queued');
+        await jobs.restore(id);
+        expect(await jobs.due()).toBe(0);
+        const recovery = (await jobs.work())!;
+        expect(recovery.state).toBe('restore');
+        expect(await jobs.isWorkCurrent(recovery)).toBe(true);
+      } finally {
+        await restore();
+      }
+    },
+  );
+
   it('requires the exact combined digest, keeps neutral publication private before approval and survives controller recreation', async () => {
     const { id, work, review } = await prepared();
     expect((await store.get(work.listing)).published).toBeNull();
@@ -315,6 +1139,488 @@ describe('durable exact lander manifests and recovery', () => {
     });
     expect(records.filter((r) => r.type === 'CNAME')).toHaveLength(2);
   });
+  it.each(['before dispatch', 'after receipt'] as const)(
+    'preserves the correct DNS recovery intent when credentials change %s',
+    async (stage) => {
+      const { id, review } = await prepared();
+      await jobs.approve(id, review.digest!);
+      const rotate = () =>
+        getStore().put('registrar-credentials', 'cloudflare', {
+          apiToken: 'fixture-replacement',
+          accountId: account,
+        });
+      if (stage === 'before dispatch') {
+        const write = LanderCloudflare.prototype.write;
+        vi.spyOn(LanderCloudflare.prototype, 'write').mockImplementationOnce(
+          async function (this: LanderCloudflare, snapshot, change) {
+            await rotate();
+            return write.call(this, snapshot, change);
+          },
+        );
+      } else {
+        jobs = new LanderJobs(store, observation, async (input, init) => {
+          const response = await fetcher(input, init);
+          if (init?.method !== undefined && init.method !== 'GET')
+            await rotate();
+          return response;
+        });
+      }
+      await tick();
+      const { items } = await jobs.get(id);
+      if (stage === 'before dispatch') {
+        expect(writes).toBe(0);
+        expect(items[0]).toMatchObject({
+          state: 'held',
+          dnsProgress: { verified: 0, tracked: 0 },
+        });
+      } else {
+        expect(writes).toBe(1);
+        expect(items[0]).toMatchObject({
+          state: 'reconciling',
+          dnsProgress: { verified: 0, tracked: 1 },
+        });
+        await hydrateStores();
+        await tick();
+        expect(writes).toBe(1);
+        expect((await jobs.get(id)).items[0]).toMatchObject({
+          state: 'dns',
+          dnsProgress: { verified: 1, tracked: 1 },
+        });
+      }
+    },
+    12000,
+  );
+  it.each([
+    'release the lease',
+    'request restore',
+    'edit the draft',
+    'replace the publication',
+    'pause the page',
+    'refresh control',
+  ] as const)(
+    'qualifies a real Lander write if another request can %s during connection admission',
+    async (action) => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let armed = false;
+      let waiting = false;
+      const connectionDb = new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare')
+            return (sql: string) => {
+              const statement = target.prepare(sql);
+              if (!sql.startsWith('SELECT value FROM docs WHERE ns'))
+                return statement;
+              return new Proxy(statement, {
+                get(query, method) {
+                  if (method === 'bind')
+                    return (...values: unknown[]) => {
+                      const bound = query.bind(...values);
+                      if (
+                        armed === false ||
+                        waiting ||
+                        values[0] !== 'registrars' ||
+                        values[1] !== 'disabled'
+                      )
+                        return bound;
+                      return new Proxy(bound, {
+                        get(prepared, method) {
+                          if (method === 'first')
+                            return async () => {
+                              const captured = await prepared.first();
+                              waiting = true;
+                              entered.resolve();
+                              await release.promise;
+                              return captured;
+                            };
+                          const value = Reflect.get(prepared, method, prepared);
+                          return typeof value === 'function'
+                            ? value.bind(prepared)
+                            : value;
+                        },
+                      });
+                    };
+                  const value = Reflect.get(query, method, query);
+                  return typeof value === 'function'
+                    ? value.bind(query)
+                    : value;
+                },
+              });
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      const { store: documents } = await openTenantDocuments(
+        connectionDb,
+        store.root,
+      );
+      await documents.put('registrar-credentials', 'cloudflare', {
+        apiToken: 'fixture-secret',
+        accountId: account,
+      });
+      configureStore(documents);
+      await hydrateStores();
+      jobs = new LanderJobs(
+        new SalesStore(connectionDb, store.cipher, store.root),
+        observation,
+        fetcher,
+      );
+      const { id, review } = await prepared();
+      await jobs.approve(id, review.digest!);
+      const write = LanderCloudflare.prototype.write;
+      vi.spyOn(LanderCloudflare.prototype, 'write').mockImplementationOnce(
+        function (this: LanderCloudflare, snapshot, change) {
+          armed = true;
+          return write.call(this, snapshot, change);
+        },
+      );
+      const work = tick();
+      try {
+        await Promise.race([
+          entered.promise,
+          work.then(() => {
+            throw new Error('Expected the DNS authority read to pause.');
+          }),
+        ]);
+        expect(writes).toBe(0);
+        if (action === 'release the lease') {
+          await db
+            .prepare(
+              'UPDATE lander_items SET lease=NULL,lease_until=0 WHERE job_id=?',
+            )
+            .bind(id)
+            .run();
+        } else if (action === 'request restore') {
+          const recovery = new LanderJobs(store, observation, fetcher);
+          await recovery.restore(id);
+        } else {
+          const listing = review.items[0].publication!.id;
+          const saved = await store.get(listing);
+          if (action === 'edit the draft')
+            await store.save(
+              { ...saved.draft, description: 'new private terms' },
+              saved.revision,
+            );
+          else if (action === 'replace the publication') {
+            const next = await store.prepare(
+              [{ id: listing, revision: saved.revision }],
+              observation,
+            );
+            await store.publish(next.id, observation);
+            const changed = await store.get(listing);
+            expect(changed.revision).toBe(saved.revision);
+            expect(changed.published?.revision).not.toBe(
+              saved.published?.revision,
+            );
+          } else if (action === 'pause the page')
+            await store.availability(
+              listing,
+              saved.operationalRevision,
+              'paused',
+            );
+          else
+            await db
+              .prepare('UPDATE sale_drafts SET control_expires_at=? WHERE id=?')
+              .bind(Date.now() + 90_000, listing)
+              .run();
+        }
+        release.resolve();
+        await work;
+        expect(writes).toBe(action === 'refresh control' ? 1 : 0);
+        if (
+          [
+            'edit the draft',
+            'replace the publication',
+            'pause the page',
+          ].includes(action)
+        ) {
+          expect((await jobs.get(id)).items[0]).toMatchObject({
+            state: 'held',
+            reason: expect.stringContaining('listing or public terms changed'),
+            dnsProgress: { tracked: 0, verified: 0 },
+          });
+        }
+        if (action === 'request restore') {
+          const checkpoint = await db
+            .prepare('SELECT state,sealed FROM lander_items WHERE job_id=?')
+            .bind(id)
+            .first<{ state: string; sealed: string }>();
+          expect(checkpoint?.state).toBe('restore');
+          expect(
+            JSON.parse(await store.cipher.open(checkpoint!.sealed)),
+          ).not.toHaveProperty('write');
+        }
+      } finally {
+        release.resolve();
+        await Promise.allSettled([work]);
+      }
+    },
+    12000,
+  );
+  it.each([
+    'restore during observation',
+    'cancel before commit',
+    'expire the lease before commit',
+  ] as const)(
+    'keeps an automatic publication uncommitted if another request can %s',
+    async (action) => {
+      const { id, work, review } = await prepared();
+      await jobs.approve(id, review.digest!);
+      const reviewRow = () =>
+        db
+          .prepare(
+            'SELECT r.id,r.consumed_at,r.receipt,r.expires_at FROM sales_reviews r JOIN sales_review_items i ON i.review_id=r.id WHERE i.listing_id=?',
+          )
+          .bind(work.listing)
+          .first();
+      const original = await reviewRow();
+      const originalListing = await store.get(work.listing);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stop = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      let observations = 0;
+      let batches = 0;
+      const publicationDb = new Proxy(db, {
+        get(target, property) {
+          if (property === 'batch')
+            return async (statements: D1PreparedStatement[]) => {
+              if (
+                action !== 'restore during observation' &&
+                statements.length > 2 &&
+                ++batches === 1
+              )
+                await stop();
+              return target.batch(statements);
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const reserve = vi.fn(async () => {});
+      const publicationStore = new SalesStore(
+        publicationDb,
+        store.cipher,
+        store.root,
+        reserve,
+      );
+      jobs = new LanderJobs(
+        publicationStore,
+        async () => {
+          if (action === 'restore during observation' && ++observations === 2)
+            await stop();
+          return observation();
+        },
+        fetcher,
+      );
+      const execution = tick();
+      try {
+        await Promise.race([
+          entered.promise,
+          execution.then(() => {
+            throw new Error(
+              'Expected publication preparation or commit to pause.',
+            );
+          }),
+        ]);
+        expect((await store.get(work.listing)).published).toBeNull();
+        const competitor = new LanderJobs(store, observation, fetcher);
+        if (action === 'restore during observation')
+          await competitor.restore(id);
+        else if (action === 'cancel before commit') await competitor.cancel(id);
+        else
+          await db
+            .prepare('UPDATE lander_items SET lease_until=1 WHERE job_id=?')
+            .bind(id)
+            .run();
+        release.resolve();
+        await execution;
+        expect(writes).toBe(0);
+        expect(await reviewRow()).toEqual(original);
+        expect(await store.get(work.listing)).toMatchObject({
+          published: null,
+          availability: originalListing.availability,
+          operationalRevision: originalListing.operationalRevision,
+        });
+        expect(
+          await db
+            .prepare(
+              "SELECT count(*) AS n FROM sales_events WHERE listing_id=? AND kind='publication'",
+            )
+            .bind(work.listing)
+            .first(),
+        ).toEqual({ n: 0 });
+        expect(reserve).toHaveBeenCalledTimes(
+          action === 'restore during observation' ? 0 : 1,
+        );
+        if (action === 'restore during observation')
+          expect((await competitor.get(id)).state).toBe('restoring');
+        if (action === 'cancel before commit')
+          expect((await competitor.get(id)).state).toBe('cancelled');
+      } finally {
+        release.resolve();
+        await Promise.allSettled([execution]);
+      }
+    },
+    12000,
+  );
+
+  it('uses the exact expired review for an active Lander approval without renewing its manual expiry', async () => {
+    const { id, work, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    const row = await db
+      .prepare('SELECT review_id FROM sales_review_items WHERE listing_id=?')
+      .bind(work.listing)
+      .first<{ review_id: string }>();
+    await db
+      .prepare('UPDATE sales_reviews SET expires_at=1 WHERE id=?')
+      .bind(row!.review_id)
+      .run();
+    await expect(store.publish(row!.review_id, observation)).rejects.toThrow(
+      /review expired/i,
+    );
+    await tick();
+    expect(writes).toBe(1);
+    expect((await store.get(work.listing)).published?.revision).toBe(
+      review.items[0].publication?.revision,
+    );
+    expect(
+      await db
+        .prepare('SELECT expires_at,consumed_at FROM sales_reviews WHERE id=?')
+        .bind(row!.review_id)
+        .first(),
+    ).toMatchObject({ expires_at: 1, consumed_at: expect.any(Number) });
+  });
+
+  it('rejects a Sales review for a different approved publication', async () => {
+    const { work } = await prepared();
+    const listing = await store.get(work.listing);
+    const row = await db
+      .prepare('SELECT review_id FROM sales_review_items WHERE listing_id=?')
+      .bind(work.listing)
+      .first<{ review_id: string }>();
+    const guard = vi.fn(() => []);
+    await expect(
+      store.publish(row!.review_id, observation, {
+        kind: 'lander',
+        approval: {
+          listingId: work.listing,
+          draftRevision: listing.revision,
+          publicationRevision: crypto.randomUUID(),
+          read: new D1ReadGuard(db, () => db.prepare('SELECT 1')),
+          guard,
+        },
+      }),
+    ).rejects.toThrow(/review does not match Lander approval/i);
+    expect(guard).not.toHaveBeenCalled();
+    expect((await store.get(work.listing)).published).toBeNull();
+  });
+
+  it('does not persist a DNS intent when the lease expires before its checkpoint', async () => {
+    const { id, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    const delayedDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (
+              !sql.startsWith('UPDATE lander_items SET lease=?,lease_until=') &&
+              !sql.startsWith('UPDATE lander_items SET sealed=? WHERE job_id=?')
+            )
+              return statement;
+            return new Proxy(statement, {
+              get(wrapper, method) {
+                if (method === 'bind')
+                  return (...values: unknown[]) => {
+                    if (
+                      sql.startsWith(
+                        'UPDATE lander_items SET lease=?,lease_until=',
+                      )
+                    ) {
+                      values[1] = 2500;
+                    }
+                    const bound = wrapper.bind(...values);
+                    return new Proxy(bound, {
+                      get(prepared, method) {
+                        if (
+                          method === 'run' &&
+                          sql.startsWith(
+                            'UPDATE lander_items SET sealed=? WHERE job_id=?',
+                          ) &&
+                          held === false
+                        )
+                          return async () => {
+                            held = true;
+                            entered.resolve();
+                            await release.promise;
+                            return prepared.run();
+                          };
+                        const value = Reflect.get(prepared, method, prepared);
+                        return typeof value === 'function'
+                          ? value.bind(prepared)
+                          : value;
+                      },
+                    });
+                  };
+                const value = Reflect.get(wrapper, method, wrapper);
+                return typeof value === 'function'
+                  ? value.bind(wrapper)
+                  : value;
+              },
+            });
+          };
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    jobs = new LanderJobs(
+      new SalesStore(delayedDb, store.cipher, store.root),
+      observation,
+      fetcher,
+    );
+    const ticking = tick();
+    try {
+      await Promise.race([
+        entered.promise,
+        ticking.then(() => {
+          throw Error('Expected the intent checkpoint to pause.');
+        }),
+      ]);
+      const { lease_until: deadline } = (await db
+        .prepare('SELECT lease_until FROM lander_items WHERE job_id=?')
+        .bind(id)
+        .first<{ lease_until: number }>())!;
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+      );
+      expect(
+        (await db
+          .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+          .first<{ now: number }>())!.now,
+      ).toBeGreaterThanOrEqual(deadline);
+      release.resolve();
+      await ticking;
+      expect(writes).toBe(0);
+      const persisted = await db
+        .prepare('SELECT sealed FROM lander_items WHERE job_id=?')
+        .bind(id)
+        .first<{ sealed: string }>();
+      expect(
+        JSON.parse(await store.cipher.open(persisted!.sealed)),
+      ).not.toHaveProperty('write');
+    } finally {
+      release.resolve();
+      await Promise.allSettled([ticking]);
+    }
+  }, 12000);
   it('reconciles a timeout after submission without duplicate writes', async () => {
     const { id, review } = await prepared();
     await jobs.approve(id, review.digest!);
@@ -423,12 +1729,12 @@ describe('durable exact lander manifests and recovery', () => {
   });
   it('holds a publication race without DNS writes', async () => {
     const { id, review, work } = await prepared();
+    await jobs.approve(id, review.digest!);
     const saved = await store.get(work.listing);
     await store.save(
       { ...saved.draft, description: 'new private terms' },
       saved.revision,
     );
-    await jobs.approve(id, review.digest!);
     await tick();
     expect(writes).toBe(0);
     expect((await jobs.get(id)).items[0].state).toBe('held');
@@ -465,6 +1771,29 @@ describe('durable exact lander manifests and recovery', () => {
     await expect(jobs.approve(id, review.digest!)).rejects.toThrow(/manifest/);
     expect(writes).toBe(0);
   });
+  it('can connect the already published revision while the approved draft has unpublished edits', async () => {
+    const draft = emptySale(domain, 'none');
+    draft.priceSource = null;
+    const originalRevision = await store.save(draft, null);
+    const publishing = await store.prepare(
+      [{ id: draft.id, revision: originalRevision }],
+      observation,
+    );
+    const [receipt] = await store.publish(publishing.id, observation);
+    await store.save(
+      { ...draft, description: 'private change before review' },
+      originalRevision,
+    );
+    const { id, review } = await prepared();
+    expect(review.items[0].publication?.revision).toBe(receipt.revision);
+    await jobs.approve(id, review.digest!);
+    await tick();
+    expect(writes).toBe(1);
+    expect((await store.get(draft.id)).published?.revision).toBe(
+      receipt.revision,
+    );
+  });
+
   it('restores exact changed web routing while preserving unrelated later edits', async () => {
     const { id, review } = await prepared(),
       original = structuredClone(records);
@@ -477,6 +1806,11 @@ describe('durable exact lander manifests and recovery', () => {
       content: 'later-owner-edit',
       ttl: 1800,
     });
+    const latest = await store.get(review.items[0].publication!.id);
+    await store.save(
+      { ...latest.draft, description: 'draft edited after connection' },
+      latest.revision,
+    );
     await jobs.restore(id);
     for (let n = 0; n < 6; n++) await tick('detached');
     expect(records).toEqual([
@@ -818,6 +2152,100 @@ describe('durable exact lander manifests and recovery', () => {
     expect(await response.json()).toMatchObject({ id, state: 'running' });
     expect(writes).toBe(0);
   });
+  it('authorizes only the exact current tenant work and discards a stale hosted result', async () => {
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    await jobs.work();
+    const secret = 'fixture-gateway-secret'.repeat(3),
+      workspace = '11111111-1111-4111-8111-111111111111';
+    const app = new Hono<{ Bindings: Env }>();
+    const hydratePortfolio = vi.fn<Parameters<typeof createLanderRoutes>[0]>(
+      async (_c, next) => {
+        await next();
+      },
+    );
+    app.route('/sales-internal/lander', createLanderRoutes(hydratePortfolio));
+    const workerEnv = {
+      DB: db,
+      DOMBOT_SECRET: btoa(String.fromCharCode(...new Uint8Array(32).fill(8))),
+      DOMBOT_WORKSPACE_ID: workspace,
+      DOMBOT_GATEWAY_SECRET: secret,
+      DOMBOT_SALES_V1: 'true',
+    } as Env;
+    const request = async (path: string, body?: unknown) => {
+      const req = new Request(
+        'https://fixture.example/sales-internal/lander/' + path,
+        body === undefined
+          ? undefined
+          : {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            },
+      );
+      req.headers.set(
+        'X-DomBot-Gateway-Proof',
+        await signGatewayRequest(secret, workspace, null, req, {
+          purpose: 'sales-connections',
+          recipientVerified: false,
+        }),
+      );
+      const response = await app.fetch(req, workerEnv);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const {
+      work: { job, ordinal, generation, authority },
+    } = await request('work');
+    const ref = { job, ordinal, generation, authority };
+    expect(job).toBe(id);
+    hydratePortfolio.mockClear();
+    expect(await request('work-authority', ref)).toEqual({ current: true });
+    expect(
+      await request('work-authority', { ...ref, authority: 'b'.repeat(43) }),
+    ).toEqual({ current: false });
+    expect(hydratePortfolio).not.toHaveBeenCalled();
+    await db
+      .prepare('UPDATE lander_items SET lease_until=? WHERE job_id=?')
+      .bind(Date.now() + 120000, id)
+      .run();
+    expect(await request('work-authority', ref)).toEqual({ current: false });
+    await db
+      .prepare('UPDATE lander_items SET lease_until=0,due_at=1 WHERE job_id=?')
+      .bind(id)
+      .run();
+    expect(await request('work-authority', ref)).toEqual({ current: false });
+    expect(await request('step', { ...ref, hosts: hosts() })).toMatchObject({
+      state: 'preparing',
+    });
+    const current = {
+      ...ref,
+      authority: (await request('work')).work.authority,
+    };
+    expect(current.authority).not.toBe(authority);
+    expect(await request('work-authority', current)).toEqual({ current: true });
+    await jobs.cancel(id);
+    expect(await request('work-authority', current)).toEqual({
+      current: false,
+    });
+    await jobs.restore(id);
+    const { work: cleanup } = await request('work');
+    expect(cleanup.state).toBe('cleanup');
+    expect(
+      await request('step', { ...current, hostingState: 'detached' }),
+    ).toMatchObject({ state: 'cleanup' });
+    expect(
+      await request('step', {
+        ...ref,
+        authority: cleanup.authority,
+        hostingState: 'detached',
+      }),
+    ).toMatchObject({ state: 'restored' });
+    expect(writes).toBe(0);
+  });
+
   it('never accepts owner/public or cross-tenant proof on internal DNS routes', async () => {
     const secret = 'fixture-gateway-secret'.repeat(3),
       workspace = '11111111-1111-4111-8111-111111111111';
@@ -833,7 +2261,8 @@ describe('durable exact lander manifests and recovery', () => {
       ['sales-connections', '22222222-2222-4222-8222-222222222222'],
     ] as const) {
       const request = new Request(
-        'https://fixture.example/sales-internal/lander/work',
+        'https://fixture.example/sales-internal/lander/work-authority',
+        { method: 'POST' },
       );
       request.headers.set(
         'X-DomBot-Gateway-Proof',

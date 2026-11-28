@@ -213,9 +213,12 @@ export class SalesJobs {
                   r.revision === row.expected_revision,
               )
             ) {
-              receipt = (await this.store.publish(reviewId, observe, id)).find(
-                (r) => r.id === row.listing_id,
-              );
+              receipt = (
+                await this.store.publish(reviewId, observe, {
+                  kind: 'job',
+                  jobId: id,
+                })
+              ).find((r) => r.id === row.listing_id);
               break;
             }
           }

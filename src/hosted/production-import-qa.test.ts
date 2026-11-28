@@ -443,6 +443,95 @@ describe('managed production import QA', () => {
       .bind(run.workspace_id)
       .run();
   });
+  it.each(['workspace_id', 'user_id', 'actor_id', 'target_user_id', 'email'])(
+    'holds before provider removal when an unfamiliar table references %s',
+    async (column) => {
+      await db.exec(
+        `CREATE TABLE fixture_qa_reference (${column} TEXT NOT NULL)`,
+      );
+      try {
+        const match =
+          column === 'workspace_id'
+            ? run.workspace_id
+            : column === 'email'
+              ? run.email
+              : run.user_id;
+        await db
+          .prepare('INSERT INTO fixture_qa_reference VALUES(?)')
+          .bind(match)
+          .run();
+        await expect(
+          cleanupProductionImportQa(env, journal, run.run_id, transport),
+        ).rejects.toThrow('identity_or_data_changed');
+        expect(deletes).toEqual([]);
+        expect(clearCount).toBe(0);
+        expect(await readQaRun(db, run.run_id)).toMatchObject({
+          state: 'blocked',
+          cleanup_started_at: null,
+        });
+        await realPreserved();
+      } finally {
+        await db.exec('DROP TABLE fixture_qa_reference');
+      }
+    },
+  );
+
+  it('rechecks the tenant schema after a root request lease drains', async () => {
+    const queries: string[] = [];
+    let leaseReads = 0;
+    const draining: typeof fetch = async (input, init = {}) => {
+      if (String(input).endsWith('/query')) {
+        const query = JSON.parse(String(init.body)).sql as string;
+        queries.push(query);
+        if (query === 'SELECT count(*) n FROM root_request_leases') {
+          expect(deletes).toEqual([]);
+          return ok([{ results: [{ n: leaseReads++ === 0 ? 1 : 0 }] }]);
+        }
+      }
+      return transport(input, init);
+    };
+    expect(
+      await cleanupProductionImportQa(env, journal, run.run_id, draining),
+    ).toMatchObject({ complete: true });
+    expect(leaseReads).toBe(2);
+    expect(queries[0]).toContain('sqlite_schema');
+    expect(queries[1]).toBe('SELECT count(*) n FROM root_request_leases');
+    expect(queries[2]).toBe(queries[0]);
+    expect(queries[3]).toBe(queries[1]);
+    expect(deletes).toHaveLength(2);
+  });
+
+  it('persists each provider attempt before its removal and confirms the worker first', async () => {
+    const observing: typeof fetch = async (input, init = {}) => {
+      if (init.method === 'DELETE') {
+        const persisted = await readQaRun(db, run.run_id);
+        expect(persisted?.state).toBe('cleaning');
+        if (String(input).includes('/scripts/')) {
+          expect(persisted?.worker_delete_attempted_at).toEqual(
+            expect.any(Number),
+          );
+          expect(persisted?.worker_absent).toBe(0);
+        } else {
+          expect(persisted?.worker_absent).toBe(1);
+          expect(persisted?.database_delete_attempted_at).toEqual(
+            expect.any(Number),
+          );
+          expect(persisted?.database_absent).toBe(0);
+        }
+      }
+      return transport(input, init);
+    };
+    expect(
+      await cleanupProductionImportQa(env, journal, run.run_id, observing),
+    ).toMatchObject({ complete: true });
+    expect(deletes).toHaveLength(2);
+    expect(await readQaRun(db, run.run_id)).toMatchObject({
+      worker_absent: 1,
+      database_absent: 1,
+      setup_erased: 1,
+    });
+  });
+
   it('deletes one exact pair and setup journal, revokes the account, and is idempotent', async () => {
     const result = await cleanupProductionImportQa(
       env,
@@ -543,18 +632,27 @@ describe('managed production import QA', () => {
     } as unknown as ProvisioningEnv['SETUPS'];
     await cleanupExpiredProductionImportQa(env);
     expect(dispatch).not.toHaveBeenCalled();
+    const dueAt = run.created_at + 1000;
     await db
       .prepare(
-        "UPDATE production_import_qa_runs SET cleanup_started_at=1,state='retry' WHERE run_id=?",
+        "UPDATE production_import_qa_runs SET cleanup_started_at=1,state='retry',attempts=2,next_cleanup_at=? WHERE run_id=?",
       )
-      .bind(run.run_id)
+      .bind(dueAt, run.run_id)
       .run();
-    await cleanupExpiredProductionImportQa(env);
+    await cleanupExpiredProductionImportQa(env, dueAt - 1);
+    expect(dispatch).not.toHaveBeenCalled();
+    await cleanupExpiredProductionImportQa(env, dueAt);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(run.run_id, 'expiry');
     dispatch.mockClear();
     await db
+      .prepare('UPDATE production_import_qa_runs SET attempts=3 WHERE run_id=?')
+      .bind(run.run_id)
+      .run();
+    await cleanupExpiredProductionImportQa(env, dueAt);
+    expect(dispatch).not.toHaveBeenCalled();
+    await db
       .prepare(
-        "UPDATE production_import_qa_runs SET cleanup_started_at=NULL,state='active' WHERE run_id=?",
+        "UPDATE production_import_qa_runs SET cleanup_started_at=NULL,state='active',attempts=0,next_cleanup_at=0 WHERE run_id=?",
       )
       .bind(run.run_id)
       .run();

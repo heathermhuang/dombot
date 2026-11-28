@@ -18,7 +18,7 @@ import {
   isSealedBundle,
   openBundle,
   sealBundle,
-} from '../../../shared/bundle-seal';
+} from '../../../shared/bundle-seal.mjs';
 import { domainsCsvTemplate } from '../../../shared/domain-csv';
 import { isDemo, supportsNotifications } from '../../lib/platform';
 import { exportAllDomains } from '../../lib/domain-export';

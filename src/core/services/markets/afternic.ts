@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import { assertDomainName } from '../../../shared/domain-name';
 import { wholeAmount } from '../../../shared/list-prices';
 import {
@@ -318,18 +319,11 @@ export function adjustedFields(
   return out;
 }
 
-function failed(name: string, error: unknown): MarketWriteResult {
+function rejectedChange(name: string, error: unknown): MarketWriteResult {
   const message = error instanceof Error ? error.message : String(error);
   const code =
     error instanceof MarketUnsupportedError ? 'UNSUPPORTED' : 'INVALID';
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
+  return failedMarketWrite(name, code, message);
 }
 
 // The adapter
@@ -401,7 +395,7 @@ export class AfternicAdapter implements MarketAdapter, AfternicActions {
         inputs.push(input);
         changeFor.set(key, change);
       } catch (error) {
-        results.set(key, failed(key, error));
+        results.set(key, rejectedChange(key, error));
       }
       keys.push(key);
     }
@@ -433,7 +427,8 @@ export class AfternicAdapter implements MarketAdapter, AfternicActions {
       });
     }
     return keys.map(
-      (key) => results.get(key) ?? failed(key, 'Afternic returned no result.'),
+      (key) =>
+        results.get(key) ?? rejectedChange(key, 'Afternic returned no result.'),
     );
   }
 

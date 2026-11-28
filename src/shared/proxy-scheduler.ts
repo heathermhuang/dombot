@@ -1,3 +1,9 @@
+import {
+  DYNADOT_MAX_RECOVERY_PROBES,
+  type DynadotCircuitStatus,
+} from './dynadot-circuit';
+import type { DynadotEndpoint } from './dynadot-request';
+
 /** Queue time is separate from the transport's unchanged 30-second deadline. */
 export const PROXY_QUEUE_WAIT_MS = 120_000;
 export const PROXY_NETWORK_MS = 30_000;
@@ -6,17 +12,10 @@ export const PROXY_COOLDOWN_MS = 15_000;
 export const PROXY_QUEUE_LIMIT = 64;
 export const PROXY_TENANT_QUEUE_LIMIT = 4;
 
-export type DynadotPurpose = 'inventory' | 'pricing' | 'other';
+export type DynadotPurpose = Exclude<DynadotEndpoint, 'account'>;
 export type DynadotScope = 'managed' | 'unknown';
 export type DynadotOutcome =
   'failed_request_ip' | 'inventory_success' | 'uncertain';
-export interface DynadotCircuitStatus {
-  state: 'open' | 'half_open' | 'attention_required';
-  reason: 'failed_request_ip';
-  scope: 'global';
-  probes: number;
-  notBefore: number;
-}
 interface DynadotCircuit extends DynadotCircuitStatus {
   recoveryScope?: DynadotScope;
   observedAt: number;
@@ -51,7 +50,7 @@ function reopenCircuit(
   const jitter = 1 + ((now % 101) + 1) / 1020;
   state.dynadotCircuit = {
     state:
-      probes >= 3 || recoveryScope !== 'managed'
+      probes >= DYNADOT_MAX_RECOVERY_PROBES || recoveryScope !== 'managed'
         ? 'attention_required'
         : 'open',
     recoveryScope,

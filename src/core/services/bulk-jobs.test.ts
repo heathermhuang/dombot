@@ -1,4 +1,5 @@
 vi.mock('./registrars', () => ({
+  getRegistrarConnectionVersion: async (id: string) => 'version-for-' + id,
   resolveDomainAccount: (registrar: string, _domain: string, id?: string) => ({
     registrar,
     id: id ?? registrar,
@@ -77,39 +78,114 @@ beforeEach(async () => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   // Ensure no job leaks into the next test.
-  if (isBulkRunning()) cancelBulk();
+  if (isBulkRunning()) await cancelBulk();
   vi.useRealTimers();
 });
 
 describe('startBulk guards', () => {
-  it('throws when nothing is selected', () => {
-    expect(() => startBulk([], AUTO_RENEW)).toThrow(/No domains selected/);
+  it('throws when nothing is selected', async () => {
+    await expect(startBulk([], AUTO_RENEW)).rejects.toThrow(
+      /No domains selected/,
+    );
   });
 
   it('throws when a job is already running', async () => {
-    startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
     expect(isBulkRunning()).toBe(true);
-    expect(() => startBulk(targets('dynadot', 'c.com'), AUTO_RENEW)).toThrow(
-      /already running/,
-    );
+    await expect(
+      startBulk(targets('dynadot', 'c.com'), AUTO_RENEW),
+    ).rejects.toThrow(/already running/);
     await vi.runAllTimersAsync();
   });
 
-  it('returns an immediate running snapshot with zeroed counts and an id', () => {
-    const job = startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+  it('returns an immediate running snapshot with zeroed counts and an id', async () => {
+    const job = await startBulk(
+      targets('dynadot', 'a.com', 'b.com'),
+      AUTO_RENEW,
+    );
     expect(job.status).toBe('running');
     expect(job.total).toBe(2);
     expect(job.results).toEqual([]);
     expect(job.counts.ok).toBe(0);
     expect(job.id).toMatch(/[0-9a-f-]{36}/);
+    await vi.runAllTimersAsync();
   });
+});
+
+describe('outstanding target snapshots', () => {
+  it('reports claimed and queued account targets, and drops only recorded work', async () => {
+    setBulkAutoDrive(false);
+    const first: DomainTarget = {
+      registrar: 'dynadot',
+      accountId: 'account-a',
+      domainName: 'same.com',
+    };
+    const second: DomainTarget = { ...first, accountId: 'account-b' };
+    let complete!: (result: DomainOpResult) => void;
+    applyDomainOp.mockReturnValueOnce(
+      new Promise<DomainOpResult>((resolve) => {
+        complete = resolve;
+      }),
+    );
+    const started = await startBulk([first, second], AUTO_RENEW);
+    expect(started.outstandingTargets).toEqual([first, second]);
+    const stepping = stepBulk(started.id);
+    await vi.waitFor(() => expect(applyDomainOp).toHaveBeenCalledTimes(1));
+    const active = getBulkJob();
+    expect(active?.outstandingTargets).toEqual([first, second]);
+    expect(applyDomainOp).toHaveBeenCalledTimes(1);
+    if (active?.outstandingTargets?.[0])
+      active.outstandingTargets[0].domainName = 'modified.com';
+    complete(resultFor(first));
+    expect((await stepping).job.outstandingTargets).toEqual([second]);
+    await flushWrites();
+    expect(await store.get('bulk-jobs', 'job')).not.toHaveProperty(
+      'outstandingTargets',
+    );
+    resetBulkMemory();
+    expect(getBulkJob()?.outstandingTargets).toEqual([second]);
+    await cancelBulk(started.id);
+    expect((await stepBulk(started.id)).job.outstandingTargets).toEqual([]);
+  });
+});
+
+it('retires only one claimed occurrence when a target was queued twice', async () => {
+  setBulkAutoDrive(false);
+  const [target] = targets('namecheap', 'same.com');
+  let settleFirst!: (result: DomainOpResult) => void;
+  let settleSecond!: (result: DomainOpResult) => void;
+  const first = new Promise<DomainOpResult>((resolve) => {
+    settleFirst = resolve;
+  });
+  const second = new Promise<DomainOpResult>((resolve) => {
+    settleSecond = resolve;
+  });
+  applyDomainOp.mockReturnValueOnce(first).mockReturnValueOnce(second);
+  let firstRecorded!: () => void;
+  const recorded = new Promise<void>((resolve) => {
+    firstRecorded = resolve;
+  });
+  broadcastBulkProgress.mockImplementation(({ done }: { done: number }) => {
+    if (done === 1) firstRecorded();
+  });
+  const job = await startBulk([target, target], AUTO_RENEW);
+  const stepping = stepBulk(job.id);
+  settleFirst(resultFor(target));
+  await recorded;
+  const remaining = getBulkJob()?.outstandingTargets;
+  settleSecond(resultFor(target));
+  const response = await stepping;
+  broadcastBulkProgress.mockReset();
+  expect(remaining).toEqual([target]);
+  expect(response.job.results).toHaveLength(2);
+  expect(response.job.outstandingTargets).toEqual([]);
 });
 
 describe('progress accounting and terminal state', () => {
   it('records every item, counts them, and finishes done', async () => {
-    startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
 
     const job = getBulkJob()!;
@@ -122,7 +198,7 @@ describe('progress accounting and terminal state', () => {
   });
 
   it('emits progress with a monotonic done count', async () => {
-    startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
     const dones = broadcastBulkProgress.mock.calls.map((c) => c[0].done);
     expect(dones).toEqual([1, 2, 3]);
@@ -141,7 +217,7 @@ describe('progress accounting and terminal state', () => {
     applyDomainOp.mockImplementation(async (t: DomainTarget) =>
       resultFor(t, map[t.domainName]),
     );
-    startBulk(
+    await startBulk(
       targets('dynadot', 'a.com', 'b.com', 'c.com', 'd.com'),
       AUTO_RENEW,
     );
@@ -161,7 +237,7 @@ describe('progress accounting and terminal state', () => {
 
 describe('portfolioChanged broadcast', () => {
   it('fires once when at least one op succeeded', async () => {
-    startBulk(targets('dynadot', 'a.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
     expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
   });
@@ -170,7 +246,7 @@ describe('portfolioChanged broadcast', () => {
     applyDomainOp.mockImplementation(async (t: DomainTarget) =>
       resultFor(t, 'failed'),
     );
-    startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
     expect(broadcastPortfolioChanged).not.toHaveBeenCalled();
   });
@@ -180,10 +256,10 @@ describe('cancellation', () => {
   it('records remaining targets as cancelled without calling applyDomainOp', async () => {
     // Cancel from inside the first op so the rest of the lane sees the abort.
     applyDomainOp.mockImplementationOnce(async (t: DomainTarget) => {
-      cancelBulk();
+      await cancelBulk();
       return resultFor(t, 'ok');
     });
-    startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com', 'c.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
 
     const job = getBulkJob()!;
@@ -195,6 +271,66 @@ describe('cancellation', () => {
   });
 });
 
+describe('bulk cancellation target partition', () => {
+  it.each([false, true])(
+    'retires canceled targets before event and persistence snapshots (claimed=%s)',
+    async (claimFirst) => {
+      setBulkAutoDrive(false);
+      const marked = targets('dynadot', 'a.com', 'b.com', 'c.com');
+      const writes = vi.spyOn(store, 'put');
+      let settle!: (result: DomainOpResult) => void;
+      if (claimFirst) {
+        applyDomainOp.mockReturnValueOnce(
+          new Promise<DomainOpResult>((resolve) => {
+            settle = resolve;
+          }),
+        );
+      }
+      const received: { done: number; recorded: number; remaining: number }[] =
+        [];
+      broadcastBulkProgress.mockImplementation(({ done }: { done: number }) => {
+        const job = getBulkJob()!;
+        received.push({
+          done,
+          recorded: job.results.length,
+          remaining: job.outstandingTargets?.length ?? -1,
+        });
+      });
+      const job = await startBulk(marked, AUTO_RENEW);
+      const active = claimFirst ? stepBulk(job.id) : undefined;
+      if (claimFirst)
+        await vi.waitFor(() => expect(applyDomainOp).toHaveBeenCalledTimes(1));
+      await cancelBulk(job.id);
+      if (claimFirst) settle(resultFor(marked[0]));
+      const result = await (active ?? stepBulk(job.id));
+      await flushWrites();
+      broadcastBulkProgress.mockReset();
+
+      expect(result.job.status).toBe('cancelled');
+      expect(result.job.outstandingTargets).toEqual([]);
+      expect(result.job.results).toHaveLength(marked.length);
+      expect(received.map((event) => event.done)).toEqual([1, 2, 3]);
+      expect(
+        received.every(
+          (event) => event.recorded + event.remaining === marked.length,
+        ),
+      ).toBe(true);
+      for (const [namespace, key, value] of writes.mock.calls) {
+        if (namespace !== 'bulk-jobs' || key !== 'job') continue;
+        const saved = value as {
+          pending: DomainTarget[];
+          inFlight: DomainTarget[];
+          results: DomainOpResult[];
+        };
+        expect(
+          saved.pending.length + saved.inFlight.length + saved.results.length,
+        ).toBe(marked.length);
+      }
+      expect(applyDomainOp).toHaveBeenCalledTimes(claimFirst ? 1 : 0);
+    },
+  );
+});
+
 describe('rate-limit pause', () => {
   it('pauses the lane ~30s after a rate-limited result', async () => {
     const startTimes: number[] = [];
@@ -202,7 +338,7 @@ describe('rate-limit pause', () => {
       startTimes.push(Date.now());
       return resultFor(t, t.domainName === 'a.com' ? 'rate-limited' : 'ok');
     });
-    startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
 
     expect(startTimes).toHaveLength(2);
@@ -218,7 +354,7 @@ describe('lane spacing', () => {
       startTimes.push(Date.now());
       return resultFor(t, 'ok');
     });
-    startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
     expect(startTimes[1] - startTimes[0]).toBeGreaterThanOrEqual(1000);
   });
@@ -229,7 +365,7 @@ describe('lane spacing', () => {
       order.push(t.domainName);
       return resultFor(t, 'ok');
     });
-    startBulk(
+    await startBulk(
       [...targets('dynadot', 'a.com'), ...targets('porkbun', 'b.com')],
       AUTO_RENEW,
     );
@@ -241,7 +377,7 @@ describe('lane spacing', () => {
 
 describe('snapshot isolation', () => {
   it('getBulkJob returns a copy that does not mutate the live job', async () => {
-    startBulk(targets('dynadot', 'a.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
 
     const snap = getBulkJob()!;
@@ -259,7 +395,7 @@ describe('step-driven mode (no auto-drive)', () => {
   beforeEach(() => setBulkAutoDrive(false));
 
   it('startBulk does nothing until stepped; each step runs one slice per lane', async () => {
-    const job = startBulk(
+    const job = await startBulk(
       targets('dynadot', 'a.com', 'b.com', 'c.com'),
       AUTO_RENEW,
     );
@@ -286,7 +422,7 @@ describe('step-driven mode (no auto-drive)', () => {
   });
 
   it('runs a slice across registrars in parallel, up to each lane count', async () => {
-    const job = startBulk(
+    const job = await startBulk(
       [
         ...targets('namecheap', 'a.com', 'b.com', 'c.com'),
         ...targets('gandi', 'd.com'),
@@ -307,7 +443,7 @@ describe('step-driven mode (no auto-drive)', () => {
     applyDomainOp.mockImplementation(async (target: DomainTarget) =>
       resultFor({ ...target }, 'ok'),
     );
-    const job = startBulk(targets('dynadot', 'a.com'), AUTO_RENEW);
+    const job = await startBulk(targets('dynadot', 'a.com'), AUTO_RENEW);
     await stepBulk(job.id);
     await flushWrites();
     const stored = (await store.get('bulk-jobs', 'job')) as {
@@ -317,7 +453,10 @@ describe('step-driven mode (no auto-drive)', () => {
   });
 
   it('persists the job and reloads it after a "restart"', async () => {
-    const job = startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    const job = await startBulk(
+      targets('dynadot', 'a.com', 'b.com'),
+      AUTO_RENEW,
+    );
     await stepBulk(job.id);
     await flushWrites();
 
@@ -338,7 +477,9 @@ describe('step-driven mode (no auto-drive)', () => {
       ...resultFor(target, 'ok'),
       data: { authCode: 'SECRET' },
     }));
-    const job = startBulk(targets('dynadot', 'a.com'), { kind: 'authCode' });
+    const job = await startBulk(targets('dynadot', 'a.com'), {
+      kind: 'authCode',
+    });
     const s = await stepBulk(job.id);
     expect(s.job.results[0].data).toEqual({ authCode: 'SECRET' });
     await flushWrites();
@@ -348,12 +489,12 @@ describe('step-driven mode (no auto-drive)', () => {
   });
 
   it('cancel marks the remainder cancelled on the next step', async () => {
-    const job = startBulk(
+    const job = await startBulk(
       targets('dynadot', 'a.com', 'b.com', 'c.com'),
       AUTO_RENEW,
     );
     await stepBulk(job.id);
-    cancelBulk(job.id);
+    await cancelBulk(job.id);
     const s = await stepBulk(job.id);
     expect(s.job.status).toBe('cancelled');
     expect(s.job.counts).toMatchObject({ ok: 1, cancelled: 2 });
@@ -368,9 +509,13 @@ describe('step-driven mode (no auto-drive)', () => {
           release = (r) => res(r ?? resultFor(target));
         }),
     );
-    const job = startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    const job = await startBulk(
+      targets('dynadot', 'a.com', 'b.com'),
+      AUTO_RENEW,
+    );
     const p1 = stepBulk(job.id);
     const p2 = stepBulk(job.id);
+    await vi.waitFor(() => expect(applyDomainOp).toHaveBeenCalledTimes(1));
     release(resultFor({ registrar: 'dynadot', domainName: 'a.com' }));
     const [s1, s2] = await Promise.all([p1, p2]);
     expect(s1).toBe(s2);
@@ -382,7 +527,7 @@ describe('step-driven mode (no auto-drive)', () => {
   });
 
   it('driveBulk steps to completion honoring spacing', async () => {
-    const job = startBulk(
+    const job = await startBulk(
       targets('dynadot', 'a.com', 'b.com', 'c.com'),
       AUTO_RENEW,
     );
@@ -397,7 +542,7 @@ describe('step-driven mode (no auto-drive)', () => {
 describe('abandonInterruptedBulk', () => {
   it('closes out a job left running by a crash, recording the rest as cancelled', async () => {
     setBulkAutoDrive(false);
-    const job = startBulk(
+    const job = await startBulk(
       targets('dynadot', 'a.com', 'b.com', 'c.com'),
       AUTO_RENEW,
     );
@@ -405,27 +550,31 @@ describe('abandonInterruptedBulk', () => {
     await flushWrites();
     resetBulkMemory();
 
-    abandonInterruptedBulk();
+    await abandonInterruptedBulk();
     const after = getBulkJob()!;
     expect(after.status).toBe('cancelled');
     expect(after.counts).toMatchObject({ ok: 1, cancelled: 2 });
     expect(after.results[1].message).toMatch(/Interrupted/);
     expect(isBulkRunning()).toBe(false);
     // Idempotent, and a finished job is left alone.
-    abandonInterruptedBulk();
+    await abandonInterruptedBulk();
     expect(getBulkJob()!.counts.cancelled).toBe(2);
     // A new job can start afterwards.
-    expect(() =>
+    await expect(
       startBulk(targets('dynadot', 'z.com'), AUTO_RENEW),
-    ).not.toThrow();
+    ).resolves.toMatchObject({ status: 'running' });
   });
 
   it('accounts for targets that were mid-request when the process died', async () => {
     setBulkAutoDrive(false);
     // The request never returns — the "process" dies with it in flight.
     applyDomainOp.mockImplementation(() => new Promise(() => {}));
-    const job = startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    const job = await startBulk(
+      targets('dynadot', 'a.com', 'b.com'),
+      AUTO_RENEW,
+    );
     void stepBulk(job.id);
+    await vi.waitFor(() => expect(applyDomainOp).toHaveBeenCalledTimes(1));
     await flushWrites();
     const stored = (await store.get('bulk-jobs', 'job')) as {
       pending: unknown[];
@@ -435,7 +584,7 @@ describe('abandonInterruptedBulk', () => {
     expect(stored.pending).toHaveLength(1);
 
     resetBulkMemory();
-    abandonInterruptedBulk();
+    await abandonInterruptedBulk();
     const after = getBulkJob()!;
     expect(after.results).toHaveLength(2); // every selected domain reported
     expect(after.results.map((r) => [r.target.domainName, r.message])).toEqual([
@@ -445,14 +594,27 @@ describe('abandonInterruptedBulk', () => {
     expect(after.counts.cancelled).toBe(2);
   });
 
-  it('a stepping host (web) reconciles orphans before continuing', async () => {
+  it('a stepping host waits for a live claim, then recovers its expiry', async () => {
     setBulkAutoDrive(false);
     applyDomainOp.mockImplementationOnce(() => new Promise(() => {}));
-    const job = startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    const job = await startBulk(
+      targets('dynadot', 'a.com', 'b.com'),
+      AUTO_RENEW,
+    );
     void stepBulk(job.id);
+    await vi.waitFor(() => expect(applyDomainOp).toHaveBeenCalledTimes(1));
     await flushWrites();
-    resetBulkMemory(); // new isolate: nothing in flight here
-    vi.setSystemTime(Date.now() + 1000);
+    const { claim } = (await store.get('bulk-jobs', 'job')) as {
+      claim: { expiresAt: number };
+    };
+    resetBulkMemory(); // new isolate, but the original claim is still live
+    const waiting = await stepBulk(job.id);
+    expect(waiting.job.results).toEqual([]);
+    expect(waiting.nextAt).toBe(Date.now() + 5000);
+    vi.setSystemTime(claim.expiresAt - 1_000);
+    expect((await stepBulk(job.id)).nextAt).toBe(claim.expiresAt);
+    expect(applyDomainOp).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(claim.expiresAt + 1);
     const s = await stepBulk(job.id);
     expect(s.job.results.map((r) => [r.target.domainName, r.status])).toEqual([
       ['a.com', 'cancelled'],
@@ -462,8 +624,8 @@ describe('abandonInterruptedBulk', () => {
     expect(applyDomainOp).toHaveBeenCalledTimes(2);
   });
 
-  it('is a no-op with no job', () => {
-    expect(() => abandonInterruptedBulk()).not.toThrow();
+  it('is a no-op with no job', async () => {
+    await expect(abandonInterruptedBulk()).resolves.toBeUndefined();
     expect(getBulkJob()).toBeNull();
   });
 });
@@ -498,7 +660,7 @@ describe('the history a job writes', () => {
         return resultFor(target, 'ok');
       },
     );
-    startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
+    await startBulk(targets('dynadot', 'a.com', 'b.com'), AUTO_RENEW);
     await vi.runAllTimersAsync();
     await flushWrites();
 

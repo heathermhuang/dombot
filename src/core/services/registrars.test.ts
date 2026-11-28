@@ -46,17 +46,43 @@ const patchEntryData = (
   if (!entry) return;
   store[ns][key] = { ...entry, data: update(entry.data) };
 };
-const clearEntry = (ns: string, key: string) => {
-  delete store[ns][key];
-};
 vi.mock('./cache', () => ({
   readEntry: (ns: string, key: string) => readEntry(ns, key),
   readAll: (ns: string) => readAll(ns),
   writeEntry: (ns: string, key: string, data: unknown) =>
     writeEntry(ns, key, data),
+  prepareCachePut: (
+    ns: string,
+    key: string,
+    data: unknown,
+    fetchedAt = Date.now(),
+  ) => ({
+    write: async () => {
+      store[ns][key] = { data, fetchedAt };
+    },
+  }),
+  mergeCacheEntry: async (
+    ns: string,
+    key: string,
+    transform: (entry: Entry | undefined) => Entry | undefined,
+  ) => {
+    const current = store[ns][key];
+    const next = transform(current);
+    if (next !== undefined) store[ns][key] = next;
+    return { value: next ?? current };
+  },
   patchEntryData: (ns: string, key: string, u: (d: unknown) => unknown) =>
     patchEntryData(ns, key, u),
-  clearEntry: (ns: string, key: string) => clearEntry(ns, key),
+  prepareRegistrarAccountCacheRemoval: (accountId: string) => [
+    {
+      write: async () => {
+        delete store.portfolio[accountId];
+        for (const key of Object.keys(store.detail)) {
+          if (key.startsWith(`${accountId}:`)) delete store.detail[key];
+        }
+      },
+    },
+  ],
   isStale: () => false,
 }));
 
@@ -127,7 +153,8 @@ vi.mock('@aoxborrow/registrar-client', async (importOriginal) => {
 });
 
 const storedCredentials: Record<string, Record<string, string>> = {};
-vi.mock('./credentials', () => ({
+vi.mock('./credentials', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./credentials')>()),
   getStoredCredentials: (name: string) => storedCredentials[name] ?? {},
   setStoredCredentials: vi.fn(),
 }));
@@ -135,6 +162,13 @@ vi.mock('./credentials', () => ({
 const enabled: Record<string, boolean> = {};
 vi.mock('./registrar-state', () => ({
   isRegistrarEnabled: (name: string) => enabled[name] ?? true,
+  registrarEnablementWriteCheck: (name: string) => ({
+    ns: 'registrars',
+    key: 'disabled',
+    matches: async () => enabled[name] ?? true,
+  }),
+  refreshRegistrarEnablement: async () => {},
+  registrarEnablementCheck: () => undefined,
   setRegistrarEnabled: (name: string, v: boolean) => {
     enabled[name] = v;
   },
@@ -143,11 +177,13 @@ vi.mock('./registrar-state', () => ({
 const setTldRate = vi.fn();
 const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
-  clearPortalQuotesForAccount: vi.fn(),
+  prepareRegistrarPriceRemoval: () => [],
   usesPerNameQuote: () => false,
-  tldOf: (d: string) => d.slice(d.indexOf('.') + 1),
-  normalizeTld: (t: string) => t.trim().replace(/^\.+/, '').toLowerCase(),
-  setTldRate: (...a: unknown[]) => setTldRate(...a),
+  prepareTldRate: (...a: unknown[]) => ({
+    write: async () => {
+      setTldRate(...a);
+    },
+  }),
   resolvePricing: (...a: unknown[]) => resolvePricing(...a),
 }));
 

@@ -38,6 +38,9 @@ const getCachedDomainDetail = vi.fn<() => Record<string, unknown> | null>(
 );
 const getDomainDetail = vi.fn();
 const patchCachedDomain = vi.fn();
+const forDispatch =
+  vi.fn<(name: string) => Promise<ReturnType<typeof getRegistrarClient>>>();
+const connectionCurrent = vi.fn(async () => true);
 const getRegistrarClient = vi.fn((name: string) => {
   void name;
   return {
@@ -52,7 +55,17 @@ const getRegistrarClient = vi.fn((name: string) => {
   };
 });
 
-vi.mock('./registrars', () => ({
+const prepareDomainControlConnection = vi.fn(
+  async (...[name, accountId]: [string, string, unknown]) => ({
+    accountId,
+    client: getRegistrarClient(name),
+    isCurrent: connectionCurrent,
+    forDispatch: () => forDispatch(name),
+  }),
+);
+
+vi.mock('./registrars', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./registrars')>()),
   resolveDomainAccount: (registrar: string, _domain: string, id?: string) => ({
     registrar,
     id: id ?? registrar,
@@ -70,6 +83,8 @@ vi.mock('./registrars', () => ({
   getCachedDomainDetail: () => getCachedDomainDetail(),
   getDomainDetail: (...a: unknown[]) => getDomainDetail(...a),
   patchCachedDomain: (...a: unknown[]) => patchCachedDomain(...a),
+  prepareDomainControlConnection: (...args: [string, string, unknown]) =>
+    prepareDomainControlConnection(...args),
 }));
 
 const broadcastPortfolioChanged = vi.fn();
@@ -117,6 +132,10 @@ const fail = (message = ''): OperationResult => ({ success: false, message });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  connectionCurrent.mockReset().mockResolvedValue(true);
+  forDispatch
+    .mockReset()
+    .mockImplementation(async (name) => getRegistrarClient(name));
   getDomainFeatures.mockReturnValue(ALL_FEATURES);
   // Re-establish the client shape after clearAllMocks reset the factory.
   getRegistrarClient.mockReturnValue({
@@ -188,8 +207,53 @@ describe('applyDomainOp — happy paths and patches', () => {
       true,
       { signal: undefined },
       'dynadot',
+      expect.objectContaining({ accountId: 'dynadot' }),
     );
     expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes queued credential and claim authority to registrar control', async () => {
+    const admission = {
+      credentialVersion: 'fixture-version',
+      claim: {
+        isLive: () => true,
+        check: { ns: 'bulk-jobs', key: 'job', matches: async () => true },
+      },
+    };
+    setAutoRenewCached.mockResolvedValue(ok());
+    const result = await applyDomainOp(
+      target,
+      { kind: 'autoRenew', enabled: true },
+      { admission },
+    );
+    expect(result.status).toBe('ok');
+    expect(prepareDomainControlConnection).toHaveBeenCalledWith(
+      'dynadot',
+      'dynadot',
+      admission,
+    );
+  });
+
+  it('rechecks dispatch authority between DNS preflight and mutation', async () => {
+    getNameservers.mockResolvedValue(['ns1.dyna-ns.net', 'ns2.dyna-ns.net']);
+    getDnsRecords.mockResolvedValue([]);
+    const client = getRegistrarClient('dynadot');
+    forDispatch
+      .mockResolvedValueOnce(client)
+      .mockResolvedValueOnce(client)
+      .mockRejectedValueOnce(
+        new Error('The registrar account is disabled. No operation was sent.'),
+      );
+    const result = await applyDomainOp(target, {
+      kind: 'txtRecords',
+      values: ['fixture-verification'],
+    });
+    expect(result).toMatchObject({
+      status: 'failed',
+      message: expect.stringContaining('No operation was sent'),
+    });
+    expect(getDnsRecords).toHaveBeenCalledOnce();
+    expect(setDnsRecords).not.toHaveBeenCalled();
   });
 
   it('privacy: ok with {privacy} patch', async () => {
@@ -333,6 +397,7 @@ describe('applyDomainOp — renew', () => {
       2,
       { signal: undefined },
       'dynadot',
+      expect.objectContaining({ accountId: 'dynadot' }),
     );
     expect(recordRenewals).toHaveBeenCalledWith(
       [
@@ -519,12 +584,13 @@ describe('applyDomainOp — a write whose outcome is unknown', () => {
         'example.com',
         true,
         'dynadot',
+        false,
+        expect.objectContaining({ accountId: 'dynadot' }),
       );
       expect(patchCachedDomain).toHaveBeenCalledWith(
-        'dynadot',
+        expect.objectContaining({ accountId: 'dynadot' }),
         'example.com',
         { autoRenew: true },
-        'dynadot',
       );
       expect(broadcastPortfolioChanged).toHaveBeenCalledOnce();
       expect(setAutoRenewCached).toHaveBeenCalledOnce();
@@ -851,6 +917,19 @@ describe('applyDomainOp — approveTransfer', () => {
     expect(r.message).toMatch(/safe to try again/);
     expect(getDomainDetail).not.toHaveBeenCalled();
   });
+});
+
+it('withholds an auth code after the registrar connection loses authority', async () => {
+  getAuthCode.mockImplementationOnce(async () => {
+    connectionCurrent.mockResolvedValue(false);
+    return 'synthetic-revoked-code';
+  });
+  const result = await applyDomainOp(target, { kind: 'authCode' });
+  expect(result).toMatchObject({
+    status: 'failed',
+    message: expect.stringContaining('connection changed while reading'),
+  });
+  expect(result.data).toBeUndefined();
 });
 
 describe('getTransferOut', () => {

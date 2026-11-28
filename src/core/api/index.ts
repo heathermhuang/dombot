@@ -3,10 +3,14 @@ import {
   parkioSourceStatus,
 } from '../services/parkio-projection';
 import { z } from 'zod';
-import type { DombotApi, DomainTarget } from '../../shared/ipc';
+import type { ApiMethodName, DombotApi } from '../../shared/ipc';
 import { clearAll, clearRegistrarCaches } from '../services/cache';
-import { applyDomainOp, getTransferOut } from '../services/domain-ops';
-import { missingFeatureReason } from '../../shared/domain-ops';
+import {
+  applyDomainOp,
+  getUrlForwarding,
+  getEmailForwarding,
+  getTransferOut,
+} from '../services/domain-ops';
 import {
   advanceMarketBulk,
   cancelBulk,
@@ -58,11 +62,9 @@ import {
 import { lookupRegistrations } from '../services/registration-lookup';
 import {
   getRenewalPricingStatus,
-  stepRenewalPricing,
   getRegistrarCatalog,
   connectRegistrarAccount,
   removeRegistrarAccount,
-  resolveDomainAccount,
   getCachedDetail,
   getCachedPortfolio,
   getConfiguredRegistrars,
@@ -71,9 +73,7 @@ import {
   getPortfolioPricing,
   getRegistrarRenewalQuote,
   getRegistrationQuote,
-  getRegistrarClient,
   getRegistrarCredentialValues,
-  getDomainFeatures,
   getRegistrarMetadata,
   testRegistrarAccount,
   saveRegistrarCredentials,
@@ -87,7 +87,7 @@ import {
   testProxy,
 } from '../services/proxies';
 import { getSettings, updateSettings } from '../services/settings';
-import { restartAutoSync } from '../services/auto-sync';
+import { restartAutoSync, stepRenewalPricing } from '../services/auto-sync';
 import { getRevisions, trackRevisions } from '../revision';
 import { getAppIdentity } from '../app-info';
 import { exportBundle, importBundle } from '../storage/bundle';
@@ -99,6 +99,7 @@ import {
   revokeMcpClient,
 } from '../mcp/oauth';
 import * as s from './schemas';
+import { domainDeletionArgsSchema } from '../../shared/domain-deletion';
 import { createAccount, renameAccount } from '../services/accounts';
 import {
   deleteMarketListings,
@@ -119,7 +120,7 @@ import {
   connectMarketAccount,
   linkMarketAccount,
   getMarketCredentials,
-  marketAdapter,
+  getMarketListingDefaults,
   marketAccountViews,
   removeMarketAccount,
   renameMarketAccount,
@@ -149,15 +150,6 @@ import { broadcastPortfolioChanged } from '../events';
 // `coreMethods` covers everything host-agnostic. A host supplies the rest
 // (`getAppInfo`, `saveTextFile`, the MCP server status…) as its own table and
 // merges the two; `ApiTable` makes the compiler check the union is complete.
-
-/** The request/response methods of DombotApi (everything but `onX`). */
-export type ApiMethodName = {
-  [K in keyof DombotApi]: DombotApi[K] extends (
-    ...args: never[]
-  ) => Promise<unknown>
-    ? K
-    : never;
-}[keyof DombotApi];
 
 type Args<K extends ApiMethodName> = Parameters<DombotApi[K]>;
 type Result<K extends ApiMethodName> = Awaited<ReturnType<DombotApi[K]>>;
@@ -224,14 +216,17 @@ export async function invoke<K extends ApiMethodName>(
   return entry.handler(...(parsed.data as Args<K>));
 }
 
-/** Throws a plain message when the account lacks an extended read feature. */
-function requireFeature(target: DomainTarget, feature: string, what: string) {
-  if (!getDomainFeatures(target).includes(feature)) {
-    throw new Error(missingFeatureReason(target.registrar, feature, what));
-  }
-}
-
 const none = z.tuple([]);
+
+export const deleteDomainsMethod = (
+  afterDeletion?: (removed: string[], requested: string[]) => Promise<void>,
+) =>
+  method<'deleteDomains'>(domainDeletionArgsSchema, async (names) => {
+    const removed = deleteDomains(names, new Set(heldNames().keys()));
+    await afterDeletion?.(removed, names);
+    return listEvents();
+  });
+
 // Shape only; the service validates scheme, host and address ranges.
 const proxyInput = z.object({
   url: z.string().max(2048),
@@ -305,7 +300,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
 
   // ── Data bundle (backup / move / secret rotation) ──────────────────────────
   // Plain text both ways; the client seals/opens with the passphrase
-  // (src/shared/bundle-seal.ts) so the key stretching stays off the Worker.
+  // (src/shared/bundle-seal.mjs) so the key stretching stays off the Worker.
   exportData: method(none, async () => exportBundle(getAppIdentity())),
   importData: method(z.tuple([z.string()]), async (text) => {
     const result = await importBundle(text);
@@ -422,32 +417,9 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     async (target, op) => applyDomainOp(target, op),
   ),
   // Forwarding reads back the per-row dialogs. Live — not part of the cache.
-  getUrlForwarding: method(z.tuple([s.domainTarget]), async (target) => {
-    requireFeature(target, 'getDomainForwarding', 'URL forwarding');
-    return getRegistrarClient(
-      target.registrar,
-      resolveDomainAccount(
-        target.registrar,
-        target.domainName,
-        target.accountId,
-      ).id,
-    ).getDomainForwarding(target.domainName);
-  }),
-  getEmailForwarding: method(z.tuple([s.domainTarget]), async (target) => {
-    requireFeature(target, 'getEmailForwarding', 'email forwarding');
-    return getRegistrarClient(
-      target.registrar,
-      resolveDomainAccount(
-        target.registrar,
-        target.domainName,
-        target.accountId,
-      ).id,
-    ).getEmailForwarding(target.domainName);
-  }),
-  // The pending sale's transfer-out, behind its Approve transfer. Live too.
-  getTransferOut: method(z.tuple([s.domainTarget]), async (target) =>
-    getTransferOut(target),
-  ),
+  getUrlForwarding: method(z.tuple([s.domainTarget]), getUrlForwarding),
+  getEmailForwarding: method(z.tuple([s.domainTarget]), getEmailForwarding),
+  getTransferOut: method(z.tuple([s.domainTarget]), getTransferOut),
 
   // ── Bulk jobs ─────────────────────────────────────────────────────────────
   startBulk: method(
@@ -455,7 +427,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     async (targets, op) => startBulk(targets, op),
   ),
   cancelBulk: method(z.tuple([z.string()]), async (jobId) => {
-    cancelBulk(jobId);
+    await cancelBulk(jobId);
   }),
   getBulkJob: method(none, async () => getBulkJob()),
   stepBulk: method(z.tuple([z.string()]), async (jobId) => stepBulk(jobId)),
@@ -639,7 +611,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   // runs it a little (a few names on Atom); the desktop drives it itself.
   advanceMarketBulk: method(none, async () => advanceMarketBulk(10_000)),
   cancelMarketBulk: method(z.tuple([z.string()]), async (jobId) => {
-    cancelMarketBulk(jobId);
+    await cancelMarketBulk(jobId);
   }),
   relistMarketListings: method(
     z.tuple([s.marketAccountId, s.marketNames, s.relistMode.optional()]),
@@ -668,15 +640,12 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     ]),
     async (id, saleId, message) => sendSaleMessage(id, saleId, message),
   ),
-  getMarketListingDefaults: method(z.tuple([s.marketAccountId]), async (id) => {
-    const adapter = marketAdapter(id);
-    if (!adapter.getListingDefaults) {
-      throw new Error(
-        `Listing defaults are not supported for ${adapter.market}.`,
-      );
-    }
-    return { ...(await adapter.getListingDefaults()) };
-  }),
+  getMarketListingDefaults: method(
+    z.tuple([s.marketAccountId]),
+    async (id) => ({
+      ...(await getMarketListingDefaults(id)),
+    }),
+  ),
   setMarketListingDefaults: method(
     z.tuple([s.marketAccountId, s.marketListingDefaults]),
     async (id, settings) => setMarketListingDefaults(id, settings),
@@ -731,13 +700,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     deleteUserEvent(id);
     return listEvents();
   }),
-  deleteDomains: method(
-    z.tuple([s.domainNameList.min(1)]),
-    async (domainNames) => {
-      deleteDomains(domainNames, new Set(heldNames().keys()));
-      return listEvents();
-    },
-  ),
+  deleteDomains: deleteDomainsMethod(),
 
   // ── Events (polling) ──────────────────────────────────────────────────────
   getRevisions: method(none, async () => ({

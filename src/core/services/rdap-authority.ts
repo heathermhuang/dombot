@@ -1,4 +1,5 @@
 import { Namespace } from '../storage/namespace';
+import { readBoundedUtf8 } from '../../shared/bounded-utf8';
 
 const bootstrap = new Namespace<{
   services: [string[], string[]][];
@@ -9,31 +10,10 @@ const MAX_BYTES = 1_000_000;
 
 /** Bounded public RDAP/bootstrap JSON; no response body is kept in the cache. */
 export async function readRdapJson(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw Error('Empty RDAP response');
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BYTES) throw Error('RDAP response too large');
-      chunks.push(value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return JSON.parse(new TextDecoder().decode(bytes));
+  if (!response.body) throw Error('Empty RDAP response');
+  return JSON.parse(
+    await readBoundedUtf8(response.body, MAX_BYTES, 'RDAP response too large'),
+  );
 }
 
 function safeAuthority(value: string): string | null {

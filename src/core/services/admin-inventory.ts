@@ -7,12 +7,8 @@ import {
 import { getImportedDomains } from './imported-domains';
 import { listEvents } from './domain-events';
 import { readEntry } from './cache';
-import { importedRows } from '../../shared/imported-domains';
-import {
-  ownershipByDomain,
-  archiveRows,
-  standingOf,
-} from '../../shared/ownership';
+import { buildPortfolioInventory } from '../../shared/portfolio-inventory';
+import { ownershipByDomain, standingOf } from '../../shared/ownership';
 import { domainKey } from '../../shared/account-key';
 import { toAscii } from '../../shared/domain-name';
 import { currencyInfo } from '../../shared/money';
@@ -60,16 +56,22 @@ export function projectAdminInventory(
   at = Date.now(),
 ): AdminInventory {
   const ownership = ownershipByDomain(input.events);
-  const live = [
-    ...input.domains,
-    ...importedRows(input.imported, input.domains),
-  ];
-  const domains = [...live, ...archiveRows(ownership, live, input.metadata)];
+  const inventory = buildPortfolioInventory(
+    input.domains,
+    input.imported,
+    ownership,
+    input.metadata,
+  );
+  const domains = [...inventory.live, ...inventory.archived];
   const multiplicity = new Map<string, number>();
+  const archivedDomains = new Set<Domain>();
   for (const domain of domains) {
     const name = toAscii(domain.domainName);
-    if (!standingOf(domain, ownership.get(name)).archived)
+    if (standingOf(domain, ownership.get(name), undefined, at).archived) {
+      archivedDomains.add(domain);
+    } else {
       multiplicity.set(name, (multiplicity.get(name) ?? 0) + 1);
+    }
   }
   const accounts = new Map(
     input.metadata.map((account) => [
@@ -112,7 +114,7 @@ export function projectAdminInventory(
         domain.accountLabel ??
         (domain.source === 'imported' ? 'Imported' : 'Default'),
       source: domain.source,
-      archived: standingOf(domain, ownership.get(name)).archived,
+      archived: archivedDomains.has(domain),
       departed: Boolean(domain.departed),
       ambiguous: (multiplicity.get(name) ?? 0) > 1,
       expiresAt: time(detail?.expirationDate ?? domain.expirationDate),

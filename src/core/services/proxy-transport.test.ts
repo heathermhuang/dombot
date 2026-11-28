@@ -16,6 +16,7 @@ import {
 import {
   configureStore,
   flushWrites,
+  getStore,
   hydrateStores,
 } from '../storage/namespace';
 import { MemoryDocStore } from '../storage/doc-store';
@@ -24,10 +25,9 @@ import { exportBundle, importBundle } from '../storage/bundle';
 import { getStoredCredentials, setStoredCredentials } from './credentials';
 import { listAccounts } from './accounts';
 import { configureManagedProxy } from './managed-proxy';
+import { getProxyProfile, listProxyProfiles } from './proxy-profiles';
 import {
-  getProxyProfile,
   getProxySettings,
-  listProxyProfiles,
   migrateLegacyProxies,
   removeProxyProfile,
   saveProxyProfile,
@@ -578,6 +578,155 @@ describe('host-managed registrar defaults', () => {
         ]),
       ).toBe(saved);
       expect(getRegistrarClient(name)).toBe(client);
+    },
+  );
+
+  it.each(['before dispatch', 'during reply'] as const)(
+    'rejects a revoked managed-route diagnostic %s without switching the saved route',
+    async (stage) => {
+      const custom = {
+        url: 'https://own:password@1.1.1.1:8080/',
+        egressIp: '1.0.0.1',
+      };
+      await saveProxyProfile(custom);
+      await saveRegistrarCredentials('namecheap', credentials, undefined, true);
+      const client = getRegistrarClient('namecheap');
+      const disable = () =>
+        getStore().put('registrars', 'disabled', ['namecheap']);
+      transport.mockClear();
+      transport.mockImplementation(async () => {
+        await disable();
+        return new Response(xml);
+      });
+      if (stage === 'before dispatch') await disable();
+      await expect(
+        testRegistrarAccount('namecheap', undefined, true),
+      ).rejects.toThrow(
+        stage === 'before dispatch'
+          ? /disabled.*No operation was sent/
+          : /connection changed while reading/i,
+      );
+      expect(transport).toHaveBeenCalledTimes(
+        stage === 'before dispatch' ? 0 : 1,
+      );
+      if (stage === 'during reply')
+        expect(transport.mock.calls[0][0]).toEqual(proxy);
+      expect(getRegistrarClient('namecheap')).toBe(client);
+      expect(getProxyProfile()).toMatchObject(custom);
+    },
+  );
+
+  it('withholds a candidate verified over a superseded managed route', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    transport.mockImplementation(async (sent) => {
+      expect(sent).toEqual(proxy);
+      entered.resolve();
+      await release.promise;
+      return new Response(xml);
+    });
+    const connect = connectRegistrarAccount(
+      'namecheap',
+      credentials,
+      'Candidate',
+    );
+    try {
+      await Promise.race([
+        entered.promise,
+        connect.then(() => {
+          throw new Error('Expected the candidate validation to pause.');
+        }),
+      ]);
+      configureManagedProxy(
+        'https://replacement:fixture@1.1.1.1:8080/',
+        '1.0.0.1',
+      );
+      release.resolve();
+      await expect(connect).rejects.toThrow(
+        /connection route changed during validation/,
+      );
+      expect(await getStore().list('registrar-accounts')).toEqual({});
+      expect(await getStore().list('registrar-credentials')).toEqual({});
+      expect(transport).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([connect]);
+    }
+  });
+
+  it('can verify and publish candidate credentials while the default account is disabled', async () => {
+    await getStore().put('registrars', 'disabled', ['namecheap']);
+    await hydrateStores();
+    transport.mockImplementation(async () => new Response(xml));
+    const result = await connectRegistrarAccount(
+      'namecheap',
+      credentials,
+      'Candidate',
+    );
+    expect(result).toMatchObject({
+      success: true,
+      account: { registrar: 'namecheap', label: 'Candidate' },
+    });
+    expect(result.success && result.account.id).not.toBe('namecheap');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0]).toEqual(proxy);
+    expect(await getStore().get('registrars', 'disabled')).toEqual([
+      'namecheap',
+    ]);
+  });
+
+  it.each([
+    'replace profile',
+    'rename profile',
+    'change unrelated profile',
+  ] as const)(
+    'qualifies a saved-route diagnostic across %s',
+    async (action) => {
+      await saveProxyProfile({
+        url: 'https://own:fixture@1.1.1.1:8080/',
+        egressIp: '1.0.0.1',
+      });
+      await saveRegistrarCredentials('namecheap', credentials, undefined, true);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      transport.mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return new Response(xml);
+      });
+      const pending = testRegistrarAccount('namecheap');
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw Error('Expected the existing proxy read to pause');
+          }),
+        ]);
+        const profile = getProxyProfile()!;
+        if (action === 'replace profile') {
+          await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+        } else if (action === 'rename profile') {
+          await getStore().put('registrar-proxies', profile.id, {
+            ...profile,
+            label: 'Renamed',
+          });
+        } else {
+          await saveProxyProfile(
+            { url: proxy.url, egressIp: proxy.ip },
+            'other',
+          );
+        }
+        release.resolve();
+        if (action === 'replace profile')
+          await expect(pending).rejects.toThrow(
+            /connection changed while reading/i,
+          );
+        else await expect(pending).resolves.toMatchObject({ success: true });
+        expect(transport.mock.calls[0][0].ip).toBe('1.0.0.1');
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
     },
   );
 

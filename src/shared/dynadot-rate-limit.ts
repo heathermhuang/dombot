@@ -1,11 +1,45 @@
 import { z } from 'zod';
-export const dynadotCircuitSchema = z.object({
-  state: z.enum(['open', 'half_open', 'attention_required']),
-  reason: z.literal('failed_request_ip'),
-  scope: z.literal('global'),
-  probes: z.number().int().min(0).max(3),
-  notBefore: z.number().int().nonnegative().safe(),
-});
+import { DYNADOT_ENDPOINTS, type DynadotEndpoint } from './dynadot-request';
+import {
+  dynadotCircuitSchema,
+  type DynadotCircuitStatus,
+} from './dynadot-circuit';
+
+const CIRCUIT_HEADER = 'X-DomBot-Dynadot-Circuit';
+export const DYNADOT_SHARED_COOLDOWN_MARKER = '[dynadot:shared-cooldown]';
+export const DYNADOT_LOCAL_COOLDOWN_MARKER = '[dynadot:local-cooldown]';
+
+/** Recognize a deferral issued by an application queue. */
+export function readDynadotCooldownSource(
+  message: string,
+): 'local' | 'shared' | undefined {
+  if (message.includes(DYNADOT_SHARED_COOLDOWN_MARKER)) return 'shared';
+  if (message.includes(DYNADOT_LOCAL_COOLDOWN_MARKER)) return 'local';
+}
+
+/** Replace upstream circuit metadata with the scheduler's sanitized status. */
+export function setDynadotCircuitHeader(
+  headers: Headers,
+  circuit?: DynadotCircuitStatus,
+): void {
+  if (circuit) headers.set(CIRCUIT_HEADER, JSON.stringify(circuit));
+  else headers.delete(CIRCUIT_HEADER);
+}
+
+/** Consume the internal circuit header before passing the response to the SDK. */
+export function takeDynadotCircuitHeader(
+  headers: Headers,
+): DynadotCircuitStatus | undefined {
+  const raw = headers.get(CIRCUIT_HEADER);
+  headers.delete(CIRCUIT_HEADER);
+  if (!raw) return;
+  try {
+    const parsed = dynadotCircuitSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return;
+  }
+}
 
 export const dynadotRateLimitSchema = z.object({
   reason: z.enum([
@@ -18,7 +52,7 @@ export const dynadotRateLimitSchema = z.object({
   ]),
   circuit: dynadotCircuitSchema.optional(),
   outcome: z.enum(['failed_request_ip', 'uncertain']).optional(),
-  endpoint: z.enum(['inventory', 'account', 'pricing', 'other']),
+  endpoint: z.enum(DYNADOT_ENDPOINTS),
   format: z.enum(['json', 'xml', 'html', 'text', 'empty']),
   retryAfterSeconds: z.number().int().positive().safe(),
   retryAfterSource: z.enum(['seconds', 'date', 'fallback']),
@@ -29,6 +63,7 @@ export const dynadotRateLimitSchema = z.object({
     .optional(),
 });
 export type DynadotRateLimit = z.infer<typeof dynadotRateLimitSchema>;
+export const DYNADOT_RETRY_FALLBACK_SECONDS = 60;
 const MARKER = '[dynadot429:';
 
 /** Reject malformed/out-of-range delays while retaining valid long cooldowns. */
@@ -50,23 +85,16 @@ export function dynadotRetryAfter(
     if (Number.isFinite(date) && date > now)
       return { seconds: Math.ceil((date - now) / 1000), source: 'date' };
   }
-  return { seconds: 60, source: 'fallback' };
+  return { seconds: DYNADOT_RETRY_FALLBACK_SECONDS, source: 'fallback' };
 }
 
 /** Inspect a bounded prefix in memory; persist only allowlisted categories.
  * Neither the URL, response text, arbitrary headers nor account data survive. */
 export function inspectDynadotRateLimit(
-  input: RequestInfo | URL,
+  endpoint: DynadotEndpoint,
   headers: Headers,
   bytes: Uint8Array,
 ): DynadotRateLimit {
-  const url = new URL(
-    typeof input === 'string'
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url,
-  );
   const text = new TextDecoder().decode(bytes.subarray(0, 8192)).trim();
   const format = !text
     ? 'empty'
@@ -113,16 +141,7 @@ export function inspectDynadotRateLimit(
   return {
     reason,
     format,
-    endpoint:
-      url.pathname === '/restful/v2/domains'
-        ? 'inventory'
-        : url.pathname === '/restful/v2/accounts/info'
-          ? 'account'
-          : url.pathname === '/api3.json' ||
-              url.pathname.endsWith('/bulk_search') ||
-              /^\/restful\/v2\/domains\/[^/]+\/search$/.test(url.pathname)
-            ? 'pricing'
-            : 'other',
+    endpoint,
     retryAfterSeconds: retry.seconds,
     retryAfterSource: retry.source,
     ...(requestId.success ? { requestId: requestId.data } : {}),
@@ -136,6 +155,22 @@ export function inspectDynadotRateLimit(
 export function encodeDynadotRateLimit(value: DynadotRateLimit): string {
   return MARKER + JSON.stringify(dynadotRateLimitSchema.parse(value)) + ']';
 }
+export function encodeDynadotUncertainRecovery(
+  circuit: DynadotCircuitStatus,
+  format: 'empty' | 'json',
+  now = Date.now(),
+): string {
+  return encodeDynadotRateLimit({
+    reason: 'failed_request_ip',
+    endpoint: 'inventory',
+    format,
+    outcome: 'uncertain',
+    circuit,
+    retryAfterSeconds: Math.max(1, Math.ceil((circuit.notBefore - now) / 1000)),
+    retryAfterSource: 'fallback',
+  });
+}
+
 export function readDynadotRateLimit(
   error: unknown,
 ): DynadotRateLimit | undefined {
@@ -151,48 +186,5 @@ export function readDynadotRateLimit(
     return parsed.success ? parsed.data : undefined;
   } catch {
     return;
-  }
-}
-
-/** Exact read purpose; callers never supply a pricing/inventory label. */
-export function dynadotPurpose(
-  url: URL,
-  method = 'GET',
-): 'inventory' | 'pricing' | 'other' {
-  if (method.toUpperCase() !== 'GET') return 'other';
-  if (url.pathname === '/restful/v2/domains') return 'inventory';
-  if (
-    /^\/restful\/v2\/domains\/(?:[^/]+\/search|bulk_search)$/.test(
-      url.pathname,
-    ) ||
-    (url.pathname === '/api3.json' &&
-      url.searchParams.get('command') === 'renew' &&
-      url.searchParams.get('price_check') === '1')
-  )
-    return 'pricing';
-  return 'other';
-}
-/** A transport 200 is insufficient; empty inventories must still be explicit. */
-export function validDynadotInventory(
-  status: number,
-  bytes: Uint8Array,
-): boolean {
-  if (status !== 200 || bytes.byteLength > 2 * 1024 * 1024) return false;
-  try {
-    const data = JSON.parse(new TextDecoder().decode(bytes));
-    return (
-      data?.code === 200 &&
-      !data.error &&
-      Array.isArray(data?.data?.domain_info_list) &&
-      data.data.domain_info_list.every(
-        (d: { domain_name?: unknown } | null) =>
-          typeof d?.domain_name === 'string' &&
-          d.domain_name.length > 0 &&
-          d.domain_name.length <= 253 &&
-          !/\s|\//.test(d.domain_name),
-      )
-    );
-  } catch {
-    return false;
   }
 }

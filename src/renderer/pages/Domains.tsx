@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import {
   Collapsible,
   CollapsibleContent,
@@ -56,7 +57,6 @@ import type {
   DomainTarget,
   Folder,
   RegistrarName,
-  RegistrationLookup,
   RenewalPricing,
 } from '../../shared/ipc';
 import { LockClosedIcon, LockOpenIcon } from '@heroicons/react/20/solid';
@@ -64,7 +64,6 @@ import { toast } from 'sonner';
 import { DomainEventType } from '../../shared/domain-events';
 import {
   ARCHIVE_LABELS,
-  archiveRows,
   ownershipByDomain,
   hasPastReportedExpiry,
   standingOf,
@@ -72,7 +71,7 @@ import {
   type Standing,
 } from '../../shared/ownership';
 import { isOpenAlert, resolvedIds } from '../../shared/sync-diff';
-import { ARCHIVE_LABEL, accountName } from '../lib/domain-history';
+import { ARCHIVE_LABEL } from '../lib/domain-history';
 import {
   ImportedRegistrarIcon,
   RegistrarLogo,
@@ -91,8 +90,12 @@ import {
   BulkSaleDialog,
 } from '../components/actions/OwnershipDialogs';
 import { useAppStore } from '../store/app';
-import { domainsCsvFilename, domainsToCsv } from '../../shared/domain-csv';
-import { importedRows } from '../../shared/imported-domains';
+import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRows } from '../store/portfolio-snapshot';
+import { domainsCsvFilename } from '../../shared/domain-csv';
+import { inventoryCsv } from '../lib/domain-export';
+import { projectArchivedRegistration } from '../lib/archive-registration';
+import { buildPortfolioInventory } from '../../shared/portfolio-inventory';
 import { SALE_STEP_LABEL, saleSourceLabel } from '../lib/sales';
 import { nameserverGroup } from '../lib/nameservers';
 import {
@@ -269,24 +272,9 @@ function nameCount(rows: Domain[]): number {
   return new Set(rows.map((d) => toAscii(d.domainName))).size;
 }
 
-function tldOf(domainName: string): string {
-  const dot = domainName.indexOf('.');
-  return dot === -1 ? '' : domainName.slice(dot + 1).toLowerCase();
-}
-
 /** A registrar's display name, falling back to its raw id. */
 function registrarLabel(id: string, labels: RegistrarLabels): string {
   return labels[id] ?? id;
-}
-
-/** RDAP's own registrar name, IANA ID and reseller, for the cell's tooltip. */
-function registrarDetail(lookup: RegistrationLookup): string | undefined {
-  const parts = [
-    lookup.registrar,
-    lookup.registrarIanaId != null ? `IANA ${lookup.registrarIanaId}` : null,
-    lookup.reseller ? `reseller ${lookup.reseller}` : null,
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
 function toTime(date: Date | null): number | null {
@@ -1041,7 +1029,6 @@ export default function Domains() {
     refreshTick,
     registrars,
     loadRegistrars,
-    enriched,
     enriching,
     enrichVisible,
     loadAllDetail,
@@ -1065,6 +1052,7 @@ export default function Domains() {
     registrationLookups,
     loadRegistrationLookups,
   } = useAppStore();
+  const enriched = useAppStore(selectDisplayedDetail);
 
   // Market columns, the Listings view and the Markets filter only appear once
   // a market account is connected.
@@ -1321,37 +1309,40 @@ export default function Domains() {
   // Overlay lazily-fetched per-domain detail (nameservers/privacy/lock) onto the
   // fast summary. Filtering, sorting, and rendering all use this merged view.
   // Names you added that no account reports join the registrar rows.
-  const importedList = useMemo(
-    () => importedRows(importedDomains, portfolio),
-    [importedDomains, portfolio],
+  const inventory = useMemo(
+    () =>
+      buildPortfolioInventory(
+        portfolio,
+        importedDomains,
+        ownership,
+        registrars,
+      ),
+    [portfolio, importedDomains, ownership, registrars],
   );
+  const importedList = inventory.imported;
   const merged = useMemo(
     () => [
-      ...portfolio.map((d) =>
-        enriched[domainKey(d)]
-          ? {
-              ...enriched[domainKey(d)],
-              accountId: d.accountId,
-              accountLabel: d.accountLabel,
-            }
-          : d,
-      ),
+      ...projectInventoryRows(portfolio, enriched),
       ...importedList,
       ...(listingsView
-        ? marketObservationRows(marketListings, [...portfolio, ...importedList])
+        ? marketObservationRows(marketListings, inventory.live)
         : []),
     ],
-    [portfolio, enriched, importedList, listingsView, marketListings],
+    [
+      portfolio,
+      enriched,
+      importedList,
+      inventory.live,
+      listingsView,
+      marketListings,
+    ],
   );
 
   // Names in Archive that no registrar reports any more. They're not in
   // `merged`; the Archive view is what shows them.
   const listed = useMemo(
-    () => [
-      ...merged,
-      ...archiveRows(ownership, [...portfolio, ...importedList], registrars),
-    ],
-    [merged, ownership, portfolio, importedList, registrars],
+    () => [...merged, ...inventory.archived],
+    [merged, inventory.archived],
   );
 
   // Archive asks RDAP for names that have left, so created and expires stay
@@ -1376,35 +1367,15 @@ export default function Domains() {
     void loadRegistrationLookups(departedKey.split('\n'));
   }, [departedKey, loadRegistrationLookups]);
 
-  const shown = useMemo(() => {
-    if (!archiveView) return listed;
-    return listed.map((d) => {
-      if (!d.departed) return d;
-      const lookup = registrationLookups[toAscii(d.domainName)];
-      if (lookup === undefined) return { ...d, registrationPending: true };
-      if (lookup === null) return { ...d, registrationPending: false };
-      if (!lookup.registered) {
-        return {
-          ...d,
-          registrationPending: false,
-          unregistered: true,
-          createdDate: null,
-          expirationDate: null,
-        };
-      }
-      return {
-        ...d,
-        registrationPending: false,
-        unregistered: false,
-        registrationRegistrar:
-          lookup.registrarLabel ?? lookup.registrar ?? undefined,
-        registrationRegistrarDetail: registrarDetail(lookup),
-        registrationRegistrarId: lookup.mappedRegistrar ?? undefined,
-        createdDate: lookup.created ? new Date(lookup.created) : null,
-        expirationDate: lookup.expires ? new Date(lookup.expires) : null,
-      };
-    });
-  }, [listed, archiveView, registrationLookups]);
+  const shown = useMemo(
+    () =>
+      archiveView
+        ? listed.map((row) =>
+            projectArchivedRegistration(row, registrationLookups),
+          )
+        : listed,
+    [listed, archiveView, registrationLookups],
+  );
 
   // Each shown row's standing (shared/ownership.ts): Owned with its derived
   // states, or Archive and why.
@@ -2428,22 +2399,7 @@ export default function Domains() {
   // native save dialog in main.
   async function exportCsv(rows: Domain[] = filtered) {
     try {
-      const csv = domainsToCsv(rows, {
-        registrarLabels: portfolioRegistrarLabels,
-        folders,
-        assignments: folderAssignments,
-        purchases,
-        listPrices,
-        pricing,
-        manualPrices: await window.api.getManualPrices(),
-        statusOf: (d) => {
-          const st = standingOfRow(d);
-          return st.label ?? (st.salePending ? 'sold' : null);
-        },
-        accountName: (d) =>
-          accountName(registrars, d.accountId ?? d.registrar) ??
-          registrarLabel(d.registrar, portfolioRegistrarLabels),
-      });
+      const csv = await inventoryCsv(rows, now);
       const result = await window.api.saveTextFile(csv, domainsCsvFilename());
       if (!result.saved) return; // user cancelled the dialog
       const name = result.path?.split(/[/\\]/).pop() ?? 'file';

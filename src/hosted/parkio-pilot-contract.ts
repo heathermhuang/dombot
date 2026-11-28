@@ -1,11 +1,15 @@
-import { parseCsv } from '../shared/csv';
+import { decodeBase64, encodeBase64 } from '../shared/base64.mjs';
+import { hasStrictCsvQuoting, parseCsv } from '../shared/csv';
+import {
+  PARKIO_MAX_BYTES,
+  PARKIO_MAX_ROWS,
+  readParkioResponseText,
+} from '../shared/parkio';
 import { assertDomainName } from '../shared/domain-name';
 
 export const PARKIO_ORIGIN = 'https://park.io';
 export const PILOT_LOGIN_MS = 10 * 60_000;
 export const PILOT_RETENTION_MS = 24 * 60 * 60_000;
-export const PILOT_MAX_BYTES = 2 * 1024 * 1024;
-export const PILOT_MAX_ROWS = 10_000;
 
 export class PilotError extends Error {
   constructor(public readonly code: string) {
@@ -107,46 +111,12 @@ export function cookieHeader(
 
 export type PilotHolding = { domain: string; expirationDate: string | null };
 
-/** Reject broken quoting before using the shared, deliberately forgiving tokenizer. */
-function strictCsv(text: string) {
-  let quoted = false,
-    start = true,
-    afterQuote = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c === '"') {
-        if (text[i + 1] === '"') i++;
-        else {
-          quoted = false;
-          afterQuote = true;
-        }
-      }
-    } else if (c === ',' || c === '\r' || c === '\n') {
-      start = true;
-      afterQuote = false;
-    } else if (c === '"') {
-      if (!start || afterQuote) throw new PilotError('invalid_csv');
-      quoted = true;
-      start = false;
-    } else {
-      if (afterQuote) throw new PilotError('invalid_csv');
-      start = false;
-    }
-  }
-  if (quoted) throw new PilotError('invalid_csv');
-}
-
-export function parsePilotCsv(text: string): {
-  holdings: PilotHolding[];
-  headers: string[];
-  expiryAvailable: boolean;
-} {
-  if (new TextEncoder().encode(text).length > PILOT_MAX_BYTES)
+function parsePilotExport(text: string) {
+  if (new TextEncoder().encode(text).length > PARKIO_MAX_BYTES)
     throw new PilotError('export_too_large');
   const clean = text.replace(/^\uFEFF/, '');
   if (!clean || /^\s*</.test(clean)) throw new PilotError('not_csv');
-  strictCsv(clean);
+  if (!hasStrictCsvQuoting(clean)) throw new PilotError('invalid_csv');
   const [rawHeaders, ...rows] = parseCsv(clean);
   if (!rawHeaders?.length || rawHeaders.length > 30)
     throw new PilotError('schema_required');
@@ -169,11 +139,12 @@ export function parsePilotCsv(text: string): {
   if (domains.length !== 1 || expiries.length > 1)
     throw new PilotError('schema_required');
   const holdings = new Map<string, PilotHolding>();
-  let n = 0;
+  const dataRows: string[][] = [];
   for (const cells of rows) {
     if (cells.every((c) => !c.trim())) continue;
-    if (++n > PILOT_MAX_ROWS || cells.length !== headers.length)
+    if (dataRows.length >= PARKIO_MAX_ROWS || cells.length !== headers.length)
       throw new PilotError('invalid_csv');
+    dataRows.push(cells);
     let domain: string;
     try {
       domain = assertDomainName(cells[domains[0]].trim());
@@ -202,22 +173,25 @@ export function parsePilotCsv(text: string): {
     holdings.set(domain, next);
   }
   return {
-    headers,
-    expiryAvailable: expiries.length === 1,
-    holdings: [...holdings.values()].sort((a, b) =>
-      a.domain.localeCompare(b.domain),
-    ),
+    result: {
+      headers,
+      expiryAvailable: expiries.length === 1,
+      holdings: [...holdings.values()].sort((a, b) =>
+        a.domain.localeCompare(b.domain),
+      ),
+    },
+    rows: dataRows,
+    keys,
   };
+}
+
+export function parsePilotCsv(text: string) {
+  return parsePilotExport(text).result;
 }
 
 /** Qualification counters only: never returns domains, prices, payment dates or arbitrary cell values. */
 export function inspectPilotCsv(text: string) {
-  const parsed = parsePilotCsv(text);
-  const [, ...raw] = parseCsv(text.replace(/^\uFEFF/, ''));
-  const rows = raw.filter((cells) => cells.some((c) => c.trim()));
-  const keys = parsed.headers.map((h) =>
-    h.toLowerCase().replace(/[^a-z0-9]/g, ''),
-  );
+  const { result: parsed, rows, keys } = parsePilotExport(text);
   const paid = keys.indexOf('paiddate'),
     platform = keys.indexOf('onparkio');
   const onPlatform = { trueRows: 0, falseRows: 0, unknownRows: 0 };
@@ -263,30 +237,7 @@ export async function readBounded(
       response.status === 429 ? 'rate_limited' : 'export_rejected',
     );
   }
-  const reader = response.body?.getReader();
-  if (!reader) throw new PilotError('empty_response');
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
-      length += part.value.byteLength;
-      if (length > PILOT_MAX_BYTES) throw new PilotError('export_too_large');
-      chunks.push(part.value);
-    }
-  } finally {
-    await reader.cancel();
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const part of chunks) {
-    bytes.set(part, offset);
-    offset += part.length;
-  }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
-    bytes,
-  );
+  return readParkioResponseText(response.body, PilotError);
 }
 
 async function key(secret: string, actor: string): Promise<CryptoKey> {
@@ -328,7 +279,7 @@ export async function sealPilot(
   return JSON.stringify({
     v: 1,
     iv: [...iv],
-    ct: btoa(Array.from(ct, (b) => String.fromCharCode(b)).join('')),
+    ct: encodeBase64(ct),
   });
 }
 
@@ -348,7 +299,7 @@ export async function openPilot<T>(
           additionalData: new TextEncoder().encode(actor),
         },
         await key(secret, actor),
-        Uint8Array.from(atob(data.ct), (c) => c.charCodeAt(0)),
+        decodeBase64(data.ct),
       ),
     ),
   ) as T;

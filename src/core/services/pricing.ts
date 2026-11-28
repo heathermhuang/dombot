@@ -1,13 +1,16 @@
 import { assertDomainName, toAscii } from '../../shared/domain-name';
 import type { RegistrarName } from '@aoxborrow/registrar-client';
 import { getBaseRenewal } from './base-pricing';
-import { Namespace } from '../storage/namespace';
-import { isUniformTld } from '../../shared/tlds';
+import { Namespace, type NamespaceDeleteScope } from '../storage/namespace';
+import { isUniformTld, normalizeTld, tldOf } from '../../shared/tlds';
 import type { RenewalPriceInput, RenewalPricing } from '../../shared/ipc';
 import { toCurrencyCode, toEntryCurrency } from '../../shared/currencies';
 import { parseCanonicalAmount } from '../../shared/money';
 import { toRenewalPrice, type RenewalPrice } from '../../shared/renewal-prices';
-import { RENEWAL_PRICES_NAMESPACE } from '../storage/names';
+import {
+  RENEWAL_PRICES_NAMESPACE,
+  registrarAccountKeyPrefix,
+} from '../storage/names';
 
 // Renewal-price resolver backing the Renewals dashboard and the Domains renewal
 // column. Prices come from five layers, most-accurate first:
@@ -115,14 +118,6 @@ const portalQuotes = new Namespace<PortalQuote>('registrar-portal-quotes', {
   local: true,
 });
 
-/** Account-derived snapshots must not survive an account's identity reset. */
-export function clearPortalQuotesForAccount(accountId: string): void {
-  const prefix = `${accountId}:`;
-  for (const key of Object.keys(portalQuotes.all())) {
-    if (key.startsWith(prefix)) void portalQuotes.delete(key);
-  }
-}
-
 /**
  * A renewal price read from a data bundle, re-checked; null when it doesn't
  * hold. A bundle before v7 stores a USD number, which becomes a USD amount.
@@ -138,31 +133,89 @@ export function cleanRenewalPrice(
 // Fetched during Sync, so "Clear cache" may drop it; the next Sync refills it.
 const tldRates = new Namespace<number>('registrar-tld-rates', { cache: true });
 
-/** Everything after the first dot, lowercased. "example.co.uk" → "co.uk". */
-export function tldOf(domain: string): string {
-  const dot = domain.indexOf('.');
-  return dot === -1 ? '' : domain.slice(dot + 1).toLowerCase();
+/** Invalidate the account's portal evidence and authenticated shopper rates. */
+export function prepareRegistrarPriceRemoval(
+  accountId: string,
+  scope: NamespaceDeleteScope,
+) {
+  const prefix = registrarAccountKeyPrefix(accountId);
+  const changes = [portalQuotes.prepareDeletePrefix(prefix, scope)];
+  if (scope === 'durable')
+    changes.push(tldRates.prepareDeletePrefix(prefix, scope));
+  return changes;
 }
 
-/** Strip a leading dot and lowercase. ".COM" → "com". */
-export function normalizeTld(raw: string): string {
-  return raw.trim().replace(/^\.+/, '').toLowerCase();
+function renewalPriceKeys(
+  registrar: RegistrarName,
+  domain: string,
+  accountId?: string,
+) {
+  const name = toAscii(domain);
+  const tld = tldOf(domain);
+  return {
+    name,
+    tld,
+    portal: `${registrarAccountKeyPrefix(accountId ?? registrar)}${name}`,
+    rate: tldRateKey(registrar, tld, accountId),
+    legacyRate: tldRateKey(registrar, tld),
+  };
 }
 
-/**
- * Assemble a domain's renewal price with provenance from local data only:
- * manual override wins; then the per-name quote captured at Sync (premium-
- * accurate); then a shopper TLD rate; then the base per-TLD database; otherwise
- * unavailable. Never hits the network — pass the stored `quote` when one was
- * synced for this domain.
- */
+/** Assemble a renewal estimate from the request's hydrated pricing inputs. */
 export function resolvePricing(
   registrar: RegistrarName,
   domain: string,
   quote?: RenewalQuote,
   accountId?: string,
 ): RenewalPricing {
-  const manual = toRenewalPrice(overrides.get(toAscii(domain)));
+  const keys = renewalPriceKeys(registrar, domain, accountId);
+  return selectRenewalPrice(registrar, domain, keys.tld, {
+    manual: overrides.get(keys.name),
+    quote,
+    portal: portalQuotes.get(keys.portal),
+    shopperRate: tldRates.get(keys.rate) ?? tldRates.get(keys.legacyRate),
+  });
+}
+
+/** Recover the current saved estimate after a live request loses admission. */
+export async function resolvePersistedPricing(
+  registrar: RegistrarName,
+  domain: string,
+  quote: RenewalQuote | undefined,
+  accountId: string,
+): Promise<RenewalPricing> {
+  const keys = renewalPriceKeys(registrar, domain, accountId);
+  const [manual, portal, rate] = await Promise.all([
+    overrides.readPersistedKey(keys.name),
+    portalQuotes.readPersistedKey(keys.portal),
+    tldRates.readPersistedKey(keys.rate),
+  ]);
+  const shopperRate =
+    rate ??
+    (keys.rate === keys.legacyRate
+      ? undefined
+      : await tldRates.readPersistedKey(keys.legacyRate));
+  return selectRenewalPrice(registrar, domain, keys.tld, {
+    manual,
+    quote,
+    portal,
+    shopperRate,
+  });
+}
+
+function selectRenewalPrice(
+  registrar: RegistrarName,
+  domain: string,
+  tld: string,
+  sources: {
+    manual: unknown;
+    quote?: RenewalQuote;
+    portal?: PortalQuote;
+    shopperRate?: number;
+  },
+): RenewalPricing {
+  const { quote, portal, shopperRate } = sources;
+  const manual = toRenewalPrice(sources.manual);
   if (manual) {
     return {
       domain,
@@ -183,9 +236,6 @@ export function resolvePricing(
     };
   }
 
-  const portal = portalQuotes.get(
-    `${accountId ?? registrar}:${toAscii(domain)}`,
-  );
   const portalCurrency =
     typeof portal?.currency === 'string'
       ? toCurrencyCode(portal.currency)
@@ -210,15 +260,11 @@ export function resolvePricing(
     };
   }
 
-  const tld = tldOf(domain);
-  const custom =
-    tldRates.get(`${accountId ?? registrar}:${tld}`) ??
-    tldRates.get(`${registrar}:${tld}`);
-  if (typeof custom === 'number') {
+  if (typeof shopperRate === 'number') {
     return {
       domain,
       registrar,
-      renewal: custom,
+      renewal: shopperRate,
       currency: 'USD',
       source: 'tld',
     };
@@ -274,6 +320,21 @@ export function getManualPrices(): Record<string, RenewalPrice> {
   return out;
 }
 
+function tldRateKey(registrar: RegistrarName, tld: string, accountId?: string) {
+  return `${registrarAccountKeyPrefix(accountId ?? registrar)}${normalizeTld(tld)}`;
+}
+
+export function prepareTldRate(
+  registrar: RegistrarName,
+  tld: string,
+  price: number | null,
+  accountId?: string,
+) {
+  return price === null || Number.isNaN(price)
+    ? null
+    : tldRates.prepareSet(tldRateKey(registrar, tld, accountId), price);
+}
+
 /** Sets (number) or clears (null) a shopper annual renewal rate for a registrar + TLD. */
 export function setTldRate(
   registrar: RegistrarName,
@@ -281,12 +342,9 @@ export function setTldRate(
   price: number | null,
   accountId?: string,
 ): void {
-  const key = `${accountId ?? registrar}:${normalizeTld(tld)}`;
-  if (price === null || Number.isNaN(price)) {
-    void tldRates.delete(key);
-  } else {
-    void tldRates.set(key, price);
-  }
+  const put = prepareTldRate(registrar, tld, price, accountId);
+  if (put) void put.write();
+  else void tldRates.delete(tldRateKey(registrar, tld, accountId));
 }
 
 /** Sets (or, with null, clears) many names' manual renewal prices (an import). */

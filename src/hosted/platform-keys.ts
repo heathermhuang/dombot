@@ -1,13 +1,11 @@
+import { sha256 } from '../shared/sha256';
 import { Buffer } from 'node:buffer';
 
 async function registryKey(pepper: string) {
   if (pepper.length < 32) throw Error('Platform registry key unavailable');
   return crypto.subtle.importKey(
     'raw',
-    await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(`platform-registry:v1:${pepper}`),
-    ),
+    await sha256(`platform-registry:v1:${pepper}`),
     'AES-GCM',
     false,
     ['encrypt', 'decrypt'],

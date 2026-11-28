@@ -12,7 +12,7 @@ import {
 } from '../shared/sales-form-script';
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
-import { brandFontBytes, brandFontPath } from '../shared/brand-font';
+import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 import {
   PROOF_HEADER,
   signGatewayRequest,
@@ -65,12 +65,7 @@ export default {
         },
       );
     if (url.pathname === brandFontPath && incoming.method === 'GET')
-      return new Response(brandFontBytes, {
-        headers: {
-          'Content-Type': 'font/woff2',
-          'Cache-Control': 'public,max-age=31536000,immutable',
-        },
-      });
+      return brandFontResponse();
     if (
       env.PORTFOLIO_CUSTOM_HOSTS_ENABLED === 'true' &&
       env.PORTFOLIO_GATEWAY

@@ -1,5 +1,8 @@
 import { canonicalDomain } from '../shared/publication';
 import { z } from 'zod';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { salesZoneCredentials } from './cloudflare-zone-credentials';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 type ProviderEnv = Pick<
   HostedEnv,
@@ -12,11 +15,9 @@ type ProviderEnv = Pick<
   | 'PORTFOLIO_EDGE_WORKER'
 >;
 export function salesHostingProvider(env: ProviderEnv) {
-  const explicit = !!(env.SALES_CF_ZONE_ID || env.SALES_CF_API_TOKEN);
-  const zoneId = explicit ? env.SALES_CF_ZONE_ID : env.PORTFOLIO_CF_ZONE_ID;
-  const token = explicit ? env.SALES_CF_API_TOKEN : env.PORTFOLIO_CF_API_TOKEN;
+  const { explicit, credentials } = salesZoneCredentials(env);
   const target = explicit ? env.SALES_CNAME_TARGET : env.PORTFOLIO_CNAME_TARGET;
-  if (!zoneId || !/^[a-f0-9]{32}$/.test(zoneId) || !token)
+  if (!credentials)
     throw Error('The service hostname provider is not completely configured.');
   if (
     !explicit &&
@@ -28,8 +29,7 @@ export function salesHostingProvider(env: ProviderEnv) {
     );
   return {
     source: explicit ? ('sales' as const) : ('existing-portfolio' as const),
-    zoneId,
-    token,
+    ...credentials,
     target: target ? canonicalDomain(target) : null,
   };
 }
@@ -60,32 +60,12 @@ export async function inspectSalesHosting(
   const read = async (path: string) => {
     let response: Response;
     try {
-      response = await fetcher(
-        `https://api.cloudflare.com/client/v4/zones/${config.zoneId}${path}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${config.token}` },
-          redirect: 'manual',
-          signal: AbortSignal.timeout(10000),
-        },
-      );
+      response = await sendCloudflareZoneRequest(fetcher, config, path);
     } catch {
       return { ok: false as const, status: 0, reason: 'network' };
     }
-    const reader = response.body?.getReader(),
-      decoder = new TextDecoder();
-    let text = '',
-      size = 0;
     try {
-      if (reader)
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.length;
-          if (size > 262144) throw Error();
-          text += decoder.decode(chunk.value, { stream: true });
-        }
-      text += decoder.decode();
+      const text = await readBoundedUtf8(response.body, 262144);
       const value = z
         .object({
           success: z.boolean(),
@@ -103,7 +83,6 @@ export async function inspectSalesHosting(
         };
       return { ok: true as const, status: response.status, value };
     } catch {
-      await reader?.cancel().catch(() => {});
       return {
         ok: false as const,
         status: response.status,

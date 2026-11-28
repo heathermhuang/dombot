@@ -60,7 +60,7 @@ describe('bucketSelection', () => {
       [a, b, c],
       { kind: 'autoRenew', enabled: true },
       registrars,
-      () => true,
+      (row) => ({ row, hasDetail: true }),
     );
     expect(r.eligible.map((d) => d.domainName)).toEqual(['b.com']);
     expect(r.skipped.map((s) => s.domain.domainName)).toEqual(['a.com']);
@@ -74,14 +74,14 @@ describe('bucketSelection', () => {
       [locked],
       { kind: 'lock', locked: true },
       registrars,
-      () => true,
+      (row) => ({ row, hasDetail: true }),
     );
     expect(enriched.skipped).toHaveLength(1);
     const summaryOnly = bucketSelection(
       [locked],
       { kind: 'lock', locked: true },
       registrars,
-      () => false,
+      (row) => ({ row, hasDetail: false }),
     );
     expect(summaryOnly.eligible).toHaveLength(1);
   });
@@ -99,7 +99,7 @@ describe('bucketSelection', () => {
       [at('plain.com', 'plain'), at('full.com', 'full')],
       { kind: 'urlForwarding', forwards: [] },
       accounts,
-      () => true,
+      (row) => ({ row, hasDetail: true }),
     );
     expect(r.eligible.map((d) => d.domainName)).toEqual(['full.com']);
     expect(r.unsupported.map((u) => u.domain.domainName)).toEqual([
@@ -109,7 +109,10 @@ describe('bucketSelection', () => {
   });
 
   it('treats everything as eligible until registrar metadata loads', () => {
-    const r = bucketSelection([c], { kind: 'authCode' }, null, () => true);
+    const r = bucketSelection([c], { kind: 'authCode' }, null, (row) => ({
+      row,
+      hasDetail: true,
+    }));
     expect(r.eligible).toHaveLength(1);
   });
 });

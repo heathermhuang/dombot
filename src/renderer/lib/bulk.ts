@@ -26,8 +26,8 @@ export interface Bucketed {
 
 /**
  * Splits a selection into what a bulk `op` would actually touch. "Already in
- * state" is judged from the merged row, but only when the row's detail has
- * been fetched (`isEnriched`) or the field is list-accurate (auto-renew) — a
+ * state" is judged from confirmed row evidence. Lock and privacy need detail;
+ * list-accurate auto-renew may use the inventory summary. A
  * summary-only row may read `false` for privacy/lock without meaning it, so
  * those stay eligible and the registrar's answer decides.
  */
@@ -35,7 +35,7 @@ export function bucketSelection(
   domains: readonly Domain[],
   op: DomainOp,
   registrars: RegistrarMeta[] | null,
-  isEnriched: (d: Domain) => boolean,
+  readConfirmed: (selected: Domain) => { row: Domain; hasDetail: boolean },
 ): Bucketed {
   const out: Bucketed = { eligible: [], skipped: [], unsupported: [] };
   for (const d of domains) {
@@ -47,7 +47,8 @@ export function bucketSelection(
       out.unsupported.push({ domain: d, reason });
       continue;
     }
-    const already = alreadyInState(d, op, isEnriched(d));
+    const { row, hasDetail } = readConfirmed(d);
+    const already = alreadyInState(row, op, hasDetail);
     if (already) {
       out.skipped.push({ domain: d, reason: already });
       continue;

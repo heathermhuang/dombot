@@ -1,6 +1,16 @@
 import { STALE_AFTER_MS as SHARED_STALE_AFTER_MS } from '../../shared/ipc';
-import { MARKET_LISTINGS_NAMESPACE } from '../storage/names';
-import { Namespace, clearCacheNamespaces } from '../storage/namespace';
+import {
+  MARKET_LISTINGS_NAMESPACE,
+  REGISTRAR_PORTFOLIO_NAMESPACE,
+  REGISTRAR_DETAIL_NAMESPACE,
+  registrarAccountKeyPrefix,
+} from '../storage/names';
+import {
+  Namespace,
+  clearCacheNamespaces,
+  type NamespaceDeleteScope,
+  type NamespaceMergeOptions,
+} from '../storage/namespace';
 
 // Generic, timestamped cache for domain data (portfolio, per-domain detail).
 // Every entry carries a `fetchedAt` so the UI can show when data was last
@@ -30,8 +40,8 @@ export interface CacheEntry<T> {
 export const STALE_AFTER_MS = SHARED_STALE_AFTER_MS;
 
 const stores: Record<CacheNamespace, Namespace<CacheEntry<unknown>>> = {
-  portfolio: new Namespace('registrar-domains', { cache: true }),
-  detail: new Namespace('registrar-details', { cache: true }),
+  portfolio: new Namespace(REGISTRAR_PORTFOLIO_NAMESPACE, { cache: true }),
+  detail: new Namespace(REGISTRAR_DETAIL_NAMESPACE, { cache: true }),
 };
 
 /** The cached entry for `key`, or null when absent. Age is not considered. */
@@ -40,6 +50,15 @@ export function readEntry<T>(
   key: string,
 ): CacheEntry<T> | null {
   return (stores[ns].get(key) as CacheEntry<T> | undefined) ?? null;
+}
+
+/** Read a committed entry without replacing the request's cached view. */
+export async function readPersistedCacheEntry<T>(
+  ns: CacheNamespace,
+  key: string,
+): Promise<CacheEntry<T> | null> {
+  const entry = await stores[ns].readPersistedKey(key);
+  return (entry as CacheEntry<T> | undefined) ?? null;
 }
 
 /** Every cached entry in a namespace, keyed as stored. */
@@ -56,6 +75,25 @@ export function writeEntry<T>(
   const entry: CacheEntry<T> = { data, fetchedAt: Date.now() };
   void stores[ns].set(key, entry);
   return entry;
+}
+
+export function prepareCachePut<T>(
+  ns: CacheNamespace,
+  key: string,
+  data: T,
+  fetchedAt = Date.now(),
+) {
+  return stores[ns].prepareSet(key, { data, fetchedAt });
+}
+
+export function mergeCacheEntry<T>(
+  ns: CacheNamespace,
+  key: string,
+  transform: (entry: CacheEntry<T> | undefined) => CacheEntry<T> | undefined,
+  options?: NamespaceMergeOptions,
+): Promise<{ value: CacheEntry<T> | undefined } | null> {
+  const store = stores[ns] as Namespace<CacheEntry<T>>;
+  return store.merge(key, transform, options);
 }
 
 /**
@@ -90,6 +128,19 @@ export function isStale(
 /** Drops a single entry from a namespace. No-op if absent. */
 export function clearEntry(ns: CacheNamespace, key: string): void {
   void stores[ns].delete(key);
+}
+
+export function prepareRegistrarAccountCacheRemoval(
+  accountId: string,
+  scope: NamespaceDeleteScope,
+) {
+  return [
+    stores.portfolio.prepareDelete(accountId, scope),
+    stores.detail.prepareDeletePrefix(
+      registrarAccountKeyPrefix(accountId),
+      scope,
+    ),
+  ];
 }
 
 /** Drops one namespace's cache. */

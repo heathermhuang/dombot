@@ -220,6 +220,22 @@ beforeEach(async () => {
   );
 });
 
+it('does not send a queued command when its claim has been withdrawn', async () => {
+  await expect(
+    writes.writeMarketListings(ID, [{ name: 'a.com', price: '2500' }], {
+      claim: {
+        isLive: () => true,
+        check: {
+          ns: 'bulk-jobs',
+          key: 'market-job',
+          matches: async () => false,
+        },
+      },
+    }),
+  ).rejects.toThrow('No request was sent');
+  expect(fake.written).toEqual([]);
+});
+
 describe('pushAskingPrices', () => {
   it('sends DomBot’s asking prices and skips names it can’t send', async () => {
     setListPrices([
@@ -363,10 +379,19 @@ describe('requestMarketVerification', () => {
     ]);
     expect(fake.dnsChecks).toEqual(['a.com', 'b.com']);
     expect(results.map((r) => r.ok)).toEqual([true, false, false]);
-    expect(results[2].error?.code).toBe('NOT_SENT');
-    expect(results[2].error?.message).toMatch(
-      /^Not sent: DNS check Request in progress/,
-    );
+    expect(results[2]).toEqual({
+      name: 'c.com',
+      ok: false,
+      pending: false,
+      saved: null,
+      adjusted: [],
+      error: {
+        code: 'NOT_SENT',
+        message: expect.stringMatching(
+          /^Not sent: DNS check Request in progress/,
+        ),
+      },
+    });
   });
 
   it('lists a pending name once the market has verified it (Dynadot)', async () => {

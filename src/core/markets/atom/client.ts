@@ -1,3 +1,10 @@
+import { retryMarketRequest } from '../request-retry';
+import {
+  requestMarketText,
+  type MarketTransportFailure,
+} from '../request-transport';
+import { splitIntoBatches } from '../batches';
+import { wireString } from '../wire-values';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -33,7 +40,6 @@ import {
   readListing,
   readSale,
   recordOf,
-  str,
 } from './wire';
 
 // A client for Atom's seller API (docs/atom-api.md), plus its appraisal
@@ -105,12 +111,6 @@ function dollars(value: number, label: string): number {
   return value;
 }
 
-function chunks<T>(xs: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
-  return out;
-}
-
 function isNotFound(error: unknown): boolean {
   return error instanceof AtomError && error.code === 'NOT_FOUND';
 }
@@ -122,7 +122,7 @@ export class AtomClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: AtomClientOptions) {
@@ -144,7 +144,7 @@ export class AtomClient {
         `atom:${this.credentials.userId}`,
         () => new RateLimiter(this.clock, REQUESTS_PER_MINUTE),
       );
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   }
 
@@ -406,7 +406,7 @@ export class AtomClient {
   async submitForGrading(names: readonly string[]): Promise<AtomWriteAck[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: AtomWriteAck[] = [];
-    for (const batch of chunks(keys, GRADE_BATCH)) {
+    for (const batch of splitIntoBatches(keys, GRADE_BATCH)) {
       out.push(
         await this.write(
           '/upload-grade-domains',
@@ -484,7 +484,7 @@ export class AtomClient {
     method: 'GET' | 'POST' = 'GET',
   ): Promise<AtomWriteAck> {
     const body = await this.call(path, params, { method, write: true });
-    return { message: messageOf(body) ?? str(body) };
+    return { message: messageOf(body) ?? wireString(body) };
   }
 
   private async call(
@@ -492,19 +492,14 @@ export class AtomClient {
     params: Params,
     options: CallOptions = {},
   ): Promise<unknown> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send(path, params, options.method ?? 'GET');
-      } catch (error) {
-        const retry =
-          !options.write &&
-          error instanceof AtomError &&
-          error.retryable &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        await this.clock.sleep(2000 * 2 ** attempt);
-      }
-    }
+    const send = () => this.send(path, params, options.method ?? 'GET');
+    if (options.write) return send();
+    return retryMarketRequest(send, {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure: (error) =>
+        error instanceof AtomError && error.retryable ? 'backoff' : 'stop',
+    });
   }
 
   private async send(
@@ -521,24 +516,16 @@ export class AtomClient {
     }
     await this.limiter.take();
     const started = this.clock.now();
-    let response: Response;
-    try {
-      // The URL holds the token: it goes to fetch and nowhere else.
-      response = await this.fetchImpl(`${this.baseUrl}${path}?${query}`, {
-        method,
-        headers: { accept: 'application/json', ...this.userAgent },
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      throw transportError(error, method, path);
-    }
-    let raw: string;
-    try {
-      // The timeout covers the body too: a big page can stall mid-download.
-      raw = await response.text();
-    } catch (error) {
-      throw transportError(error, method, path);
-    }
+    // The URL holds the token: it goes to fetch and nowhere else.
+    const { response, text: raw } = await requestMarketText(
+      () =>
+        this.fetchImpl(`${this.baseUrl}${path}?${query}`, {
+          method,
+          headers: { accept: 'application/json', ...this.userAgent },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      (code) => transportError(code, method, path),
+    );
     // Atom usually answers in well under a second; log the slow ones by
     // endpoint (never the URL, which holds the token) to see what stalls.
     const took = this.clock.now() - started;
@@ -552,8 +539,7 @@ export class AtomClient {
       body = undefined;
     }
     if (response.status === 429) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      if (retryAfter > 0) this.limiter.pause(retryAfter * 1000);
+      this.limiter.pauseForRetryAfter(response.headers);
       const said = failureOf(body);
       const daily = said?.code === 'DAILY_LIMIT' || said?.dailyLimit != null;
       throw new AtomError(
@@ -593,16 +579,14 @@ export class AtomClient {
 
 /** No answer, or none in time. Logs the endpoint, never the URL (the token). */
 function transportError(
-  error: unknown,
+  code: MarketTransportFailure,
   method: string,
   path: string,
 ): AtomError {
-  const timedOut =
-    error instanceof Error &&
-    (error.name === 'TimeoutError' || error.name === 'AbortError');
+  const timedOut = code === 'TIMEOUT';
   if (timedOut) console.warn(`[atom] ${method} ${path} timed out`);
   return new AtomError(
-    timedOut ? 'TIMEOUT' : 'NETWORK',
+    code,
     timedOut ? 'Atom did not respond in time.' : 'Could not reach Atom.',
     0,
   );

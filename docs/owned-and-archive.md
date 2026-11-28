@@ -188,6 +188,10 @@ No migration concerns: get the model right while there are few users.
   `salePending` (a sale recorded, or under way at a market, on a name you
   still hold). `hidden` and the
   "Hidden" folder filter go. The `autoRenew` filter already exists.
+  A departed row with cached RDAP evidence includes `registrationObservation`
+  (`registered`, `registrar`, `createdDate`, `expirationDate`, `checkedAt`).
+  Existing registrar and date fields continue to describe the portfolio
+  record. The observation is omitted when no result is cached.
 - **Folder tools** lose the built-in Hidden folder.
 - **Agents let a name go** with `domain_set_autorenew`, the same as you.
 - Update [mcp-tools.md](mcp-tools.md) and the README's tool list.

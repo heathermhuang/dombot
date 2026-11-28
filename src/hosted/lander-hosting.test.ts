@@ -14,7 +14,8 @@ import {
   LanderPreparationPending,
   LanderCertificatePlanChanged,
 } from './lander-hosting';
-import { SalesHostnames } from './sales-hostnames';
+import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
+import { finishAcknowledgedSalesDetach } from './hostname-claims';
 import { drainLanderConnections } from './lander-connections';
 import { PROOF_HEADER, verifyGatewayRequest } from '../shared/gateway-proof';
 let mf: Miniflare,
@@ -27,6 +28,7 @@ let mf: Miniflare,
 const workspace = '11111111-1111-4111-8111-111111111111',
   listing = '22222222-2222-4222-8222-222222222222',
   generation = '33333333-3333-4333-8333-333333333333',
+  authority = 'a'.repeat(43),
   secret = 'fixture-secret'.repeat(4),
   edgeSecret = 'fixture-edge-secret'.repeat(4),
   domain = 'fixture.example',
@@ -147,10 +149,15 @@ const fetcher: typeof fetch = async (input, init) => {
     const id = path.split('/').at(-1)!;
     if (request.method === 'DELETE') {
       providers.delete(id);
-      return result(null);
+      return Response.json({ id });
     }
     const p = providers.get(id);
-    return p ? result(p) : new Response('missing', { status: 404 });
+    return p
+      ? result(p)
+      : Response.json(
+          { success: false, errors: [{ code: 1436 }] },
+          { status: 404 },
+        );
   }
   if (path.endsWith('/workers/routes') && request.method === 'GET')
     return result(routes);
@@ -163,8 +170,9 @@ const fetcher: typeof fetch = async (input, init) => {
     return result(route);
   }
   if (path.includes('/workers/routes/') && request.method === 'DELETE') {
-    routes = routes.filter((r) => r.id !== path.split('/').at(-1));
-    return result(null);
+    const id = path.split('/').at(-1);
+    routes = routes.filter((r) => r.id !== id);
+    return result({ id });
   }
   throw Error('Unexpected fixture request');
 };
@@ -236,6 +244,81 @@ it('reconciles its own uncertain provider creation by exact metadata instead of 
   await port.prepare(workspace, listing, domain, generation);
   expect(creates).toBe(2);
 });
+it.each([
+  { status: 403, code: 1405, retry: true },
+  { status: 409, code: 1406, retry: false },
+])(
+  'handles a Lander create response $status/$code without replaying uncertainty',
+  async ({ status, code, retry }) => {
+    let attempts = 0;
+    const port = new LanderHosting(environment(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        new URL(request.url).pathname.endsWith('/custom_hostnames') &&
+        request.method === 'POST' &&
+        ++attempts === 1
+      )
+        return Response.json(
+          { success: false, errors: [{ code }], result: null },
+          { status },
+        );
+      return fetcher(request);
+    });
+    const prepare = () => port.prepare(workspace, listing, domain, generation);
+    await expect(prepare()).rejects.toThrow();
+    expect(
+      await db
+        .prepare(
+          'SELECT connection_intent FROM sales_hostnames WHERE hostname=?',
+        )
+        .bind(domain)
+        .first(),
+    ).toEqual({ connection_intent: retry ? null : 'create-hostname' });
+    if (retry) await expect(prepare()).resolves.toHaveLength(2);
+    else await expect(prepare()).rejects.toThrow('unknown outcome');
+    expect(attempts).toBe(retry ? 3 : 1);
+    expect(creates).toBe(retry ? 2 : 0);
+  },
+);
+
+it.each(['partial HTTP response', 'contradictory receipt'] as const)(
+  'preserves the Lander route intent after a %s',
+  async (reply) => {
+    let submissions = 0;
+    const port = new LanderHosting(environment(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const response = await fetcher(request);
+      if (
+        !new URL(request.url).pathname.endsWith('/workers/routes') ||
+        request.method !== 'POST'
+      )
+        return response;
+      submissions++;
+      if (reply === 'partial HTTP response')
+        return new Response(await response.text(), { status: 206 });
+      return Response.json({
+        ...(await response.json()),
+        errors: [{ code: 1000 }],
+      });
+    });
+    const prepare = () => port.prepare(workspace, listing, domain, generation);
+    await expect(prepare()).rejects.toThrow();
+    expect(
+      await db
+        .prepare(
+          'SELECT connection_route_id,connection_intent FROM sales_hostnames WHERE hostname=?',
+        )
+        .bind(domain)
+        .first(),
+    ).toEqual({ connection_route_id: null, connection_intent: 'create-route' });
+    await expect(prepare()).rejects.toThrow('ownership reconciliation');
+    expect(submissions).toBe(1);
+    expect(routes).toHaveLength(1);
+  },
+);
+
 it('does not require unqualified premium metadata and holds uncorrelated unknown creates', async () => {
   const env = environment();
   env.LANDER_CUSTOM_METADATA_QUALIFIED = 'false';
@@ -360,6 +443,210 @@ it('does not count a signed probe as ordinary public HTTPS; keeps independent ho
     ),
   ).toBe(true);
 });
+it.each([
+  'manual and scheduled revocation',
+  'tenant deletion receipt',
+] as const)(
+  'retains Lander claims through %s until provider cleanup',
+  async (path) => {
+    const configured = environment();
+    const port = new LanderHosting(configured, fetcher);
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    const apex = plans.find((plan) => plan.hostname === domain)!;
+    if (path === 'manual and scheduled revocation') {
+      await expect(
+        new SalesHostnames(configured, fetcher).detach(
+          workspace,
+          listing,
+          domain,
+          apex.epoch,
+        ),
+      ).rejects.toThrow('Restore the Lander connection');
+      await refreshSalesHostnames(configured, fetcher);
+    } else {
+      await finishAcknowledgedSalesDetach(db, workspace, {
+        kind: 'deletion',
+        bindings: [
+          { hostname: domain, domain, listing_id: listing, epoch: apex.epoch },
+        ],
+      });
+    }
+    const read = () =>
+      db
+        .prepare(
+          'SELECT h.status,h.epoch,h.provider_id,h.connection_route_id,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname WHERE h.hostname=?',
+        )
+        .bind(domain)
+        .first();
+    expect(await read()).toEqual({
+      status: 'detaching',
+      epoch: apex.epoch + 1,
+      provider_id: expect.any(String),
+      connection_route_id: expect.any(String),
+      held: 1,
+    });
+    expect(providers.size).toBe(2);
+    expect(routes).toHaveLength(2);
+    await expect(
+      port.finishRestore(workspace, listing, generation, plans),
+    ).resolves.toBe('detached');
+    expect(await read()).toEqual({
+      status: 'detached',
+      epoch: apex.epoch + 1,
+      provider_id: null,
+      connection_route_id: null,
+      held: 0,
+    });
+    expect(providers.size).toBe(0);
+    expect(routes).toHaveLength(0);
+  },
+);
+
+it.each(['released Sales claim', 'new Portfolio claim'] as const)(
+  'handles older detached Lander rows with a %s',
+  async (previous) => {
+    const configured = environment();
+    const claim = () =>
+      db
+        .prepare(
+          'SELECT kind,held FROM public_hostname_claims WHERE hostname=?',
+        )
+        .bind(domain)
+        .first();
+    let deletes = 0;
+    const port = new LanderHosting(configured, async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'DELETE') {
+        deletes++;
+        expect(await claim()).toEqual({ kind: 'sales', held: 1 });
+      }
+      return fetcher(request);
+    });
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    const foreign = previous === 'new Portfolio claim';
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE sales_hostnames SET status='detached',epoch=epoch+1 WHERE hostname=?",
+        )
+        .bind(domain),
+      db
+        .prepare(
+          'UPDATE public_hostname_claims SET kind=?,held=? WHERE hostname=?',
+        )
+        .bind(foreign ? 'portfolio' : 'sales', foreign ? 1 : 0, domain),
+    ]);
+    if (foreign) {
+      await expect(
+        port.finishRestore(workspace, listing, generation, plans),
+      ).rejects.toThrow('cleanup ownership changed');
+      expect(await claim()).toEqual({ kind: 'portfolio', held: 1 });
+      expect(deletes).toBe(0);
+      expect(providers.size).toBe(2);
+    } else {
+      await expect(
+        port.finishRestore(workspace, listing, generation, [plans[0]]),
+      ).resolves.toBe('detached');
+      expect(await claim()).toEqual({ kind: 'sales', held: 0 });
+      expect(deletes).toBe(2);
+      expect(providers.size).toBe(1);
+    }
+  },
+);
+
+it.each([
+  'partial delete',
+  'unstructured 404',
+  'wrong delete ID',
+  'ID-less reply while present',
+  'ID-less reply with verified absence',
+  'partial list',
+  'incomplete list',
+] as const)(
+  'requires exact Lander route removal evidence for %s',
+  async (mode) => {
+    let retainedId = '',
+      deletes = 0;
+    const port = new LanderHosting(environment(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (
+        retainedId &&
+        request.method === 'GET' &&
+        path.endsWith('/workers/routes')
+      ) {
+        if (mode === 'partial list')
+          return Response.json({ success: true, result: [] }, { status: 206 });
+        if (mode === 'incomplete list')
+          return Response.json({
+            success: true,
+            result: [],
+            result_info: { page: 1, total_pages: 2, total_count: 2 },
+          });
+      }
+      if (
+        retainedId &&
+        request.method === 'DELETE' &&
+        path.endsWith('/workers/routes/' + retainedId)
+      ) {
+        deletes++;
+        if (mode === 'partial delete')
+          return Response.json(
+            { success: true, result: { id: retainedId } },
+            { status: 206 },
+          );
+        if (mode === 'unstructured 404')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'wrong delete ID')
+          return Response.json({
+            success: true,
+            result: { id: 'another-route' },
+          });
+        if (mode === 'ID-less reply with verified absence')
+          await fetcher(request);
+        return Response.json({ success: true, result: null });
+      }
+      return fetcher(request);
+    });
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    retainedId = routes.find((route) => route.pattern === domain + '/*')!.id;
+    const restore = () =>
+      port.finishRestore(workspace, listing, generation, plans);
+    const read = () =>
+      db
+        .prepare(
+          'SELECT h.status,h.connection_route_id,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname WHERE h.hostname=?',
+        )
+        .bind(domain)
+        .first();
+    if (mode === 'ID-less reply with verified absence') {
+      await expect(restore()).resolves.toBe('detached');
+      expect(deletes).toBe(1);
+    } else {
+      await expect(restore()).rejects.toThrow();
+      expect(await read()).toEqual({
+        status: 'detaching',
+        connection_route_id: retainedId,
+        held: 1,
+      });
+      expect(routes.some(({ id }) => id === retainedId)).toBe(true);
+      expect(providers.size).toBe(2);
+      expect(deletes).toBe(mode.endsWith('list') ? 0 : 1);
+      retainedId = '';
+      await expect(restore()).resolves.toBe('detached');
+    }
+    expect(await read()).toEqual({
+      status: 'detached',
+      connection_route_id: null,
+      held: 0,
+    });
+    expect(routes).toEqual([]);
+    expect(providers.size).toBe(0);
+  },
+);
+
 it('cleans only its exact retained resources after cutback, with idempotent cleanup', async () => {
   const port = new LanderHosting(environment(), fetcher),
     plans = await port.prepare(workspace, listing, domain, generation);
@@ -383,6 +670,70 @@ it('cleans only its exact retained resources after cutback, with idempotent clea
   expect(next.map((p) => p.epoch)).toEqual([3, 3]);
   expect(creates).toBe(4);
 });
+
+it.each(['pending revocation', 'legacy detached row'] as const)(
+  'retries tenant revocation from a %s before cleaning provider resources',
+  async (checkpoint) => {
+    const env = environment();
+    const rootRevocations: number[] = [];
+    env.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        expect(
+          (await verifyGatewayRequest(secret, workspace, request))?.sales
+            ?.purpose,
+        ).toBe('sales-hostnames');
+        const body = (await request.json()) as {
+          hostname: string;
+          enabled: boolean;
+          epoch: number;
+        };
+        expect(body.enabled).toBe(false);
+        if (body.hostname === domain) {
+          rootRevocations.push(body.epoch);
+          if (rootRevocations.length === 1)
+            return Response.json(
+              { error: 'Fixture tenant unavailable' },
+              { status: 503 },
+            );
+        }
+        return Response.json({ ok: true });
+      },
+    } as Fetcher;
+    const port = new LanderHosting(env, fetcher);
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    const claim = () =>
+      db
+        .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+        .bind(domain)
+        .first();
+    await expect(
+      port.finishRestore(workspace, listing, generation, plans),
+    ).rejects.toThrow('Tenant binding update failed');
+    expect(
+      await db
+        .prepare('SELECT epoch,status FROM sales_hostnames WHERE hostname=?')
+        .bind(domain)
+        .first(),
+    ).toEqual({ epoch: plans[0].epoch + 1, status: 'detaching' });
+    expect(await claim()).toEqual({ held: 1 });
+    expect(providers.size).toBe(2);
+    expect(routes).toHaveLength(2);
+    if (checkpoint === 'legacy detached row')
+      await db
+        .prepare(
+          "UPDATE sales_hostnames SET status='detached' WHERE hostname=?",
+        )
+        .bind(domain)
+        .run();
+    expect(
+      await port.finishRestore(workspace, listing, generation, plans),
+    ).toBe('detached');
+    expect(rootRevocations).toEqual([plans[0].epoch + 1, plans[0].epoch + 1]);
+    expect(await claim()).toEqual({ held: 0 });
+    expect(providers.size).toBe(0);
+    expect(routes).toHaveLength(0);
+  },
+);
 it('advances bounded scheduled slices with no browser and skips closed accounts', async () => {
   const env = environment();
   let workReads = 0,
@@ -391,6 +742,10 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
     fetch: async (request: Request) => {
       const proof = await verifyGatewayRequest(secret, workspace, request);
       expect(proof?.sales?.purpose).toBe('sales-connections');
+      if (request.url.endsWith('/work-authority')) {
+        expect(await request.json()).toMatchObject({ generation, authority });
+        return Response.json({ current: true });
+      }
       if (request.url.endsWith('/work')) {
         workReads++;
         return Response.json({
@@ -398,6 +753,7 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
             job: crypto.randomUUID(),
             ordinal: 0,
             generation,
+            authority,
             domain,
             listing,
             state: 'preparing',
@@ -407,6 +763,7 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
         });
       }
       steps++;
+      expect(await request.json()).toMatchObject({ generation, authority });
       return Response.json({ ok: true });
     },
   } as Fetcher;
@@ -434,6 +791,94 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
   await drainLanderConnections(env);
   expect(steps).toBe(4);
 });
+
+it.each([
+  'legacy tenant',
+  'before preparation',
+  'before hostname plan',
+  'after hostname intent',
+  'after route intent',
+] as const)(
+  'stops hosting when tenant work is unconfirmed %s',
+  async (stopAt) => {
+    const env = environment();
+    const prepare = vi.spyOn(LanderHosting.prototype, 'prepare');
+    let steps = 0;
+    vi.stubGlobal('fetch', fetcher);
+    env.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        expect(
+          (await verifyGatewayRequest(secret, workspace, request))?.sales
+            ?.purpose,
+        ).toBe('sales-connections');
+        if (request.url.endsWith('/work')) {
+          return Response.json({
+            work: {
+              job: generation,
+              ordinal: 0,
+              generation,
+              ...(stopAt === 'legacy tenant' ? {} : { authority }),
+              domain,
+              listing,
+              state: 'preparing',
+              hosts: null,
+              publication: null,
+            },
+          });
+        }
+        if (request.url.endsWith('/work-authority')) {
+          expect(await request.json()).toEqual({
+            job: generation,
+            ordinal: 0,
+            generation,
+            authority,
+          });
+          const row = await db
+            .prepare('SELECT connection_intent FROM sales_hostnames')
+            .first<{ connection_intent: string | null }>();
+          const current =
+            stopAt === 'before preparation'
+              ? false
+              : stopAt === 'before hostname plan'
+                ? prepare.mock.calls.length === 0
+                : stopAt === 'after hostname intent'
+                  ? row?.connection_intent !== 'create-hostname'
+                  : row?.connection_intent !== 'create-route';
+          return Response.json({ current });
+        }
+        steps++;
+        return Response.json({ ok: true });
+      },
+    } as Fetcher;
+    try {
+      await db
+        .prepare(
+          'INSERT INTO lander_workspaces(workspace_id,due_at) VALUES(?,0)',
+        )
+        .bind(workspace)
+        .run();
+      await drainLanderConnections(env);
+      const entered = !['legacy tenant', 'before preparation'].includes(stopAt);
+      expect(prepare).toHaveBeenCalledTimes(entered ? 1 : 0);
+      expect(steps).toBe(0);
+      expect(creates).toBe(stopAt === 'after route intent' ? 1 : 0);
+      expect(routes).toHaveLength(0);
+      expect(
+        await db
+          .prepare('SELECT connection_intent FROM sales_hostnames')
+          .first(),
+      ).toEqual(
+        stopAt === 'after hostname intent'
+          ? { connection_intent: null }
+          : stopAt === 'after route intent'
+            ? { connection_intent: 'prepared-hostname' }
+            : null,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 it('cleans a retained generation after the refresher advances it for lost TXT control', async () => {
   const port = new LanderHosting(environment(), fetcher),
     plans = await port.prepare(workspace, listing, domain, generation);
@@ -613,6 +1058,93 @@ it('keeps operator inspection disabled outside the finite qualified fixture', as
   expect(transport).not.toHaveBeenCalled();
 });
 
+it.each([
+  'unstructured lookup',
+  'false lookup payload',
+  'wrong lookup identity',
+  'unstructured delete',
+  'wrong delete receipt',
+  'ID-less receipt with verified absence',
+] as const)(
+  'requires exact Lander certificate removal evidence for %s',
+  async (mode) => {
+    let retainedId = '',
+      deletes = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        !retainedId ||
+        !new URL(request.url).pathname.endsWith(
+          '/custom_hostnames/' + retainedId,
+        )
+      )
+        return fetcher(request);
+      if (request.method === 'GET') {
+        if (mode === 'unstructured lookup')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'false lookup payload')
+          return Response.json({ success: true, result: false });
+        if (mode === 'wrong lookup identity')
+          return Response.json({
+            success: true,
+            result: { ...providers.get(retainedId), id: crypto.randomUUID() },
+          });
+      }
+      if (request.method === 'DELETE') {
+        deletes++;
+        if (mode === 'unstructured delete')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'wrong delete receipt')
+          return Response.json({ id: crypto.randomUUID() });
+        if (mode === 'ID-less receipt with verified absence') {
+          await fetcher(request);
+          return Response.json({ success: true, result: null });
+        }
+      }
+      return fetcher(request);
+    };
+    const port = new LanderHosting(environment(), transport);
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    retainedId = (await db
+      .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
+      .bind(domain)
+      .first('provider_id')) as string;
+    const restore = () =>
+      port.finishRestore(workspace, listing, generation, plans);
+    if (mode === 'ID-less receipt with verified absence') {
+      await expect(restore()).resolves.toBe('detached');
+      expect(providers.size).toBe(0);
+      expect(deletes).toBe(1);
+    } else {
+      await expect(restore()).rejects.toThrow();
+      expect(providers.has(retainedId)).toBe(true);
+      expect(deletes).toBe(mode.includes('lookup') ? 0 : 1);
+      expect(
+        await db
+          .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
+          .bind(domain)
+          .first('provider_id'),
+      ).toBe(retainedId);
+      expect(
+        await db
+          .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+          .bind(domain)
+          .first(),
+      ).toEqual({ held: 1 });
+      retainedId = '';
+      await expect(restore()).resolves.toBe('detached');
+    }
+    expect(
+      await db
+        .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+        .bind(domain)
+        .first(),
+    ).toEqual({ held: 0 });
+    expect(providers.size).toBe(0);
+  },
+);
+
 it('returns only scoped status and identity-match counts from fixture inspection', async () => {
   const env = environment();
   env.LANDER_QUALIFIED_HOST_CAP = '2';
@@ -752,6 +1284,8 @@ it('leaves preparation pending instead of stepping an incomplete certificate pla
     steps = 0;
   env.WORKSPACE_0 = {
     fetch: async (request: Request) => {
+      if (request.url.endsWith('/work-authority'))
+        return Response.json({ current: true });
       if (request.url.endsWith('/work')) {
         reads++;
         return Response.json({
@@ -759,6 +1293,7 @@ it('leaves preparation pending instead of stepping an incomplete certificate pla
             job: listing,
             ordinal: 0,
             generation,
+            authority,
             domain,
             listing,
             state: 'preparing',
@@ -893,6 +1428,51 @@ it('requests one fenced certificate recheck before web routing changes, and repo
     ),
   ).rejects.toThrow('generation cancelled');
   expect(patches).toBe(0);
+  let checks = 0;
+  const cancelledAfterClaim = new LanderHosting(
+    environment(),
+    transport,
+    async () => {
+      if (++checks === 2) throw Error('generation cancelled after claim');
+    },
+  );
+  await expect(
+    cancelledAfterClaim.verify(
+      workspace,
+      listing,
+      domain,
+      generation,
+      updatedPlans,
+      revision,
+    ),
+  ).rejects.toThrow('generation cancelled after claim');
+  expect(patches).toBe(0);
+  let claimChecks = 0;
+  const lostHostnameClaim = new LanderHosting(
+    environment(),
+    transport,
+    async () => {
+      if (++claimChecks === 2)
+        await db
+          .prepare(
+            "UPDATE public_hostname_claims SET held=0 WHERE hostname=? AND kind='sales'",
+          )
+          .bind(domain)
+          .run();
+    },
+  );
+  await expect(
+    lostHostnameClaim.verify(
+      workspace,
+      listing,
+      domain,
+      generation,
+      updatedPlans,
+      revision,
+    ),
+  ).rejects.toThrow('Hostname claim changed');
+  expect(patches).toBe(0);
+  await port.prepare(workspace, listing, domain, generation);
   await Promise.all([
     port.verify(workspace, listing, domain, generation, updatedPlans, revision),
     port.verify(workspace, listing, domain, generation, updatedPlans, revision),

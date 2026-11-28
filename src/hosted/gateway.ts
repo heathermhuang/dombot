@@ -1,3 +1,4 @@
+import { readSessionCookie, sessionCookie } from './account-session';
 import { offMarketIntake } from './off-market-intake';
 import {
   bindReferralOffer,
@@ -22,7 +23,12 @@ import {
 } from './sales-form-previous';
 import { captureInquiryRequest } from '../shared/inquiry-identity';
 import { drainSecurityNotifications } from './notification-security';
-import { notificationPreferencesSchema } from '../shared/notification-policy';
+import { emailBudgetExpiryStatements } from './email-campaign';
+import {
+  notificationPreferencesSchema,
+  NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
+  NOTIFICATION_PREFERENCE_DRAFT_KEY,
+} from '../shared/notification-policy';
 import {
   notificationPreferenceRoutes,
   getNotificationPreferences,
@@ -110,7 +116,11 @@ import {
   withAuthScript,
 } from './auth-views';
 import { Accounts } from './accounts';
-import { brandFontBytes, brandFontPath } from './brand-font';
+import {
+  brandFontBytes,
+  brandFontHeaders,
+  brandFontPath,
+} from '../shared/brand-font';
 import {
   productImages,
   productImageVariants,
@@ -153,13 +163,18 @@ import {
 import { canonicalRedirect, portfolioAlias } from './launch';
 import { workspaceKey, workspaceFor, workspaceService } from './workspaces';
 import { salesPublicPath } from '../shared/sales-admission';
-import {
-  drainSales,
-  drainSalesWorkspace,
-  salesRecipient,
-} from './sales-notifications';
+import { drainSales, drainSalesWorkspace } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 import { salesHostRequest } from './sales-host-routes';
 import { refreshSalesHostnames } from './sales-hostnames';
+import {
+  consumeDeletionReceipt,
+  observeDeletionBindings,
+} from './domain-deletion';
+import {
+  DOMAIN_DELETION_RECEIPT_HEADER,
+  DOMAIN_DELETION_RECEIPT_VERSION,
+} from '../shared/domain-deletion';
 import { landerRequest, drainLanderConnections } from './lander-connections';
 import {
   legacySalesFormScript,
@@ -186,18 +201,6 @@ const account = (env: HostedEnv) =>
     env.AUTH_PEPPER,
     env.NOTIFICATION_SECURITY_ENABLED === 'true',
   );
-const secure = (url: string) => new URL(url).protocol === 'https:';
-const cookieName = (url: string) =>
-  secure(url) ? '__Host-dd_session' : 'dd_session';
-const readSession = (r: Request) =>
-  r.headers
-    .get('cookie')
-    ?.split(';')
-    .map((x) => x.trim())
-    .find((x) => x.startsWith(`${cookieName(r.url)}=`))
-    ?.split('=')[1];
-const sessionCookie = (url: string, token: string) =>
-  `${cookieName(url)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${token ? 604800 : 0}${secure(url) ? '; Secure' : ''}`;
 const sameOrigin = (r: Request) =>
   r.headers.get('origin') === new URL(r.url).origin;
 const safeNext = (value: unknown) =>
@@ -407,11 +410,7 @@ for (const [path, script] of [
       'Cache-Control': 'public, max-age=31536000, immutable',
     }),
   );
-app.get(brandFontPath, (c) => {
-  c.header('Content-Type', 'font/woff2');
-  c.header('Cache-Control', 'public, max-age=31536000, immutable');
-  return c.body(brandFontBytes);
-});
+app.get(brandFontPath, (c) => c.body(brandFontBytes, 200, brandFontHeaders));
 app.get('/product/:image', async (c) => {
   const image = [
     ...Object.values(productImages),
@@ -530,7 +529,7 @@ app.get('/auth/parkio-native.js', (c) =>
 // Retrying an email proof must not take a signed-in, stale session through
 // /login: that route intentionally returns existing sessions to the app.
 app.get('/auth/email/retry', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return c.redirect(
     (user ? '/account/reauth' : '/login') +
       '?next=' +
@@ -551,7 +550,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
     form = await c.req.parseBody();
   const sessionUser =
     form.intent === 'reauth'
-      ? await accounts.session(readSession(c.req.raw))
+      ? await accounts.session(readSessionCookie(c.req.raw))
       : null;
   const email = z
     .string()
@@ -563,7 +562,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!email.success) return c.text('Enter a valid email address.', 400);
   const user =
     form.intent === 'reauth'
-      ? await accounts.session(readSession(c.req.raw))
+      ? await accounts.session(readSessionCookie(c.req.raw))
       : undefined;
   if (form.intent === 'reauth' && !user) return c.redirect('/login', 303);
   if (user && (await new Passkeys(c.env).list(user)).length)
@@ -605,7 +604,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
       user?.email ?? email.data,
       safeNext(form.next),
       user ?? undefined,
-      readSession(c.req.raw),
+      readSessionCookie(c.req.raw),
       waitUntil,
     );
     return c.html(emailCode(id, '', safeNext(form.next)), 202);
@@ -652,7 +651,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
             proof,
             link,
             form.accept === 'yes' && form.legalVersion === legalVersion,
-            readSession(c.req.raw),
+            readSessionCookie(c.req.raw),
           )
         : null;
   } catch (error) {
@@ -705,7 +704,7 @@ app.post('/internal/notifications/:workspace/wake', async (c) => {
 app.route('/', notificationPreferenceRoutes());
 
 app.get('/account/reauth', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
   const credential = await c.env.CONTROL_DB.prepare(
     'SELECT password_hash FROM users WHERE id=?1',
@@ -725,7 +724,7 @@ app.get('/account/reauth', async (c) => {
 app.post('/auth/password/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
   const accounts = account(c.env),
-    old = readSession(c.req.raw),
+    old = readSessionCookie(c.req.raw),
     user = await accounts.session(old);
   if (!user) return c.redirect('/login', 303);
   if ((await new Passkeys(c.env).list(user)).length)
@@ -753,7 +752,7 @@ app.post('/auth/password/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
 app.post('/auth/passkeys/:action', bodyLimit({ maxSize: 32768 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env),
-    session = readSession(c.req.raw),
+    session = readSessionCookie(c.req.raw),
     user = await accounts.session(session),
     keys = new Passkeys(c.env);
   if (
@@ -1063,7 +1062,7 @@ app.post('/recover/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   return c.html(checkEmail('recovery'), 202);
 });
 app.get('/account/close', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount%2Fclose', 303);
@@ -1077,7 +1076,7 @@ app.get('/account/close', async (c) => {
 app.post('/account/close', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env),
-    user = await accounts.session(readSession(c.req.raw));
+    user = await accounts.session(readSessionCookie(c.req.raw));
   if (!user) return c.json({ error: 'Not signed in' }, 401);
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount%2Fclose', 303);
@@ -1191,22 +1190,24 @@ app.get('/health', async (c) => {
 app.route(
   '/connectors/parkio',
   parkioConnectorRoutes(
-    (request, env) => account(env).session(readSession(request)),
-    readSession,
+    (request, env) => account(env).session(readSessionCookie(request)),
+    readSessionCookie,
   ),
 );
 app.route(
   '/admin/parkio-pilot',
   parkioPilotRoutes((request, env) =>
-    account(env).session(readSession(request)),
+    account(env).session(readSessionCookie(request)),
   ),
 );
 app.route(
   '/admin',
-  adminRoutes((request, env) => account(env).session(readSession(request))),
+  adminRoutes((request, env) =>
+    account(env).session(readSessionCookie(request)),
+  ),
 );
 app.get('/login', async (c) => {
-  if (await account(c.env).session(readSession(c.req.raw)))
+  if (await account(c.env).session(readSessionCookie(c.req.raw)))
     return c.redirect(safeNext(c.req.query('next')), 303);
   return c.html(
     emailStart(
@@ -1289,9 +1290,9 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   // Signing out must remain available after login throttling, including when
   // several customers share a public IP. Revoke durably before clearing cookies.
   if (kind === 'logout') {
-    const token = readSession(c.req.raw);
+    const token = readSessionCookie(c.req.raw);
     const user = token ? await accounts.session(token) : null;
-    await accounts.logout(readSession(c.req.raw));
+    await accounts.logout(readSessionCookie(c.req.raw));
     if (user && token && c.env.PARKIO_LOGIN) {
       try {
         c.executionCtx.waitUntil(
@@ -1387,13 +1388,13 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   return c.redirect(safeNext(parsed.data.next), 303);
 });
 app.get('/app', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return user
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
     : c.redirect('/login', 303);
 });
 app.get('/session', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return user
     ? c.json({
         email: user.email,
@@ -1404,7 +1405,7 @@ app.get('/session', async (c) => {
 });
 
 app.get('/account', async (c) => {
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
   const keys = await new Passkeys(c.env).list(user);
   const credential = await c.env.CONTROL_DB.prepare(
@@ -1439,7 +1440,7 @@ app.get('/account', async (c) => {
 });
 app.get('/account/agent-listings', async (c) => {
   if (!agentCatalogEnabled(c.env)) return c.notFound();
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login?next=%2Faccount%2Fagent-listings', 303);
   const cursor = c.req.query('cursor');
   const dns = c.req.query('dns');
@@ -1459,7 +1460,7 @@ app.post(
   bodyLimit({ maxSize: 4096 }),
   async (c) => {
     if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
-    const user = await account(c.env).session(readSession(c.req.raw));
+    const user = await account(c.env).session(readSessionCookie(c.req.raw));
     if (!user)
       return c.redirect('/login?next=%2Faccount%2Fagent-listings', 303);
     const input = z
@@ -1485,7 +1486,7 @@ app.post(
 app.post('/account/sessions/logout', async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env);
-  const user = await accounts.session(readSession(c.req.raw));
+  const user = await accounts.session(readSessionCookie(c.req.raw));
   if (!user) return c.json({ error: 'Not signed in' }, 401);
   // Derive the affected identity from the session, never a posted user/workspace.
   await accounts.logoutAll(user);
@@ -1495,7 +1496,7 @@ app.post('/account/sessions/logout', async (c) => {
 app.post('/account/password', bodyLimit({ maxSize: 16384 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
   const accounts = account(c.env);
-  const user = await accounts.session(readSession(c.req.raw));
+  const user = await accounts.session(readSessionCookie(c.req.raw));
   if (!user) return c.json({ error: 'Not signed in' }, 401);
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount', 303);
@@ -1565,7 +1566,7 @@ app.all('/w/:workspace/*', async (c) => {
   const id = c.req.param('workspace');
   let configured = await workspaceFor(c.env, id);
   if (!configured && (await pendingWorkspace(c.env, id))) {
-    const user = await account(c.env).session(readSession(c.req.raw));
+    const user = await account(c.env).session(readSessionCookie(c.req.raw));
     if (!user)
       return c.req.method === 'GET'
         ? c.redirect('/login?next=' + encodeURIComponent(`/w/${id}/`), 303)
@@ -1721,7 +1722,7 @@ app.all('/w/:workspace/*', async (c) => {
     ))
   )
     return c.json({ error: 'Too many authorization requests' }, 429);
-  const user = await account(c.env).session(readSession(c.req.raw));
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!publicRequest && (!user || user.workspace_id !== id)) {
     if (
       !user &&
@@ -1812,7 +1813,7 @@ app.all('/w/:workspace/*', async (c) => {
     c.req.method === 'GET' &&
     user?.workspace_id === id
   )
-    return c.json(await salesRecipient(c.env, id, user.email));
+    return c.json(await recipientStatus(c.env, id, user.email));
   if (
     path.startsWith('/sales/lander/') ||
     path === '/sales/hosts' ||
@@ -2065,8 +2066,8 @@ app.all('/w/:workspace/*', async (c) => {
   }
   if (path === '/auth/logout' && c.req.method === 'POST') {
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
-    const token = readSession(c.req.raw);
-    await account(c.env).logout(readSession(c.req.raw));
+    const token = readSessionCookie(c.req.raw);
+    await account(c.env).logout(readSessionCookie(c.req.raw));
     if (user && token && c.env.PARKIO_LOGIN) {
       try {
         c.executionCtx.waitUntil(
@@ -2079,9 +2080,12 @@ app.all('/w/:workspace/*', async (c) => {
     c.header('Set-Cookie', sessionCookie(c.req.url, ''));
     return c.json({ ok: true });
   }
-  const deletedSalesNames =
-    apiMethod === 'deleteDomains' && c.env.SALES_CUSTOM_HOSTS_ENABLED === 'true'
-      ? ((await c.req.raw.clone().json()) as { args?: unknown[] }).args?.[0]
+  const deletionBindings =
+    owner &&
+    apiMethod === 'deleteDomains' &&
+    c.req.method === 'POST' &&
+    c.env.SALES_CUSTOM_HOSTS_ENABLED === 'true'
+      ? await observeDeletionBindings(c.env.CONTROL_DB, id, c.req.raw)
       : null;
   if (apiMethod === 'revokeMcpClient' && c.req.method === 'POST' && user) {
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
@@ -2132,6 +2136,11 @@ app.all('/w/:workspace/*', async (c) => {
       key.toLowerCase() === 'cookie'
     )
       headers.delete(key);
+  if (deletionBindings)
+    headers.set(
+      DOMAIN_DELETION_RECEIPT_HEADER,
+      DOMAIN_DELETION_RECEIPT_VERSION,
+    );
   url.pathname = path;
   const request = new Request(url, {
     method: c.req.method,
@@ -2165,7 +2174,7 @@ app.all('/w/:workspace/*', async (c) => {
               purpose: 'sales-owner',
               recipientVerified:
                 c.env.SALES_MAIL_ENABLED === 'true' &&
-                (await salesRecipient(c.env, id, user.email)).verified,
+                (await recipientStatus(c.env, id, user.email)).verified,
             }
           : undefined,
     ),
@@ -2175,6 +2184,13 @@ app.all('/w/:workspace/*', async (c) => {
   const response = await workspaceService(c.env, configured.binding).fetch(
     request,
   );
+  if (deletionBindings)
+    await consumeDeletionReceipt(
+      c.env.CONTROL_DB,
+      id,
+      deletionBindings,
+      response,
+    );
   if (
     response.ok &&
     user &&
@@ -2193,10 +2209,9 @@ app.all('/w/:workspace/*', async (c) => {
           .object({ namespaces: z.record(z.string(), z.unknown()) })
           .passthrough()
           .parse(JSON.parse(json.result));
-        bundle.namespaces['notification-preference-drafts'] = {
-          choices: notificationPreferencesSchema.parse(
-            JSON.parse(saved.preferences),
-          ),
+        bundle.namespaces[NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE] = {
+          [NOTIFICATION_PREFERENCE_DRAFT_KEY]:
+            notificationPreferencesSchema.parse(JSON.parse(saved.preferences)),
         };
         json.result = JSON.stringify(bundle);
       }
@@ -2227,18 +2242,6 @@ app.all('/w/:workspace/*', async (c) => {
       ];
     return c.json(json);
   }
-  if (response.ok && Array.isArray(deletedSalesNames))
-    await c.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='detached',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE workspace_id=? AND domain IN (SELECT value FROM json_each(?))",
-    )
-      .bind(
-        Date.now(),
-        id,
-        JSON.stringify(
-          deletedSalesNames.map((value) => canonicalDomain(String(value))),
-        ),
-      )
-      .run();
   if (
     response.ok &&
     user &&
@@ -2278,6 +2281,7 @@ app.all('/w/:workspace/*', async (c) => {
     }
   }
   resultHeaders.delete('set-cookie');
+  resultHeaders.delete(DOMAIN_DELETION_RECEIPT_HEADER);
   const location = resultHeaders.get('location');
   if (
     location?.startsWith('/') &&
@@ -2369,9 +2373,7 @@ export default {
       env.CONTROL_DB.prepare(
         'DELETE FROM signup_proofs WHERE expires_at<?1',
       ).bind(Date.now()),
-      env.CONTROL_DB.prepare(
-        'DELETE FROM email_budgets WHERE expires_at<?1',
-      ).bind(Date.now()),
+      ...(await emailBudgetExpiryStatements(env.CONTROL_DB)),
       env.CONTROL_DB.prepare(
         'DELETE FROM signup_requests WHERE created_at<?1',
       ).bind(Date.now() - 30 * 86400_000),
@@ -2392,7 +2394,9 @@ export default {
           'DELETE FROM notification_unsubscribe WHERE expires_at<?',
         ).bind(Date.now()),
         env.CONTROL_DB.prepare(
-          "DELETE FROM notification_attempts WHERE updated_at<? AND state IN ('acknowledged','failed','suppressed')",
+          `DELETE FROM notification_attempts WHERE updated_at<?
+           AND state IN ('acknowledged','failed','suppressed')
+           AND (ack_state IN ('acknowledged','rejected') OR (ack_state IS NULL AND state IN ('acknowledged','suppressed')))`,
         ).bind(Date.now() - 30 * 86400_000),
       ]);
     if (env.NOTIFICATION_SECURITY_ENABLED === 'true')

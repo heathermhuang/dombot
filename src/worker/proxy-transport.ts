@@ -2,13 +2,17 @@ import {
   RateLimitError,
   type RegistrarName,
 } from '@aoxborrow/registrar-client';
-import { dynadotRetrySeconds } from '../core/services/dynadot-transport';
 import {
-  dynadotPurpose,
-  validDynadotInventory,
   inspectDynadotRateLimit,
-  encodeDynadotRateLimit,
+  DYNADOT_RETRY_FALLBACK_SECONDS,
+  DYNADOT_SHARED_COOLDOWN_MARKER,
+  dynadotRetryAfter,
+  encodeDynadotUncertainRecovery,
+  readDynadotRateLimit,
+  setDynadotCircuitHeader,
 } from '../shared/dynadot-rate-limit';
+import { describeDynadotRequest } from '../shared/dynadot-request';
+import { readDynadotResponse } from '../shared/dynadot-response';
 import type {
   DynadotOutcome,
   ProxyQueueReply,
@@ -17,6 +21,7 @@ import { connect } from 'cloudflare:sockets';
 import { Client } from 'tunnelfetch';
 import {
   MAX_PROXY_RESPONSE_BYTES,
+  proxyFetchAtDispatch,
   type ProxyFetch,
 } from '../core/services/proxy-transport';
 import {
@@ -42,15 +47,18 @@ export function workerProxyPolicy(settings: ProxySchedulerSettings) {
 export function createWorkerProxyFetch(
   settings: ProxySchedulerSettings,
 ): ProxyFetch {
-  return async (proxy, url, init) => {
-    const target = new URL(url);
+  return proxyFetchAtDispatch(async (proxy, url, init, admit) => {
+    const { url: target, route } = describeDynadotRequest(url, init.method);
     const dynadot = target.hostname === 'api.dynadot.com';
-    const purpose = dynadotPurpose(target, init.method);
+    const purpose = route.endpoint === 'account' ? 'other' : route.endpoint;
     if (
       !(dynadot && (settings.tenant || settings.service)) &&
       !scheduledProxy(settings, proxy)
-    )
+    ) {
+      await admit?.();
+      init.signal?.throwIfAborted();
       return workerProxyFetch(proxy, url, init);
+    }
     const relayUrl = managedProxy(settings, proxy)
       ? settings.relayUrl
       : undefined;
@@ -83,25 +91,43 @@ export function createWorkerProxyFetch(
     });
     if (release instanceof RateLimitError)
       return new Response(
-        release.message.includes('[dynadot429:')
+        readDynadotRateLimit(release)
           ? release.message
-          : '[dynadot:shared-cooldown]',
+          : DYNADOT_SHARED_COOLDOWN_MARKER,
         {
           status: 429,
-          headers: { 'Retry-After': String(release.retryAfter ?? 60) },
+          headers: {
+            'Retry-After': String(
+              release.retryAfter ?? DYNADOT_RETRY_FALLBACK_SECONDS,
+            ),
+          },
         },
       );
     let response: Response | undefined;
-    let failure: unknown;
+    let failure: { error: unknown } | undefined;
+    let attempted = false;
     let outcome: DynadotOutcome = 'uncertain';
     let report: ProxyQueueReply | undefined;
-    try {
+    const requireNotAborted = () => {
       if (init.signal?.aborted)
         throw Object.assign(
           new Error('Queued request cancelled before sending'),
           { code: 'PROXY_QUEUE_CANCELLED' },
         );
+    };
+    try {
+      requireNotAborted();
+      await admit?.();
+      requireNotAborted();
+      if (!release.hasNetworkWindow())
+        throw Object.assign(
+          new Error('The queued lease has insufficient time to send'),
+          {
+            code: 'PROXY_QUEUE_UNAVAILABLE',
+          },
+        );
       const selected = relayUrl ? { ...proxy, url: relayUrl } : proxy;
+      attempted = true;
       response = await workerProxyFetch(selected, url, {
         ...init,
         signal: AbortSignal.any([
@@ -111,58 +137,46 @@ export function createWorkerProxyFetch(
       });
       if (dynadot && response.status === 429)
         retryAfterMs =
-          dynadotRetrySeconds(response.headers.get('Retry-After')) * 1000;
-      if (dynadot) {
+          dynadotRetryAfter(response.headers.get('Retry-After')).seconds * 1000;
+      if (dynadot && (response.status === 429 || purpose === 'inventory')) {
         const bytes = new Uint8Array(await response.clone().arrayBuffer());
         if (
           response.status === 429 &&
-          inspectDynadotRateLimit(url, response.headers, bytes).reason ===
-            'failed_request_ip'
+          inspectDynadotRateLimit(route.endpoint, response.headers, bytes)
+            .reason === 'failed_request_ip'
         )
           outcome = 'failed_request_ip';
         else if (
           purpose === 'inventory' &&
-          validDynadotInventory(response.status, bytes)
+          readDynadotResponse(response.status, bytes).inventory === 'accepted'
         )
           outcome = 'inventory_success';
       }
     } catch (error) {
-      failure = error;
+      failure = { error };
     } finally {
       // A failed release never opens another connection: the durable lease
       // remains held until its conservative expiry and cooldown.
-      report = await release(retryAfterMs, dynadot ? outcome : undefined).catch(
-        () => undefined,
-      );
+      report = await release(
+        retryAfterMs,
+        dynadot && attempted ? outcome : undefined,
+      ).catch(() => undefined);
     }
     if (failure) {
-      if (dynadot && report?.circuit)
+      if (attempted && dynadot && report?.circuit)
         throw new RateLimitError(
           'Dynadot recovery probe outcome uncertain. ' +
-            encodeDynadotRateLimit({
-              reason: 'failed_request_ip',
-              endpoint: 'inventory',
-              format: 'empty',
-              outcome: 'uncertain',
-              retryAfterSeconds: Math.max(
-                1,
-                Math.ceil((report.circuit.notBefore - Date.now()) / 1000),
-              ),
-              retryAfterSource: 'fallback',
-              circuit: report.circuit,
-            }),
+            encodeDynadotUncertainRecovery(report.circuit, 'empty'),
         );
-      throw failure;
+      throw failure.error;
     }
     if (!response) throw new Error('Missing proxy response');
-    response.headers.delete('X-DomBot-Dynadot-Circuit');
-    if (dynadot && report?.circuit)
-      response.headers.set(
-        'X-DomBot-Dynadot-Circuit',
-        JSON.stringify(report.circuit),
-      );
+    setDynadotCircuitHeader(
+      response.headers,
+      dynadot ? report?.circuit : undefined,
+    );
     return response;
-  };
+  });
 }
 
 export const workerProxyFetch: ProxyFetch = async (proxy, url, init) => {

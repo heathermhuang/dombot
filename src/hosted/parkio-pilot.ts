@@ -1,3 +1,4 @@
+import { sha256Hex } from '../shared/sha256';
 import { rotateParkioCookies } from '../shared/parkio-cookies';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
@@ -5,6 +6,7 @@ import {
   parkioCredentialSchema,
   parkioCookieSchema,
   PARKIO_SESSION_RETENTION,
+  PARKIO_MAX_BYTES,
 } from '../shared/parkio';
 import { parkioExportUrl } from '../shared/parkio-account';
 import type { BrowserRun } from '../../hosted/browser-run-types';
@@ -27,7 +29,8 @@ import { bodyLimit } from 'hono/body-limit';
 import { isAdmin } from './admin';
 import type { SessionUser } from './accounts';
 import { Passkeys } from './passkeys';
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { parkioNativeContent } from './parkio-native-view';
 import {
   callPilotFunction,
@@ -38,7 +41,6 @@ import {
   PARKIO_ORIGIN,
   PILOT_LOGIN_MS,
   PILOT_RETENTION_MS,
-  PILOT_MAX_BYTES,
   PilotError,
   exportUrl,
   qualifiedCookies,
@@ -680,7 +682,7 @@ export class ParkioPilot {
                 for (const part of parts) { all.set(part, offset); offset += part.length; }
                 return { ok: r.ok, status: r.status, contentType: r.headers.get('content-type') || '', text: new TextDecoder('utf-8', {fatal: true}).decode(all) };
               }`,
-              [exportUrl(a.activeExport!), PILOT_MAX_BYTES],
+              [exportUrl(a.activeExport!), PARKIO_MAX_BYTES],
             );
             if (!download.ok || /text\/html/i.test(download.contentType))
               throw new PilotError('export_rejected');
@@ -1052,15 +1054,7 @@ export class ParkioPilot {
         expiresAt <= Date.now()
       )
         throw new PilotError('sign_in_required');
-      const baselineDigest = Array.from(
-        new Uint8Array(
-          await crypto.subtle.digest(
-            'SHA-256',
-            new TextEncoder().encode(JSON.stringify(a.baseline)),
-          ),
-        ),
-        (b) => b.toString(16).padStart(2, '0'),
-      ).join('');
+      const baselineDigest = await sha256Hex(JSON.stringify(a.baseline));
       return {
         credential,
         nextCheckAt: a.nextCheckAt ?? null,
@@ -1163,17 +1157,9 @@ export class ParkioPilot {
         receipt.userIdCount = ids.size;
         if (ids.size === 1) {
           a.providerAccountId = [...ids][0];
-          receipt.accountIdentityHash = Array.from(
-            new Uint8Array(
-              await crypto.subtle.digest(
-                'SHA-256',
-                new TextEncoder().encode(
-                  'parkio-account/v1/' + a.providerAccountId,
-                ),
-              ),
-            ),
-            (b) => b.toString(16).padStart(2, '0'),
-          ).join('');
+          receipt.accountIdentityHash = await sha256Hex(
+            'parkio-account/v1/' + a.providerAccountId,
+          );
         }
         receipt.completedAt = Date.now();
         await this.#save(a);
@@ -1245,17 +1231,7 @@ export class ParkioPilot {
           ids.add(path.split('/').filter(Boolean).at(-1)!);
         if (ids.size === 1) a.providerAccountId = [...ids][0];
         const hash = a.providerAccountId
-          ? Array.from(
-              new Uint8Array(
-                await crypto.subtle.digest(
-                  'SHA-256',
-                  new TextEncoder().encode(
-                    'parkio-account/v1/' + a.providerAccountId,
-                  ),
-                ),
-              ),
-              (b) => b.toString(16).padStart(2, '0'),
-            ).join('')
+          ? await sha256Hex('parkio-account/v1/' + a.providerAccountId)
           : null;
         const url = new URL(a.activeExport);
         a.qualification = {

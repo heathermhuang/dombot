@@ -1,3 +1,5 @@
+import { consumeBoundedChunks } from '../shared/bounded-bytes';
+
 // Only immutable private artifacts are read here. Never race the complete setup
 // operation: a timed-out resource mutation could otherwise continue in parallel.
 const ARTIFACT_READ_TIMEOUT_MS = 45000;
@@ -52,20 +54,21 @@ export async function readProvisioningArtifact(
     }
     if (!response.body) return '';
     reader = response.body.getReader();
-    let size = 0,
-      text = '';
+    if (controller.signal.aborted) throw timeoutError;
+    let text = '';
     const decoder = new TextDecoder();
-    while (!controller.signal.aborted) {
-      // cancel() closes pending read requests immediately, even when the
-      // source's own cancellation promise is still settling.
-      const chunk = await reader.read();
-      if (controller.signal.aborted) throw timeoutError;
-      if (chunk.done) return text + decoder.decode();
-      size += chunk.value.byteLength;
-      if (size > MAX_ARTIFACT_BYTES) throw Error(label + ' artifact too large');
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    throw timeoutError;
+    const size = await consumeBoundedChunks(
+      reader,
+      MAX_ARTIFACT_BYTES,
+      (chunk) => {
+        if (controller.signal.aborted) throw timeoutError;
+        text += decoder.decode(chunk, { stream: true });
+      },
+    );
+    // A timeout cancels a pending read, which can complete with done=true.
+    if (controller.signal.aborted) throw timeoutError;
+    if (size === null) throw Error(label + ' artifact too large');
+    return text + decoder.decode();
   } finally {
     clearTimeout(timeout);
     cancelReader();

@@ -1,5 +1,7 @@
-import { aesGcmCipher, type Cipher } from '../core/storage/encrypted';
-import { deriveEncryptionKey, parseRootSecret, salesIndexer } from './keys';
+import { RENEWAL_DECISIONS_NAMESPACE } from '../core/storage/names';
+import type { Cipher } from '../core/storage/encrypted';
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import { tenantDataCipher, parseRootSecret, salesIndexer } from './keys';
 import {
   renewalNotificationRows,
   renewalDecisions,
@@ -16,6 +18,8 @@ import {
   type NotificationEnvelope,
 } from '../shared/notification-email';
 
+const liveNotificationLease = `id=? AND state='leased' AND lease_token=? AND lease_expires_at>${SQLITE_NOW_MS}`;
+
 export class NotificationStore {
   constructor(
     readonly db: D1Database,
@@ -24,11 +28,7 @@ export class NotificationStore {
   ) {}
   static async from(env: Pick<Env, 'DB' | 'DOMBOT_SECRET'>) {
     const root = parseRootSecret(env.DOMBOT_SECRET);
-    return new NotificationStore(
-      env.DB,
-      await aesGcmCipher(await deriveEncryptionKey(root)),
-      root,
-    );
+    return new NotificationStore(env.DB, await tenantDataCipher(root), root);
   }
   private signer?: ReturnType<typeof salesIndexer>;
   private hash(value: string) {
@@ -61,7 +61,8 @@ export class NotificationStore {
       .bind(now - 30 * 86400_000)
       .run();
     const rawDecisions = await this.db
-      .prepare("SELECT count(*) AS n FROM docs WHERE ns='renewal-decisions'")
+      .prepare('SELECT count(*) AS n FROM docs WHERE ns=?1')
+      .bind(RENEWAL_DECISIONS_NAMESPACE)
       .first<{ n: number }>();
     if ((rawDecisions?.n ?? 0) !== Object.keys(renewalDecisions()).length)
       throw Error('Renewal decisions could not be read completely.');
@@ -153,20 +154,23 @@ export class NotificationStore {
     }
     return id;
   }
-  async lease(now = Date.now()) {
+  async lease() {
     await this.db
       .prepare(
-        "UPDATE notification_outbox SET state=CASE WHEN claimed_at IS NULL THEN 'retryable' ELSE 'unknown' END WHERE state='leased' AND lease_expires_at<=?",
+        `UPDATE notification_outbox SET state=CASE WHEN claimed_at IS NULL THEN 'retryable' ELSE 'unknown' END
+         WHERE state='leased' AND lease_expires_at<=${SQLITE_NOW_MS}`,
       )
-      .bind(now)
       .run();
     const lease = crypto.randomUUID();
     const row = await this.db
       .prepare(
-        "UPDATE notification_outbox SET state='leased',lease_token=?,lease_expires_at=?,claimed_at=NULL,attempts=attempts+1,updated_at=? WHERE id=(SELECT id FROM notification_outbox WHERE state IN ('queued','retryable') AND due_at<=? ORDER BY due_at,id LIMIT 1) AND state IN ('queued','retryable') RETURNING id,sealed,kind",
+        `UPDATE notification_outbox SET state='leased',lease_token=?,lease_expires_at=${SQLITE_NOW_MS}+?,
+           claimed_at=NULL,attempts=attempts+1,updated_at=${SQLITE_NOW_MS}
+         WHERE id=(SELECT id FROM notification_outbox WHERE state IN ('queued','retryable') AND due_at<=${SQLITE_NOW_MS} ORDER BY due_at,id LIMIT 1)
+           AND state IN ('queued','retryable') RETURNING id,sealed`,
       )
-      .bind(lease, now + 60_000, now, now)
-      .first<{ id: string; sealed: string; kind: string }>();
+      .bind(lease, 60_000)
+      .first<{ id: string; sealed: string }>();
     if (!row) return null;
     return {
       id: row.id,
@@ -176,31 +180,29 @@ export class NotificationStore {
       ),
     };
   }
-  async claim(
-    id: string,
-    lease: string,
-    prefs: NotificationPreferences,
-    now = Date.now(),
-  ) {
+  async claim(id: string, lease: string, prefs: NotificationPreferences) {
     const fingerprint = await this.fingerprint(prefs);
     const row = await this.db
       .prepare(
-        "UPDATE notification_outbox SET claimed_at=?,updated_at=? WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? AND claimed_at IS NULL AND fingerprint=? RETURNING id",
+        `UPDATE notification_outbox SET claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS}
+         WHERE ${liveNotificationLease} AND claimed_at IS NULL AND fingerprint=? RETURNING id`,
       )
-      .bind(now, now, id, lease, now, fingerprint)
+      .bind(id, lease, fingerprint)
       .first();
     if (row) return true;
     await this.db.batch([
       this.db
         .prepare(
-          "DELETE FROM notification_events WHERE envelope_id=? AND state='pending' AND EXISTS(SELECT 1 FROM notification_outbox WHERE id=? AND claimed_at IS NULL AND fingerprint!=?)",
+          `DELETE FROM notification_events WHERE envelope_id=? AND state='pending'
+           AND EXISTS(SELECT 1 FROM notification_outbox WHERE ${liveNotificationLease} AND claimed_at IS NULL AND fingerprint!=?)`,
         )
-        .bind(id, id, fingerprint),
+        .bind(id, id, lease, fingerprint),
       this.db
         .prepare(
-          "UPDATE notification_outbox SET state='suppressed',updated_at=? WHERE id=? AND claimed_at IS NULL AND fingerprint!=?",
+          `UPDATE notification_outbox SET state='suppressed',updated_at=${SQLITE_NOW_MS}
+           WHERE ${liveNotificationLease} AND claimed_at IS NULL AND fingerprint!=?`,
         )
-        .bind(now, id, fingerprint),
+        .bind(id, lease, fingerprint),
     ]);
     return false;
   }
@@ -209,48 +211,64 @@ export class NotificationStore {
     lease: string,
     state: 'accepted' | 'retryable' | 'unknown' | 'suppressed' | 'failed',
     receipt: string | null,
-    now = Date.now(),
   ) {
     const quota = state === 'retryable' && receipt === 'quota' ? 1 : 0;
-    const result = await this.db
-      .prepare(
-        "UPDATE notification_outbox SET state=CASE WHEN ?='retryable' AND ?=0 AND attempts>=5 THEN 'failed' ELSE ? END,attempts=CASE WHEN ?=1 THEN MAX(attempts-1,0) ELSE attempts END,provider_receipt=?,due_at=?,updated_at=? WHERE id=? AND lease_token=? AND state IN ('leased','unknown') AND (?=0 OR claimed_at IS NULL) AND (? NOT IN ('accepted','unknown') OR claimed_at IS NOT NULL) RETURNING state",
-      )
-      .bind(
-        state,
-        quota,
-        state,
-        quota,
-        receipt,
-        now + 3600_000,
-        now,
-        id,
-        lease,
-        quota,
-        state,
-      )
-      .first<{ state: string }>();
-    if (!result)
-      return Boolean(
-        await this.db
-          .prepare(
-            'SELECT id FROM notification_outbox WHERE id=? AND lease_token=? AND state=? AND provider_receipt IS ?',
-          )
-          .bind(id, lease, state, receipt)
-          .first(),
-      );
-    if (state === 'suppressed')
-      await this.db
+    const exhausted = state === 'retryable' && !quota ? 1 : 0;
+    const eventState =
+      "CASE o.state WHEN 'retryable' THEN 'pending' ELSE o.state END";
+    const results = await this.db.batch<{ id: string }>([
+      this.db
         .prepare(
-          'DELETE FROM notification_events WHERE envelope_id=? AND EXISTS(SELECT 1 FROM notification_outbox WHERE id=? AND claimed_at IS NULL)',
+          `UPDATE notification_outbox
+         SET state=CASE WHEN ?=1 AND attempts>=5 THEN 'failed' ELSE ? END,
+           attempts=CASE WHEN ?=1 THEN MAX(attempts-1,0) ELSE attempts END,
+           provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
+         WHERE id=? AND lease_token=? AND state IN ('leased','unknown')
+           AND (claimed_at IS NOT NULL OR lease_expires_at>${SQLITE_NOW_MS})
+           AND (?=0 OR claimed_at IS NULL)
+           AND (? NOT IN ('accepted','unknown') OR claimed_at IS NOT NULL)
+         RETURNING id`,
         )
-        .bind(id, id)
-        .run();
-    await this.db
-      .prepare('UPDATE notification_events SET state=? WHERE envelope_id=?')
-      .bind(result.state === 'retryable' ? 'pending' : result.state, id)
-      .run();
-    return true;
+        .bind(
+          exhausted,
+          state,
+          quota,
+          receipt,
+          3600_000,
+          id,
+          lease,
+          quota,
+          state,
+        ),
+      ...(state === 'suppressed'
+        ? [
+            this.db
+              .prepare(
+                `DELETE FROM notification_events WHERE envelope_id=? AND EXISTS(
+             SELECT 1 FROM notification_outbox WHERE id=? AND lease_token=? AND state='suppressed'
+               AND provider_receipt IS ? AND claimed_at IS NULL)`,
+              )
+              .bind(id, id, lease, receipt),
+          ]
+        : []),
+      // Read the exact persisted outcome. This also reconciles matching receipts
+      // written by earlier versions that could leave events out of sync.
+      this.db
+        .prepare(
+          `UPDATE notification_events AS e SET state=${eventState}
+         FROM notification_outbox o
+         WHERE e.envelope_id=o.id AND o.id=? AND o.lease_token=? AND o.provider_receipt IS ?
+           AND (o.state=? OR (?=1 AND o.state='failed' AND o.attempts>=5))
+           AND e.state!=${eventState}`,
+        )
+        .bind(id, lease, receipt, state, exhausted),
+      this.db
+        .prepare(
+          'SELECT id FROM notification_outbox WHERE id=? AND lease_token=? AND state=? AND provider_receipt IS ?',
+        )
+        .bind(id, lease, state, receipt),
+    ]);
+    return Boolean(results[0].results[0] || results.at(-1)?.results[0]);
   }
   async health() {
     return (

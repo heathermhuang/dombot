@@ -1,11 +1,32 @@
-import { mergeDomainDetail } from '../../shared/creation-date';
 import { domainKey } from '../../shared/account-key';
-import type { ParkioCacheStatus } from '../../shared/parkio';
+import { preferRegistrationObservation } from '../../shared/registration-observation';
 import { toAscii } from '../../shared/domain-name';
 import { create } from 'zustand';
 import { ExchangeRates } from '../../shared/exchange-rates';
-import { DETAIL_PACE, DetailLane } from '../lib/detail-lane';
-import { isRateLimitMessage } from '../../shared/rate-limit';
+import {
+  emptyPortfolio,
+  findPortfolioRow,
+  mergeCachedPortfolioDetail,
+  projectPortfolio,
+} from './portfolio-snapshot';
+import {
+  discardAccountDetails,
+  PortfolioDetailLoader,
+  withoutAccountDetail,
+} from './portfolio-detail';
+import {
+  acceptsBulkSnapshot,
+  appendBulkResult,
+  countSingleMutation,
+  projectMutating,
+  withKnownBulkTargets,
+} from './portfolio-writes';
+import {
+  confirmPortfolioPatch,
+  settlePortfolioPatch,
+  stagePortfolioPatch,
+  type PortfolioDetailState,
+} from './portfolio-optimism';
 import type {
   ImportedDomain,
   ImportedDomainFields,
@@ -30,7 +51,6 @@ import type {
   FolderInput,
   FolderPatch,
   McpInfo,
-  PortfolioErrorInfo,
   RegistrarMeta,
   RegistrarName,
   RegistrarSync,
@@ -80,68 +100,20 @@ function withSyncTimeout<T>(p: Promise<T>): Promise<T> {
   });
 }
 
-// Tracks detail fetches in flight so concurrent enrich calls don't duplicate
-// work, and ones that failed / have no detail so we don't retry them on every
-// page revisit. Kept outside the store so they don't trigger re-renders.
-const enrichInFlight = new Set<string>();
-const enrichFailed = new Set<string>();
+const detailLoader = new PortfolioDetailLoader((...args) =>
+  window.api.getDomainDetail(...args),
+);
+let bulkProgressRefresh: Promise<void> | null = null;
+let domainWriteOrder = 0;
 
-// Guard so the eager whole-portfolio detail load doesn't overlap itself (which
-// would toggle its loading flag off while a pass is still running).
-let detailAllInFlight = false;
-
-// Detail reads for a registrar with a tight API quota go through one paced
-// lane per account (see lib/detail-lane), so they can take a while to settle.
-// The epoch moves on whenever the bookkeeping above resets; a read that
-// settles after that leaves the new pass's state alone.
-const detailLanes = new Map<string, DetailLane>();
-let enrichEpoch = 0;
-
-function laneFor(d: Domain): DetailLane | null {
-  const pace = DETAIL_PACE[d.registrar as RegistrarName];
-  if (!pace) return null;
-  const id = d.accountId ?? d.registrar;
-  let lane = detailLanes.get(id);
-  if (!lane) {
-    lane = new DetailLane(pace);
-    detailLanes.set(id, lane);
-  }
-  return lane;
-}
-
-/** Forget every detail read in flight or queued: a Sync or a cache clear makes
- *  them moot, and the next pass queues whatever is still missing. */
-function resetEnrich(): void {
-  enrichEpoch++;
-  enrichInFlight.clear();
-  enrichFailed.clear();
-  detailAllInFlight = false;
-  for (const lane of detailLanes.values()) lane.clear();
-}
-
-interface AppState {
+interface AppState extends ReturnType<typeof projectPortfolio> {
   appInfo: AppInfo | null;
   mcpInfo: McpInfo | null;
   loadAppInfo: () => Promise<void>;
   loadMcpInfo: () => Promise<void>;
 
-  // Aggregated portfolio across every configured registrar.
-  portfolio: Domain[];
-  portfolioErrors: PortfolioErrorInfo[];
-  renewalPricing: {
-    remaining: number;
-    failed: number;
-    blocked?: number;
-  } | null;
-  portfolioRegistrars: string[];
-  /** Map of registrar id → nicely capitalized display name. */
-  portfolioRegistrarLabels: Record<string, string>;
-  parkioSources: ParkioCacheStatus[];
   portfolioLoading: boolean;
   portfolioError: string | null;
-  /** When the portfolio data was last fetched from the registrars (ms epoch),
-   * or null. Comes from the cache on launch, or Date.now() on a live refresh. */
-  portfolioLoadedAt: number | null;
   /** How the current portfolio arrived: restored from cache on launch, or a
    * live fetch. Gates work that should only follow an explicit refresh (e.g.
    * the Renewals page auto-fetching per-name prices). */
@@ -175,8 +147,8 @@ interface AppState {
   hydrateFromCache: () => Promise<void>;
   /** Re-read the portfolio + detail cache after an out-of-band write (an MCP
    * tool) and overlay the changes onto the current view, so an open Domains
-   * table reflects them without a manual Sync. Unlike hydrateFromCache, this
-   * runs regardless of `portfolioSource` and never blanks a live portfolio. */
+   * table reflects them without a manual Sync. Always re-read local settings
+   * and metadata, and overlay the cache once a portfolio is in view. */
   applyPortfolioCacheUpdate: () => Promise<void>;
   /** Drop every on-disk cache and reset the in-memory portfolio to empty, so
    * the app returns to its unloaded state and the next Load re-fetches fresh. */
@@ -187,6 +159,7 @@ interface AppState {
   // Some registrars' list endpoints omit these; we fetch full detail only for
   // on-screen rows that the list left without nameservers. See `enrichVisible`.
   enriched: Record<string, Domain>;
+  optimisticDetail: PortfolioDetailState['optimisticDetail'];
   /** Domains whose detail fetch is currently in flight (for per-cell loading). */
   enriching: Record<string, boolean>;
   /** Fetch detail for on-screen rows. `force` re-fetches even cached rows and
@@ -207,6 +180,7 @@ interface AppState {
   // Per-domain writes currently in flight, keyed `${registrar}:${domainName}`,
   // so a toggled cell can disable itself until the round trip settles.
   mutating: Record<string, boolean>;
+  singleMutations: Record<string, number>;
   /**
    * Apply one domain operation at its registrar (see shared/ipc `DomainOp`).
    * With `optimistic`, the merged row reflects those fields immediately and
@@ -372,7 +346,7 @@ interface AppState {
   applyBulkFinished: (job: BulkJob) => void;
 }
 
-/** Global renderer store. Kept intentionally small — grow it as needed. */
+/** Renderer state and transitions over the shared host API. */
 export const useAppStore = create<AppState>((set, get) => ({
   appInfo: null,
   mcpInfo: null,
@@ -385,15 +359,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ mcpInfo });
   },
 
-  portfolio: [],
-  parkioSources: [],
-  portfolioErrors: [],
-  renewalPricing: null,
-  portfolioRegistrars: [],
-  portfolioRegistrarLabels: {},
+  ...emptyPortfolio(),
   portfolioLoading: false,
   portfolioError: null,
-  portfolioLoadedAt: null,
   portfolioSource: null,
   refreshTick: 0,
   registrars: null,
@@ -403,13 +371,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   syncRegistrar: async (name, accountId) => {
-    const prefix = `${accountId ?? name}:`;
+    const account = accountId ?? name;
     set((state) => ({
-      enriched: Object.fromEntries(
-        Object.entries(state.enriched).filter(
-          ([key]) => !key.startsWith(prefix),
-        ),
-      ),
+      enriched: withoutAccountDetail(state.enriched, account),
+      optimisticDetail: withoutAccountDetail(state.optimisticDetail, account),
     }));
     const result = await withSyncTimeout(
       window.api.syncRegistrar(name, accountId),
@@ -418,14 +383,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     // registrars' lazily-loaded detail/pricing (those maps stay keyed by
     // registrar:domain and remain valid). A full "Sync domains" is what clears
     // them.
+    detailLoader.invalidateAccount(account);
     set((state) => ({
-      portfolio: result.domains,
-      portfolioErrors: result.errors,
-      renewalPricing: result.renewalPricing ?? null,
-      portfolioRegistrars: result.registrars,
-      portfolioRegistrarLabels: result.registrarLabels,
-      parkioSources: result.parkioSources ?? [],
-      portfolioLoadedAt: result.fetchedAt ?? Date.now(),
+      ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
+      ...discardAccountDetails(state, account),
+      optimisticDetail: withoutAccountDetail(state.optimisticDetail, account),
       portfolioSource: state.portfolioSource ?? 'live',
       refreshTick: state.refreshTick + 1,
     }));
@@ -456,15 +418,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     const result = await withSyncTimeout(
       window.api.setRegistrarEnabled(name, enabled, accountId),
     );
+    const account = accountId ?? name;
+    detailLoader.invalidateAccount(account);
     set((state) => ({
-      portfolio: result.domains,
-      portfolioErrors: result.errors,
-      renewalPricing: result.renewalPricing ?? null,
-      portfolioRegistrars: result.registrars,
-      portfolioRegistrarLabels: result.registrarLabels,
-      parkioSources: result.parkioSources ?? [],
-      portfolioLoadedAt:
+      ...projectPortfolio(
+        result,
         result.fetchedAt ?? state.portfolioLoadedAt ?? Date.now(),
+      ),
+      ...discardAccountDetails(state, account),
+      optimisticDetail: withoutAccountDetail(state.optimisticDetail, account),
       portfolioSource: state.portfolioSource ?? 'live',
     }));
     // Reflect the enabled flag + any new sync status in the Settings cards and
@@ -488,23 +450,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().portfolioSource !== null) return;
 
     const { portfolio, detail, pricing } = snapshot;
-    // Merge cached detail over its summary domain, matching enrichVisible's shape.
-    const enriched: Record<string, Domain> = {};
-    for (const d of portfolio.domains) {
-      const key = domainKey(d);
-      if (detail[key]) enriched[key] = mergeDomainDetail(d, detail[key]);
-    }
-
     set({
-      portfolio: portfolio.domains,
-      portfolioErrors: portfolio.errors,
-      renewalPricing: portfolio.renewalPricing ?? null,
-      portfolioRegistrars: portfolio.registrars,
-      portfolioRegistrarLabels: portfolio.registrarLabels,
-      parkioSources: portfolio.parkioSources ?? [],
-      portfolioLoadedAt: portfolio.fetchedAt,
+      ...projectPortfolio(portfolio),
       portfolioSource: 'cache',
-      enriched,
+      enriched: mergeCachedPortfolioDetail(portfolio.domains, detail),
       pricing,
     });
   },
@@ -537,55 +486,32 @@ export const useAppStore = create<AppState>((set, get) => ({
         renewalPricing: null,
         portfolioRegistrars: [],
         enriched: {},
+        optimisticDetail: {},
         // Imported names keep their prices without registrar data.
         pricing: snapshot.pricing,
       });
       return local;
     }
-    set((state) => {
-      // Overlay the freshly-cached summary + detail onto any existing enriched
-      // entry so a patched field (auto-renew, lock, privacy, nameservers, …)
-      // wins while previously-fetched detail is preserved.
-      const enriched = { ...state.enriched };
-      for (const d of portfolio.domains) {
-        const key = domainKey(d);
-        const detail = snapshot.detail[key];
-        const existing = enriched[key];
-        if (existing || detail) {
-          enriched[key] = mergeDomainDetail(
-            { ...(existing ?? {}), ...d },
-            detail ?? {},
-          );
-        }
-      }
-      return {
-        portfolio: portfolio.domains,
-        portfolioErrors: portfolio.errors,
-        renewalPricing: portfolio.renewalPricing ?? null,
-        portfolioRegistrars: portfolio.registrars,
-        portfolioRegistrarLabels: portfolio.registrarLabels,
-        parkioSources: portfolio.parkioSources ?? [],
-        portfolioLoadedAt: portfolio.fetchedAt,
-        enriched,
-      };
-    });
+    set((state) => ({
+      ...projectPortfolio(portfolio),
+      enriched: mergeCachedPortfolioDetail(
+        portfolio.domains,
+        snapshot.detail,
+        state.enriched,
+      ),
+    }));
     await local;
   },
 
   clearAllCaches: async () => {
     await window.api.clearAllCaches();
-    resetEnrich();
+    detailLoader.invalidateAll();
     set({
-      portfolio: [],
-      parkioSources: [],
-      portfolioErrors: [],
-      renewalPricing: null,
-      portfolioRegistrars: [],
-      portfolioRegistrarLabels: {},
-      portfolioLoadedAt: null,
+      ...emptyPortfolio(),
       portfolioSource: null,
       portfolioError: null,
       enriched: {},
+      optimisticDetail: {},
       enriching: {},
       pricing: {},
       detailAllLoading: false,
@@ -600,19 +526,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const result = await withSyncTimeout(window.api.listPortfolio(true));
       // Fresh summary data invalidates any prior per-domain detail.
-      resetEnrich();
+      detailLoader.invalidateAll();
       set((state) => ({
-        portfolio: result.domains,
-        portfolioErrors: result.errors,
-        renewalPricing: result.renewalPricing ?? null,
-        portfolioRegistrars: result.registrars,
-        portfolioRegistrarLabels: result.registrarLabels,
-        parkioSources: result.parkioSources ?? [],
+        ...projectPortfolio(result, result.fetchedAt ?? Date.now()),
         portfolioLoading: false,
-        portfolioLoadedAt: result.fetchedAt ?? Date.now(),
         portfolioSource: 'live',
         refreshTick: state.refreshTick + 1,
         enriched: {},
+        optimisticDetail: {},
         enriching: {},
         pricing: {},
         detailAllLoading: false,
@@ -634,49 +555,37 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   enriched: {},
+
+  optimisticDetail: {},
   enriching: {},
   mutating: {},
+  singleMutations: {},
   applyDomainOp: async (target, op, optimistic) => {
     const key = domainKey(target);
-    const state = get();
-    // Base to merge onto: the already-enriched full domain if present, else the
-    // portfolio summary. Absent (a domain not in view) → no row to update, but
-    // the op still runs.
-    const base =
-      state.enriched[key] ?? state.portfolio.find((d) => domainKey(d) === key);
-    const overlay = (patch: Partial<Domain>) =>
-      set((s) => {
-        const current = s.enriched[key] ?? base;
-        if (!current) return {};
-        return { enriched: { ...s.enriched, [key]: { ...current, ...patch } } };
-      });
-    const rollback = () => {
-      if (base) set((s) => ({ enriched: { ...s.enriched, [key]: base } }));
-    };
-
-    if (optimistic) overlay(optimistic);
-    set((s) => ({ mutating: { ...s.mutating, [key]: true } }));
+    const order = ++domainWriteOrder;
+    const startedWithRow = Boolean(findPortfolioRow(get(), key));
+    set((state) => ({
+      ...countSingleMutation(state, key, 1),
+      ...(startedWithRow &&
+        optimistic && {
+          optimisticDetail: stagePortfolioPatch(state, key, order, optimistic),
+        }),
+    }));
+    let result: DomainOpResult | undefined;
     try {
-      const result = await window.api.applyDomainOp(target, op);
-      if (result.status === 'ok') {
-        if (result.patch) overlay(result.patch);
-      } else if (optimistic) {
-        rollback();
-      }
+      result = await window.api.applyDomainOp(target, op);
       return result;
     } catch (err) {
-      if (optimistic) rollback();
       return {
         target,
         status: 'failed',
         message: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      set((s) => {
-        const mutating = { ...s.mutating };
-        delete mutating[key];
-        return { mutating };
-      });
+      set((state) => ({
+        ...countSingleMutation(state, key, -1),
+        ...settlePortfolioPatch(state, key, order, startedWithRow, result),
+      }));
     }
   },
   transfersOut: {},
@@ -690,137 +599,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Shown as nothing to approve.
     }
   },
-  enrichVisible: async (domains, force = false, background = false) => {
-    // Rows that came on screen while still queued in a paced lane go first.
-    if (!background) {
-      for (const d of domains) {
-        const key = domainKey(d);
-        if (enrichInFlight.has(key)) laneFor(d)?.promote(key);
-      }
-    }
-    const todo = domains.filter((d) => {
-      const key = domainKey(d);
-      // A name that already left the registrar, or one you added by hand, has
-      // no registrar to ask.
-      if (d.departed || d.source === 'imported') return false;
-      // Nor does a row without a name (core drops these; belt and braces).
-      if (!d.domainName) return false;
-      // A forced refresh re-fetches on-screen rows regardless of prior state,
-      // skipping only ones already in flight.
-      if (force) return !enrichInFlight.has(key);
-      return (
-        // Only enrich rows the list didn't fully populate. Registrars that
-        // return nameservers in the list also report privacy/lock correctly, so
-        // a row that already has nameservers needs no detail lookup.
-        d.nameservers.length === 0 &&
-        !get().enriched[key] &&
-        !enrichInFlight.has(key) &&
-        !enrichFailed.has(key)
-      );
-    });
-    if (todo.length === 0) return;
-
-    // Mark all pending rows as loading up front so their detail cells show a
-    // placeholder immediately, before the concurrency-limited fetches start.
-    todo.forEach((d) => enrichInFlight.add(domainKey(d)));
-    set((state) => {
-      const enriching = { ...state.enriching };
-      for (const d of todo) enriching[domainKey(d)] = true;
-      return { enriching };
-    });
-
-    const clearEnriching = (key: string) =>
-      set((state) => {
-        const enriching = { ...state.enriching };
-        delete enriching[key];
-        return { enriching };
-      });
-
-    const epoch = enrichEpoch;
-    const current = () => epoch === enrichEpoch;
-    const enrichOne = async (d: Domain): Promise<void> => {
-      const key = domainKey(d);
-      const read = (cacheOnly = false) =>
-        window.api.getDomainDetail(
-          d.registrar as RegistrarName,
-          d.domainName,
-          force,
-          d.accountId,
-          cacheOnly,
-        );
-      const lane = laneFor(d);
-      try {
-        // A paced lane waits out a rate limit and tries again itself. Only a
-        // read that has to call the registrar waits its turn there: after a
-        // Sync every row comes back through here, most of them cached.
-        const detail = lane
-          ? ((force ? null : await read(true)) ??
-            (await lane.run(key, () => read(), !background)))
-          : await read();
-        if (!current()) return;
-        if (detail) {
-          // detail is a partial — merge it over the list summary.
-          set((state) => ({
-            enriched: {
-              ...state.enriched,
-              [key]: mergeDomainDetail(d, detail),
-            },
-          }));
-        } else {
-          // No detail available (unsupported TLD etc.) — keep the summary and
-          // don't retry this domain.
-          enrichFailed.add(key);
-        }
-      } catch (err) {
-        // Hard failure — keep summary values and don't retry. Out of quota
-        // isn't one: the next pass (a page change, a Sync) asks again.
-        const message = err instanceof Error ? err.message : String(err);
-        if (current() && !isRateLimitMessage(message)) enrichFailed.add(key);
-      } finally {
-        if (current()) {
-          enrichInFlight.delete(key);
-          clearEnriching(key);
-        }
-      }
-    };
-
-    // Paced rows all queue at once (each lane runs one at a time); the rest
-    // share a small pool.
-    const paced = todo.filter((d) => laneFor(d));
-    const free = todo.filter((d) => !laneFor(d));
-    const CONCURRENCY = 6;
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < free.length) await enrichOne(free[next++]);
-    };
-    // A queued run goes in front of the ones before it, so queue urgent rows
-    // last-first to keep the page's order.
-    const queued = background ? paced : [...paced].reverse();
-    await Promise.all([
-      ...queued.map(enrichOne),
-      ...Array.from({ length: Math.min(CONCURRENCY, free.length) }, worker),
-    ]);
-  },
+  enrichVisible: (domains, force = false, background = false) =>
+    detailLoader.enrich(domains, force, background, get, set),
 
   detailAllLoading: false,
-  loadAllDetail: async (domains) => {
-    if (detailAllInFlight) return;
-    detailAllInFlight = true;
-    const epoch = enrichEpoch;
-    set({ detailAllLoading: true });
-    try {
-      // enrichVisible fetches only rows still missing detail and dedupes the
-      // rest, so passing the whole portfolio loads everything not yet cached.
-      // Behind on-screen rows: paced lanes take those first.
-      await get().enrichVisible(domains, false, true);
-    } finally {
-      // A reset since started its own pass; that one owns the flags now.
-      if (epoch === enrichEpoch) {
-        detailAllInFlight = false;
-        set({ detailAllLoading: false });
-      }
-    }
-  },
+  loadAllDetail: (domains) =>
+    detailLoader.loadAll(() => get().enrichVisible(domains, false, true), set),
 
   pricing: {},
   loadPricing: async () => {
@@ -1042,7 +826,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       .lookupRegistrations(domainNames)
       .catch(() => ({}) as Record<string, RegistrationLookup>);
     set((state) => {
-      const next = { ...state.registrationLookups, ...found };
+      const next = { ...state.registrationLookups };
+      for (const [key, row] of Object.entries(found)) {
+        next[key] = preferRegistrationObservation(key, next[key], row);
+      }
       // A name left out couldn't be looked up, so Archive stops waiting on it.
       // An earlier answer for it stands.
       for (const name of domainNames) {
@@ -1105,11 +892,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   bulk: null,
   startBulk: async (targets, op) => {
+    const observed = get().bulk;
     const job = await window.api.startBulk(targets, op);
     set((state) => {
-      const mutating = { ...state.mutating };
-      for (const t of targets) mutating[domainKey(t)] = true;
-      return { bulk: job, mutating };
+      if (!acceptsBulkSnapshot(observed, state.bulk, job)) return state;
+      const bulk = withKnownBulkTargets(job, targets);
+      return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
     });
     return job;
   },
@@ -1118,55 +906,66 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (job && job.status === 'running') await window.api.cancelBulk(job.id);
   },
   attachBulk: async () => {
+    const observed = get().bulk;
     const job = await window.api.getBulkJob();
     set((state) => {
-      // Rows a still-running job hasn't reached yet read as mutating.
-      if (!job || job.status !== 'running') return { bulk: job };
-      const mutating = { ...state.mutating };
-      const done = new Set(job.results.map((r) => domainKey(r.target)));
-      for (const d of state.portfolio) {
-        const key = domainKey(d);
-        if (!done.has(key)) mutating[key] = true;
-      }
-      return { bulk: job, mutating };
+      if (!acceptsBulkSnapshot(observed, state.bulk, job)) return state;
+      const known = job && state.bulk?.id === job.id ? state.bulk : null;
+      const bulk =
+        job &&
+        withKnownBulkTargets(
+          job,
+          known?.outstandingTargets,
+          known?.results.length,
+        );
+      return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
     });
   },
-  applyBulkProgress: ({ jobId, result }) =>
+  applyBulkProgress: ({ jobId, done, result }) => {
+    let needsSnapshot = false;
     set((state) => {
+      const current = state.bulk?.id === jobId ? state.bulk : null;
+      // A recent snapshot can already include a still-queued progress event.
+      if (
+        current &&
+        (current.status !== 'running' || done <= current.results.length)
+      )
+        return state;
       const key = domainKey(result.target);
-      const mutating = { ...state.mutating };
-      delete mutating[key];
-      const next: Partial<AppState> = { mutating };
+      const next: Partial<AppState> = {};
       if (result.status === 'ok' && result.patch) {
-        const base =
-          state.enriched[key] ??
-          state.portfolio.find((d) => domainKey(d) === key);
-        if (base) {
-          next.enriched = {
-            ...state.enriched,
-            [key]: { ...base, ...result.patch },
-          };
-        }
+        Object.assign(next, confirmPortfolioPatch(state, key, result.patch));
       }
-      if (state.bulk && state.bulk.id === jobId) {
-        const counts = { ...state.bulk.counts };
-        counts[result.status] += 1;
-        next.bulk = {
-          ...state.bulk,
-          results: [...state.bulk.results, result],
-          counts,
-        };
+      if (current) {
+        if (done > current.results.length + 1) {
+          needsSnapshot = true;
+          return next;
+        }
+        next.bulk = appendBulkResult(current, result);
+        next.mutating = projectMutating(state.singleMutations, next.bulk);
       }
       return next;
-    }),
+    });
+    if (needsSnapshot && !bulkProgressRefresh) {
+      bulkProgressRefresh = get()
+        .attachBulk()
+        .catch(() => {
+          /* A later progress or completion event can reconcile. */
+        })
+        .finally(() => {
+          bulkProgressRefresh = null;
+        });
+    }
+  },
   applyBulkFinished: (job) =>
     set((state) => {
-      // Anything still marked from this job (cancelled before it ran) clears.
-      const mutating = { ...state.mutating };
-      for (const r of job.results) {
-        delete mutating[domainKey(r.target)];
-      }
-      return { bulk: job, mutating };
+      if (state.bulk?.status === 'running' && state.bulk.id !== job.id)
+        return state;
+      if (!acceptsBulkSnapshot(state.bulk, state.bulk, job)) return state;
+      return {
+        bulk: job,
+        mutating: projectMutating(state.singleMutations, job),
+      };
     }),
   rememberNameservers: async (nameservers) => {
     const key = (set: string[]) => [...set].sort().join('\n');

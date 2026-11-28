@@ -1,3 +1,4 @@
+import { newSessionExpiresAt } from './account-session';
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -343,7 +344,7 @@ export class Passkeys {
           )
           .bind(
             hash,
-            now + 7 * 86400_000,
+            newSessionExpiresAt(now),
             now,
             owner,
             credentialHash,

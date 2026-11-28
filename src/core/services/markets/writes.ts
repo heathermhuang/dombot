@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import type { RegistrarName } from '@aoxborrow/registrar-client';
 import { toAscii } from '../../../shared/domain-name';
 import type {
@@ -13,15 +14,28 @@ import { broadcastPortfolioChanged } from '../../events';
 import { applyDomainOp } from '../domain-ops';
 import { getListPrices } from '../list-prices';
 import { findRegistrarsForDomain, resolveDomainAccount } from '../registrars';
-import { activeMarketAccounts, marketAccount, marketAdapter } from './accounts';
+import {
+  activeMarketAccounts,
+  captureMarketObservation,
+  marketAccount,
+  type MarketObservation,
+  MarketConnectionChangedError,
+  MARKET_CONNECTION_CHANGED,
+} from './accounts';
+import { matchPersistedDocuments } from '../../storage/namespace';
+import {
+  checkDispatchAuthority,
+  type DispatchClaim,
+} from '../request-admission';
+import { errorSummary } from '../error-summary';
 import { marketInfo, type AnyMarketAdapter } from './registry';
 import {
   cachedListing,
-  dropMarketListings,
+  prepareMarketListingRemoval,
   holdPending,
   marketListings,
   marketSale,
-  putMarketListings,
+  prepareMarketListingWrites,
   putMarketSale,
 } from './sync';
 
@@ -40,40 +54,123 @@ export interface WriteOptions {
   silent?: boolean;
   /** Skip a name whose synced listing already has every value asked for. */
   skipUnchanged?: boolean;
+  /** Bind a deferred command to its originally authorized connection. */
+  connectionVersion?: string;
+  /** Durable admission for a queued command, checked immediately before sending. */
+  claim?: DispatchClaim;
 }
 
-function failed(
-  name: string,
-  code: string,
-  message: string,
-): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
-}
-
-function enabledAdapter(accountId: string): AnyMarketAdapter {
+function enabledAccount(accountId: string) {
   const account = marketAccount(accountId);
   if (!account.enabled) {
     throw new Error(`The ${account.label} account is disabled.`);
   }
-  return marketAdapter(accountId);
+  return account;
+}
+
+interface MarketWriteConnection {
+  adapter: AnyMarketAdapter;
+  observation: MarketObservation;
+  claim?: DispatchClaim;
+}
+
+export class MarketWriteNotSentError extends Error {
+  constructor() {
+    super('The market job no longer owns this target. No request was sent.');
+  }
+}
+
+async function beginMarketWrite(
+  accountId: string,
+  expectedVersion?: string,
+  claim?: DispatchClaim,
+): Promise<MarketWriteConnection> {
+  const account = enabledAccount(accountId);
+  const observation = await captureMarketObservation(account);
+  if (
+    !observation ||
+    (expectedVersion !== undefined &&
+      (await observation.connectionVersion()) !== expectedVersion)
+  )
+    throw new MarketConnectionChangedError();
+  if (!(await observation.canDispatch(claim))) {
+    if (
+      claim &&
+      !(await checkDispatchAuthority(matchPersistedDocuments, claim))
+    )
+      throw new MarketWriteNotSentError();
+    throw new MarketConnectionChangedError();
+  }
+  return { adapter: observation.adapter(claim), observation, claim };
+}
+
+async function canSend({
+  observation,
+  claim,
+}: MarketWriteConnection): Promise<boolean> {
+  try {
+    return await observation.canDispatch(claim);
+  } catch (error) {
+    console.warn(
+      '[markets] could not verify the queued write claim:',
+      errorSummary(error),
+    );
+    return false;
+  }
+}
+
+async function canContinue(observation: MarketObservation): Promise<boolean> {
+  try {
+    return await observation.isCurrent();
+  } catch (error) {
+    console.warn(
+      '[markets] could not check the connection for follow-up:',
+      errorSummary(error),
+    );
+    return false;
+  }
+}
+
+function cacheFailure(error: unknown): void {
+  console.warn(
+    '[markets] confirmed operation cache projection failed:',
+    errorSummary(error),
+  );
+}
+
+async function cacheListings(
+  observation: MarketObservation,
+  accountId: string,
+  saved: readonly MarketListing[],
+): Promise<void> {
+  if (saved.length)
+    await observation.publish(
+      prepareMarketListingWrites(accountId, saved),
+      cacheFailure,
+    );
 }
 
 /** Runs `write` over `items` in the market's batch size, collecting results. */
-async function inBatches<T>(
-  adapter: AnyMarketAdapter,
+async function inBatches<T extends string | { name: string }>(
+  connection: MarketWriteConnection,
   items: readonly T[],
   write: (batch: T[]) => Promise<MarketWriteResult[]>,
 ): Promise<MarketWriteResult[]> {
-  const size = Math.max(1, adapter.capabilities.writeBatch);
+  const size = Math.max(1, connection.adapter.capabilities.writeBatch);
   const out: MarketWriteResult[] = [];
   for (let i = 0; i < items.length; i += size) {
+    if (i > 0 && !(await canSend(connection))) {
+      for (const item of items.slice(i)) {
+        out.push(
+          failedMarketWrite(
+            toAscii(typeof item === 'string' ? item : item.name),
+            'NOT_SENT',
+            MARKET_CONNECTION_CHANGED,
+          ),
+        );
+      }
+      break;
+    }
     out.push(...(await write(items.slice(i, i + size))));
   }
   return out;
@@ -88,7 +185,21 @@ export async function writeMarketListings(
   asked: readonly MarketListingChange[],
   options: WriteOptions = {},
 ): Promise<MarketWriteResult[]> {
-  const adapter = enabledAdapter(accountId);
+  return writeWithConnection(
+    accountId,
+    asked,
+    options,
+    await beginMarketWrite(accountId, options.connectionVersion, options.claim),
+  );
+}
+
+async function writeWithConnection(
+  accountId: string,
+  asked: readonly MarketListingChange[],
+  options: WriteOptions,
+  connection: MarketWriteConnection,
+): Promise<MarketWriteResult[]> {
+  const { adapter, observation } = connection;
   // A market that won't take a listing until it has verified the name
   // (Dynadot) has nothing of a pending one: DomBot's row is the listing, so
   // a change to it keeps what it doesn't give.
@@ -114,7 +225,7 @@ export async function writeMarketListings(
         return false;
       })
     : changes;
-  const written = await inBatches(adapter, toSend, (batch) =>
+  const written = await inBatches(connection, toSend, (batch) =>
     adapter.writeListings(batch),
   );
   // An edit to a name still in the market's ownership check (a new price,
@@ -130,7 +241,8 @@ export async function writeMarketListings(
       }
     }
   }
-  putMarketListings(
+  await cacheListings(
+    observation,
     accountId,
     written.flatMap((r) => (r.ok && r.saved ? [r.saved] : [])),
   );
@@ -142,7 +254,11 @@ export async function writeMarketListings(
     return (
       skipped.get(name) ??
       byName.get(name) ??
-      failed(name, 'NO_RESULT', 'The market returned no result for this name.')
+      failedMarketWrite(
+        name,
+        'NO_RESULT',
+        'The market returned no result for this name.',
+      )
     );
   });
 }
@@ -224,7 +340,12 @@ export async function pushAskingPrices(
   names: readonly string[],
   options: WriteOptions = {},
 ): Promise<MarketWriteResult[]> {
-  const adapter = enabledAdapter(accountId);
+  const connection = await beginMarketWrite(
+    accountId,
+    options.connectionVersion,
+    options.claim,
+  );
+  const { adapter } = connection;
   const prices = getListPrices();
   const currencies = adapter.capabilities.currencies;
   const changes: MarketListingChange[] = [];
@@ -235,7 +356,7 @@ export async function pushAskingPrices(
     if (!price || (!price.amount && !price.minOffer)) {
       skipped.set(
         name,
-        failed(
+        failedMarketWrite(
           name,
           'NO_PRICE',
           'No asking price in Domains.Domains. Set a BIN price or minimum offer first.',
@@ -244,7 +365,7 @@ export async function pushAskingPrices(
     } else if (!currencies.includes(price.currency as never)) {
       skipped.set(
         name,
-        failed(
+        failedMarketWrite(
           name,
           'CURRENCY',
           `${adapter.market} prices are in ${currencies.join(', ')}; this one is in ${price.currency}.`,
@@ -270,10 +391,10 @@ export async function pushAskingPrices(
     changes.map((c) => c.name),
   );
   const written = changes.length
-    ? await writeMarketListings(accountId, changes, options)
+    ? await writeWithConnection(accountId, changes, options, connection)
     : [];
   if (stuck.size && adapter.capabilities.relist && adapter.relist) {
-    await relistAfterPush(accountId, adapter, written, stuck);
+    await relistAfterPush(accountId, connection, written, stuck);
   }
   const byName = new Map(written.map((r) => [r.name, r]));
   return names.map((raw) => {
@@ -281,7 +402,11 @@ export async function pushAskingPrices(
     return (
       skipped.get(name) ??
       byName.get(name) ??
-      failed(name, 'NO_RESULT', 'The market returned no result for this name.')
+      failedMarketWrite(
+        name,
+        'NO_RESULT',
+        'The market returned no result for this name.',
+      )
     );
   });
 }
@@ -290,16 +415,23 @@ export async function pushAskingPrices(
 export async function deleteMarketListings(
   accountId: string,
   names: readonly string[],
-  options: Pick<WriteOptions, 'silent'> = {},
+  options: Pick<WriteOptions, 'silent' | 'connectionVersion' | 'claim'> = {},
 ): Promise<MarketWriteResult[]> {
-  const adapter = enabledAdapter(accountId);
-  const results = await inBatches(adapter, names, (batch) =>
+  const connection = await beginMarketWrite(
+    accountId,
+    options.connectionVersion,
+    options.claim,
+  );
+  const { adapter, observation } = connection;
+  const results = await inBatches(connection, names, (batch) =>
     adapter.deleteListings(batch),
   );
-  dropMarketListings(
-    accountId,
-    results.filter((r) => r.ok).map((r) => r.name),
-  );
+  const removed = results.filter((r) => r.ok).map((r) => r.name);
+  if (removed.length)
+    await observation.publish(
+      prepareMarketListingRemoval(accountId, removed),
+      cacheFailure,
+    );
   if (!options.silent) broadcastPortfolioChanged();
   return results;
 }
@@ -331,10 +463,11 @@ function stuckListings(
  */
 async function relistAfterPush(
   accountId: string,
-  adapter: AnyMarketAdapter,
+  connection: MarketWriteConnection,
   written: MarketWriteResult[],
   stuck: Map<string, string>,
 ): Promise<void> {
+  const { adapter, observation } = connection;
   const relist = adapter.relist!.bind(adapter);
   const byMode = new Map<RelistMode, string[]>();
   for (const r of written) {
@@ -345,8 +478,11 @@ async function relistAfterPush(
   }
   const outcome = new Map<string, MarketWriteResult['relisted']>();
   for (const [mode, names] of byMode) {
+    if (!(await canSend(connection))) break;
     try {
-      for (const r of await inBatches(adapter, names, (b) => relist(b, mode))) {
+      for (const r of await inBatches(connection, names, (b) =>
+        relist(b, mode),
+      )) {
         outcome.set(r.name, {
           ok: r.ok,
           message: r.ok ? null : (r.error?.message ?? 'The market refused it.'),
@@ -363,9 +499,9 @@ async function relistAfterPush(
   }
   // Statuses move after a relist: read those names back.
   const relisted = [...outcome].filter(([, o]) => o?.ok).map(([n]) => n);
-  if (relisted.length) {
+  if (relisted.length && (await canContinue(observation))) {
     const fresh = await adapter.getListings(relisted).catch(() => []);
-    putMarketListings(accountId, fresh);
+    await cacheListings(observation, accountId, fresh);
     for (const l of fresh) {
       const r = written.find((w) => w.name === l.name);
       if (r) {
@@ -382,17 +518,34 @@ export async function relistMarketListings(
   names: readonly string[],
   mode?: RelistMode,
 ): Promise<MarketWriteResult[]> {
-  const adapter = enabledAdapter(accountId);
+  return relistWithConnection(
+    accountId,
+    names,
+    mode,
+    await beginMarketWrite(accountId),
+  );
+}
+
+async function relistWithConnection(
+  accountId: string,
+  names: readonly string[],
+  mode: RelistMode | undefined,
+  connection: MarketWriteConnection,
+): Promise<MarketWriteResult[]> {
+  const { adapter, observation } = connection;
   if (!adapter.capabilities.relist || !adapter.relist) {
     throw new Error(`Relisting is not supported for ${adapter.market}.`);
   }
   const relist = adapter.relist.bind(adapter);
-  const results = await inBatches(adapter, names, (batch) =>
+  const results = await inBatches(connection, names, (batch) =>
     relist(batch, mode),
   );
   // Statuses move after a relist: read the names back.
   const ok = results.filter((r) => r.ok).map((r) => r.name);
-  if (ok.length) putMarketListings(accountId, await adapter.getListings(ok));
+  if (ok.length && (await canContinue(observation))) {
+    const fresh = await adapter.getListings(ok).catch(() => []);
+    await cacheListings(observation, accountId, fresh);
+  }
   broadcastPortfolioChanged();
   return results;
 }
@@ -409,9 +562,10 @@ export async function requestMarketVerification(
   accountId: string,
   names: readonly string[],
 ): Promise<MarketWriteResult[]> {
-  const adapter = enabledAdapter(accountId);
+  const connection = await beginMarketWrite(accountId);
+  const { adapter, observation } = connection;
   if (adapter.capabilities.relist && adapter.relist) {
-    return relistMarketListings(accountId, names, 'RESYNC');
+    return relistWithConnection(accountId, names, 'RESYNC', connection);
   }
   if (adapter.capabilities.verifyDns && adapter.verifyDns) {
     const out: MarketWriteResult[] = [];
@@ -419,10 +573,17 @@ export async function requestMarketVerification(
     for (const raw of names) {
       const name = toAscii(raw);
       if (held) {
-        out.push(failed(name, 'NOT_SENT', `Not sent: ${held}`));
+        out.push(failedMarketWrite(name, 'NOT_SENT', `Not sent: ${held}`));
         continue;
       }
-      const result = await verifyMarketDns(accountId, name);
+      if (!(await canContinue(observation))) {
+        held = MARKET_CONNECTION_CHANGED;
+        out.push(
+          failedMarketWrite(name, 'NOT_SENT', MARKET_CONNECTION_CHANGED),
+        );
+        continue;
+      }
+      const result = await verifyWithConnection(accountId, name, connection);
       if (!result.ok && /in progress/i.test(result.error?.message ?? '')) {
         held = result.error!.message;
       }
@@ -440,7 +601,7 @@ export async function setMarketListingDefaults(
   accountId: string,
   settings: AccountSettingsInput,
 ): Promise<void> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.accountSettings || !adapter.setListingDefaults) {
     throw new Error(
       `Listing defaults are not supported for ${adapter.market}.`,
@@ -471,7 +632,7 @@ export async function setSaleAuthCode(
   saleId: string,
   authCode?: string,
 ): Promise<{ name: string; fetched: boolean }> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter, observation } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.saleAuthCode || !adapter.setSaleAuthCode) {
     throw new Error(
       `Sending an auth code is not supported for ${adapter.market}.`,
@@ -495,11 +656,15 @@ export async function setSaleAuthCode(
       );
     }
   }
+  if (!(await canContinue(observation)))
+    throw new MarketConnectionChangedError();
   await adapter.setSaleAuthCode(saleId, code);
   // The code went through either way: a failed read keeps the stored sale
   // until the next sync.
   try {
-    const fresh = await adapter.getSale?.(saleId);
+    const fresh = (await canContinue(observation))
+      ? await adapter.getSale?.(saleId)
+      : undefined;
     if (fresh) putMarketSale(fresh);
   } catch (err) {
     console.error('[markets] reading the sale back failed', err);
@@ -514,7 +679,7 @@ export async function sendSaleMessage(
   saleId: string,
   message: string,
 ): Promise<void> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.saleMessages || !adapter.sendSaleMessage) {
     throw new Error(`Sale messages are not supported for ${adapter.market}.`);
   }
@@ -522,6 +687,14 @@ export async function sendSaleMessage(
     throw new Error('No such sale. Run market sync first.');
   }
   await adapter.sendSaleMessage(saleId, message);
+}
+
+/** Submit a grading batch on the captured connection and return its receipt. */
+export async function submitMarketGrading(accountId: string, names: string[]) {
+  const { adapter } = await beginMarketWrite(accountId);
+  if (!adapter.submitForGrading)
+    throw new Error(`Grading is not supported for ${adapter.market}.`);
+  return adapter.submitForGrading(names.map(toAscii));
 }
 
 /** The account a name is listed in, for single-name writes without one. */
@@ -555,12 +728,13 @@ export async function setMarketDiscount(
   name: string,
   amount: string | null,
 ): Promise<MarketWriteResult> {
-  const adapter = enabledAdapter(accountId);
+  const { adapter, observation } = await beginMarketWrite(accountId);
   if (!adapter.capabilities.discount || !adapter.setDiscount) {
     throw new Error(`Discounts are not supported for ${adapter.market}.`);
   }
   const result = await adapter.setDiscount(toAscii(name), amount);
-  if (result.ok && result.saved) putMarketListings(accountId, [result.saved]);
+  if (result.ok && result.saved)
+    await cacheListings(observation, accountId, [result.saved]);
   broadcastPortfolioChanged();
   return result;
 }
@@ -576,8 +750,6 @@ export async function listVerifiedListings(
 ): Promise<void> {
   const wanted = new Set(names.map((n) => toAscii(n)));
   for (const account of activeMarketAccounts()) {
-    const adapter = marketAdapter(account.id);
-    if (!adapter.listVerified) continue;
     const rows = marketListings().filter(
       (l) =>
         l.accountId === account.id &&
@@ -586,8 +758,13 @@ export async function listVerifiedListings(
         wanted.has(l.name),
     );
     if (!rows.length) continue;
+    const observation = await captureMarketObservation(account);
+    if (!observation || !(await canContinue(observation))) continue;
+    const adapter = observation.adapter();
+    if (!adapter.listVerified) continue;
     const results = await adapter.listVerified(rows);
-    putMarketListings(
+    await cacheListings(
+      observation,
       account.id,
       results.flatMap((r) => (r.ok && r.saved ? [r.saved] : [])),
     );
@@ -600,21 +777,38 @@ export async function verifyMarketDns(
   accountId: string,
   name: string,
 ): Promise<MarketWriteResult> {
-  const adapter = enabledAdapter(accountId);
+  return verifyWithConnection(
+    accountId,
+    name,
+    await beginMarketWrite(accountId),
+  );
+}
+
+async function verifyWithConnection(
+  accountId: string,
+  name: string,
+  { adapter, observation }: MarketWriteConnection,
+): Promise<MarketWriteResult> {
   if (!adapter.capabilities.verifyDns || !adapter.verifyDns) {
     throw new Error(`DNS verification is not supported for ${adapter.market}.`);
   }
   const key = toAscii(name);
   let result = await adapter.verifyDns(key);
-  if (result.ok && result.saved) putMarketListings(accountId, [result.saved]);
+  if (result.ok && result.saved)
+    await cacheListings(observation, accountId, [result.saved]);
   // A market that won't take a listing until it has verified the name
   // (Dynadot) gets DomBot's pending listing now, if it has.
   const cached = cachedListing(accountId, key);
-  if (result.ok && adapter.listVerified && cached?.status === 'pending') {
+  if (
+    result.ok &&
+    adapter.listVerified &&
+    cached?.status === 'pending' &&
+    (await canContinue(observation))
+  ) {
     const [listed] = await adapter.listVerified([cached]);
     if (listed) {
       if (listed.ok && listed.saved) {
-        putMarketListings(accountId, [listed.saved]);
+        await cacheListings(observation, accountId, [listed.saved]);
       }
       result = listed;
     }

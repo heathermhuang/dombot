@@ -84,7 +84,7 @@ const browser = await chromium.launchPersistentContext(profile, {
   ],
 });
 const results = [];
-let page;
+let page, touchPage;
 const selectedCount = async () =>
   page.locator('tbody [role="checkbox"][data-state="checked"]').count();
 const clear = () =>
@@ -218,9 +218,21 @@ try {
     1,
     'Clearing a set filter preserves its empty chip.',
   );
-  await page
-    .getByRole('button', { name: 'Remove Registrar filter', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  const registrarVisibility = page.getByRole('menuitemcheckbox', {
+    name: 'Registrar',
+    exact: true,
+  });
+  assert.equal(await registrarVisibility.getAttribute('aria-checked'), 'true');
+  await registrarVisibility.click();
+  assert.equal(await registrarVisibility.getAttribute('aria-checked'), 'false');
+  await page.keyboard.press('Escape');
+  assert.equal(
+    await page
+      .getByRole('button', { name: 'Registrar: any', exact: true })
+      .count(),
+    0,
+  );
   await search.fill('fixture-003');
   await page
     .getByRole('checkbox', { name: 'Select fixture-003.invalid', exact: true })
@@ -352,9 +364,12 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  const touchPage = await mobile.newPage();
+  touchPage = await mobile.newPage();
   touchPage.setDefaultTimeout(15000);
   await touchPage.goto(origin + '/__qualification/session');
+  await touchPage
+    .getByRole('button', { name: 'Table view', exact: true })
+    .tap();
   await touchPage.locator('tbody [role="checkbox"]').first().waitFor();
   await touchPage.locator('thead [role="checkbox"]').tap();
   await touchPage
@@ -386,11 +401,12 @@ try {
   );
   console.log(JSON.stringify({ status: 'passed', results }));
 } catch (error) {
-  if (page) {
-    await page.screenshot({ path: path.join(out, 'failure.png') });
+  const failedPage = touchPage && !touchPage.isClosed() ? touchPage : page;
+  if (failedPage) {
+    await failedPage.screenshot({ path: path.join(out, 'failure.png') });
     await fs.writeFile(
       path.join(out, 'failure.txt'),
-      await page.locator('body').innerText(),
+      await failedPage.locator('body').innerText(),
     );
   }
   throw error;

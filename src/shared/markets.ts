@@ -1,6 +1,7 @@
 import type { CurrencyCode } from './currencies';
 import { normalizeNameserver } from './domain-name';
-import type { RegistrarConfigField, RegistrarName } from './ipc';
+import type { RegistrarConfigField } from './registrar-fields';
+import type { RegistrarName } from '@aoxborrow/registrar-client';
 
 // The shared market model (docs/markets.md). Each market's client speaks its
 // own API in its own types; an adapter per market
@@ -23,7 +24,14 @@ export type AfternicFastTransferStatus =
   | 'USER_EXCLUDED'
   | 'UNKNOWN';
 
-export type MarketId = 'afternic' | 'atom' | 'dynadot' | 'sedo' | 'spaceship';
+export const MARKET_IDS = [
+  'afternic',
+  'atom',
+  'dynadot',
+  'sedo',
+  'spaceship',
+] as const;
+export type MarketId = (typeof MARKET_IDS)[number];
 
 /** A canonical decimal string, as DomBot's ListPrice ("2500", "1479.09"). */
 export type Amount = string;

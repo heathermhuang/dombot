@@ -120,3 +120,30 @@ it('applies hosted table preferences without losing the active filter context', 
   list.startTask('registered');
   expect(useDomainList.getState().sort).toBe('expiry-desc');
 });
+
+it.each([
+  { pageSize: 25 },
+  { pageSize: 25, sortKey: 'expirationDate', sortDir: 'desc' },
+] as const)(
+  'publishes one safe selection state when preferences change %o',
+  (patch) => {
+    const list = useDomainList.getState();
+    list.setFilters({ query: 'example', account: 'account-b' });
+    list.setPage(3);
+    list.setPicked(new Set(['one.example']));
+    const states: { page: number; picked: string[]; account: string }[] = [];
+    const unsubscribe = useDomainList.subscribe((next) => {
+      states.push({
+        page: next.page,
+        picked: [...next.picked],
+        account: next.account,
+      });
+    });
+    try {
+      usePreferences.getState().setPreferences(patch);
+      expect(states).toEqual([{ page: 1, picked: [], account: 'account-b' }]);
+    } finally {
+      unsubscribe();
+    }
+  },
+);

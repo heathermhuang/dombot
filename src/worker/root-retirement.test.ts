@@ -18,7 +18,8 @@ import {
   withRootLease,
 } from './root-retirement';
 import { createSession } from './auth';
-import { deriveSessionKey, parseRootSecret, rootGeneration } from './keys';
+import { deriveSessionKey, parseRootSecret } from './keys';
+import { rootGeneration } from '../shared/root-key.mjs';
 
 let mf: Miniflare, db: D1Database;
 const oldSecret = btoa('old-synthetic-root-32-bytes-long!!');

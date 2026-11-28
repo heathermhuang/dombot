@@ -19,7 +19,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import type { FilterOption } from './Toolbar';
 import { DomainTableScroll } from '../../lib/domain-table-scroll';
 import { FilterPlusIcon } from '../icons/FilterPlusIcon';
 
@@ -35,6 +34,16 @@ interface FieldBase {
   key: string;
   label: string;
   icon: Icon;
+}
+
+export interface FilterOption {
+  value: string;
+  label: string;
+  count?: number;
+  /** Optional leading icon shown before this option's label. */
+  icon?: ReactNode;
+  /** A line above this option, starting a new section of the list. */
+  divider?: boolean;
 }
 
 /** A multi-select field: a checkbox list with counts. Empty means unset. */

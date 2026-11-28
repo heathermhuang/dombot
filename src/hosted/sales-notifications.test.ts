@@ -9,17 +9,26 @@ import {
 } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readdirSync, readFileSync } from 'node:fs';
+import { drainSalesWorkspace, drainSales } from './sales-notifications';
 import {
-  drainSalesWorkspace,
-  drainSales,
-  salesRecipientHash,
-} from './sales-notifications';
+  recipientEmailHash,
+  recipientStatus,
+  recordVerifiedRecipient,
+} from './verified-recipient';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { createHash } from 'node:crypto';
 import { receiveSalesReply } from './sales-relay';
+import { notificationDefaults } from '../shared/notification-policy';
+import { Hono } from 'hono';
+import { createSalesInternalRoutes } from '../worker/sales-internal';
+import { SalesStore, readPublicSale } from '../worker/sales-store';
+import { SalesInquiryStore } from '../worker/sales-inquiry-store';
+import { emptySale } from '../shared/hosted-sales';
+import { SALES_SUPPRESSED_BEFORE_SEND } from '../shared/sales-delivery-outcome';
 
 let mf: Miniflare,
   db: D1Database,
+  tenantDb: D1Database,
   sends: number,
   acks: Record<string, unknown>[],
   fail: boolean,
@@ -92,7 +101,7 @@ beforeAll(async () => {
           modules: true,
           script: 'export default {fetch(){return new Response("ok")}}',
           compatibilityDate: '2026-10-08',
-          d1Databases: ['DB'],
+          d1Databases: ['DB', 'TENANT'],
         },
       ],
     }),
@@ -104,11 +113,25 @@ beforeAll(async () => {
         .replace(/^--.*$/gm, '')
         .replace(/\n/g, ' '),
     );
+  tenantDb = await mf.getD1Database('TENANT');
+  for (const file of [
+    '0002_publication.sql',
+    '0004_sales.sql',
+    '0005_sales_inquiries.sql',
+    '0009_sales_lifecycle.sql',
+    '0018_sales_claim_attempts.sql',
+  ])
+    await tenantDb.exec(
+      readFileSync('migrations/' + file, 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/\n/g, ' '),
+    );
 }, 30000);
 afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   await db.batch(
     [
+      'notification_preferences',
       'sales_verified_recipients',
       'sales_dispatch_checkpoints',
       'closure_requests',
@@ -140,10 +163,39 @@ async function verified() {
     .prepare(
       'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
     )
-    .bind(workspace, salesRecipientHash(e, 'seller@example.com'), Date.now())
+    .bind(workspace, recipientEmailHash(e, 'seller@example.com'), Date.now())
     .run();
   return e;
 }
+it('honors a stored v1 recipient hash and replaces it only within its workspace', async () => {
+  const e = env();
+  await db
+    .prepare(
+      'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,1)',
+    )
+    .bind(
+      workspace,
+      '5d0929ed84d2505d151b1d02c841437e3f6818b20d4452ef680b6bab95272e22',
+    )
+    .run();
+
+  expect(await recipientStatus(e, workspace, 'SELLER@example.com')).toEqual({
+    address: 'SE…@example.com',
+    verified: true,
+  });
+  const other = '77777777-7777-4777-8777-777777777777';
+  expect((await recipientStatus(e, other, 'seller@example.com')).verified).toBe(
+    false,
+  );
+
+  await recordVerifiedRecipient(e, workspace, 'replacement@example.com', 2);
+  expect(
+    (await recipientStatus(e, workspace, 'seller@example.com')).verified,
+  ).toBe(false);
+  expect(
+    (await recipientStatus(e, workspace, 'replacement@example.com')).verified,
+  ).toBe(true);
+});
 it('shares the auth campaign ceiling before sending inquiry mail', async () => {
   const e = await verified();
   e.EMAIL_CAMPAIGN_ID = 'conference-test';
@@ -157,7 +209,453 @@ it('shares the auth campaign ceiling before sending inquiry mail', async () => {
   await drainSalesWorkspace(e, workspace);
   expect(sends).toBe(0);
   expect(acks.some((ack) => ack.state === 'retryable')).toBe(true);
+  expect(
+    (await db.prepare('SELECT * FROM sales_email_budgets').all()).results,
+  ).toEqual([]);
+  expect(
+    (await db.prepare('SELECT bucket,count FROM email_budgets').all()).results,
+  ).toEqual([{ bucket: 'campaign:conference-test', count: 1 }]);
 });
+it('leaves the other Sales counters intact when a workspace hits its cap', async () => {
+  const e = await verified();
+  e.SALES_MAIL_DAILY_LIMIT = '100';
+  const day = new Date().toISOString().slice(0, 10);
+  const expiry = Date.now() + 86_400_000;
+  await db.batch([
+    db
+      .prepare(
+        'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,30,?)',
+      )
+      .bind(workspace + ':day:' + day, expiry),
+    db
+      .prepare(
+        'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,2,?)',
+      )
+      .bind('global:day:' + day, expiry),
+  ]);
+  const budgets = () =>
+    db.prepare('SELECT * FROM sales_email_budgets ORDER BY bucket').all();
+  const before = (await budgets()).results;
+  await drainSalesWorkspace(e, workspace);
+  expect(sends).toBe(0);
+  expect(acks).toMatchObject([{ state: 'retryable' }]);
+  expect((await budgets()).results).toEqual(before);
+});
+it('counts one successful concurrent reservation in every Sales and campaign bucket', async () => {
+  const e = await verified();
+  e.EMAIL_CAMPAIGN_ID = 'conference-test';
+  e.EMAIL_CAMPAIGN_LIMIT = '1';
+  e.EMAIL_CAMPAIGN_DAILY_LIMIT = '10';
+  await Promise.all([
+    drainSalesWorkspace(e, workspace),
+    drainSalesWorkspace(e, workspace),
+  ]);
+  expect(sends).toBe(1);
+  expect(acks.map(({ state }) => state).sort()).toEqual([
+    'accepted',
+    'retryable',
+  ]);
+  expect(
+    (await db.prepare('SELECT count FROM sales_email_budgets').all()).results,
+  ).toEqual([{ count: 1 }, { count: 1 }, { count: 1 }]);
+  expect(
+    (await db.prepare('SELECT count FROM email_budgets').all()).results,
+  ).toEqual([{ count: 1 }, { count: 1 }]);
+});
+it.each([
+  ['closure', 'verification', 'suppressed'],
+  ['address change', 'seller-alert', 'suppressed'],
+  ['verification loss', 'buyer-reply', 'suppressed'],
+  ['seller opt-out', 'seller-alert', 'suppressed'],
+  ['seller opt-out', 'verification', 'accepted'],
+  ['seller opt-out', 'buyer-reply', 'accepted'],
+] as const)(
+  'handles %s during claim of %s as %s',
+  async (change, kind, expected) => {
+    const e = await verified();
+    e.NOTIFICATION_POLICY_ENABLED = 'true';
+    const service = e.WORKSPACE_0 as Fetcher;
+    const original = service.fetch.bind(service);
+    let changed = false;
+    e.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith('/claim')) {
+          if (change === 'closure')
+            await db
+              .prepare(
+                'INSERT INTO closure_requests(workspace_id,user_id,requested_at,purge_after) VALUES(?,?,?,?)',
+              )
+              .bind(workspace, user, Date.now(), Date.now() + 86400_000)
+              .run();
+          else if (change === 'address change')
+            await db
+              .prepare('UPDATE users SET email=? WHERE id=?')
+              .bind('changed@example.com', user)
+              .run();
+          else if (change === 'verification loss')
+            await db
+              .prepare(
+                'DELETE FROM sales_verified_recipients WHERE workspace_id=?',
+              )
+              .bind(workspace)
+              .run();
+          else
+            await db
+              .prepare(
+                'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
+              )
+              .bind(
+                workspace,
+                recipientEmailHash(e, 'seller@example.com'),
+                crypto.randomUUID(),
+                JSON.stringify({
+                  ...notificationDefaults,
+                  inquiryEmails: false,
+                }),
+                Date.now(),
+              )
+              .run();
+          changed = true;
+        }
+        const response = await original(request);
+        if (!path.endsWith('/lease')) return response;
+        const body = (await response.json()) as {
+          items: { kind: string; mail: { recipient: string | null } }[];
+        };
+        body.items[0].kind = kind;
+        if (kind === 'seller-alert') body.items[0].mail.recipient = null;
+        return Response.json(body);
+      },
+    } as Fetcher;
+    await drainSalesWorkspace(e, workspace);
+    expect(changed).toBe(true);
+    expect(sends).toBe(expected === 'accepted' ? 1 : 0);
+    const receipt = expected === 'accepted' ? 'mock-provider-receipt' : null;
+    expect(acks).toEqual([
+      expected === 'accepted'
+        ? { id: outbox, lease, state: expected, receipt, retryAfter: 60_000 }
+        : {
+            id: outbox,
+            lease,
+            outcome: {
+              state: 'suppressed',
+              receipt: null,
+              admissionDecision: SALES_SUPPRESSED_BEFORE_SEND,
+            },
+          },
+    ]);
+    expect(
+      await db
+        .prepare(
+          'SELECT state,provider_receipt FROM sales_delivery_receipts WHERE outbox_id=?',
+        )
+        .bind(outbox)
+        .first(),
+    ).toEqual({ state: expected, provider_receipt: receipt });
+  },
+);
+it.each([
+  ['accepted', 'mock-provider-receipt', 'reconcile-accepted'],
+  ['retryable', 'E_RATE_LIMIT_EXCEEDED', 'reconcile-retryable'],
+  ['suppressed', 'E_RECIPIENT_SUPPRESSED', 'reconcile-terminal'],
+  ['failed', 'E_VALIDATION_ERROR', 'reconcile-terminal'],
+  ['suppressed', null, 'reconcile-terminal'],
+  ['suppressed', null, 'ack'],
+  ['retryable', null, 'quota'],
+] as const)(
+  'handles Sales %s with receipt %s through %s',
+  async (state, providerReceipt, recoveryPath) => {
+    const e = await verified();
+    await tenantDb.batch(
+      ['sales_events', 'sales_leads', 'sales_reviews', 'sale_drafts'].map(
+        (table) => tenantDb.prepare(`DELETE FROM ${table}`),
+      ),
+    );
+    const gatewaySuppression =
+      state === 'suppressed' && providerReceipt === null;
+    const beforeClaim = recoveryPath === 'ack';
+    const quotaDeferral = recoveryPath === 'quota';
+    if (state !== 'accepted' && providerReceipt !== null)
+      e.SALES_EMAIL = {
+        send: async () => {
+          sends++;
+          throw Object.assign(Error('Fixture provider rejection'), {
+            code: providerReceipt,
+          });
+        },
+      } as SendEmail;
+    const base = e.CANONICAL_ORIGIN + '/w/' + workspace;
+    if (quotaDeferral) {
+      e.SALES_MAIL_DAILY_LIMIT = '1';
+      await db
+        .prepare(
+          'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,1,?)',
+        )
+        .bind(
+          'global:day:' + new Date().toISOString().slice(0, 10),
+          Date.now() + 86400_000,
+        )
+        .run();
+    }
+    const tenantEnv = {
+      DB: tenantDb,
+      DOMBOT_SECRET: Buffer.alloc(32, 9).toString('base64'),
+      DOMBOT_WORKSPACE_ID: workspace,
+      DOMBOT_GATEWAY_SECRET: secret,
+      DOMBOT_SALES_ORIGIN: base,
+      SALES_MAIL_ENABLED: 'true',
+    } as Env;
+    const tenant = new Hono<{ Bindings: Env }>().route(
+      '/sales-internal',
+      createSalesInternalRoutes(),
+    );
+    const sales = await SalesStore.from(tenantEnv);
+    const inbox = new SalesInquiryStore(sales, base);
+    const draft = emptySale('fixture.example', 'none');
+    draft.priceSource = null;
+    const revision = await sales.save(draft, null);
+    const observe = () => ({
+      price: null,
+      ownershipFingerprint: 'fixture-owner',
+      controlExpiresAt: Date.now() + 3600_000,
+      available: true,
+      reason: null,
+    });
+    const review = await sales.prepare([{ id: draft.id, revision }], observe);
+    await sales.publish(review.id, observe);
+    const page = (await readPublicSale(tenantDb, draft.domain))!;
+    await inbox.intake(
+      {
+        idempotencyKey: crypto.randomUUID(),
+        observedRevision: page.revision,
+        name: 'Buyer',
+        email: 'buyer@example.com',
+        offer: null,
+        message: 'Local fixture',
+        website: '',
+        turnstileToken: 'fixture-token',
+      },
+      page,
+    );
+    if (gatewaySuppression) {
+      const [verification] = await inbox.lease();
+      expect(await inbox.claim(verification.id, verification.lease)).toBe(true);
+      await inbox.ack(
+        verification.id,
+        verification.lease,
+        'accepted',
+        'fixture-verification-receipt',
+      );
+      await inbox.confirm(verification.mail.url.split('/').at(-1)!);
+      e.NOTIFICATION_POLICY_ENABLED = 'true';
+    }
+    const mailId = await tenantDb
+      .prepare('SELECT id FROM sales_outbox WHERE kind=?')
+      .bind(gatewaySuppression ? 'seller-alert' : 'verification')
+      .first('id');
+    expect(mailId).toBeTypeOf('string');
+    const optOut = () =>
+      db
+        .prepare(
+          'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
+        )
+        .bind(
+          workspace,
+          recipientEmailHash(e, 'seller@example.com'),
+          crypto.randomUUID(),
+          JSON.stringify({ ...notificationDefaults, inquiryEmails: false }),
+          Date.now(),
+        )
+        .run();
+    if (beforeClaim) await optOut();
+    let recoveryReady = false;
+    let lostAck = false;
+    const requests: string[] = [];
+    e.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        const path = new URL(request.url).pathname.split('/').at(-1)!;
+        requests.push(path);
+        if (gatewaySuppression && path === 'claim') await optOut();
+        if (path === 'ack' && !lostAck && !quotaDeferral) {
+          lostAck = true;
+          return new Response(null, { status: 503 });
+        }
+        if (!beforeClaim && path === recoveryPath && !recoveryReady)
+          return new Response(null, { status: 404 });
+        return tenant.fetch(request, tenantEnv);
+      },
+    } as Fetcher;
+    if (gatewaySuppression && !beforeClaim)
+      await expect(drainSalesWorkspace(e, workspace)).rejects.toThrow(
+        'Sales receipt reconciliation unavailable.',
+      );
+    else await drainSalesWorkspace(e, workspace);
+    const control = () =>
+      db
+        .prepare(
+          'SELECT state,provider_receipt,admission_decision,ack_state,ack_due_at FROM sales_delivery_receipts WHERE outbox_id=?',
+        )
+        .bind(mailId)
+        .first();
+    const delivery = () =>
+      tenantDb
+        .prepare('SELECT state,provider_receipt FROM sales_outbox WHERE id=?')
+        .bind(mailId)
+        .first();
+    if (quotaDeferral) {
+      const ready = () =>
+        tenantDb
+          .prepare('UPDATE sales_outbox SET due_at=0 WHERE id=?')
+          .bind(mailId)
+          .run();
+      const read = () =>
+        tenantDb
+          .prepare(
+            'SELECT state,attempts,claimed_at FROM sales_outbox WHERE id=?',
+          )
+          .bind(mailId)
+          .first();
+      for (let i = 0; i < 6; i++) {
+        expect(await read()).toEqual({
+          state: 'retryable',
+          attempts: 0,
+          claimed_at: null,
+        });
+        if (i < 5) {
+          await ready();
+          await drainSalesWorkspace(e, workspace);
+        }
+      }
+      expect(sends).toBe(0);
+      expect(requests).toEqual(
+        Array.from({ length: 6 }, () => ['due', 'lease', 'ack']).flat(),
+      );
+      expect(await control()).toBeNull();
+      await db.prepare('DELETE FROM sales_email_budgets').run();
+      await ready();
+      await drainSalesWorkspace(e, workspace);
+      expect(await read()).toMatchObject({ state: 'accepted', attempts: 1 });
+      expect(sends).toBe(1);
+      return;
+    }
+    if (beforeClaim) {
+      expect(await control()).toBeNull();
+      expect(await delivery()).toEqual({
+        state: 'leased',
+        provider_receipt: null,
+      });
+      await tenantDb
+        .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+        .bind(mailId)
+        .run();
+      await drainSalesWorkspace(e, workspace);
+      expect(await delivery()).toEqual({
+        state: 'suppressed',
+        provider_receipt: null,
+      });
+      expect(
+        await tenantDb
+          .prepare('SELECT claimed_at,attempts FROM sales_outbox WHERE id=?')
+          .bind(mailId)
+          .first(),
+      ).toEqual({ claimed_at: null, attempts: 0 });
+      expect(await control()).toBeNull();
+      expect(sends).toBe(0);
+      expect(requests).toEqual(['due', 'lease', 'ack', 'due', 'lease', 'ack']);
+      return;
+    }
+    expect(await control()).toMatchObject({
+      state,
+      provider_receipt: providerReceipt,
+      admission_decision: gatewaySuppression
+        ? SALES_SUPPRESSED_BEFORE_SEND
+        : null,
+      ack_state: 'pending',
+    });
+    await tenantDb
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(mailId)
+      .run();
+    expect(await inbox.lease()).toEqual([]);
+    expect(await delivery()).toEqual({
+      state: 'unknown',
+      provider_receipt: null,
+    });
+
+    e.SALES_MAIL_ENABLED = 'false';
+    tenantEnv.SALES_MAIL_ENABLED = 'false';
+    const legacyAttempt = crypto.randomUUID();
+    if (gatewaySuppression)
+      await db
+        .prepare(
+          "INSERT INTO sales_delivery_receipts(attempt_key,workspace_id,outbox_id,state,created_at,updated_at) VALUES(?,?,?,'suppressed',1,1)",
+        )
+        .bind(legacyAttempt, workspace, crypto.randomUUID())
+        .run();
+    await db
+      .prepare(
+        'UPDATE sales_delivery_receipts SET ack_due_at=0 WHERE outbox_id=?',
+      )
+      .bind(mailId)
+      .run();
+    await expect(drainSales(e)).rejects.toThrow(
+      'Some inquiry dispatchers need attention.',
+    );
+    expect(await control()).toMatchObject({ ack_state: 'pending' });
+    expect(
+      await db
+        .prepare(
+          'SELECT ack_due_at FROM sales_delivery_receipts WHERE outbox_id=?',
+        )
+        .bind(mailId)
+        .first('ack_due_at'),
+    ).toBeGreaterThan(Date.now());
+    recoveryReady = true;
+    await db
+      .prepare(
+        'UPDATE sales_delivery_receipts SET ack_due_at=0 WHERE outbox_id=?',
+      )
+      .bind(mailId)
+      .run();
+    await drainSales(e);
+    await drainSales(e);
+
+    expect(await delivery()).toEqual({
+      state,
+      provider_receipt: providerReceipt,
+    });
+    expect(await control()).toEqual({
+      state,
+      provider_receipt: providerReceipt,
+      admission_decision: gatewaySuppression
+        ? SALES_SUPPRESSED_BEFORE_SEND
+        : null,
+      ack_state: 'acknowledged',
+      ack_due_at: null,
+    });
+    expect(sends).toBe(gatewaySuppression ? 0 : 1);
+    if (gatewaySuppression)
+      expect(
+        await db
+          .prepare(
+            'SELECT ack_state FROM sales_delivery_receipts WHERE attempt_key=?',
+          )
+          .bind(legacyAttempt)
+          .first(),
+      ).toEqual({ ack_state: null });
+    expect(requests).toEqual([
+      'due',
+      'lease',
+      'claim',
+      gatewaySuppression ? recoveryPath : 'ack',
+      recoveryPath,
+      recoveryPath,
+    ]);
+    expect(await inbox.lease()).toEqual([]);
+  },
+);
+
 describe('relay gateway admission', () => {
   const rawToken = 'ab'.repeat(24),
     address = `reply+11111111.${rawToken}@replies.example`;
@@ -549,7 +1047,7 @@ it('keeps healthy account delivery moving when another dispatcher fails', async 
     .prepare(
       'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
     )
-    .bind(broken, salesRecipientHash(e, 'broken@example.com'), Date.now())
+    .bind(broken, recipientEmailHash(e, 'broken@example.com'), Date.now())
     .run();
   e.WORKSPACES = JSON.stringify([
     { id: broken, binding: 'WORKSPACE_1', label: 'Broken' },
@@ -596,7 +1094,7 @@ it('leases failed platform dispatchers so the next due batch reaches healthy acc
           .prepare(
             'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,1)',
           )
-          .bind(id, salesRecipientHash(e, `unavailable-${n}@example.test`)),
+          .bind(id, recipientEmailHash(e, `unavailable-${n}@example.test`)),
       ]);
     }
     await expect(drainSales(e)).rejects.toThrow('dispatchers need attention');
@@ -642,7 +1140,7 @@ it('turns off only owner alerts while verification and buyer replies continue', 
     )
     .bind(
       workspace,
-      salesRecipientHash(e, 'seller@example.com'),
+      recipientEmailHash(e, 'seller@example.com'),
       crypto.randomUUID(),
       JSON.stringify({
         renewalReminders: false,

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Columns3, GripVertical } from 'lucide-react';
@@ -27,13 +28,13 @@ import {
   type ColumnLayout,
   type LayoutColumn,
 } from './column-layout';
-import type { DataColumn } from './DataTable';
-
-/** What the picker needs from a column: DataColumn, or anything shaped like it. */
-type PickerColumn = Pick<
-  DataColumn<unknown>,
-  'key' | 'label' | 'title' | 'locked' | 'defaultHidden' | 'hideOnMobile'
->;
+export interface PickerColumn extends LayoutColumn {
+  label: ReactNode;
+  /** Text shown when the column label is a non-text header. */
+  title?: string;
+  /** Hidden below the table's mobile breakpoint. */
+  hideOnMobile?: boolean;
+}
 
 /**
  * A table's saved layout, fitted to `columns`, and a setter that remembers it

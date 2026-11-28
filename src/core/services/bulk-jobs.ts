@@ -1,4 +1,7 @@
-import { resolveDomainAccount } from './registrars';
+import {
+  getRegistrarConnectionVersion,
+  resolveDomainAccount,
+} from './registrars';
 import type {
   BulkJob,
   BulkStep,
@@ -15,6 +18,7 @@ import {
   broadcastPortfolioChanged,
 } from '../events';
 import { Namespace } from '../storage/namespace';
+import type { DispatchClaim } from './request-admission';
 import { applyDomainOp } from './domain-ops';
 import { recordRenewals, type ConfirmedRenewal } from './domain-history';
 import { putEvents } from './domain-events';
@@ -32,10 +36,15 @@ import {
   DomainEventSource,
   type DomainEvent,
 } from '../../shared/domain-events';
-import { marketAccount } from './markets/accounts';
+import {
+  getMarketConnectionVersion,
+  marketAccount,
+  MarketConnectionChangedError,
+} from './markets/accounts';
 import { marketInfo } from './markets/registry';
 import {
   deleteMarketListings,
+  MarketWriteNotSentError,
   listVerifiedListings,
   pushAskingPrices,
   writeMarketListings,
@@ -105,19 +114,21 @@ const STATUSES: DomainOpStatus[] = [
 ];
 
 /** The persisted job: the public snapshot plus the runner's own state. */
-interface StoredJob extends BulkJob {
+interface StoredJob extends Omit<BulkJob, 'outstandingTargets'> {
   /** Targets not yet attempted, in selection order. */
   pending: DomainTarget[];
   /**
    * Targets claimed by the slice in flight. Only ever non-empty in the store
-   * while a request is out; if a job is loaded with some still here, the
-   * process that claimed them died mid-request and their outcome is unknown.
+   * while a slice owns the request. Recovery needs the durable claim.
    */
   inFlight: DomainTarget[];
+  claim?: BulkClaim;
   /** Set by cancelBulk; the next step records the rest as cancelled. */
   cancelRequested: boolean;
   /** Per-registrar lane: the earliest time its next request may start. */
   notBefore: Partial<Record<RegistrarName, number>>;
+  /** The authorized credential version for each account. Older jobs lack this. */
+  connections?: Record<string, string>;
 }
 
 const sameTarget = (a: DomainTarget, b: DomainTarget): boolean =>
@@ -130,9 +141,107 @@ const JOB_KEY = 'job';
 // job under `market-job` (see "Market jobs" below).
 const store = new Namespace<StoredJob | StoredMarketJob>('bulk-jobs');
 
-// In-memory copy of the stored job (results keep their `data`), the abort
-// controller for the step in flight, and a wake-up for the driver's sleep.
+interface BulkClaim {
+  id: string;
+  expiresAt: number;
+}
+
+// Wait for calls and readbacks to settle, then recover a stalled slice as
+// unknown. An expired target is never requeued.
+const BULK_CLAIM_MS = 5 * 60_000;
+const BULK_CLAIM_RECHECK_MS = 5_000;
+
+async function captureBulkConnections(
+  accountIds: readonly string[],
+  getVersion: (accountId: string) => Promise<string>,
+): Promise<Record<string, string>> {
+  return Object.fromEntries(
+    await Promise.all(
+      [...new Set(accountIds)].map(async (id) => [id, await getVersion(id)]),
+    ),
+  );
+}
+
+function claimRecheckAt(claim: BulkClaim | undefined): number | undefined {
+  // Reattaching clients can observe progress before the owner's window ends.
+  return claim && Math.min(claim.expiresAt, Date.now() + BULK_CLAIM_RECHECK_MS);
+}
+
+async function updateBulkCheckpoint<T extends StoredJob | StoredMarketJob>(
+  key: string,
+  id: string,
+  update: (draft: T) => boolean,
+  normalize: (stored: T) => T = (stored) => stored,
+): Promise<{ job: T; changed: boolean }> {
+  let changed = false;
+  const merged = await store.merge(key, (current) => {
+    changed = false;
+    if (!current || current.id !== id) return undefined;
+    const draft = normalize(structuredClone(current) as T);
+    changed = update(draft);
+    return changed ? draft : undefined;
+  });
+  const persisted = merged?.value as T | undefined;
+  if (!persisted) throw new Error('No such bulk job.');
+  return { job: normalize(persisted), changed };
+}
+
+function hasLiveClaim(j: { claim?: BulkClaim }, now: number): boolean {
+  return Boolean(j.claim && j.claim.expiresAt > now);
+}
+
+function installClaim<T>(
+  j: { claim?: BulkClaim; inFlight: T[] },
+  owner: string,
+  now: number,
+  slice: T[],
+): void {
+  j.inFlight = slice;
+  j.claim = { id: owner, expiresAt: now + BULK_CLAIM_MS };
+}
+
+function clearClaim<T>(j: { claim?: BulkClaim; inFlight: T[] }): T[] {
+  const targets = j.inFlight;
+  j.inFlight = [];
+  delete j.claim;
+  return targets;
+}
+
+function bulkDispatchClaim<T extends StoredJob | StoredMarketJob>(
+  key: string,
+  jobId: string,
+  { id: owner, expiresAt }: BulkClaim,
+  ownsTarget: (job: T) => boolean,
+  signal?: AbortSignal,
+): DispatchClaim {
+  const isLive = () => !signal?.aborted && expiresAt > Date.now();
+  return {
+    isLive,
+    check: store.writeCheck(key, (value) => {
+      const job = value as T | null | undefined;
+      return Boolean(
+        job?.id === jobId &&
+        job.status === 'running' &&
+        job.claim?.id === owner &&
+        job.claim.expiresAt === expiresAt &&
+        !job.cancelRequested &&
+        Array.isArray(job.inFlight) &&
+        isLive() &&
+        ownsTarget(job),
+      );
+    }),
+  };
+}
+
+// A hydrated job snapshot and its session-only result data. The abort
+// controller belongs to the process currently sending the slice.
 let job: StoredJob | null = null;
+let registrarStarting = false;
+let sessionResultJobId: string | undefined;
+const sessionResultData = new Map<
+  number,
+  NonNullable<DomainOpResult['data']>
+>();
 let inFlight: Promise<BulkStep> | null = null;
 let stepController: AbortController | null = null;
 let wakeDriver: (() => void) | null = null;
@@ -143,45 +252,43 @@ export function setBulkAutoDrive(enabled: boolean): void {
   autoDrive = enabled;
 }
 
+function normalizeRegistrarJob(stored: StoredJob): StoredJob {
+  // Pre-account jobs belong to the provider's legacy default account.
+  const target = (value: DomainTarget): DomainTarget => ({
+    ...value,
+    accountId: value.accountId ?? value.registrar,
+  });
+  return {
+    ...stored,
+    pending: stored.pending.map(target),
+    inFlight: (stored.inFlight ?? []).map(target),
+    results: stored.results.map((result) => ({
+      ...result,
+      target: target(result.target),
+    })),
+  };
+}
+
 function loadJob(): StoredJob | null {
   if (!job) {
     const stored = store.get(JOB_KEY) as StoredJob | undefined;
-    // Pre-account jobs were queued under the provider's legacy default account.
-    // Pin those targets to that ID; never infer a newly-added account on resume.
-    const migratedTarget = (target: DomainTarget): DomainTarget => ({
-      ...target,
-      accountId: target.accountId ?? target.registrar,
-    });
-    job = stored
-      ? {
-          ...stored,
-          pending: stored.pending.map(migratedTarget),
-          inFlight: (stored.inFlight ?? []).map(migratedTarget),
-          results: stored.results.map((r) => ({
-            ...r,
-            target: migratedTarget(r.target),
-          })),
-        }
-      : null;
+    job = stored ? normalizeRegistrarJob(stored) : null;
   }
   return job;
 }
 
-function persist(): void {
-  if (!job) return;
-  void store.set(JOB_KEY, {
-    ...job,
-    results: job.results.map((r) =>
-      r.data
-        ? {
-            target: r.target,
-            status: r.status,
-            message: r.message,
-            patch: r.patch,
-          }
-        : r,
-    ),
-  });
+async function updateRegistrarJob(
+  id: string,
+  update: (draft: StoredJob) => boolean,
+) {
+  const checkpoint = await updateBulkCheckpoint(
+    JOB_KEY,
+    id,
+    update,
+    normalizeRegistrarJob,
+  );
+  job = checkpoint.job;
+  return checkpoint;
 }
 
 /** A structured-clone-safe copy of the public fields. */
@@ -192,7 +299,10 @@ function snapshot(j: StoredJob | null): BulkJob | null {
     op: j.op,
     status: j.status,
     total: j.total,
-    results: [...j.results],
+    results: j.results.map((_, index) => registrarResult(j, index)),
+    outstandingTargets: [...j.inFlight, ...j.pending].map((target) => ({
+      ...target,
+    })),
     counts: { ...j.counts },
     startedAt: j.startedAt,
     finishedAt: j.finishedAt,
@@ -213,66 +323,120 @@ export function isBulkRunning(): boolean {
  * snapshot; on an auto-driving host the work then continues in the
  * background and reports via the bulk events, otherwise the caller steps it.
  */
-export function startBulk(targets: DomainTarget[], op: DomainOp): BulkJob {
-  if (isBulkRunning()) throw new Error('A bulk job is already running.');
+export async function startBulk(
+  targets: DomainTarget[],
+  op: DomainOp,
+): Promise<BulkJob> {
+  if (registrarStarting || isBulkRunning())
+    throw new Error('A bulk job is already running.');
   if (targets.length === 0) throw new Error('No domains selected.');
-  targets = targets.map((t) => ({
+  const pending = targets.map((t) => ({
     ...t,
     accountId: resolveDomainAccount(t.registrar, t.domainName, t.accountId).id,
   }));
 
-  job = {
-    id: crypto.randomUUID(),
-    op,
-    status: 'running',
-    total: targets.length,
-    results: [],
-    counts: Object.fromEntries(
-      STATUSES.map((s) => [s, 0]),
-    ) as BulkJob['counts'],
-    startedAt: Date.now(),
-    finishedAt: null,
-    pending: [...targets],
-    inFlight: [],
-    cancelRequested: false,
-    notBefore: {},
-  };
-  persist();
-  if (autoDrive) void driveBulk(job.id);
-  return snapshot(job)!;
+  registrarStarting = true;
+  try {
+    const queued: StoredJob = {
+      id: crypto.randomUUID(),
+      op,
+      status: 'running',
+      total: targets.length,
+      results: [],
+      counts: Object.fromEntries(
+        STATUSES.map((s) => [s, 0]),
+      ) as BulkJob['counts'],
+      startedAt: Date.now(),
+      finishedAt: null,
+      pending,
+      inFlight: [],
+      cancelRequested: false,
+      notBefore: {},
+      connections: await captureBulkConnections(
+        pending.map((target) => target.accountId),
+        getRegistrarConnectionVersion,
+      ),
+    };
+    await store.update(JOB_KEY, (current) => {
+      if (current?.status === 'running')
+        throw new Error('A bulk job is already running.');
+      return queued;
+    });
+    job = queued;
+    sessionResultJobId = queued.id;
+    sessionResultData.clear();
+    if (autoDrive) void driveBulk(queued.id);
+    return snapshot(queued)!;
+  } finally {
+    registrarStarting = false;
+  }
 }
 
 /** Requests cancellation of the running job (any id, or the given one). The
  *  step in flight is aborted; the remainder is recorded as cancelled. */
-export function cancelBulk(jobId?: string): void {
-  const j = loadJob();
-  if (!j || j.status !== 'running') return;
-  if (jobId && j.id !== jobId) return;
-  j.cancelRequested = true;
-  persist();
+export async function cancelBulk(jobId?: string): Promise<void> {
+  const current = loadJob();
+  if (
+    !current ||
+    current.status !== 'running' ||
+    (jobId && current.id !== jobId)
+  )
+    return;
+  const saved = updateRegistrarJob(current.id, (draft) => {
+    if (draft.status !== 'running' || draft.cancelRequested) return false;
+    draft.cancelRequested = true;
+    return true;
+  });
   stepController?.abort();
   wakeDriver?.();
+  await saved;
 }
 
-function record(j: StoredJob, result: DomainOpResult): void {
-  j.inFlight = j.inFlight.filter((t) => !sameTarget(t, result.target));
-  j.results.push(result);
-  // `?? 0`: a job persisted by an older build has no slot for newer statuses.
-  j.counts[result.status] = (j.counts[result.status] ?? 0) + 1;
-  persist();
-  broadcastBulkProgress({
-    jobId: j.id,
-    result,
-    done: j.results.length,
-    total: j.total,
-  });
+function appendResults(j: StoredJob, results: readonly DomainOpResult[]): void {
+  for (const result of results) {
+    j.results.push(result);
+    // Older persisted jobs can omit slots for newer statuses.
+    j.counts[result.status] = (j.counts[result.status] ?? 0) + 1;
+  }
 }
 
-function finish(j: StoredJob): void {
-  j.status = j.cancelRequested ? 'cancelled' : 'done';
-  j.finishedAt = Date.now();
+function broadcastRegistrarResults(j: StoredJob, from: number): void {
+  for (let index = from; index < j.results.length; index++) {
+    broadcastBulkProgress({
+      jobId: j.id,
+      result: registrarResult(j, index),
+      done: index + 1,
+      total: j.total,
+    });
+  }
+}
+
+function registrarResult(j: StoredJob, index: number): DomainOpResult {
+  const result = j.results[index];
+  const data =
+    sessionResultJobId === j.id ? sessionResultData.get(index) : undefined;
+  return data ? { ...result, data } : result;
+}
+
+function cancelledTargets(
+  targets: readonly DomainTarget[],
+  message: string,
+): DomainOpResult[] {
+  return targets.map((target) => ({ target, message, status: 'cancelled' }));
+}
+
+function takeCancelledPending(j: StoredJob, message: string): DomainOpResult[] {
+  const pending = j.pending;
   j.pending = [];
-  persist();
+  return cancelledTargets(pending, message);
+}
+
+function finishRegistrarJob(j: StoredJob, now: number): void {
+  j.status = j.cancelRequested ? 'cancelled' : 'done';
+  j.finishedAt = now;
+}
+
+function notifyRegistrarFinished(j: StoredJob): void {
   // Items were applied with `silent`, so reconcile any open window once.
   if (j.counts.ok > 0) broadcastPortfolioChanged();
   broadcastBulkFinished(snapshot(j)!);
@@ -314,7 +478,7 @@ export function stepBulk(jobId?: string): Promise<BulkStep> {
     throw new Error('No such bulk job.');
   }
   if (inFlight) return inFlight;
-  inFlight = runStep(j).finally(() => {
+  inFlight = runStep(j.id).finally(() => {
     inFlight = null;
   });
   return inFlight;
@@ -324,91 +488,130 @@ const ORPHAN_MESSAGE =
   'Interrupted mid-request — outcome unknown; check the domain at the registrar';
 const UNRUN_MESSAGE = 'Interrupted — the app was closed before this item ran';
 
-/**
- * Targets that a previous process claimed but never recorded: it died with
- * the request out. We can't know whether the registrar applied it, so it's
- * recorded as cancelled with a message that says to check — never re-run
- * (a renew could double-charge).
- */
-function reconcileOrphans(j: StoredJob): void {
-  if (stepController !== null) return; // this process owns the slice
-  for (const target of j.inFlight) {
-    j.results.push({ target, status: 'cancelled', message: ORPHAN_MESSAGE });
-    j.counts.cancelled += 1;
+function claimRegistrarSlice(
+  j: StoredJob,
+  owner: string,
+  now: number,
+): boolean {
+  if (j.status !== 'running' || hasLiveClaim(j, now)) return false;
+  const recovered = Boolean(j.claim || j.inFlight.length);
+  appendResults(j, cancelledTargets(clearClaim(j), ORPHAN_MESSAGE));
+  if (j.cancelRequested) appendResults(j, takeCancelledPending(j, 'Cancelled'));
+  if (!j.pending.length) {
+    finishRegistrarJob(j, now);
+    return true;
   }
-  if (j.inFlight.length > 0) {
-    console.warn(
-      `[bulk] ${j.inFlight.length} item(s) of job ${j.id} were in flight when a previous process died`,
-    );
-    j.inFlight = [];
-    persist();
-  }
-}
-
-async function runStep(j: StoredJob): Promise<BulkStep> {
-  if (j.status !== 'running') return { job: snapshot(j)!, nextAt: null };
-  reconcileOrphans(j);
-
-  if (j.cancelRequested) {
-    for (const target of j.pending) {
-      record(j, { target, status: 'cancelled', message: 'Cancelled' });
-    }
-    j.pending = [];
-  }
-  if (j.pending.length === 0) {
-    finish(j);
-    return { job: snapshot(j)!, nextAt: null };
-  }
-
-  // Pick this slice: per ready registrar, up to `lanes` targets.
-  const now = Date.now();
   const slice: DomainTarget[] = [];
+  const pending: DomainTarget[] = [];
   const perRegistrar = new Map<RegistrarName, number>();
   for (const target of j.pending) {
-    const policy = policyFor(target.registrar, j.op.kind);
-    if ((j.notBefore[target.registrar] ?? 0) > now) continue;
     const taken = perRegistrar.get(target.registrar) ?? 0;
-    if (taken >= policy.lanes) continue;
-    perRegistrar.set(target.registrar, taken + 1);
-    slice.push(target);
+    if (
+      (j.notBefore[target.registrar] ?? 0) > now ||
+      taken >= policyFor(target.registrar, j.op.kind).lanes
+    ) {
+      pending.push(target);
+    } else {
+      perRegistrar.set(target.registrar, taken + 1);
+      slice.push(target);
+    }
   }
-  if (slice.length === 0) {
-    return { job: snapshot(j)!, nextAt: nextStartAt(j) };
-  }
+  if (!slice.length) return recovered;
 
-  // Claim them (pending → inFlight, so a crash mid-slice can't lose them),
-  // stamp each lane's next start, and run the slice in parallel.
-  j.pending = j.pending.filter((t) => !slice.includes(t));
-  j.inFlight = slice;
-  for (const registrar of perRegistrar.keys()) {
+  j.pending = pending;
+  installClaim(j, owner, now, slice);
+  for (const registrar of perRegistrar.keys())
     j.notBefore[registrar] = now + policyFor(registrar, j.op.kind).spacingMs;
-  }
-  persist();
+  return true;
+}
 
+function registrarStepSnapshot(j: StoredJob): BulkStep {
+  return {
+    job: snapshot(j)!,
+    nextAt:
+      j.status === 'running'
+        ? (claimRecheckAt(j.claim) ?? nextStartAt(j))
+        : null,
+  };
+}
+
+async function runStep(id: string): Promise<BulkStep> {
+  const owner = crypto.randomUUID();
+  let previousCount = 0;
+  const claimed = await updateRegistrarJob(id, (draft) => {
+    previousCount = draft.results.length;
+    return claimRegistrarSlice(draft, owner, Date.now());
+  });
+  const j = claimed.job;
+  if (claimed.changed) {
+    broadcastRegistrarResults(j, previousCount);
+    if (j.status !== 'running') notifyRegistrarFinished(j);
+  }
+  if (j.id !== id || j.claim?.id !== owner) return registrarStepSnapshot(j);
+
+  const claim = j.claim;
   const controller = new AbortController();
   stepController = controller;
-  // Confirmed renewals and settings changes in this slice, recorded together
-  // (one write each).
   const renewals: ConfirmedRenewal[] = [];
   const changes: DomainEvent[] = [];
   try {
-    await Promise.all(
-      slice.map(async (target) => {
-        const result = controller.signal.aborted
-          ? { target, status: 'cancelled' as const, message: 'Cancelled' }
-          : await applyDomainOp(target, j.op, {
-              signal: controller.signal,
-              silent: true,
-              renewals,
-              changes,
-              source: DomainEventSource.Bulk,
-            });
-        if (result.status === 'rate-limited') {
-          j.notBefore[target.registrar] = Date.now() + RATE_LIMIT_PAUSE_MS;
-        }
-        record(j, result);
+    const dispatched = await Promise.allSettled(
+      j.inFlight.map(async (target) => {
+        const credentialVersion =
+          j.connections?.[target.accountId ?? target.registrar];
+        const dispatch = bulkDispatchClaim<StoredJob>(
+          JOB_KEY,
+          id,
+          claim,
+          (job) => job.inFlight.some((entry) => sameTarget(entry, target)),
+          controller.signal,
+        );
+        const result: DomainOpResult = controller.signal.aborted
+          ? {
+              target,
+              status: 'cancelled',
+              message: 'Cancelled before sending',
+            }
+          : credentialVersion
+            ? await applyDomainOp(target, j.op, {
+                signal: controller.signal,
+                admission: { credentialVersion, claim: dispatch },
+                silent: true,
+                renewals,
+                changes,
+                source: DomainEventSource.Bulk,
+              })
+            : {
+                target,
+                status: 'failed',
+                message:
+                  'The queued registrar connection could not be verified. No request was sent.',
+              };
+        const { data, ...persisted } = result;
+        const recorded = await updateRegistrarJob(id, (draft) => {
+          if (draft.status !== 'running' || draft.claim?.id !== owner)
+            return false;
+          const index = draft.inFlight.findIndex((claimed) =>
+            sameTarget(claimed, target),
+          );
+          if (index < 0) return false;
+          draft.inFlight.splice(index, 1);
+          if (result.status === 'rate-limited')
+            draft.notBefore[target.registrar] =
+              Date.now() + RATE_LIMIT_PAUSE_MS;
+          appendResults(draft, [persisted]);
+          return true;
+        });
+        if (!recorded.changed) return;
+        const index = recorded.job.results.length - 1;
+        if (data && sessionResultJobId === id)
+          sessionResultData.set(index, data);
+        broadcastRegistrarResults(recorded.job, index);
       }),
     );
+    // Keep an incomplete claim available for conservative expiry recovery.
+    const failed = dispatched.find((result) => result.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
   } finally {
     stepController = null;
     try {
@@ -423,17 +626,25 @@ async function runStep(j: StoredJob): Promise<BulkStep> {
     }
   }
 
-  if (j.cancelRequested) {
-    for (const target of j.pending) {
-      record(j, { target, status: 'cancelled', message: 'Cancelled' });
-    }
-    j.pending = [];
+  const settled = await updateRegistrarJob(id, (draft) => {
+    previousCount = draft.results.length;
+    if (
+      draft.status !== 'running' ||
+      draft.claim?.id !== owner ||
+      draft.inFlight.length
+    )
+      return false;
+    clearClaim(draft);
+    if (draft.cancelRequested)
+      appendResults(draft, takeCancelledPending(draft, 'Cancelled'));
+    if (!draft.pending.length) finishRegistrarJob(draft, Date.now());
+    return true;
+  });
+  if (settled.changed) {
+    broadcastRegistrarResults(settled.job, previousCount);
+    if (settled.job.status !== 'running') notifyRegistrarFinished(settled.job);
   }
-  if (j.pending.length === 0) {
-    finish(j);
-    return { job: snapshot(j)!, nextAt: null };
-  }
-  return { job: snapshot(j)!, nextAt: nextStartAt(j) };
+  return registrarStepSnapshot(settled.job);
 }
 
 /**
@@ -444,7 +655,7 @@ async function runStep(j: StoredJob): Promise<BulkStep> {
 export async function driveBulk(jobId: string): Promise<void> {
   for (;;) {
     const { job: j, nextAt } = await stepBulk(jobId);
-    if (j.status !== 'running') return;
+    if (j.id !== jobId || j.status !== 'running') return;
     const wait = nextAt === null ? 0 : nextAt - Date.now();
     if (wait > 0) await sleepUntilWoken(wait);
   }
@@ -470,23 +681,22 @@ function sleepUntilWoken(ms: number): Promise<void> {
  * that says so, and any that were mid-request with one that says the outcome
  * is unknown. The report then accounts for every selected domain.
  */
-export function abandonInterruptedBulk(): void {
+export async function abandonInterruptedBulk(): Promise<void> {
   resumeInterruptedMarketBulk();
   const j = loadJob();
   if (!j || j.status !== 'running') return;
-  reconcileOrphans(j);
-  for (const target of j.pending) {
-    j.results.push({ target, status: 'cancelled', message: UNRUN_MESSAGE });
-    j.counts.cancelled += 1;
-  }
-  j.pending = [];
-  j.cancelRequested = true;
-  j.status = 'cancelled';
-  j.finishedAt = Date.now();
-  persist();
-  console.warn(
-    `[bulk] closed out interrupted job ${j.id}: ${j.counts.cancelled} item(s) not run`,
-  );
+  const closed = await updateRegistrarJob(j.id, (draft) => {
+    if (draft.status !== 'running') return false;
+    appendResults(draft, cancelledTargets(clearClaim(draft), ORPHAN_MESSAGE));
+    appendResults(draft, takeCancelledPending(draft, UNRUN_MESSAGE));
+    draft.cancelRequested = true;
+    finishRegistrarJob(draft, Date.now());
+    return true;
+  });
+  if (closed.changed)
+    console.warn(
+      `[bulk] closed out interrupted job ${j.id}: ${closed.job.counts.cancelled} item(s) not run`,
+    );
 }
 
 /** Forgets the in-memory job so the next read comes from the store: tests,
@@ -494,12 +704,13 @@ export function abandonInterruptedBulk(): void {
  *  advanced the job). */
 export function resetBulkMemory(): void {
   job = null;
+  sessionResultJobId = undefined;
+  sessionResultData.clear();
   inFlight = null;
   stepController = null;
   wakeDriver = null;
   marketJob = null;
   marketInFlight = null;
-  marketStepActive = false;
   wakeMarketDriver = null;
 }
 
@@ -521,11 +732,15 @@ export function resetBulkMemory(): void {
 interface StoredMarketJob extends MarketBulkJob {
   pending: MarketBulkTarget[];
   inFlight: MarketBulkTarget[];
+  /** One durable owner for this slice; older interrupted jobs have no claim. */
+  claim?: BulkClaim;
   cancelRequested: boolean;
   /** Per market account: the earliest time its next request may start. */
   notBefore: Record<string, number>;
   /** How often each rate-limited name went back in the queue. */
   requeued: Record<string, number>;
+  /** The authorized credential version for each account. Older jobs lack this. */
+  connections?: Record<string, string>;
 }
 
 const MARKET_JOB_KEY = 'market-job';
@@ -551,8 +766,8 @@ const UNSUPPORTED_CODES = new Set([
 ]);
 
 let marketJob: StoredMarketJob | null = null;
+let marketStarting = false;
 let marketInFlight: Promise<MarketBulkStep> | null = null;
-let marketStepActive = false;
 let wakeMarketDriver: (() => void) | null = null;
 let savedSinceBroadcast = 0;
 
@@ -578,8 +793,13 @@ function loadMarketJob(): StoredMarketJob | null {
   return marketJob;
 }
 
-function persistMarket(): void {
-  if (marketJob) void store.set(MARKET_JOB_KEY, marketJob);
+async function updateMarketJob(
+  id: string,
+  update: (draft: StoredMarketJob) => boolean,
+): Promise<{ job: StoredMarketJob; changed: boolean }> {
+  const checkpoint = await updateBulkCheckpoint(MARKET_JOB_KEY, id, update);
+  marketJob = checkpoint.job;
+  return checkpoint;
 }
 
 function marketSnapshot(j: StoredMarketJob | null): MarketBulkJob | null {
@@ -610,11 +830,11 @@ export function isMarketBulkRunning(): boolean {
  * an unknown account or (for `write`) has no change. A name given twice for
  * the same account runs once.
  */
-export function startMarketBulk(
+export async function startMarketBulk(
   targets: readonly MarketBulkTarget[],
   op: MarketBulkOp,
-): MarketBulkJob {
-  if (isMarketBulkRunning()) {
+): Promise<MarketBulkJob> {
+  if (marketStarting || isMarketBulkRunning()) {
     throw new Error('A market bulk job is already running.');
   }
   if (targets.length === 0) throw new Error('No domains selected.');
@@ -632,36 +852,54 @@ export function startMarketBulk(
     };
     unique.set(marketKey(target), target);
   }
-  marketJob = {
-    id: crypto.randomUUID(),
-    op,
-    status: 'running',
-    total: unique.size,
-    results: [],
-    counts: Object.fromEntries(
-      MARKET_STATUSES.map((s) => [s, 0]),
-    ) as MarketBulkJob['counts'],
-    startedAt: Date.now(),
-    finishedAt: null,
-    pending: [...unique.values()],
-    inFlight: [],
-    cancelRequested: false,
-    notBefore: {},
-    requeued: {},
-  };
-  savedSinceBroadcast = 0;
-  persistMarket();
-  if (autoDrive) void driveMarketBulk(marketJob.id);
-  return marketSnapshot(marketJob)!;
+  marketStarting = true;
+  try {
+    const pending = [...unique.values()];
+    const connections = await captureBulkConnections(
+      pending.map((target) => target.accountId),
+      getMarketConnectionVersion,
+    );
+    const queued: StoredMarketJob = {
+      id: crypto.randomUUID(),
+      op,
+      status: 'running',
+      total: unique.size,
+      results: [],
+      counts: Object.fromEntries(
+        MARKET_STATUSES.map((s) => [s, 0]),
+      ) as MarketBulkJob['counts'],
+      startedAt: Date.now(),
+      finishedAt: null,
+      pending,
+      inFlight: [],
+      cancelRequested: false,
+      notBefore: {},
+      requeued: {},
+      connections,
+    };
+    await store.update(MARKET_JOB_KEY, (current) => {
+      if (current?.status === 'running')
+        throw new Error('A market bulk job is already running.');
+      return queued;
+    });
+    marketJob = queued;
+    savedSinceBroadcast = 0;
+    if (autoDrive) void driveMarketBulk(queued.id);
+    return marketSnapshot(queued)!;
+  } finally {
+    marketStarting = false;
+  }
 }
 
 /** Requests cancellation; names not yet sent are recorded as cancelled. */
-export function cancelMarketBulk(jobId?: string): void {
+export async function cancelMarketBulk(jobId?: string): Promise<void> {
   const j = loadMarketJob();
-  if (!j || j.status !== 'running') return;
-  if (jobId && j.id !== jobId) return;
-  j.cancelRequested = true;
-  persistMarket();
+  if (!j || j.status !== 'running' || (jobId && j.id !== jobId)) return;
+  await updateMarketJob(j.id, (draft) => {
+    if (draft.status !== 'running' || draft.cancelRequested) return false;
+    draft.cancelRequested = true;
+    return true;
+  });
   wakeMarketDriver?.();
 }
 
@@ -711,8 +949,22 @@ function fromWrite(
 async function applyMarket(
   target: MarketBulkTarget,
   op: MarketBulkOp,
+  connectionVersion: string | undefined,
+  claim: DispatchClaim,
 ): Promise<MarketBulkResult> {
-  const options = { silent: true, skipUnchanged: true };
+  if (!connectionVersion)
+    return marketResult(
+      target,
+      'failed',
+      'The queued market connection could not be verified. No request was sent.',
+      { code: 'CONNECTION_UNVERIFIED' },
+    );
+  const options = {
+    silent: true,
+    skipUnchanged: true,
+    connectionVersion,
+    claim,
+  };
   try {
     switch (op.kind) {
       case 'write': {
@@ -735,55 +987,49 @@ async function applyMarket(
         const [r] = await deleteMarketListings(
           target.accountId,
           [target.name],
-          { silent: true },
+          { silent: true, connectionVersion, claim },
         );
         return fromWrite(target, r);
       }
     }
   } catch (error) {
+    if (error instanceof MarketWriteNotSentError)
+      return marketResult(target, 'cancelled', error.message);
     // The account was disabled or removed mid-job, or the market threw.
     return marketResult(
       target,
       'failed',
       error instanceof Error ? error.message : String(error),
-      { code: 'ERROR' },
+      {
+        code:
+          error instanceof MarketConnectionChangedError
+            ? 'CONNECTION_CHANGED'
+            : 'ERROR',
+      },
     );
   }
 }
 
 function recordMarket(j: StoredMarketJob, result: MarketBulkResult): void {
-  j.inFlight = j.inFlight.filter((t) => marketKey(t) !== marketKey(result));
   j.results.push(result);
   j.counts[result.status] = (j.counts[result.status] ?? 0) + 1;
-  if (
-    result.status === 'ok' &&
-    ++savedSinceBroadcast >= MARKET_BROADCAST_EVERY
-  ) {
-    savedSinceBroadcast = 0;
-    broadcastPortfolioChanged();
-  }
 }
 
-function finishMarket(j: StoredMarketJob): void {
+function finishMarket(j: StoredMarketJob, now: number): void {
   j.status = j.cancelRequested ? 'cancelled' : 'done';
-  j.finishedAt = Date.now();
+  j.finishedAt = now;
   j.pending = [];
-  persistMarket();
-  if (j.counts.ok > 0) broadcastPortfolioChanged();
 }
 
 const MARKET_ORPHAN_MESSAGE =
   'Interrupted mid-request — outcome unknown; check the listing on the market';
 
-/** Names a previous process sent but never recorded: outcome unknown. */
-function reconcileMarketOrphans(j: StoredMarketJob): void {
-  if (marketStepActive || j.inFlight.length === 0) return;
-  for (const target of j.inFlight) {
-    j.results.push(marketResult(target, 'cancelled', MARKET_ORPHAN_MESSAGE));
-    j.counts.cancelled += 1;
-  }
-  j.inFlight = [];
-  persistMarket();
+/** Recover an expired or legacy in-flight slice without repeating a write. */
+function recoverMarketClaim(j: StoredMarketJob): boolean {
+  const changed = Boolean(j.claim || j.inFlight.length);
+  for (const target of clearClaim(j))
+    recordMarket(j, marketResult(target, 'cancelled', MARKET_ORPHAN_MESSAGE));
+  return changed;
 }
 
 function nextMarketStartAt(j: StoredMarketJob): number | null {
@@ -813,79 +1059,125 @@ export function stepMarketBulk(jobId?: string): Promise<MarketBulkStep> {
     throw new Error('No such market bulk job.');
   }
   if (marketInFlight) return marketInFlight;
-  marketInFlight = runMarketStep(j).finally(() => {
+  marketInFlight = runMarketStep(j.id).finally(() => {
     marketInFlight = null;
   });
   return marketInFlight;
 }
 
-async function runMarketStep(j: StoredMarketJob): Promise<MarketBulkStep> {
-  if (j.status !== 'running') return { job: marketSnapshot(j)!, nextAt: null };
-  reconcileMarketOrphans(j);
+function claimMarketSlice(
+  j: StoredMarketJob,
+  owner: string,
+  now: number,
+): boolean {
+  if (j.status !== 'running' || hasLiveClaim(j, now)) return false;
+  const recovered = recoverMarketClaim(j);
   if (j.cancelRequested) cancelPendingMarket(j);
-  if (j.pending.length === 0) {
-    finishMarket(j);
-    return { job: marketSnapshot(j)!, nextAt: null };
+  if (!j.pending.length) {
+    finishMarket(j, now);
+    return true;
   }
 
-  const now = Date.now();
   const slice: MarketBulkTarget[] = [];
   const taken = new Set<string>();
   for (const target of j.pending) {
-    if (taken.has(target.accountId)) continue;
-    if ((j.notBefore[target.accountId] ?? 0) > now) continue;
+    if (
+      taken.has(target.accountId) ||
+      (j.notBefore[target.accountId] ?? 0) > now
+    )
+      continue;
     taken.add(target.accountId);
     slice.push(target);
   }
-  if (slice.length === 0) {
-    return { job: marketSnapshot(j)!, nextAt: nextMarketStartAt(j) };
-  }
+  if (!slice.length) return recovered;
 
-  j.pending = j.pending.filter((t) => !slice.includes(t));
-  j.inFlight = slice;
-  for (const accountId of taken) {
+  const keys = new Set(slice.map(marketKey));
+  j.pending = j.pending.filter((target) => !keys.has(marketKey(target)));
+  installClaim(j, owner, now, slice);
+  for (const accountId of taken)
     j.notBefore[accountId] = now + marketSpacing(accountId);
-  }
-  persistMarket();
+  return true;
+}
 
-  marketStepActive = true;
-  try {
-    await Promise.all(
-      slice.map(async (target) => {
-        const result = await applyMarket(target, j.op);
-        const key = marketKey(target);
-        if (
-          result.status === 'rate-limited' &&
-          (j.requeued[key] ?? 0) < MARKET_REQUEUES
-        ) {
-          // The market didn't apply it: back in the queue, lane paused.
-          j.requeued[key] = (j.requeued[key] ?? 0) + 1;
-          j.inFlight = j.inFlight.filter((t) => marketKey(t) !== key);
-          j.pending.push(target);
-          j.notBefore[target.accountId] = Date.now() + RATE_LIMIT_PAUSE_MS;
-          return;
-        }
-        recordMarket(j, result);
-      }),
-    );
-  } finally {
-    marketStepActive = false;
-    persistMarket();
+function marketStepSnapshot(j: StoredMarketJob): MarketBulkStep {
+  return {
+    job: marketSnapshot(j)!,
+    nextAt:
+      j.status === 'running'
+        ? (claimRecheckAt(j.claim) ?? nextMarketStartAt(j))
+        : null,
+  };
+}
+
+async function runMarketStep(id: string): Promise<MarketBulkStep> {
+  const owner = crypto.randomUUID();
+  const claimed = await updateMarketJob(id, (draft) =>
+    claimMarketSlice(draft, owner, Date.now()),
+  );
+  const j = claimed.job;
+  if (j.id !== id || j.claim?.id !== owner) {
+    if (claimed.changed && j.status !== 'running' && j.counts.ok > 0)
+      broadcastPortfolioChanged();
+    return marketStepSnapshot(j);
   }
 
-  if (j.cancelRequested) cancelPendingMarket(j);
-  if (j.pending.length === 0) {
-    finishMarket(j);
-    return { job: marketSnapshot(j)!, nextAt: null };
+  const claim = j.claim;
+  const results = await Promise.all(
+    j.inFlight.map(async (target) => ({
+      target,
+      outcome: await applyMarket(
+        target,
+        j.op,
+        j.connections?.[target.accountId],
+        bulkDispatchClaim<StoredMarketJob>(MARKET_JOB_KEY, id, claim, (job) =>
+          job.inFlight.some((entry) => marketKey(entry) === marketKey(target)),
+        ),
+      ),
+    })),
+  );
+
+  const settled = await updateMarketJob(id, (draft) => {
+    if (draft.status !== 'running' || draft.claim?.id !== owner) return false;
+    const now = Date.now();
+    for (const { target, outcome } of results) {
+      const key = marketKey(target);
+      if (
+        outcome.status === 'rate-limited' &&
+        (draft.requeued[key] ?? 0) < MARKET_REQUEUES
+      ) {
+        draft.requeued[key] = (draft.requeued[key] ?? 0) + 1;
+        draft.pending.push(target);
+        draft.notBefore[target.accountId] = now + RATE_LIMIT_PAUSE_MS;
+      } else {
+        recordMarket(draft, outcome);
+      }
+    }
+    clearClaim(draft);
+    if (draft.cancelRequested) cancelPendingMarket(draft);
+    if (!draft.pending.length) finishMarket(draft, now);
+    return true;
+  });
+
+  if (settled.changed) {
+    savedSinceBroadcast += results.filter(
+      ({ outcome }) => outcome.status === 'ok',
+    ).length;
+    if (
+      savedSinceBroadcast >= MARKET_BROADCAST_EVERY ||
+      (settled.job.status !== 'running' && settled.job.counts.ok > 0)
+    ) {
+      savedSinceBroadcast = 0;
+      broadcastPortfolioChanged();
+    }
   }
-  return { job: marketSnapshot(j)!, nextAt: nextMarketStartAt(j) };
+  return marketStepSnapshot(settled.job);
 }
 
 /** Steps the market job to completion, sleeping until each next start. */
 export async function driveMarketBulk(jobId: string): Promise<void> {
   for (;;) {
     const { job: j, nextAt } = await stepMarketBulk(jobId);
-    if (j.status !== 'running') return;
+    if (j.id !== jobId || j.status !== 'running') return;
     const wait = nextAt === null ? 0 : nextAt - Date.now();
     if (wait > 0) {
       await new Promise<void>((resolve) => {
@@ -914,7 +1206,7 @@ export async function advanceMarketBulk(
   const until = Date.now() + budgetMs;
   for (;;) {
     const { job: after, nextAt } = await stepMarketBulk(j.id);
-    if (after.status !== 'running') return after;
+    if (after.id !== j.id || after.status !== 'running') return after;
     const wait = nextAt === null ? 0 : nextAt - Date.now();
     if (Date.now() + Math.max(wait, 0) >= until) return after;
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -930,6 +1222,5 @@ export async function advanceMarketBulk(
 function resumeInterruptedMarketBulk(): void {
   const j = loadMarketJob();
   if (!j || j.status !== 'running') return;
-  reconcileMarketOrphans(j);
   if (autoDrive) void driveMarketBulk(j.id);
 }

@@ -4,6 +4,7 @@ import {
   type MarketListing,
   type MarketSale,
   type MarketStatsDay,
+  type MarketSyncState,
 } from '../../../shared/markets';
 import { localDay } from '../../../shared/domain-events';
 import { toAscii } from '../../../shared/domain-name';
@@ -14,20 +15,20 @@ import {
   MARKET_SALES_NAMESPACE,
   MARKET_STATS_NAMESPACE,
 } from '../../storage/names';
-import { Namespace } from '../../storage/namespace';
+import { Namespace, type NamespaceChange } from '../../storage/namespace';
 import { listEvents } from '../domain-events';
 import { provideSellingNames } from '../domain-history';
 import { getCachedPortfolio } from '../registrars';
 import { errorSummary } from '../error-summary';
 import {
   activeMarketAccounts,
+  captureMarketObservation,
   getMarketSyncState,
   listMarketAccounts,
   marketAccount,
-  marketAdapter,
-  onMarketAccountRemoved,
-  setMarketSyncState,
-  setMarketVerification,
+  registerMarketAccountCleanup,
+  prepareMarketSyncState,
+  prepareMarketVerification,
 } from './accounts';
 import {
   answerRemovalsOfSales,
@@ -36,8 +37,8 @@ import {
   saleKey,
 } from './sale-events';
 import {
-  dropAccountTraffic,
-  snapshotSearches,
+  prepareAccountTrafficRemoval,
+  prepareSearchSnapshots,
   syncDomainTraffic,
 } from './traffic';
 
@@ -58,13 +59,11 @@ const stats = new Namespace<Record<string, MarketStatsDay>>(
   MARKET_STATS_NAMESPACE,
 );
 
-onMarketAccountRemoved((accountId) => {
-  for (const key of Object.keys(listings.all())) {
-    if (key.startsWith(`${accountId}:`)) void listings.delete(key);
-  }
-  void stats.delete(accountId);
-  dropAccountTraffic(accountId);
-});
+registerMarketAccountCleanup((accountId) => [
+  listings.prepareDeletePrefix(`${accountId}:`, 'durable'),
+  stats.prepareDelete(accountId, 'durable'),
+  ...prepareAccountTrafficRemoval(accountId),
+]);
 
 /** A sale is re-read for this long after it sold, while its status moves. */
 const SALES_OVERLAP_DAYS = 45;
@@ -127,9 +126,17 @@ export function putMarketListings(
   accountId: string,
   saved: readonly MarketListing[],
 ): void {
-  if (saved.length) {
-    void listings.setMany(saved.map((l) => [`${accountId}:${l.name}`, l]));
-  }
+  for (const change of prepareMarketListingWrites(accountId, saved))
+    void change.write();
+}
+
+export function prepareMarketListingWrites(
+  accountId: string,
+  saved: readonly MarketListing[],
+) {
+  return saved.map((listing) =>
+    listings.prepareSet(`${accountId}:${listing.name}`, listing),
+  );
 }
 
 /**
@@ -148,7 +155,9 @@ export async function refreshMarketListings(
   const keys = [...new Set(names.map((n) => toAscii(n)))];
   for (const account of activeMarketAccounts()) {
     const prefix = `${account.id}:`;
-    const adapter = marketAdapter(account.id);
+    const observation = await captureMarketObservation(account);
+    if (!observation || !(await observation.isCurrent())) continue;
+    const adapter = observation.adapter();
     const caps = adapter.capabilities;
     const ask =
       caps.writeBatch > 1
@@ -164,29 +173,32 @@ export async function refreshMarketListings(
       continue;
     }
     const fresh = new Map(read.map((l) => [prefix + l.name, l]));
+    const changes: NamespaceChange[] = [];
     for (const name of ask) {
       const key = prefix + name;
       const row = listings.get(key);
       if (!row || fresh.has(key)) continue;
       if (caps.asyncInsert && row.status === 'pending') continue;
-      void listings.delete(key);
+      changes.push(listings.prepareDelete(key));
     }
     if (caps.asyncInsert) {
       for (const [key, row] of fresh)
         fresh.set(key, holdPending(listings.get(key), row));
     }
-    void listings.setMany([...fresh]);
+    for (const [key, listing] of fresh)
+      changes.push(listings.prepareSet(key, listing));
+    await observation.publish(changes);
   }
   broadcastPortfolioChanged();
   return { failed };
 }
 
 /** Drop listings a market confirmed it delisted. */
-export function dropMarketListings(
+export function prepareMarketListingRemoval(
   accountId: string,
   names: readonly string[],
-): void {
-  for (const name of names) void listings.delete(`${accountId}:${name}`);
+) {
+  return names.map((name) => listings.prepareDelete(`${accountId}:${name}`));
 }
 
 /** One stored sale by account and id. */
@@ -271,6 +283,8 @@ export function syncMarketAccount(accountId: string): Promise<void> {
 
 async function runMarketSync(accountId: string): Promise<void> {
   const account = marketAccount(accountId);
+  const observation = await captureMarketObservation(account);
+  if (!observation || !(await observation.isCurrent())) return;
   const previous = getMarketSyncState(accountId);
   // Notes that earlier versions wrote at connect time and that the card now
   // shows another way (a status flag, the market's help text).
@@ -284,8 +298,15 @@ async function runMarketSync(accountId: string): Promise<void> {
   // How far back the sales history has been read: kept even when the sync
   // fails partway, so the next one carries on from there.
   let salesRead = previous?.salesRead;
+  let verification: NamespaceChange | undefined;
+  const publishState = (state: MarketSyncState) =>
+    observation.publish([
+      prepareMarketSyncState(accountId, state),
+      ...(verification ? [verification] : []),
+    ]);
+  let saved = false;
   try {
-    const adapter = marketAdapter(accountId);
+    const adapter = observation.adapter();
     const caps = adapter.capabilities;
 
     // Listings: replace the account's rows, unless the read may be torn, in
@@ -317,6 +338,7 @@ async function runMarketSync(accountId: string): Promise<void> {
         )
         .map(([, row]) => row);
       if (waiting.length) {
+        if (!(await observation.isCurrent())) return;
         const byName = new Map(waiting.map((row) => [row.name, row]));
         for (const r of await adapter.listVerified(waiting)) {
           // A check that failed (a network error, say) keeps DomBot's row
@@ -337,6 +359,7 @@ async function runMarketSync(accountId: string): Promise<void> {
     // them out of its list meanwhile: keep DomBot's pending row for a while,
     // then drop it and say so, since the market may have refused it.
     let unconfirmed = 0;
+    const listingChanges: NamespaceChange[] = [];
     if (read.complete) {
       for (const [key, row] of Object.entries(listings.all())) {
         if (!key.startsWith(prefix) || fresh.has(key)) continue;
@@ -345,7 +368,7 @@ async function runMarketSync(accountId: string): Promise<void> {
           if (Date.now() - since < PENDING_KEEP_DAYS * 86_400_000) continue;
           unconfirmed++;
         }
-        void listings.delete(key);
+        listingChanges.push(listings.prepareDelete(key));
       }
     }
     // Names still in the market's ownership check stay pending.
@@ -358,7 +381,9 @@ async function runMarketSync(accountId: string): Promise<void> {
         }
       }
     }
-    void listings.setMany([...fresh]);
+    for (const [key, listing] of fresh)
+      listingChanges.push(listings.prepareSet(key, listing));
+    if (!(await observation.publish(listingChanges))) return;
 
     // A market whose API gives the account's verification value (Dynadot)
     // keeps it current, so there's nothing to paste. A failed read keeps
@@ -366,14 +391,14 @@ async function runMarketSync(accountId: string): Promise<void> {
     if (adapter.verificationId) {
       const id = await adapter.verificationId().catch(() => null);
       if (id && id !== account.verificationId) {
-        await setMarketVerification(accountId, id);
+        verification = prepareMarketVerification(account, id);
       }
     }
 
     // Sales: all of history the first time, then a window back from the
     // newest, since a recent sale's status keeps moving.
     let historyNote: string | null = null;
-    if (caps.sales && adapter.allSales) {
+    if (caps.sales && adapter.allSales && (await observation.isCurrent())) {
       const allSales = adapter.allSales.bind(adapter);
       // A list that doesn't say whether the market has a sale's auth code
       // keeps what an earlier read of the sale found.
@@ -412,7 +437,10 @@ async function runMarketSync(accountId: string): Promise<void> {
           salesRead = { ...salesRead, to: today };
         }
         try {
-          while (!salesRead || salesRead.from > start) {
+          while (
+            (!salesRead || salesRead.from > start) &&
+            (await observation.isCurrent())
+          ) {
             const year = salesRead
               ? Number(salesRead.from.slice(0, 4)) - 1
               : Number(today.slice(0, 4));
@@ -439,6 +467,7 @@ async function runMarketSync(accountId: string): Promise<void> {
           )
           .slice(0, UNDER_WAY_READS);
         for (const s of underWay) {
+          if (!(await observation.isCurrent())) break;
           try {
             const fresh = await adapter.getSale(s.id);
             if (fresh) void sales.set(saleKey(fresh), fresh);
@@ -457,6 +486,7 @@ async function runMarketSync(accountId: string): Promise<void> {
       );
       for (const [key, s] of Object.entries(sales.all())) {
         if (
+          s.accountId !== accountId &&
           !live.has(s.accountId) &&
           mine.has(`${s.market}:${s.name}:${s.id}`)
         ) {
@@ -472,13 +502,15 @@ async function runMarketSync(accountId: string): Promise<void> {
       answerRemovalsOfSales(namesSelling(listEvents(), marketSales()));
     }
 
+    if (!(await observation.isCurrent())) return;
     if (caps.accountStats && adapter.accountStats) {
-      const kept = stats.get(accountId) ?? {};
+      const kept = { ...stats.get(accountId) };
       const days = await adapter.accountStats(
         Object.keys(kept).length ? LATER_STATS_DAYS : FIRST_STATS_DAYS,
       );
       for (const d of days) kept[d.date] = d;
-      void stats.set(accountId, kept);
+      if (!(await observation.publish([stats.prepareSet(accountId, kept)])))
+        return;
     }
 
     // Search counts come only to Discount Domain Club Domain Pro members, so
@@ -494,10 +526,21 @@ async function runMarketSync(accountId: string): Promise<void> {
     }
 
     // Last, and in a slice: per-name traffic is the slow part.
-    snapshotSearches(accountId, read.listings);
+    if (
+      !(await observation.publish(
+        prepareSearchSnapshots(accountId, read.listings),
+      ))
+    )
+      return;
     let trafficNote: string | null = null;
     if (caps.domainStats) {
-      const t = await syncDomainTraffic(adapter, read.listings);
+      const t = await syncDomainTraffic(
+        adapter,
+        read.listings,
+        undefined,
+        undefined,
+        observation,
+      );
       if (t.error) {
         trafficNote = `Per-domain traffic paused after ${t.fetched} names: ${t.error}. The next sync carries on.`;
       }
@@ -522,7 +565,7 @@ async function runMarketSync(accountId: string): Promise<void> {
         `${VERIFYING_NOTE}: ${verifying} ${verifying === 1 ? 'name' : 'names'} Domains.Domains listed ${verifying === 1 ? "isn't" : "aren't"} for sale yet while the market checks that you own ${verifying === 1 ? 'it' : 'them'}. Finish the verification on the market's site (through the registry, or a TXT record it gives you).`,
       );
     }
-    setMarketSyncState(accountId, {
+    saved = await publishState({
       at: Date.now(),
       lastError: null,
       listings: read.listings.length,
@@ -533,12 +576,13 @@ async function runMarketSync(accountId: string): Promise<void> {
       ...(salesRead ? { salesRead } : {}),
     });
   } catch (error) {
+    if (!(await observation.isCurrent())) return;
     // The card shows the message; the log keeps the code, status and
     // request id support asks for.
     console.error(
       `[markets] ${account.market} "${account.label}" sync failed: ${errorSummary(error)}`,
     );
-    setMarketSyncState(accountId, {
+    saved = await publishState({
       at: Date.now(),
       lastError: `${account.label}: ${errorMessage(error)}`,
       listings: previous?.listings ?? 0,
@@ -549,7 +593,7 @@ async function runMarketSync(accountId: string): Promise<void> {
       ...(salesRead ? { salesRead } : {}),
     });
   }
-  broadcastPortfolioChanged();
+  if (saved) broadcastPortfolioChanged();
 }
 
 /**

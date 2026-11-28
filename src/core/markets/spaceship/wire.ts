@@ -1,3 +1,4 @@
+import { isWireRecord, wireString } from '../wire-values';
 import { toAscii } from '../../../shared/domain-name';
 import type {
   SellerHubListing,
@@ -15,24 +16,12 @@ import type {
 
 export const SPACESHIP_BASE_URL = 'https://spaceship.dev/api';
 
-type Rec = Record<string, unknown>;
-
-export function isRecord(v: unknown): v is Rec {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-export function str(v: unknown): string | null {
-  if (typeof v === 'string') return v.trim() || null;
-  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
-  return null;
-}
-
 /**
  * A money object's amount as a canonical decimal string ("2500",
  * "10.99"), or null when it's missing or not a number. Zero stays "0".
  */
 export function amountOf(v: unknown): string | null {
-  const s = str(isRecord(v) ? v.amount : v);
+  const s = wireString(isWireRecord(v) ? v.amount : v);
   if (!s || !/^\d+(\.\d+)?$/.test(s)) return null;
   const [int, frac = ''] = s.split('.');
   const whole = int.replace(/^0+(?=\d)/, '');
@@ -42,7 +31,9 @@ export function amountOf(v: unknown): string | null {
 
 /** A money object's currency, upper case; USD when it doesn't say. */
 export function currencyOf(v: unknown): string {
-  return (isRecord(v) ? str(v.currency) : null)?.toUpperCase() ?? 'USD';
+  return (
+    (isWireRecord(v) ? wireString(v.currency) : null)?.toUpperCase() ?? 'USD'
+  );
 }
 
 /** The money object Spaceship takes: at most two decimal places, USD. */
@@ -68,7 +59,7 @@ const STATUSES: readonly SellerHubStatus[] = [
 ];
 
 export function statusOf(v: unknown): SellerHubStatus | null {
-  const s = str(v);
+  const s = wireString(v);
   return s && (STATUSES as readonly string[]).includes(s)
     ? (s as SellerHubStatus)
     : null;
@@ -76,22 +67,22 @@ export function statusOf(v: unknown): SellerHubStatus | null {
 
 /** A name as DomBot keys it (punycode, lowercase); null when missing. */
 export function asciiName(v: unknown): string | null {
-  const s = str(v);
+  const s = wireString(v);
   return s ? toAscii(s) : null;
 }
 
 /** A SellerHub domain: from the list, a get, a create or an update. */
 export function readListing(v: unknown): SellerHubListing | null {
-  if (!isRecord(v)) return null;
+  if (!isWireRecord(v)) return null;
   const name = asciiName(v.name) ?? asciiName(v.unicodeName);
   if (!name) return null;
   return {
     name,
-    unicodeName: str(v.unicodeName) ?? name,
-    displayName: str(v.displayName),
-    description: str(v.description),
+    unicodeName: wireString(v.unicodeName) ?? name,
+    displayName: wireString(v.displayName),
+    description: wireString(v.description),
     status: statusOf(v.status),
-    statusRaw: str(v.status) ?? '',
+    statusRaw: wireString(v.status) ?? '',
     binPrice: amountOf(v.binPrice),
     binPriceEnabled: v.binPriceEnabled === true,
     minPrice: amountOf(v.minPrice),
@@ -101,14 +92,14 @@ export function readListing(v: unknown): SellerHubListing | null {
 
 /** One row of the sold report. */
 export function readSale(v: unknown): SellerHubSale | null {
-  if (!isRecord(v)) return null;
+  if (!isWireRecord(v)) return null;
   const name = asciiName(v.name) ?? asciiName(v.unicodeName);
   if (!name) return null;
-  const when = str(v.saleDateTime);
-  const source = str(v.source);
+  const when = wireString(v.saleDateTime);
+  const source = wireString(v.source);
   return {
     name,
-    displayName: str(v.displayName),
+    displayName: wireString(v.displayName),
     saleDateTime: when && !Number.isNaN(Date.parse(when)) ? when : null,
     salePrice: amountOf(v.salePrice),
     payout: amountOf(v.payout),
@@ -121,14 +112,15 @@ export function readSale(v: unknown): SellerHubSale | null {
 export function readVerificationOptions(
   v: unknown,
 ): SellerHubVerificationOption[] {
-  const options = isRecord(v) && Array.isArray(v.options) ? v.options : [];
+  const options = isWireRecord(v) && Array.isArray(v.options) ? v.options : [];
   return options.flatMap((o) => {
-    const records = isRecord(o) && Array.isArray(o.records) ? o.records : [];
+    const records =
+      isWireRecord(o) && Array.isArray(o.records) ? o.records : [];
     const read = records.flatMap((r) => {
-      if (!isRecord(r)) return [];
-      const type = str(r.type);
-      const name = str(r.name);
-      const value = str(r.value);
+      if (!isWireRecord(r)) return [];
+      const type = wireString(r.type);
+      const name = wireString(r.name);
+      const value = wireString(r.value);
       return type && name && value
         ? [{ type: type.toUpperCase(), name, value }]
         : [];
@@ -143,11 +135,11 @@ export function pageOf(v: unknown): {
   total: number | null;
   cursor: string | null;
 } {
-  if (!isRecord(v)) return { items: [], total: null, cursor: null };
+  if (!isWireRecord(v)) return { items: [], total: null, cursor: null };
   return {
     items: Array.isArray(v.items) ? v.items : [],
     total: typeof v.total === 'number' ? v.total : null,
-    cursor: str(v.cursor),
+    cursor: wireString(v.cursor),
   };
 }
 
@@ -156,12 +148,12 @@ export function pageOf(v: unknown): {
  * first field error for a 422.
  */
 export function messageOf(v: unknown): string | null {
-  if (!isRecord(v)) return null;
-  const detail = str(v.detail) ?? str(v.title);
+  if (!isWireRecord(v)) return null;
+  const detail = wireString(v.detail) ?? wireString(v.title);
   const first =
-    Array.isArray(v.data) && isRecord(v.data[0]) ? v.data[0] : undefined;
-  const field = first ? str(first.field) : null;
-  const why = first ? str(first.details) : null;
+    Array.isArray(v.data) && isWireRecord(v.data[0]) ? v.data[0] : undefined;
+  const field = first ? wireString(first.field) : null;
+  const why = first ? wireString(first.details) : null;
   if (detail && why) return `${detail} ${field ? `${field}: ` : ''}${why}`;
   return detail ?? why;
 }

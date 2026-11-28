@@ -1,6 +1,6 @@
 import tenant from './tenant';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
-import { provisioningHash as tokenHash } from './provisioning-hash';
+import { sha256Hex as tokenHash } from '../shared/sha256';
 import { z } from 'zod';
 
 const schema = z

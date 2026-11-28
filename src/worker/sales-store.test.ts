@@ -39,6 +39,11 @@ import { emptyDraft } from '../shared/publication';
 import { emptyOwnerSite } from '../shared/owner-site';
 import { aesGcmCipher } from '../core/storage/encrypted';
 import { deriveEncryptionKey } from './keys';
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import {
+  SALES_SUPPRESSED_BEFORE_SEND,
+  salesTerminalOutcomeSchema,
+} from '../shared/sales-delivery-outcome';
 
 let mf: Miniflare, db: D1Database, store: SalesStore, inbox: SalesInquiryStore;
 const root = new Uint8Array(32).fill(9);
@@ -85,6 +90,7 @@ beforeAll(async () => {
     '0004_sales.sql',
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
+    '0018_sales_claim_attempts.sql',
   ])
     await db.exec(
       readFileSync(`migrations/${file}`, 'utf8')
@@ -121,6 +127,15 @@ beforeEach(async () => {
     ].map((t) => db.prepare(`DELETE FROM ${t}`)),
   );
 });
+async function waitForDeadline(deadline: number) {
+  await new Promise<void>((resolve) =>
+    setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+  );
+  const clock = await db
+    .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+    .first<{ now: number }>();
+  expect(clock!.now).toBeGreaterThanOrEqual(deadline);
+}
 async function live(name = 'fixture.example') {
   const draft = emptySale(name, sourcePriceFingerprint(price));
   const revision = await store.save(draft, null);
@@ -252,6 +267,7 @@ describe('role-scoped email relay grants', () => {
   });
   it('registers only one role grant when two send claims race', async () => {
     const f = await relayFixture(false);
+    expect(f.notification.attempts).toBe(0);
     const results = await Promise.all([
       inbox.claim(f.notification.id, f.notification.lease, f.grant),
       inbox.claim(f.notification.id, f.notification.lease, {
@@ -260,6 +276,12 @@ describe('role-scoped email relay grants', () => {
       }),
     ]);
     expect(results.sort()).toEqual([false, true]);
+    expect(
+      await db
+        .prepare('SELECT attempts FROM sales_outbox WHERE id=?')
+        .bind(f.notification.id)
+        .first('attempts'),
+    ).toBe(1);
     expect(
       (
         await db
@@ -288,6 +310,46 @@ describe('role-scoped email relay grants', () => {
           .first<{ n: number }>()
       )?.n,
     ).toBe(0);
+  });
+  it('refuses a reply grant that expires before the outbox claim commits', async () => {
+    const fixture = await relayFixture(false);
+    const { now } = (await db
+      .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+      .first<{ now: number }>())!;
+    const expiresAt = now + 500;
+    const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const atomic = store.atomic.bind(store);
+    const delayed = vi
+      .spyOn(store, 'atomic')
+      .mockImplementationOnce(async (statements) => {
+        requestClock.mockRestore();
+        await waitForDeadline(expiresAt);
+        return atomic(statements);
+      });
+    try {
+      expect(
+        await inbox.claim(fixture.notification.id, fixture.notification.lease, {
+          ...fixture.grant,
+          expiresAt,
+        }),
+      ).toBe(false);
+      expect(delayed).toHaveBeenCalledTimes(1);
+      expect(
+        await db
+          .prepare('SELECT claimed_at FROM sales_outbox WHERE id=?')
+          .bind(fixture.notification.id)
+          .first(),
+      ).toEqual({ claimed_at: null });
+      expect(
+        await db
+          .prepare('SELECT token_hash FROM sales_tokens WHERE token_hash=?')
+          .bind(fixture.grant.tokenHash)
+          .first(),
+      ).toBeNull();
+    } finally {
+      requestClock.mockRestore();
+      delayed.mockRestore();
+    }
   });
   it.each([
     'expired',
@@ -461,6 +523,118 @@ describe('sales transaction and privacy boundary', () => {
     const receipt = await store.publish(review.id, observation);
     expect(await store.publish(review.id, observation)).toEqual(receipt);
   });
+  it.each([
+    ['review', 'before reservation'],
+    ['review', 'during reservation'],
+    ['control', 'during reservation'],
+  ] as const)(
+    'leaves publication uncommitted when the %s expires %s',
+    async (authority, stage) => {
+      const draft = emptySale('fixture.example', sourcePriceFingerprint(price));
+      const revision = await store.save(draft, null);
+      const review = await store.prepare(
+        [{ id: draft.id, revision }],
+        observation,
+      );
+      const original = await store.get(draft.id);
+      const { deadline } = (await db
+        .prepare(`SELECT ${SQLITE_NOW_MS}+1500 AS deadline`)
+        .first<{ deadline: number }>())!;
+      const reviewExpiry = authority === 'review' ? deadline : review.expiresAt;
+      if (authority === 'review')
+        await db
+          .prepare('UPDATE sales_reviews SET expires_at=? WHERE id=?')
+          .bind(reviewExpiry, review.id)
+          .run();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const pause = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const reserve = vi.fn(async () => {
+        if (stage === 'during reservation') await pause();
+      });
+      const publication = new SalesStore(db, store.cipher, store.root, reserve);
+      const pending = publication.publish(review.id, async () => {
+        if (stage === 'before reservation') await pause();
+        return authority === 'review'
+          ? observation()
+          : { ...observation(), controlExpiresAt: deadline };
+      });
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected publication to pause.');
+          }),
+        ]);
+        await waitForDeadline(deadline);
+        release.resolve();
+        await expect(pending).rejects.toMatchObject({ status: 409 });
+        expect(reserve).toHaveBeenCalledTimes(
+          stage === 'before reservation' ? 0 : 1,
+        );
+        expect(await store.get(draft.id)).toMatchObject({
+          published: null,
+          operationalRevision: original.operationalRevision,
+          availability: original.availability,
+        });
+        expect(
+          await db
+            .prepare(
+              'SELECT consumed_at,receipt,expires_at FROM sales_reviews WHERE id=?',
+            )
+            .bind(review.id)
+            .first(),
+        ).toEqual({
+          consumed_at: null,
+          receipt: null,
+          expires_at: reviewExpiry,
+        });
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
+    },
+    12000,
+  );
+  it('does not reserve an ordinary Sales route if its draft changes during preparation', async () => {
+    const draft = emptySale('fixture.example', sourcePriceFingerprint(price));
+    const revision = await store.save(draft, null);
+    const review = await store.prepare(
+      [{ id: draft.id, revision }],
+      observation,
+    );
+    const reserve = vi.fn(async () => {});
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writer = new SalesStore(db, store.cipher, store.root, reserve);
+    const committing = writer.publish(review.id, async () => {
+      entered.resolve();
+      await release.promise;
+      return observation();
+    });
+    try {
+      await Promise.race([
+        entered.promise,
+        committing.then(() => {
+          throw new Error('Expected the Sales observation to pause.');
+        }),
+      ]);
+      await store.save(
+        { ...draft, description: 'A newer private draft' },
+        revision,
+      );
+      release.resolve();
+      await expect(committing).rejects.toMatchObject({ status: 409 });
+      expect(reserve).not.toHaveBeenCalled();
+      expect((await store.get(draft.id)).published).toBeNull();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([committing]);
+    }
+  });
   it('pause and expired control suppress public reads immediately', async () => {
     const p = await live(),
       saved = await store.get(p.id);
@@ -475,6 +649,79 @@ describe('sales transaction and privacy boundary', () => {
   });
 });
 describe('durable inquiry and outbox', () => {
+  it.each(['domain control', 'offer source'] as const)(
+    'checks the %s deadline at the inquiry write and preserves a committed receipt',
+    async (authority) => {
+      const draft = emptySale('fixture.example', sourcePriceFingerprint(price));
+      const offer =
+        authority === 'offer source'
+          ? { amount: '15000', currency: 'USD' }
+          : null;
+      if (offer) draft.mode = 'offer';
+      const revision = await store.save(draft, null);
+      const review = await store.prepare(
+        [{ id: draft.id, revision }],
+        observation,
+      );
+      await store.publish(review.id, observation);
+      const original = (await readPublicSale(db, draft.domain))!;
+      const previouslyAccepted = {
+        ...input(),
+        observedRevision: original.revision,
+        offer,
+      };
+      const existing = await inbox.intake(previouslyAccepted, original);
+
+      const { now } = (await db
+        .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+        .first<{ now: number }>())!;
+      const deadline = now + 500;
+      await db
+        .prepare(
+          offer
+            ? "UPDATE published_sales SET payload=json_set(payload,'$.sourceValidUntil',?) WHERE id=?"
+            : 'UPDATE sale_drafts SET control_expires_at=? WHERE id=?',
+        )
+        .bind(deadline, draft.id)
+        .run();
+      const observed = (await readPublicSale(db, draft.domain, now))!;
+      expect(observed.mode).toBe(offer ? 'offer' : 'inquiry');
+      const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const atomic = store.atomic.bind(store);
+      const delayed = vi
+        .spyOn(store, 'atomic')
+        .mockImplementationOnce(async (statements) => {
+          requestClock.mockRestore();
+          await waitForDeadline(deadline);
+          const current = await readPublicSale(db, draft.domain);
+          if (offer) expect(current?.mode).toBe('inquiry');
+          else expect(current).toBeNull();
+          return atomic(statements);
+        });
+      try {
+        await expect(
+          inbox.intake(
+            { ...input(), observedRevision: observed.revision, offer },
+            observed,
+          ),
+        ).rejects.toMatchObject({ code: 'REVISION_CHANGED', status: 409 });
+        expect(delayed).toHaveBeenCalledTimes(1);
+        expect(await inbox.intake(previouslyAccepted, observed)).toEqual(
+          existing,
+        );
+        expect(delayed).toHaveBeenCalledTimes(1);
+        for (const table of ['sales_leads', 'sales_tokens', 'sales_outbox'])
+          expect(
+            await db
+              .prepare(`SELECT count(*) AS total FROM ${table}`)
+              .first('total'),
+          ).toBe(1);
+      } finally {
+        requestClock.mockRestore();
+        delayed.mockRestore();
+      }
+    },
+  );
   it('accepts the full public form, uses signed original metadata, and returns only a receipt', async () => {
     const p = await live();
     const form = new URLSearchParams({
@@ -897,12 +1144,13 @@ describe('durable inquiry and outbox', () => {
     });
   });
 
-  it('two drainers cannot share a lease, expired sends become unknown, stale ACK fails', async () => {
+  it('two drainers cannot share a lease and a claimed expiry stays unknown', async () => {
     const p = await live();
     await inbox.intake({ ...input(), observedRevision: p.revision }, p);
     const [a, b] = await Promise.all([inbox.lease(), inbox.lease()]);
     expect(a.length + b.length).toBe(1);
     const item = [...a, ...b][0];
+    expect(await inbox.claim(item.id, item.lease)).toBe(true);
     await db.prepare('UPDATE sales_outbox SET lease_expires_at=0').run();
     expect(await inbox.lease()).toHaveLength(0);
     await expect(
@@ -913,6 +1161,106 @@ describe('durable inquiry and outbox', () => {
         .prepare('SELECT state FROM sales_outbox')
         .first<{ state: string }>())!.state,
     ).toBe('unknown');
+  });
+  it('reissues an unclaimed expiry under a new lease without spending a send attempt', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [original] = await inbox.lease();
+    expect(original.attempts).toBe(0);
+    await db
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(original.id)
+      .run();
+    await inbox.cleanup();
+    await inbox.cleanup();
+    expect(
+      await db
+        .prepare(
+          'SELECT state,attempts,lease_token,lease_expires_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(original.id)
+        .first(),
+    ).toEqual({
+      state: 'retryable',
+      attempts: 0,
+      lease_token: null,
+      lease_expires_at: null,
+    });
+    const [retry] = await inbox.lease();
+    expect(retry).toMatchObject({ id: original.id, attempts: 0 });
+    expect(retry.lease).not.toBe(original.lease);
+    expect(await inbox.claim(original.id, original.lease)).toBe(false);
+    await expect(
+      inbox.ack(original.id, original.lease, 'suppressed', null),
+    ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
+    expect(await inbox.claim(retry.id, retry.lease)).toBe(true);
+    expect(
+      await db
+        .prepare('SELECT attempts FROM sales_outbox WHERE id=?')
+        .bind(retry.id)
+        .first('attempts'),
+    ).toBe(1);
+  });
+  it.each([
+    ['claim', 'leased', 1],
+    ['defer', 'retryable', 0],
+    ['expire', 'retryable', 0],
+  ] as const)(
+    'accounts for a pre-upgrade Sales lease on %s',
+    async (action, state, attempts) => {
+      const page = await live();
+      await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+      const [mail] = await inbox.lease();
+      await db
+        .prepare(
+          'UPDATE sales_outbox SET attempts=1,claim_attempt_lease=NULL WHERE id=?',
+        )
+        .bind(mail.id)
+        .run();
+      if (action === 'claim')
+        expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      else if (action === 'defer')
+        await inbox.ack(mail.id, mail.lease, 'retryable', null);
+      else {
+        await db
+          .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+          .bind(mail.id)
+          .run();
+        await inbox.cleanup();
+      }
+      expect(
+        await db
+          .prepare('SELECT state,attempts FROM sales_outbox WHERE id=?')
+          .bind(mail.id)
+          .first(),
+      ).toEqual({ state, attempts });
+    },
+  );
+  it('stops retrying after five claimed sends', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    for (let attempts = 1; attempts <= 5; attempts++) {
+      const [mail] = await inbox.lease();
+      expect(mail.attempts).toBe(attempts - 1);
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      await inbox.ack(
+        mail.id,
+        mail.lease,
+        'retryable',
+        'E_RATE_LIMIT_EXCEEDED',
+      );
+      expect(
+        await db
+          .prepare('SELECT state,attempts FROM sales_outbox WHERE id=?')
+          .bind(mail.id)
+          .first(),
+      ).toEqual({ state: attempts === 5 ? 'failed' : 'retryable', attempts });
+      await db
+        .prepare('UPDATE sales_outbox SET due_at=0 WHERE id=?')
+        .bind(mail.id)
+        .run();
+    }
+    expect(await inbox.lease()).toEqual([]);
   });
   it('claims each send once and rejects cached leases after spam, deletion or expiry', async () => {
     const p = await live();
@@ -941,6 +1289,437 @@ describe('durable inquiry and outbox', () => {
     const [removed] = await inbox.lease();
     await inbox.remove(first.id, (await inbox.lead(first.id)).revision);
     expect(await inbox.claim(removed.id, removed.lease)).toBe(false);
+  });
+  it('uses the D1 clock for outbox eligibility and the new lease lifetime', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const { now } = (await db
+      .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+      .first<{ now: number }>())!;
+    const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now - 120_000);
+    try {
+      const [mail] = await inbox.lease();
+      expect(mail).toBeDefined();
+      const leased = (await db
+        .prepare(
+          'SELECT updated_at,lease_expires_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(mail.id)
+        .first<{ updated_at: number; lease_expires_at: number }>())!;
+      expect(leased.updated_at).toBeGreaterThanOrEqual(now);
+      expect(leased.lease_expires_at - leased.updated_at).toBe(60_000);
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    } finally {
+      requestClock.mockRestore();
+    }
+  });
+  it.each(['claim', 'acknowledgement'] as const)(
+    'rejects an outbox %s that reaches D1 after the delivery lease expires',
+    async (action) => {
+      const page = await live();
+      await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+      const [mail] = await inbox.lease();
+      if (action === 'acknowledgement')
+        expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      const { now } = (await db
+        .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+        .first<{ now: number }>())!;
+      const deadline = now + 1500;
+      await db
+        .prepare('UPDATE sales_outbox SET lease_expires_at=? WHERE id=?')
+        .bind(deadline, mail.id)
+        .run();
+      const read = () =>
+        db
+          .prepare(
+            'SELECT state,claimed_at,provider_receipt FROM sales_outbox WHERE id=?',
+          )
+          .bind(mail.id)
+          .first();
+      const before = await read();
+      const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const target =
+        action === 'claim'
+          ? 'UPDATE sales_outbox SET claimed_at'
+          : 'UPDATE sales_outbox SET state=CASE';
+      let writes = 0;
+      const delayedDb = {
+        prepare(sql: string) {
+          const statement = db.prepare(sql);
+          if (!sql.startsWith(target)) return statement;
+          return {
+            bind(...values: unknown[]) {
+              const bound = statement.bind(...values);
+              return {
+                first: async () => {
+                  writes++;
+                  requestClock.mockRestore();
+                  await waitForDeadline(deadline);
+                  return bound.first();
+                },
+              };
+            },
+          } as D1PreparedStatement;
+        },
+      } as D1Database;
+      const delayed = new SalesInquiryStore(
+        new SalesStore(delayedDb, store.cipher, store.root),
+        inbox.publicBase,
+      );
+      try {
+        if (action === 'claim')
+          expect(await delayed.claim(mail.id, mail.lease)).toBe(false);
+        else
+          await expect(
+            delayed.ack(mail.id, mail.lease, 'accepted', 'fixture-receipt'),
+          ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
+        expect(writes).toBe(1);
+        expect(await read()).toEqual(before);
+        if (action === 'acknowledgement') {
+          const staleClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+          try {
+            await inbox.cleanup();
+          } finally {
+            staleClock.mockRestore();
+          }
+          expect(await read()).toEqual({ ...before, state: 'unknown' });
+        }
+        if (action === 'claim') {
+          const [retry] = await inbox.lease();
+          expect(retry).toMatchObject({ id: mail.id, attempts: mail.attempts });
+          expect(retry.lease).not.toBe(mail.lease);
+          expect(await read()).toEqual({ ...before, state: 'leased' });
+        } else {
+          expect(await inbox.lease()).toEqual([]);
+          expect(await read()).toEqual({ ...before, state: 'unknown' });
+        }
+      } finally {
+        requestClock.mockRestore();
+      }
+    },
+  );
+  it('reconciles only the exact claimed Sales acceptance after expiry', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
+    ).toBe(false);
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await db
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(mail.id)
+      .run();
+    await expect(
+      inbox.ack(mail.id, mail.lease, 'accepted', 'provider-receipt'),
+    ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
+    expect(await inbox.lease()).toEqual([]);
+    expect(
+      await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
+    ).toBe(false);
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
+    ).toBe(true);
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
+    ).toBe(true);
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'different-receipt',
+      }),
+    ).toBe(false);
+    expect(await inbox.lease()).toEqual([]);
+    expect(
+      await db
+        .prepare(
+          'SELECT state,provider_receipt,lease_expires_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(mail.id)
+        .first(),
+    ).toEqual({
+      state: 'accepted',
+      provider_receipt: 'provider-receipt',
+      lease_expires_at: null,
+    });
+  });
+  it.each([
+    ['current link', 'retryable'],
+    ['replaced link', 'suppressed'],
+    ['short-lived link', 'suppressed'],
+    ['exhausted attempts', 'failed'],
+  ] as const)(
+    'reconciles an explicit rate-limit with %s as %s',
+    async (condition, state) => {
+      const page = await live();
+      const inquiry = await inbox.intake(
+        { ...input(), observedRevision: page.revision },
+        page,
+      );
+      const [mail] = await inbox.lease();
+      const code = 'E_RATE_LIMIT_EXCEEDED';
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(false);
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      await db
+        .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+        .bind(mail.id)
+        .run();
+      expect(await inbox.lease()).toEqual([]);
+      if (condition === 'replaced link') await inbox.freshLink(inquiry.id);
+      else if (condition === 'short-lived link')
+        await db
+          .prepare(
+            `UPDATE sales_tokens SET expires_at=${SQLITE_NOW_MS}+30_000 WHERE lead_id=? AND purpose='verify'`,
+          )
+          .bind(inquiry.id)
+          .run();
+      else if (condition === 'exhausted attempts')
+        await db
+          .prepare('UPDATE sales_outbox SET attempts=5 WHERE id=?')
+          .bind(mail.id)
+          .run();
+      expect(
+        await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(false);
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(true);
+      const read = () =>
+        db
+          .prepare(
+            'SELECT state,provider_receipt,due_at,updated_at FROM sales_outbox WHERE id=?',
+          )
+          .bind(mail.id)
+          .first<{
+            state: string;
+            provider_receipt: string;
+            due_at: number;
+            updated_at: number;
+          }>();
+      const resolved = (await read())!;
+      expect(resolved).toMatchObject({ state, provider_receipt: code });
+      expect(resolved.due_at - resolved.updated_at).toBe(3600_000);
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(true);
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: 'E_DAILY_LIMIT_EXCEEDED',
+        }),
+      ).toBe(false);
+      expect(await read()).toEqual(resolved);
+      if (condition === 'current link') {
+        expect(await inbox.lease()).toEqual([]);
+        await db
+          .prepare('UPDATE sales_outbox SET due_at=0 WHERE id=?')
+          .bind(mail.id)
+          .run();
+        const [retry] = await inbox.lease();
+        expect(retry.id).toBe(mail.id);
+        expect(retry.lease).not.toBe(mail.lease);
+        expect(
+          await inbox.reconcileDelivery(mail.id, mail.lease, {
+            state: 'retryable',
+            receipt: code,
+          }),
+        ).toBe(false);
+        await db
+          .prepare(
+            "UPDATE sales_tokens SET expires_at=0 WHERE lead_id=? AND purpose='verify'",
+          )
+          .bind(inquiry.id)
+          .run();
+        expect(await inbox.claim(retry.id, retry.lease)).toBe(false);
+      }
+    },
+  );
+  it('recognizes rate-limit acknowledgement applied under the original live lease', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await inbox.ack(
+      mail.id,
+      mail.lease,
+      'retryable',
+      'E_DAILY_LIMIT_EXCEEDED',
+      3600_000,
+    );
+    const read = () =>
+      db
+        .prepare('SELECT state,lease_token,due_at FROM sales_outbox WHERE id=?')
+        .bind(mail.id)
+        .first();
+    const previous = await read();
+    expect(previous).toMatchObject({
+      state: 'retryable',
+      lease_token: mail.lease,
+    });
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'retryable',
+        receipt: 'E_DAILY_LIMIT_EXCEEDED',
+      }),
+    ).toBe(true);
+    expect(await read()).toEqual(previous);
+  });
+  it.each([
+    ['late', { state: 'failed', receipt: 'E_VALIDATION_ERROR' }],
+    ['live', { state: 'suppressed', receipt: 'E_RECIPIENT_SUPPRESSED' }],
+  ] as const)(
+    'reconciles the exact %s terminal outcome without reopening the send',
+    async (when, outcome) => {
+      const page = await live();
+      await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+      const [mail] = await inbox.lease();
+      expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+        false,
+      );
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      if (when === 'late') {
+        await db
+          .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+          .bind(mail.id)
+          .run();
+        expect(await inbox.lease()).toEqual([]);
+      } else {
+        await inbox.ack(mail.id, mail.lease, outcome.state, outcome.receipt);
+      }
+      expect(
+        await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), outcome),
+      ).toBe(false);
+      expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+        true,
+      );
+      const read = () =>
+        db
+          .prepare(
+            'SELECT state,provider_receipt,due_at,updated_at FROM sales_outbox WHERE id=?',
+          )
+          .bind(mail.id)
+          .first();
+      const settled = await read();
+      expect(settled).toMatchObject({
+        state: outcome.state,
+        provider_receipt: outcome.receipt,
+      });
+      expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+        true,
+      );
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'accepted',
+          receipt: 'different-outcome',
+        }),
+      ).toBe(false);
+      expect(await read()).toEqual(settled);
+      expect(await inbox.lease()).toEqual([]);
+    },
+  );
+  it('requires explicit gateway evidence and the exact claimed lease for known-unsent suppression', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(
+      salesTerminalOutcomeSchema.safeParse({
+        state: 'suppressed',
+        receipt: null,
+      }).success,
+    ).toBe(false);
+    const outcome = {
+      state: 'suppressed',
+      receipt: null,
+      admissionDecision: SALES_SUPPRESSED_BEFORE_SEND,
+    } as const;
+    expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+      false,
+    );
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await db
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(mail.id)
+      .run();
+    expect(await inbox.lease()).toEqual([]);
+    expect(
+      await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), outcome),
+    ).toBe(false);
+    expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+      true,
+    );
+    const read = () =>
+      db
+        .prepare(
+          'SELECT state,provider_receipt,updated_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(mail.id)
+        .first();
+    const resolved = await read();
+    expect(resolved).toMatchObject({
+      state: 'suppressed',
+      provider_receipt: null,
+    });
+    expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+      true,
+    );
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'suppressed',
+        receipt: 'E_RECIPIENT_SUPPRESSED',
+      }),
+    ).toBe(false);
+    expect(await read()).toEqual(resolved);
+    expect(await inbox.lease()).toEqual([]);
+  });
+  it('does not infer a prior Sales claim when its legacy lease identity is absent', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await db
+      .prepare(
+        "UPDATE sales_outbox SET state='unknown',lease_token=NULL WHERE id=?",
+      )
+      .bind(mail.id)
+      .run();
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'unmatched-receipt',
+      }),
+    ).toBe(false);
+    expect(
+      await db
+        .prepare('SELECT state,provider_receipt FROM sales_outbox WHERE id=?')
+        .bind(mail.id)
+        .first(),
+    ).toEqual({ state: 'unknown', provider_receipt: null });
   });
   it('fresh-link recovery cancels only unsent obsolete links and preserves unknown delivery evidence', async () => {
     const p = await live(),
@@ -990,6 +1769,23 @@ describe('durable inquiry and outbox', () => {
 });
 
 describe('backup, jobs and public HTTP', () => {
+  it('rolls back cleared rows and publication when replacement insertion fails', async () => {
+    const published = await live();
+    const before = await exportSales(store);
+    await db.exec(
+      "CREATE TRIGGER fail_fixture_sales_restore BEFORE INSERT ON sale_drafts BEGIN SELECT RAISE(ABORT, 'fixture restore failed'); END;",
+    );
+    try {
+      await expect(restoreSales(store, before)).rejects.toThrow(
+        'fixture restore failed',
+      );
+      expect(await readPublicSale(db, published.domain)).toEqual(published);
+      expect(await exportSales(store)).toEqual(before);
+    } finally {
+      await db.exec('DROP TRIGGER fail_fixture_sales_restore');
+    }
+  });
+
   it('rotates keys, restores private data silently, and removes all capabilities and delivery intents', async () => {
     const p = await live(),
       r = await inbox.intake({ ...input(), observedRevision: p.revision }, p);
@@ -1367,7 +2163,7 @@ describe('sales recovery and isolation regressions', () => {
     expect((await app.request(owner, undefined, env)).status).toBe(200);
     expect(hydrations).toBe(1);
   });
-  it('returns recognizable kept, added and removed names in the exact shop review', async () => {
+  it('returns recognizable terms and checks shop review and control expiry at commit', async () => {
     const kept = await live('kept.example'),
       added = await live('added.example'),
       removed = await live('removed.example');
@@ -1434,7 +2230,93 @@ describe('sales recovery and isolation regressions', () => {
       { id: removed.id, domain: 'removed.example' },
     ]);
     expect(JSON.stringify(review)).not.toContain('SECRET_FLOOR');
-  });
+    const publishShop = async () => {
+      const request = new Request(
+        'https://fixture.example/sales/shop/publications',
+        {
+          method: 'POST',
+          headers: {
+            Origin: 'https://fixture.example',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ reviewId: review.id }),
+        },
+      );
+      request.headers.set(
+        'x-dombot-gateway-proof',
+        await signGatewayRequest(key, workspace, 'seller', request, {
+          purpose: 'sales-owner',
+          recipientVerified: true,
+        }),
+      );
+      return app.request(request, undefined, env);
+    };
+
+    const atomic = SalesStore.prototype.atomic;
+    for (const expires of ['review', 'control'] as const) {
+      const cutoff = await db
+        .prepare(`SELECT ${SQLITE_NOW_MS} + 1500 AS expires_at`)
+        .first<{ expires_at: number }>();
+      const deadline = cutoff!.expires_at;
+      const expire =
+        expires === 'review'
+          ? db
+              .prepare('UPDATE sales_shop_reviews SET expires_at=? WHERE id=?')
+              .bind(deadline, review.id)
+          : db
+              .prepare('UPDATE sale_drafts SET control_expires_at=? WHERE id=?')
+              .bind(deadline, kept.id);
+      await expire.run();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(SalesStore.prototype, 'atomic')
+        .mockImplementationOnce(async function (this: SalesStore, statements) {
+          entered.resolve();
+          await release.promise;
+          await atomic.call(this, statements);
+        });
+      const committing = publishShop();
+      try {
+        await Promise.race([
+          entered.promise,
+          committing.then(() => {
+            throw new Error('Expected the shop commit to pause.');
+          }),
+        ]);
+        await waitForDeadline(deadline);
+        release.resolve();
+        expect((await committing).status).toBe(409);
+        expect(
+          await db
+            .prepare('SELECT consumed_at FROM sales_shop_reviews WHERE id=?')
+            .bind(review.id)
+            .first(),
+        ).toEqual({ consumed_at: null });
+        expect((await store.shop()).published).toEqual(prior);
+        // Keep the unrelated deadline live for the next transaction.
+        if (expires === 'review')
+          await db
+            .prepare('UPDATE sales_shop_reviews SET expires_at=? WHERE id=?')
+            .bind(Date.now() + 60_000, review.id)
+            .run();
+        else
+          await db
+            .prepare('UPDATE sale_drafts SET control_expires_at=? WHERE id=?')
+            .bind(Date.now() + 60_000, kept.id)
+            .run();
+      } finally {
+        release.resolve();
+        await Promise.allSettled([committing]);
+        spy.mockRestore();
+      }
+    }
+    expect((await publishShop()).status).toBe(200);
+    expect((await store.shop()).published?.listingIds).toEqual([
+      kept.id,
+      added.id,
+    ]);
+  }, 12000);
   it('shop filters and CSV recheck availability and exclude unpublished names', async () => {
     const a = await live('one.example'),
       b = await live('two.example'),
@@ -2137,6 +3019,118 @@ describe('source maintenance, transactions and honest measurements', () => {
     await store.reconcile(observe, [draft.domain]);
     expect(await readPublicSale(db, draft.domain)).toBeNull();
   });
+  it('leaves a replacement publication available when observation of its predecessor finishes later', async () => {
+    const page = await live();
+    const initial = await store.get(page.id);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reconciling = store.reconcile(async () => {
+      entered.resolve();
+      await release.promise;
+      return { ...observation(), available: false };
+    }, [page.domain]);
+    try {
+      await entered.promise;
+      const revision = await store.save(
+        { ...initial.draft, description: 'Replacement terms' },
+        initial.revision,
+      );
+      const review = await store.prepare(
+        [{ id: page.id, revision }],
+        observation,
+      );
+      const [receipt] = await store.publish(review.id, observation);
+      const replacement = await store.get(page.id);
+      expect(replacement.published?.revision).toBe(receipt.revision);
+      expect(replacement.published?.revision).not.toBe(page.revision);
+      expect(replacement.availability).toBe('available');
+      release.resolve();
+      await reconciling;
+      expect(await store.get(page.id)).toEqual(replacement);
+      expect((await readPublicSale(db, page.domain))?.revision).toBe(
+        receipt.revision,
+      );
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reconciling]);
+    }
+  });
+  it('keeps a newer control renewal when an earlier renewal finishes later', async () => {
+    const page = await live();
+    const readControl = () =>
+      db
+        .prepare(
+          'SELECT control_expires_at,operational_revision FROM sale_drafts WHERE id=?',
+        )
+        .bind(page.id)
+        .first<{ control_expires_at: number; operational_revision: string }>();
+    const initial = (await readControl())!;
+    const earlier = initial.control_expires_at + 1000;
+    const newer = earlier + 1000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reconciling = store.reconcile(async () => {
+      entered.resolve();
+      await release.promise;
+      return { ...observation(), controlExpiresAt: earlier };
+    }, [page.domain]);
+    try {
+      await entered.promise;
+      await store.reconcile(
+        () => ({ ...observation(), controlExpiresAt: newer }),
+        [page.domain],
+      );
+      const renewed = { ...initial, control_expires_at: newer };
+      expect(await readControl()).toEqual(renewed);
+      release.resolve();
+      await reconciling;
+      expect(await readControl()).toEqual(renewed);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reconciling]);
+    }
+  });
+  it.each(['approved source', 'legacy draft fallback'] as const)(
+    'keeps the reconciliation tied to the %s when a draft is edited',
+    async (source) => {
+      const page = await live();
+      const initial = await store.get(page.id);
+      if (source === 'legacy draft fallback')
+        await db
+          .prepare('DELETE FROM sale_public_sources WHERE listing_id=?')
+          .bind(page.id)
+          .run();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const reconciling = store.reconcile(
+        async (observed) => {
+          expect(observed.description).toBe(initial.draft.description);
+          entered.resolve();
+          await release.promise;
+          return { ...observation(), available: false };
+        },
+        [page.domain],
+      );
+      try {
+        await Promise.race([entered.promise, reconciling]);
+        const revision = await store.save(
+          { ...initial.draft, description: 'Private edit' },
+          initial.revision,
+        );
+        release.resolve();
+        await reconciling;
+        const current = await store.get(page.id);
+        expect(current.revision).toBe(revision);
+        expect(current.published?.revision).toBe(page.revision);
+        expect(current.availability).toBe(
+          source === 'approved source' ? 'ownership-uncertain' : 'available',
+        );
+      } finally {
+        release.resolve();
+        await Promise.allSettled([reconciling]);
+      }
+    },
+  );
   it('does not enable an unapproved inquiry when stale offer-only terms have no provider destination', async () => {
     const draft = {
       ...emptySale('offer-only.io', sourcePriceFingerprint(price)),

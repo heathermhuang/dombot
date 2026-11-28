@@ -1,5 +1,15 @@
 import { storageLogKey } from './names';
-import { MemoryDocStore, type DocStore } from './doc-store';
+import {
+  MemoryDocStore,
+  type DocChange,
+  type DocCollectionCheck,
+  type DocDelete,
+  type DocPut,
+  type DocStore,
+  type DocUpdateResult,
+  type DocWriteCheck,
+  type DocWriteCondition,
+} from './doc-store';
 import { sanitizeBundleDiagnostics } from './sanitize-diagnostics';
 
 // The synchronous façade services use over the (async) DocStore.
@@ -11,9 +21,9 @@ import { sanitizeBundleDiagnostics } from './sanitize-diagnostics';
 // copy, rewritten wholesale on each change) while the persistence underneath
 // can be a JSON file, a D1 table, or a test double.
 //
-// Writes update memory immediately and are persisted through one serialized
-// queue, so a burst of changes lands in order and a failed write can't
-// interleave with a later one. `set`/`delete`/`clear` return the write's
+// Direct writes update memory immediately. Merges publish after persistence.
+// Both use the same serialized queue, so a burst of changes lands in order
+// and a failed write can't interleave with a later one. `set`/`delete`/`clear` return the write's
 // promise: callers that must surface a failure (saving credentials) await it;
 // the rest fire-and-forget, and the failure is logged. A host that must not
 // answer before data is durable (a Worker request) awaits `flushWrites()`.
@@ -40,19 +50,27 @@ let tail: Promise<void> = Promise.resolve();
 let unreportedFailure: unknown = null;
 let failed = false;
 
-function enqueue(label: string, write: () => Promise<void>): Promise<void> {
+function enqueue<Result>(
+  label: string,
+  write: () => Promise<Result>,
+  reportFailure = true,
+): Promise<Result> {
   const p = tail.then(write);
   // Keep the queue alive past a failure, and mark the rejection handled so a
   // fire-and-forget caller doesn't trip an unhandled-rejection warning. An
-  // awaiting caller still receives the rejection from `p`; everyone else
-  // learns of it from the next `flushWrites()`.
-  tail = p.catch((err) => {
-    if (!failed) {
-      failed = true;
-      unreportedFailure = err;
-    }
-  });
-  p.catch((err) => console.error(`[storage] ${label} failed`, err));
+  // awaiting caller still receives the rejection from `p`. Required writes
+  // also report their failures through the next `flushWrites()`.
+  tail = p.then(
+    () => undefined,
+    (err) => {
+      if (reportFailure && !failed) {
+        failed = true;
+        unreportedFailure = err;
+      }
+    },
+  );
+  if (reportFailure)
+    p.catch((err) => console.error(`[storage] ${label} failed`, err));
   return p;
 }
 
@@ -83,8 +101,94 @@ export interface NamespaceOptions {
   local?: boolean;
 }
 
+export interface NamespaceChange<Document extends DocChange = DocChange> {
+  document: Document;
+  stage(): (committed: boolean) => void;
+  /** Uses ordinary optimistic namespace publication on single-writer hosts. */
+  write(reportFailure?: boolean): Promise<void>;
+}
+
+export type NamespacePut = NamespaceChange<DocPut>;
+
+/** Durable selection is required for a lifecycle change spanning Worker snapshots. */
+export type NamespaceDeleteScope = 'hydrated' | 'durable';
+
+export interface NamespaceMergeOptions {
+  condition?: DocWriteCondition;
+  collection?: DocCollectionCheck;
+  onFailure?: (error: unknown) => void;
+}
+
+export function captureNamespaceCondition(...checks: DocWriteCheck[]) {
+  return store.captureWriteCondition?.(checks);
+}
+
+/** Check projected rows on a host without a conditional writer. */
+export async function matchPersistedDocuments(
+  checks: readonly DocWriteCheck[],
+): Promise<boolean> {
+  const matched = await Promise.all(
+    checks.map(({ ns, key, matches }) =>
+      enqueue(`${storageLogKey(ns, key)} read`, async () =>
+        matches(await store.get(ns, key)),
+      ),
+    ),
+  );
+  return matched.every(Boolean);
+}
+
+export function readNamespaceFingerprint(
+  check: DocWriteCheck,
+  condition?: DocWriteCondition,
+) {
+  return condition
+    ? condition.fingerprint(check.ns, check.key)
+    : store.readCheckedFingerprint?.(check);
+}
+
+export function supportsNamespaceBatches(): boolean {
+  return typeof store.putBatch === 'function';
+}
+
+/** Publish grouped cache changes only after the durable batch succeeds. */
+export async function commitNamespacePuts(
+  puts: readonly NamespacePut[],
+): Promise<void> {
+  if (!puts.length) return;
+  const putBatch = store.putBatch?.bind(store);
+  if (!putBatch)
+    throw new Error('The document store does not support atomic batches.');
+  await commitNamespaceChangesIf(puts, async (documents) => {
+    await putBatch(documents);
+    return true;
+  });
+}
+
+export async function commitNamespaceChangesIf<Document extends DocChange>(
+  changes: readonly NamespaceChange<Document>[],
+  commit: (documents: readonly Document[]) => Promise<boolean>,
+  reportFailure = true,
+): Promise<boolean> {
+  if (!changes.length) return true;
+  const publications = changes.map((change) => change.stage());
+  return enqueue(
+    'document batch',
+    async () => {
+      let committed = false;
+      try {
+        committed = await commit(changes.map((change) => change.document));
+        return committed;
+      } finally {
+        for (const publish of publications) publish(committed);
+      }
+    },
+    reportFailure,
+  );
+}
+
 export class Namespace<T> {
   private data: Map<string, T> | null = null;
+  private pendingPuts = new Map<string, { count: number }>();
 
   constructor(
     readonly name: string,
@@ -95,6 +199,7 @@ export class Namespace<T> {
 
   /** Forgets the in-memory copy (the next `load` re-reads the store). */
   reset(): void {
+    this.pendingPuts.clear();
     this.data = null;
   }
 
@@ -103,8 +208,26 @@ export class Namespace<T> {
     this.replace(await store.list(this.name));
   }
 
+  /** Read persisted rows without replacing the request's existing snapshot. */
+  readPersisted(): Promise<Record<string, T>> {
+    return enqueue(
+      this.name + ' read',
+      async () => (await store.list(this.name)) as Record<string, T>,
+    );
+  }
+
+  /** Read one durable row without changing the request's hydrated view. */
+  readPersistedKey(key: string): Promise<T | undefined> {
+    return enqueue(
+      this.name + ' read',
+      async () =>
+        ((await store.get(this.name, key)) ?? undefined) as T | undefined,
+    );
+  }
+
   /** Installs a namespace's entries wholesale (used by hydrateStores). */
   replace(entries: Record<string, unknown>): void {
+    this.pendingPuts.clear();
     this.data = new Map(Object.entries(entries) as [string, T][]);
   }
 
@@ -125,6 +248,23 @@ export class Namespace<T> {
     return this.ensure().get(key);
   }
 
+  captureWriteCondition(
+    key: string,
+    matches: (value: unknown) => boolean,
+  ): Promise<DocWriteCondition | null> | undefined {
+    return captureNamespaceCondition(this.writeCheck(key, matches));
+  }
+
+  writeCheck(key: string, matches: (value: unknown) => boolean): DocWriteCheck {
+    return { ns: this.name, key, matches: async (value) => matches(value) };
+  }
+
+  collectionCheck(
+    matches: (values: Record<string, unknown>) => boolean,
+  ): DocCollectionCheck {
+    return { ns: this.name, matches: async (values) => matches(values) };
+  }
+
   has(key: string): boolean {
     return this.ensure().has(key);
   }
@@ -138,10 +278,154 @@ export class Namespace<T> {
     return this.ensure().size;
   }
 
+  private stagePublication(key: string) {
+    this.ensure();
+    const pending = this.pendingPuts.get(key) ?? { count: 0 };
+    pending.count++;
+    this.pendingPuts.set(key, pending);
+    return (publish?: (data: Map<string, T>) => void) => {
+      // A later optimistic write owns the cache after it replaces this marker.
+      if (this.pendingPuts.get(key) !== pending) return;
+      if (--pending.count === 0) this.pendingPuts.delete(key);
+      publish?.(this.ensure());
+    };
+  }
+
+  prepareSet(key: string, value: T): NamespacePut {
+    return {
+      document: { ns: this.name, key, value },
+      write: (reportFailure) => this.scheduleSet(key, value, reportFailure),
+      stage: () => {
+        const finish = this.stagePublication(key);
+        return (committed) =>
+          finish(committed ? (data) => data.set(key, value) : undefined);
+      },
+    };
+  }
+
+  prepareDelete(
+    key: string,
+    scope?: NamespaceDeleteScope,
+  ): NamespaceChange<DocDelete> {
+    return {
+      document: { ns: this.name, key, delete: true },
+      write: (reportFailure) => this.delete(key, scope, reportFailure),
+      stage: () => {
+        const finish = this.stagePublication(key);
+        return (committed) =>
+          finish(committed ? (data) => data.delete(key) : undefined);
+      },
+    };
+  }
+
+  prepareDeletePrefix(
+    prefix: string,
+    scope: NamespaceDeleteScope,
+  ): NamespaceChange<DocDelete> {
+    return {
+      document: { ns: this.name, key: prefix, delete: true, prefix: true },
+      write: (reportFailure) => this.deletePrefix(prefix, scope, reportFailure),
+      stage: () => {
+        const entries = this.keysWithPrefix(prefix).map((key) => ({
+          key,
+          finish: this.stagePublication(key),
+        }));
+        return (committed) => {
+          for (const { key, finish } of entries)
+            finish(committed ? (data) => data.delete(key) : undefined);
+        };
+      },
+    };
+  }
+
+  /** Merge with the latest persisted document and publish the saved value. */
+  async update(
+    key: string,
+    transform: (value: T | undefined) => T | undefined,
+  ): Promise<void> {
+    await this.merge(key, transform);
+  }
+
+  /** Return the merged value. A null result means the merge was not committed. */
+  async merge(
+    key: string,
+    transform: (value: T | undefined) => T | undefined,
+    options: NamespaceMergeOptions = {},
+  ): Promise<{ value: T | undefined } | null> {
+    const { onFailure } = options;
+    try {
+      return await this.mergeQueued(key, transform, options);
+    } catch (error) {
+      if (!onFailure) throw error;
+      onFailure(error);
+      return null;
+    }
+  }
+
+  private async mergeQueued(
+    key: string,
+    transform: (value: T | undefined) => T | undefined,
+    { condition, collection, onFailure }: NamespaceMergeOptions,
+  ): Promise<{ value: T | undefined } | null> {
+    const update = store.update?.bind(store);
+    const finish = this.stagePublication(key);
+    return enqueue(
+      `${storageLogKey(this.name, key)} update`,
+      async () => {
+        let saved: DocUpdateResult | null = null;
+        try {
+          const apply = async (current: unknown) =>
+            transform((current ?? undefined) as T | undefined);
+          if (
+            !condition &&
+            collection &&
+            !(await collection.matches(await store.list(collection.ns)))
+          )
+            return null;
+          if (condition)
+            saved = await condition.update(this.name, key, apply, collection);
+          else if (update)
+            saved = { value: await update(this.name, key, apply) };
+          else {
+            const current = await store.get(this.name, key);
+            const next = await apply(current);
+            if (next !== undefined) await store.put(this.name, key, next);
+            saved = { value: next === undefined ? current : next };
+          }
+          return (
+            saved && { value: (saved.value ?? undefined) as T | undefined }
+          );
+        } finally {
+          const committed = saved;
+          finish(
+            committed
+              ? (data) => {
+                  if (committed.value === null) data.delete(key);
+                  else data.set(key, committed.value as T);
+                }
+              : undefined,
+          );
+        }
+      },
+      !onFailure,
+    );
+  }
+
   set(key: string, value: T): Promise<void> {
+    return this.scheduleSet(key, value);
+  }
+
+  private scheduleSet(
+    key: string,
+    value: T,
+    reportFailure?: boolean,
+  ): Promise<void> {
     this.ensure().set(key, value);
-    return enqueue(`${storageLogKey(this.name, key)} put`, () =>
-      store.put(this.name, key, value),
+    this.pendingPuts.delete(key);
+    return enqueue(
+      `${storageLogKey(this.name, key)} put`,
+      () => store.put(this.name, key, value),
+      reportFailure,
     );
   }
 
@@ -149,17 +433,61 @@ export class Namespace<T> {
   setMany(entries: [string, T][]): Promise<void> {
     if (entries.length === 0) return Promise.resolve();
     const data = this.ensure();
-    for (const [key, value] of entries) data.set(key, value);
+    for (const [key, value] of entries) {
+      data.set(key, value);
+      this.pendingPuts.delete(key);
+    }
     return enqueue(`${this.name} put ${entries.length}`, () =>
       store.putMany(this.name, entries),
     );
   }
 
-  delete(key: string): Promise<void> {
-    if (!this.ensure().delete(key)) return Promise.resolve();
-    return enqueue(`${storageLogKey(this.name, key)} delete`, () =>
-      store.delete(this.name, key),
+  delete(
+    key: string,
+    scope: NamespaceDeleteScope = 'hydrated',
+    reportFailure?: boolean,
+  ): Promise<void> {
+    const pending = this.pendingPuts.delete(key);
+    if (!this.ensure().delete(key) && !pending && scope === 'hydrated')
+      return Promise.resolve();
+    return enqueue(
+      `${storageLogKey(this.name, key)} delete`,
+      () => store.delete(this.name, key),
+      reportFailure,
     );
+  }
+
+  /** Remove an account partition, including entries absent from a Worker snapshot. */
+  async deletePrefix(
+    prefix: string,
+    scope: NamespaceDeleteScope,
+    reportFailure?: boolean,
+  ): Promise<void> {
+    const data = this.ensure();
+    const matches = this.keysWithPrefix(prefix);
+    const deletePrefix =
+      scope === 'durable' ? store.deletePrefix?.bind(store) : undefined;
+    if (!deletePrefix) {
+      await Promise.all(
+        matches.map((key) => this.delete(key, 'hydrated', reportFailure)),
+      );
+      return;
+    }
+    for (const key of matches) {
+      this.pendingPuts.delete(key);
+      data.delete(key);
+    }
+    await enqueue(
+      `${this.name} delete by prefix`,
+      () => deletePrefix(this.name, prefix),
+      reportFailure,
+    );
+  }
+
+  private keysWithPrefix(prefix: string): string[] {
+    if (!prefix) throw new Error('A document key prefix must be nonempty.');
+    const keys = new Set([...this.ensure().keys(), ...this.pendingPuts.keys()]);
+    return [...keys].filter((key) => key.startsWith(prefix));
   }
 
   async take(key: string): Promise<T | undefined> {
@@ -172,6 +500,7 @@ export class Namespace<T> {
   }
 
   clear(): Promise<void> {
+    this.pendingPuts.clear();
     this.ensure().clear();
     return enqueue(`${this.name} clear`, () => store.clear(this.name));
   }

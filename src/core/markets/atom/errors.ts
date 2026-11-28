@@ -4,6 +4,11 @@
 // 200 and Content-Type text/html). There are no error codes, so `code` here
 // is DomBot's own, from the status or the message's wording.
 
+import {
+  isTransientMarketStatus,
+  type MarketTransportFailure,
+} from '../request-transport';
+
 export type AtomErrorCode =
   /** The token or user id is missing, wrong or not allowed this call. */
   | 'AUTH'
@@ -19,8 +24,7 @@ export type AtomErrorCode =
    * retrying soon.
    */
   | 'TRY_LATER'
-  | 'NETWORK'
-  | 'TIMEOUT'
+  | MarketTransportFailure
   | 'BAD_RESPONSE'
   | `HTTP_${number}`;
 
@@ -52,9 +56,7 @@ export class AtomError extends Error {
 
   /** Worth retrying a read: rate-limited, a server error, or no response. */
   get retryable(): boolean {
-    return (
-      this.code === 'RATE_LIMITED' || this.status === 0 || this.status >= 500
-    );
+    return this.code === 'RATE_LIMITED' || isTransientMarketStatus(this.status);
   }
 }
 

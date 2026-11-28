@@ -1,4 +1,5 @@
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 
 export const legalVersion = '2026-11-10.1';
 export const legalEffectiveDate = '2026-11-10';

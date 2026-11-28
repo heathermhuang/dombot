@@ -4,7 +4,7 @@ import {
   rotateParkioCookies,
   parkioCookieHeader,
 } from './parkio-transport';
-import type { ParkioCredential } from '../shared/parkio';
+import { PARKIO_MAX_BYTES, type ParkioCredential } from '../shared/parkio';
 const credential = (): ParkioCredential => ({
   version: 1,
   accountId: '123',
@@ -49,6 +49,38 @@ describe('bounded Park.io transport', () => {
       expect(c.init?.redirect).toBe('manual');
       expect(new Headers(c.init?.headers).get('authorization')).toBeNull();
     }
+  });
+  it('keeps the verified account and distinguishes missing, invalid and oversized export bodies', async () => {
+    let canceled = 0;
+    const oversized = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0xff]));
+        controller.enqueue(new Uint8Array(PARKIO_MAX_BYTES));
+      },
+      cancel() {
+        canceled++;
+      },
+    });
+    const cases = [
+      [null, 'empty_response'],
+      [new Uint8Array([0xff]), 'session_outcome_unknown'],
+      [oversized, 'export_too_large'],
+    ] as const;
+    for (const [body, error] of cases) {
+      let calls = 0;
+      const result = await readParkio(
+        credential(),
+        async () =>
+          ++calls === 1
+            ? new Response(html, { headers: { 'Content-Type': 'text/html' } })
+            : new Response(body, { headers: { 'Content-Type': 'text/csv' } }),
+        2000,
+      );
+      expect(calls).toBe(2);
+      expect(result).toMatchObject({ accountIdentityVerified: true, error });
+      expect(result.records).toBeUndefined();
+    }
+    expect(canceled).toBe(1);
   });
   it('stops at an account mismatch or sign-in redirect without requesting inventory', async () => {
     for (const response of [

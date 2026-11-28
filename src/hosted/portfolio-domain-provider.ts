@@ -1,5 +1,16 @@
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import {
+  readCloudflareCustomHostnameDeletion,
+  readCloudflareCustomHostnameFailure,
+} from './cloudflare-custom-hostname-outcomes';
+import { portfolioZoneCredentials } from './cloudflare-zone-credentials';
+import {
+  readCloudflareWorkerRouteReceipt,
+  readCloudflareWorkerRoutes,
+  removeCloudflareWorkerRoute,
+} from './cloudflare-worker-route-receipt';
 
 export interface DnsInstruction {
   type: 'TXT' | 'CNAME';
@@ -55,35 +66,46 @@ export class PortfolioDomainProvider {
   ) {
     this.fetcher = fetcher ?? globalThis.fetch.bind(globalThis);
   }
-  async call(
-    path: string,
-    method = 'GET',
-    body?: unknown,
-  ): Promise<{ result?: unknown; result_info?: { total_count: number } }> {
-    if (
-      !this.env.PORTFOLIO_CF_API_TOKEN ||
-      !/^[a-f0-9]{32}$/.test(this.env.PORTFOLIO_CF_ZONE_ID ?? '')
-    )
-      throw new DomainServiceError('provider-unavailable');
-    let response: Response;
+  private async send(path: string, method: string, body?: unknown) {
+    const credentials = portfolioZoneCredentials(this.env);
+    if (!credentials) throw new DomainServiceError('provider-unavailable');
     try {
-      response = await this.fetcher(
-        `https://api.cloudflare.com/client/v4/zones/${this.env.PORTFOLIO_CF_ZONE_ID}${path}`,
-        {
-          method,
-          headers: {
-            Authorization: `Bearer ${this.env.PORTFOLIO_CF_API_TOKEN}`,
-            'Content-Type': 'application/json',
-          },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(10000),
-        },
+      return await sendCloudflareZoneRequest(
+        this.fetcher,
+        credentials,
+        path,
+        method,
+        { body },
       );
     } catch {
       throw new DomainServiceError('provider-unavailable', method !== 'GET');
     }
-    if (method === 'DELETE' && response.status === 404) return { result: null };
+  }
+  private async call(
+    path: string,
+    method = 'GET',
+    body?: unknown,
+  ): Promise<{ result?: unknown; result_info?: { total_count: number } }> {
+    const response = await this.send(path, method, body);
+    if (method === 'POST' && path === '/custom_hostnames' && !response.ok) {
+      const outcome = await readCloudflareCustomHostnameFailure(response);
+      throw new DomainServiceError(
+        'provider-unavailable',
+        outcome !== 'rejected',
+      );
+    }
+    if (
+      method === 'GET' &&
+      path.startsWith('/custom_hostnames/') &&
+      response.status !== 200
+    ) {
+      if (
+        response.status === 404 &&
+        (await readCloudflareCustomHostnameFailure(response)) === 'missing'
+      )
+        throw new DomainServiceError('provider-not-found');
+      throw new DomainServiceError('provider-unavailable');
+    }
     if (response.status === 404)
       throw new DomainServiceError('provider-not-found');
     if (!response.ok)
@@ -116,16 +138,22 @@ export class PortfolioDomainProvider {
     return rows.map((row) => this.certificate(row, hostname));
   }
   async getCertificate(id: string, hostname: string) {
-    return this.certificate(
+    const provider = this.certificate(
       (await this.call('/custom_hostnames/' + z.string().uuid().parse(id)))
         .result,
       hostname,
     );
+    if (provider.id !== id) throw new DomainServiceError('provider-mismatch');
+    return provider;
   }
-  async createCertificate(hostname: string) {
+  async createCertificate(
+    hostname: string,
+    authorizeCreate: () => Promise<void>,
+  ) {
     const count = await this.call('/custom_hostnames?per_page=1');
     if (count.result_info === undefined || count.result_info.total_count >= 100)
       throw new DomainServiceError('capacity');
+    await authorizeCreate();
     try {
       return this.certificate(
         (
@@ -151,63 +179,57 @@ export class PortfolioDomainProvider {
     }
   }
   async routes() {
-    const value = (await this.call('/workers/routes')).result;
-    return z
-      .array(
-        z.object({
-          id: z.string(),
-          pattern: z.string(),
-          script: z.string().nullable().optional(),
-        }),
-      )
-      .max(2000)
-      .parse(value);
+    const routes = await readCloudflareWorkerRoutes(
+      await this.send('/workers/routes', 'GET'),
+    );
+    if (!routes) throw new DomainServiceError('provider-unavailable');
+    return routes;
   }
-  async createRoute(hostname: string) {
-    const value = (
-      await this.call('/workers/routes', 'POST', {
-        pattern: hostname + '/*',
-        script: this.env.PORTFOLIO_EDGE_WORKER,
-      })
-    ).result;
-    try {
-      return z
-        .object({ id: z.string(), pattern: z.string(), script: z.string() })
-        .refine(
-          (r) =>
-            r.pattern === hostname + '/*' &&
-            r.script === this.env.PORTFOLIO_EDGE_WORKER,
-        )
-        .parse(value);
-    } catch {
+  async createRoute(hostname: string, authorizeCreate: () => Promise<void>) {
+    const pattern = hostname + '/*';
+    const script = this.env.PORTFOLIO_EDGE_WORKER;
+    if (!script) throw new DomainServiceError('not-ready');
+    await authorizeCreate();
+    const response = await this.send('/workers/routes', 'POST', {
+      pattern,
+      script,
+    });
+    const route = await readCloudflareWorkerRouteReceipt(response);
+    if (response.status !== 200)
+      throw new DomainServiceError('provider-unavailable', true);
+    if (!route || route.pattern !== pattern || route.script !== script)
       throw new DomainServiceError('provider-mismatch', true);
-    }
+    return route;
   }
   async deleteRoute(id: string, hostname: string) {
-    const found = (await this.routes()).find((r) => r.id === id);
-    if (!found) return;
-    if (
-      found.pattern !== hostname + '/*' ||
-      found.script !== this.env.PORTFOLIO_EDGE_WORKER
-    )
+    const script = this.env.PORTFOLIO_EDGE_WORKER;
+    if (!script) throw new DomainServiceError('not-ready');
+    const outcome = await removeCloudflareWorkerRoute(
+      { id, pattern: hostname + '/*', script },
+      () => this.routes(),
+      (path) => this.send(path, 'DELETE'),
+    );
+    if (outcome === 'mismatch')
       throw new DomainServiceError('provider-mismatch');
-    await this.call('/workers/routes/' + encodeURIComponent(id), 'DELETE');
+    if (outcome === 'unknown')
+      throw new DomainServiceError('provider-unavailable', true);
   }
   async deleteCertificate(id: string, hostname: string) {
-    let current;
-    try {
-      current = await this.getCertificate(id, hostname);
-    } catch (error) {
-      if (
-        error instanceof DomainServiceError &&
-        error.code === 'provider-not-found'
-      )
-        return;
-      throw error;
-    }
-    if (current.hostname !== hostname)
-      throw new DomainServiceError('provider-mismatch');
-    await this.call('/custom_hostnames/' + id, 'DELETE');
+    const read = () =>
+      this.getCertificate(id, hostname).catch((error: unknown) => {
+        if (
+          error instanceof DomainServiceError &&
+          error.code === 'provider-not-found'
+        )
+          return null;
+        throw error;
+      });
+    if (!(await read())) return;
+    const response = await this.send('/custom_hostnames/' + id, 'DELETE');
+    const outcome = await readCloudflareCustomHostnameDeletion(response, id);
+    if (outcome === 'removed' || (outcome === 'verify' && !(await read())))
+      return;
+    throw new DomainServiceError('provider-unavailable', true);
   }
 }
 export function certificateInstructions(

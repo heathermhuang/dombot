@@ -4,11 +4,13 @@
  * gives us a single, type-checked source of truth for every IPC round trip.
  */
 
+import type { Domain } from './domain';
+import type { ImportedDomain, ImportedDomainFields } from './imported-domains';
+import type { RegistrarConfigField } from './registrar-fields';
 import type { ReleaseFeed } from './releases';
 import type { ParkioCacheStatus } from './parkio';
 import type { RateRows } from './exchange-rates';
 import type {
-  Domain as ProviderDomain,
   ConnectionResult,
   DomainForward,
   DomainForwardHttps,
@@ -32,6 +34,9 @@ import type {
   MarketWriteResult,
 } from './markets';
 
+export type { Domain, DomainSource } from './domain';
+export type { ImportedDomain, ImportedDomainFields } from './imported-domains';
+export type { RegistrarConfigField } from './registrar-fields';
 export type { DomainEvent, DomainNote } from './domain-events';
 
 /** Account identity is supplied by Dombot, never by a registrar response. */
@@ -59,96 +64,6 @@ export type ConnectRegistrarResult =
   | { success: true; account: RegistrarAccount }
   | { success: false; message: string; status?: number };
 
-/** Where a Domain row comes from (see `Domain.source`). */
-export type DomainSource = 'registrar' | 'imported';
-
-export type Domain = ProviderDomain & {
-  /** Read-only connector observation; never an API registrar action target. */
-  parkio?: {
-    sourceId: string;
-    label: string;
-    lastSuccessfulCheckAt: number | null;
-    missingSince: number | null;
-    connection: 'connected' | 'reconnect_required' | 'disconnected';
-    paused: boolean;
-    error: string | null;
-    nextCheckAt: number | null;
-  };
-  /** Read-only qualification of a legacy cached date; never a registrar status. */
-  renewalDateIssue?: 'gandi-updated-at-v1';
-  /** Ephemeral marketplace-only table projection; not a saved holding or control proof. */
-  marketObservation?: boolean;
-  /** An invalid registrar creation date was suppressed; expiry is unaffected. */
-  createdDateIssue?: 'invalid' | 'future' | 'after-expiration';
-  /** Verified registry evidence for the creation date, independent of registrar dates. */
-  createdDateSource?: { kind: 'registry-rdap'; url: string; checkedAt: string };
-  accountId?: string;
-  accountLabel?: string;
-  /**
-   * Set on a row DomBot kept after the name left your accounts (Archive). It
-   * is not at the registrar, so registrar actions do not apply.
-   */
-  departed?: boolean;
-  /**
-   * Public registration lookup is still in flight. History shows a skeleton
-   * for registrar, created, and expires until it lands.
-   */
-  registrationPending?: boolean;
-  /** RDAP says nobody holds the name. Those three cells are a dash. */
-  unregistered?: boolean;
-  /**
-   * Current registrar from RDAP, which may not be an account of yours. The
-   * mapped name ("Name.com"), else what RDAP or IANA calls it.
-   */
-  registrationRegistrar?: string;
-  /** RDAP's own name and IANA ID for that registrar, for a tooltip. */
-  registrationRegistrarDetail?: string;
-  /** The built-in registrar that registrar maps to, for its logo. */
-  registrationRegistrarId?: RegistrarName;
-  /**
-   * Where the row comes from. `registrar`: an account's sync. A name in
-   * Archive is one too: `departed` says no account reports it any more, and
-   * its registrar is the last one it was seen at (empty when unknown).
-   * `imported`: a name you added that no connected account reports
-   * (`imported-domains`); registrar actions don't apply, and its registrar
-   * fields are yours to edit.
-   */
-  source: DomainSource;
-  /** An imported name's registrar as you typed it, when DomBot doesn't know it. */
-  importedRegistrarLabel?: string;
-  /** An imported name whose auto-renew you haven't set (`autoRenew` reads false). */
-  autoRenewUnknown?: boolean;
-};
-
-/**
- * A name you own that no connected account reports, kept in
- * `imported-domains` (docs/domain-import-export.md). Dates are `YYYY-MM-DD`.
- */
-export interface ImportedDomain {
-  /** A registrar DomBot knows (registrar-client's id), or null. */
-  registrar: string | null;
-  /** Free text when DomBot doesn't know the registrar, e.g. "Epik". */
-  registrarLabel?: string | null;
-  expirationDate?: string | null;
-  createdDate?: string | null;
-  autoRenew?: boolean | null;
-  /** ms epoch, when it was added. */
-  addedAt: number;
-  /** ms epoch, the last edit; null until edited. */
-  updatedAt: number | null;
-  /** The import that added it, if one did. */
-  importId?: string | null;
-}
-
-/** An imported name's registration fields, as edited. */
-export interface ImportedDomainFields {
-  registrar: string | null;
-  registrarLabel: string | null;
-  createdDate: string | null;
-  expirationDate: string | null;
-  autoRenew: boolean | null;
-}
-
 /** The one proxy the app manages, and the saved accounts routed through it. */
 export interface ProxySettings {
   /** Public connection information only; host credentials are never returned. */
@@ -172,113 +87,14 @@ export interface ProxyTestResult {
   matches: boolean;
 }
 
-/** Channel identifiers for `ipcRenderer.invoke` / `ipcMain.handle`. */
-export const IpcChannels = {
-  ping: 'app:ping',
-  getAppInfo: 'app:getAppInfo',
-  getReleaseFeed: 'app:getReleaseFeed',
-  getUpdaterState: 'app:getUpdaterState',
-  downloadUpdate: 'app:downloadUpdate',
-  installUpdate: 'app:installUpdate',
-  showLogFile: 'app:showLogFile',
-  listPortfolio: 'registrar:listPortfolio',
-  getDomainDetail: 'registrar:getDomainDetail',
-  applyDomainOp: 'domain:apply',
-  getUrlForwarding: 'domain:getUrlForwarding',
-  getEmailForwarding: 'domain:getEmailForwarding',
-  getTransferOut: 'domain:getTransferOut',
-  startBulk: 'bulk:start',
-  cancelBulk: 'bulk:cancel',
-  getBulkJob: 'bulk:get',
-  stepBulk: 'bulk:step',
-  getPortfolioPricing: 'pricing:getPortfolio',
-  getRegistrarRenewalQuote: 'pricing:getRegistrarRenewalQuote',
-  stepRenewalPricing: 'pricing:step',
-  getManualPrices: 'pricing:getManualPrices',
-  setManualPrice: 'pricing:setManualPrice',
-  getExchangeRates: 'rates:get',
-  openExternal: 'app:openExternal',
-  saveTextFile: 'app:saveTextFile',
-  exportData: 'data:export',
-  importData: 'data:import',
-  getRegistrarMetadata: 'registrar:getMetadata',
-  createRegistrarAccount: 'registrar:createAccount',
-  connectRegistrarAccount: 'registrar:connectAccount',
-  getRegistrarCatalog: 'registrar:getCatalog',
-  renameRegistrarAccount: 'registrar:renameAccount',
-  removeRegistrarAccount: 'registrar:removeAccount',
-  testRegistrarAccount: 'registrar:testAccount',
-  getRegistrarCredentials: 'registrar:getCredentials',
-  saveRegistrarCredentials: 'registrar:saveCredentials',
-  getProxySettings: 'proxy:get',
-  saveProxySettings: 'proxy:save',
-  removeProxySettings: 'proxy:remove',
-  testProxySettings: 'proxy:test',
-  setRegistrarEnabled: 'registrar:setEnabled',
-  syncRegistrar: 'registrar:sync',
-  getMcpInfo: 'mcp:getInfo',
-  listPendingApprovals: 'mcp:listPendingApprovals',
-  resolveApproval: 'mcp:resolveApproval',
-  listMcpClients: 'mcp:listClients',
-  revokeMcpClient: 'mcp:revokeClient',
-  hydrateFromCache: 'cache:hydrate',
-  clearAllCaches: 'cache:clearAll',
-  getFolders: 'folders:list',
-  createFolder: 'folders:create',
-  updateFolder: 'folders:update',
-  reorderFolders: 'folders:reorder',
-  deleteFolder: 'folders:delete',
-  assignFolder: 'folders:assign',
-  getSettings: 'settings:get',
-  updateSettings: 'settings:update',
-  getPurchases: 'purchases:list',
-  setPurchase: 'purchases:set',
-  setSale: 'purchases:setSale',
-  setNotes: 'purchases:setNotes',
-  previewDomainImport: 'domainImport:preview',
-  importDomains: 'domainImport:apply',
-  getImportedDomains: 'importedDomains:list',
-  updateImportedDomain: 'importedDomains:update',
-  getListPrices: 'listPrices:list',
-  setListPrices: 'listPrices:set',
-  getMarketCatalog: 'markets:catalog',
-  listMarketAccounts: 'markets:listAccounts',
-  connectMarketAccount: 'markets:connectAccount',
-  linkMarketAccount: 'markets:linkAccount',
-  renameMarketAccount: 'markets:renameAccount',
-  setMarketVerification: 'markets:setVerification',
-  setMarketAccountEnabled: 'markets:setEnabled',
-  getMarketCredentials: 'markets:getCredentials',
-  saveMarketCredentials: 'markets:saveCredentials',
-  removeMarketAccount: 'markets:removeAccount',
-  syncMarketAccount: 'markets:syncAccount',
-  getMarketListings: 'markets:listings',
-  getMarketSales: 'markets:sales',
-  getMarketTraffic: 'markets:traffic',
-  writeMarketListings: 'markets:writeListings',
-  pushMarketPrices: 'markets:pushPrices',
-  deleteMarketListings: 'markets:deleteListings',
-  relistMarketListings: 'markets:relist',
-  refreshMarketListings: 'markets:refreshListings',
-  requestMarketVerification: 'markets:requestVerification',
-  startMarketBulk: 'markets:bulkStart',
-  advanceMarketBulk: 'markets:bulkAdvance',
-  cancelMarketBulk: 'markets:bulkCancel',
-  setMarketSaleAuthCode: 'markets:saleAuthCode',
-  sendMarketSaleMessage: 'markets:saleMessage',
-  getMarketListingDefaults: 'markets:getDefaults',
-  setMarketListingDefaults: 'markets:setDefaults',
-  getDomainEvents: 'domainEvents:list',
-  markSold: 'domainEvents:markSold',
-  setAlertsDismissed: 'domainEvents:setAlertsDismissed',
-  setDeparturesDropped: 'domainEvents:setDeparturesDropped',
-  setSaleTransferred: 'domainEvents:setSaleTransferred',
-  deleteUserEvent: 'domainEvents:deleteUserEvent',
-  deleteDomains: 'domainEvents:deleteDomains',
-  getRegistrationQuote: 'pricing:registrationQuote',
-  lookupRegistrations: 'registration:lookup',
-  getRevisions: 'events:getRevisions',
-} as const;
+/** The request/response methods of DombotApi (everything but `onX`). */
+export type ApiMethodName = {
+  [K in keyof DombotApi]: DombotApi[K] extends (
+    ...args: never[]
+  ) => Promise<unknown>
+    ? K
+    : never;
+}[keyof DombotApi];
 
 /** Events (main → renderer). */
 export const IpcEvents = {
@@ -619,18 +435,6 @@ export interface ListPriceInput {
   currency: string | null;
 }
 
-/** One input in a registrar's credential form. */
-export interface RegistrarConfigField {
-  name: string;
-  label: string;
-  type: 'text' | 'password' | 'select';
-  required: boolean;
-  options?: string[];
-  /** Shown in the form's collapsed Optional section. Those settings only work
-   *  together, so filling in one makes them all required. */
-  section?: 'optional';
-}
-
 /**
  * Per-registrar sync state. A registrar is "connected" when it's configured and
  * its last domain sync succeeded — i.e. `lastSyncedAt` is set and `lastError` is
@@ -640,7 +444,7 @@ export interface RegistrarConfigField {
 export interface RegistrarSync {
   recovery?: {
     state: 'deferred' | 'failed' | 'recovered';
-    restriction?: import('./proxy-scheduler').DynadotCircuitStatus;
+    restriction?: import('./dynadot-circuit').DynadotCircuitStatus;
     retryAt?: number;
     attempts: number;
   };
@@ -893,6 +697,8 @@ export interface BulkJob {
   total: number;
   /** Results so far, in completion order. */
   results: DomainOpResult[];
+  /** Work still queued or awaiting an outcome. Older hosts omit this field. */
+  outstandingTargets?: readonly DomainTarget[];
   counts: Record<DomainOpStatus, number>;
   startedAt: number;
   finishedAt: number | null;
@@ -1070,7 +876,7 @@ export interface DombotApi {
   /**
    * Everything the store holds as one JSON document (see
    * src/core/storage/bundle.ts), in the clear. The caller seals it if the
-   * user wants a passphrase (src/shared/bundle-seal.ts).
+   * user wants a passphrase (src/shared/bundle-seal.mjs).
    */
   exportData: () => Promise<string>;
   /** Replaces the store with an exported (plain) bundle. Returns what was

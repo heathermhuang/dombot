@@ -2,8 +2,19 @@
 // form (asterisks, the Save button) and main (the check before saving), and
 // what the Optional ones unlock.
 
-import { Feature } from '@aoxborrow/registrar-client';
-import type { RegistrarConfigField, RegistrarName } from './ipc';
+import { Feature, type RegistrarName } from '@aoxborrow/registrar-client';
+
+/** One input in a registrar's credential form. */
+export interface RegistrarConfigField {
+  name: string;
+  label: string;
+  type: 'text' | 'password' | 'select';
+  required: boolean;
+  options?: string[];
+  /** Shown in the form's collapsed Optional section. Those settings only work
+   *  together, so filling in one makes them all required. */
+  section?: 'optional';
+}
 
 /**
  * Extended features an account can use only once every Optional setting is

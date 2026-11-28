@@ -1,7 +1,17 @@
-import { aesGcmCipher } from '../core/storage/encrypted';
+import { sha256 } from '../shared/sha256';
+import { encodeHex } from '../shared/hex';
+import {
+  FOLDERS_NAMESPACE,
+  MCP_NAMESPACE,
+  RENEWAL_DECISIONS_NAMESPACE,
+  SETTINGS_NAMESPACE,
+  SYNC_MONITOR_NAMESPACE,
+} from '../core/storage/names';
+import { NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE } from '../shared/notification-policy';
+import { SQLITE_TABLE_NAMES_QUERY } from '../shared/sqlite-schema';
 import { flushWrites } from '../core/storage/namespace';
 import { SCHEMA_VERSION } from '../core/storage/migrations';
-import { parseRootSecret, deriveEncryptionKey } from './keys';
+import { parseRootSecret, tenantDataCipher } from './keys';
 import { withRequestLock } from './lock';
 import { withRootLease } from './root-retirement';
 import type { DomBotMaintenanceState } from './engine-contract';
@@ -42,6 +52,8 @@ const infrastructure = new Set([
   'lander_jobs',
   'lander_items',
   'lander_domain_locks',
+  'lander_listing_retirements',
+  'lander_reviewed_listings',
   'lander_recovery_archive',
   // Gateway notification dispatch owns these records; they must not wake registrar polling.
   'notification_outbox',
@@ -57,15 +69,17 @@ const infrastructure = new Set([
   'session_revocations',
   'retired_roots',
   'root_request_leases',
+  'renewal_pricing_lease',
 ]);
-const noMaintenance = new Set([
-  'settings',
-  'folders',
-  'mcp',
-  'sync-monitor',
-  'renewal-decisions',
-  'notification-preference-drafts',
-]);
+const noMaintenance: readonly string[] = [
+  SETTINGS_NAMESPACE,
+  FOLDERS_NAMESPACE,
+  MCP_NAMESPACE,
+  SYNC_MONITOR_NAMESPACE,
+  RENEWAL_DECISIONS_NAMESPACE,
+  NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
+];
+const nonWorkParameters = noMaintenance.map(() => '?').join(',');
 const workNamespaces = new Set([
   'market-accounts',
   'market-credentials',
@@ -113,9 +127,7 @@ export async function readMaintenanceState(
   try {
     await flushWrites();
     const tables = (
-      await env.DB.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'",
-      ).all<{ name: string }>()
+      await env.DB.prepare(SQLITE_TABLE_NAMES_QUERY).all<{ name: string }>()
     ).results.map((r) => r.name);
     if (
       MAINTENANCE_TABLES.some((name) => !tables.includes(name)) ||
@@ -130,8 +142,8 @@ export async function readMaintenanceState(
       return unknownMaintenance();
     const result = await env.DB.batch([
       env.DB.prepare(
-        "SELECT ns,key,value FROM docs WHERE ns NOT IN ('settings','folders','mcp','sync-monitor','renewal-decisions','notification-preference-drafts') ORDER BY ns,key LIMIT 101",
-      ),
+        `SELECT ns,key,value FROM docs WHERE ns NOT IN (${nonWorkParameters}) ORDER BY ns,key LIMIT 101`,
+      ).bind(...noMaintenance),
       env.DB.prepare(
         'SELECT ' +
           MAINTENANCE_TABLES.map(
@@ -154,9 +166,7 @@ export async function readMaintenanceState(
     if (Object.values(present).some(Boolean))
       return state('publication-or-task');
     if (rows.length > 100) return state('stored-work');
-    const cipher = await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    );
+    const cipher = await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET));
     const digest: unknown[] = [];
     for (const row of rows) {
       let value: unknown = JSON.parse(row.value);
@@ -199,19 +209,14 @@ export async function readMaintenanceState(
       ) {
         // Merely toggling an unconfigured registrar does not create work.
       } else if (workNamespaces.has(row.ns)) return state('stored-work');
-      else if (!noMaintenance.has(row.ns)) return unknownMaintenance();
+      else if (!noMaintenance.includes(row.ns)) return unknownMaintenance();
     }
-    const bytes = await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(JSON.stringify(digest)),
-    );
+    const bytes = await sha256(JSON.stringify(digest));
     return {
       version: 1,
       state: 'empty',
       reason: 'no-maintenance-work',
-      revision: Array.from(new Uint8Array(bytes), (b) =>
-        b.toString(16).padStart(2, '0'),
-      ).join(''),
+      revision: encodeHex(bytes),
     };
   } catch {
     return unknownMaintenance();

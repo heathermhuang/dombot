@@ -5,18 +5,46 @@ import type {
   MarketSyncState,
 } from '../../../shared/markets';
 import { parseVerificationId } from '../../../shared/market-verification';
+import { MarketRequestInterruptedError } from '../../markets/request-transport';
 import {
   MARKET_ACCOUNTS_NAMESPACE,
   MARKET_CREDENTIALS_NAMESPACE,
   MARKET_LAST_SYNC_NAMESPACE,
 } from '../../storage/names';
-import { Namespace } from '../../storage/namespace';
-import { accountById, isSavedAccount, listAccounts } from '../accounts';
-import { getStoredCredentials } from '../credentials';
-import { accountProxyRoute, setMarketProxyUsers } from '../proxies';
+import {
+  captureNamespaceCondition,
+  commitNamespaceChangesIf,
+  readNamespaceFingerprint,
+  matchPersistedDocuments,
+  Namespace,
+  type NamespaceChange,
+} from '../../storage/namespace';
+import type { DocWriteCheck } from '../../storage/doc-store';
+import {
+  accountById,
+  isSavedAccount,
+  listAccounts,
+  registrarRouteSnapshot,
+} from '../accounts';
+import {
+  getStoredCredentials,
+  registrarConnectionWriteCheck,
+} from '../credentials';
+import { setMarketProxyUsers } from '../proxies';
+import {
+  prepareProxyReferenceRemoval,
+  proxyRouteSnapshot,
+  withProxyProfileChange,
+} from '../proxy-profiles';
 import { pinnedProxyFetch } from '../proxy-transport';
+import {
+  checkDispatchAuthority,
+  withRequestAdmission,
+  type DispatchClaim,
+} from '../request-admission';
 import { DEFAULT_PROXY_ID } from '../../../shared/proxy';
 import { serialByKey } from '../serial-by-key';
+import { sha256Hex } from '../../../shared/sha256';
 import {
   buildAdapter,
   isMarketId,
@@ -47,15 +75,19 @@ setMarketProxyUsers({
     listMarketAccounts()
       .filter((a) => !a.registrarAccountId && a.proxyId === proxyId)
       .map((a) => ({ accountId: a.id, market: a.market, label: a.label })),
-  clear: async (id) => {
-    await accounts.set(id, { ...marketAccount(id), proxyId: null });
-  },
+  prepareRemoval: (proxyId) =>
+    prepareProxyReferenceRemoval(accounts, proxyId, (account) => ({
+      ...account,
+      proxyId: null,
+    })),
 });
 
-/** Hooks other market services register to drop an account's data. */
-const onRemove: ((accountId: string) => void)[] = [];
-export function onMarketAccountRemoved(fn: (accountId: string) => void) {
-  onRemove.push(fn);
+/** Owned cache partitions supplied by the market services. */
+const cleanup: ((accountId: string) => NamespaceChange[])[] = [];
+export function registerMarketAccountCleanup(
+  prepare: (accountId: string) => NamespaceChange[],
+) {
+  cleanup.push(prepare);
 }
 
 /** A market's name for sorting; one DomBot no longer supports by its id. */
@@ -104,42 +136,56 @@ function registrarOnSameKey(market: MarketId, own: Credentials): string | null {
   );
 }
 
-/**
- * How an account's calls go out: through its proxy when it uses one, its
- * registrar account's when it's linked to one, and never direct from an
- * address the market hasn't whitelisted.
- */
-function contextOf(
-  account: MarketAccount,
-  own: Credentials = credentialsOf(account),
-): AdapterContext {
-  const id = account.registrarAccountId;
-  let via: {
-    proxyId?: string | null;
-    registrar?: ReturnType<typeof marketInfo>['registrar'];
-  } = { ...account, registrar: marketInfo(account.market).registrar };
-  if (id) {
+function marketRouteSnapshot(account: MarketAccount) {
+  if (account.registrarAccountId) {
+    let registrar: ReturnType<typeof accountById>;
     try {
-      via = accountById(id);
+      registrar = accountById(account.registrarAccountId);
     } catch {
       throw new Error(
         `The ${marketInfo(account.market).name} registrar account this uses is gone. Remove this market account, add that registrar account again, or use a separate API key.`,
       );
     }
+    return registrarRouteSnapshot(registrar);
   }
-  const route = accountProxyRoute(via);
-  const limiterKey = id ?? registrarOnSameKey(account.market, own);
-  return {
-    ...(id && { registrarAccountId: id }),
-    ...(limiterKey && { limiterKey }),
-    ...(route && {
-      fetch: pinnedProxyFetch(
-        route,
+  return proxyRouteSnapshot({
+    proxyId: account.proxyId,
+    registrar: marketInfo(account.market).registrar,
+  });
+}
+
+type MarketRouteSnapshot = ReturnType<typeof marketRouteSnapshot>;
+
+function contextOf(
+  account: MarketAccount,
+  own: Credentials = credentialsOf(account),
+  route: MarketRouteSnapshot = marketRouteSnapshot(account),
+  admit?: () => Promise<boolean>,
+): AdapterContext {
+  const registrarAccountId = account.registrarAccountId ?? undefined;
+  const limiterKey =
+    registrarAccountId ?? registrarOnSameKey(account.market, own) ?? undefined;
+  const proxied = Boolean(route.proxy);
+  const fetcher = route.proxy
+    ? pinnedProxyFetch(
+        route.proxy,
         () => marketApiOrigin(account.market),
         marketInfo(account.market).name,
-      ),
-    }),
-  };
+      )
+    : undefined;
+  let stopped = false;
+  const scoped = admit
+    ? withRequestAdmission(
+        fetcher ?? ((input, init) => globalThis.fetch(input, init)),
+        async () => {
+          if (stopped || !(await admit())) {
+            stopped = true;
+            throw new MarketRequestInterruptedError();
+          }
+        },
+      )
+    : fetcher;
+  return { registrarAccountId, limiterKey, proxied, fetch: scoped };
 }
 
 export function marketAccountViews(): MarketAccountView[] {
@@ -183,8 +229,171 @@ export function getMarketSyncState(id: string): MarketSyncState | null {
   return lastSync.get(id) ?? null;
 }
 
-export function setMarketSyncState(id: string, state: MarketSyncState): void {
-  void lastSync.set(id, state);
+export function prepareMarketSyncState(id: string, state: MarketSyncState) {
+  return lastSync.prepareSet(id, state);
+}
+
+export interface MarketObservation {
+  adapter(claim?: DispatchClaim): AnyMarketAdapter;
+  canDispatch(claim?: DispatchClaim): Promise<boolean>;
+  isCurrent(): Promise<boolean>;
+  connectionVersion(): Promise<string | null>;
+  publish(
+    changes: readonly NamespaceChange[],
+    onFailure?: (error: unknown) => void,
+  ): Promise<boolean>;
+}
+
+/** Fence cache observations with the account and the credentials that fetched them. */
+export async function captureMarketObservation(
+  account: MarketAccount,
+): Promise<MarketObservation | null> {
+  const { id, registrarAccountId } = account;
+  const route = marketRouteSnapshot(account);
+  const currentSecret = () =>
+    registrarAccountId
+      ? getStoredCredentials(registrarAccountId)
+      : credentials.get(id);
+  const originalSecret = currentSecret();
+  const originalValue = JSON.stringify(originalSecret ?? null);
+  const credentialCheck = registrarAccountId
+    ? registrarConnectionWriteCheck(registrarAccountId)
+    : credentials.writeCheck(
+        id,
+        (current) => JSON.stringify(current) === originalValue,
+      );
+  const pending = captureNamespaceCondition(credentialCheck);
+  const condition = pending && (await pending);
+  if (condition === null) return null;
+
+  const selectionMatches = (value: unknown) => {
+    if (!value || typeof value !== 'object') return false;
+    const row = value as MarketAccount;
+    return (
+      row.id === id &&
+      row.market === account.market &&
+      row.enabled === account.enabled &&
+      row.createdAt === account.createdAt &&
+      (row.registrarAccountId ?? null) === (registrarAccountId ?? null) &&
+      (Boolean(registrarAccountId) ||
+        (row.proxyId ?? null) === (account.proxyId ?? null))
+    );
+  };
+  const projected = [
+    accounts.writeCheck(id, selectionMatches),
+    ...route.checks,
+  ];
+  const localCurrent = () =>
+    selectionMatches(accounts.get(id)) &&
+    currentSecret() === originalSecret &&
+    route.isHostCurrent();
+  const isCurrent = async (checks: readonly DocWriteCheck[] = []) =>
+    localCurrent() &&
+    (condition
+      ? await condition.isCurrent([...projected, ...checks])
+      : await matchPersistedDocuments([
+          ...projected,
+          ...checks,
+          ...(originalSecret ? [credentialCheck] : []),
+        ])) &&
+    localCurrent();
+  const canDispatch = (claim?: DispatchClaim) =>
+    checkDispatchAuthority(isCurrent, claim);
+  // An observation can refresh the saved verification ID. Replacing that
+  // metadata row must preserve a concurrent rename or a manual edit.
+  const writesMetadata = (changes: readonly NamespaceChange[]) =>
+    changes.some(
+      ({ document }) =>
+        document.ns === MARKET_ACCOUNTS_NAMESPACE && document.key === id,
+    );
+  const metadata = marketAccountWriteCheck(id, account);
+  return {
+    isCurrent,
+    canDispatch,
+    adapter(claim) {
+      return buildAdapter(
+        account.market,
+        id,
+        originalSecret ?? {},
+        contextOf(account, originalSecret ?? {}, route, () =>
+          canDispatch(claim),
+        ),
+      );
+    },
+    async connectionVersion() {
+      const credentialVersion = await readNamespaceFingerprint(
+        credentialCheck,
+        condition,
+      );
+      return credentialVersion
+        ? sha256Hex(
+            JSON.stringify([
+              'market-route-v1',
+              id,
+              account.market,
+              account.createdAt,
+              registrarAccountId ?? null,
+              credentialVersion,
+              route.identity,
+            ]),
+          )
+        : null;
+    },
+    async publish(changes, onFailure) {
+      const reportFailure = !onFailure;
+      try {
+        if (!changes.length) return await isCurrent();
+        if (!condition) {
+          if (!(await isCurrent())) return false;
+          if (
+            writesMetadata(changes) &&
+            !(await matchPersistedDocuments([metadata]))
+          )
+            return false;
+          await Promise.all(
+            changes.map((change) => change.write(reportFailure)),
+          );
+          return true;
+        }
+        // A large portfolio publishes bounded batches. Every batch rechecks the connection.
+        for (let offset = 0; offset < changes.length; offset += 50) {
+          const batch = changes.slice(offset, offset + 50);
+          if (
+            !localCurrent() ||
+            !(await commitNamespaceChangesIf(
+              batch,
+              (documents) =>
+                condition.commit(
+                  documents,
+                  undefined,
+                  writesMetadata(batch) ? [...projected, metadata] : projected,
+                ),
+              reportFailure,
+            ))
+          )
+            return false;
+        }
+        return true;
+      } catch (error) {
+        if (!onFailure) throw error;
+        onFailure(error);
+        return false;
+      }
+    },
+  };
+}
+
+/** Capture the effective credential version before a market job is queued. */
+export async function getMarketConnectionVersion(
+  accountId: string,
+): Promise<string> {
+  const observation = await captureMarketObservation(marketAccount(accountId));
+  const version = await observation?.connectionVersion();
+  if (!version || !observation || !(await observation.isCurrent()))
+    throw new Error(
+      'Could not verify the market connection. Check or re-save its credentials before queuing this job.',
+    );
+  return version;
 }
 
 function cleanCredentials(market: MarketId, raw: Credentials): Credentials {
@@ -204,15 +413,44 @@ function cleanLabel(label: string | undefined, market: MarketId): string {
   return value;
 }
 
-/** The adapter for an account, from its stored credentials. */
-export function marketAdapter(id: string): AnyMarketAdapter {
-  const account = marketAccount(id);
-  return buildAdapter(
-    account.market,
-    id,
-    credentialsOf(account),
-    contextOf(account),
-  );
+export const MARKET_CONNECTION_CHANGED =
+  'The market account or its connection changed.';
+
+export class MarketConnectionChangedError extends Error {
+  constructor() {
+    super(MARKET_CONNECTION_CHANGED);
+  }
+}
+
+/** Accept a live market read only while the original connection stays current. */
+export async function readOnMarketConnection<T>(
+  accountId: string,
+  read: (adapter: AnyMarketAdapter) => Promise<T>,
+): Promise<T> {
+  const observation = await captureMarketObservation(marketAccount(accountId));
+  if (!observation || !(await observation.isCurrent()))
+    throw new MarketConnectionChangedError();
+  let result: T;
+  try {
+    result = await read(observation.adapter());
+  } catch (error) {
+    if (!(await observation.isCurrent()))
+      throw new MarketConnectionChangedError();
+    throw error;
+  }
+  if (!(await observation.isCurrent()))
+    throw new MarketConnectionChangedError();
+  return result;
+}
+
+export function getMarketListingDefaults(accountId: string) {
+  return readOnMarketConnection(accountId, async (adapter) => {
+    if (!adapter.getListingDefaults)
+      throw new Error(
+        `Listing defaults are not supported for ${adapter.market}.`,
+      );
+    return adapter.getListingDefaults();
+  });
 }
 
 /** A registrar account this market account may use: the right kind, and free. */
@@ -226,14 +464,153 @@ function assertLinkable(
   }
   // Two would read the same listings twice.
   if (
-    listMarketAccounts().some(
-      (a) => a.id !== account.id && a.registrarAccountId === registrarAccountId,
+    anotherMarketUsesRegistrar(
+      listMarketAccounts(),
+      account.id,
+      registrarAccountId,
     )
   ) {
-    throw new Error(
-      `A ${info.name} market account already uses that registrar account.`,
-    );
+    throw marketLinkConflict(account.market);
   }
+}
+
+function anotherMarketUsesRegistrar(
+  rows: MarketAccount[],
+  id: string,
+  registrarId: string,
+): boolean {
+  return rows.some(
+    (account) =>
+      account.id !== id && account.registrarAccountId === registrarId,
+  );
+}
+
+function marketLinkConflict(market: MarketId): Error {
+  return new Error(
+    `A ${marketInfo(market).name} market account already uses that registrar account.`,
+  );
+}
+
+function marketAccountWriteCheck(
+  id: string,
+  previous: MarketAccount | undefined,
+) {
+  const expected = JSON.stringify(previous ?? null);
+  return accounts.writeCheck(id, (value) => JSON.stringify(value) === expected);
+}
+
+/** Check the account and connection used for provider validation at publication. */
+async function prepareMarketAccountPublication(
+  next: MarketAccount,
+  route: MarketRouteSnapshot,
+  previous?: MarketAccount,
+) {
+  const id = next.id;
+  const registrarId = next.registrarAccountId;
+  const registrarCredentials = registrarId
+    ? getStoredCredentials(registrarId)
+    : undefined;
+  const expected = JSON.stringify(previous ?? null);
+  const stale = () =>
+    new Error(
+      'The market account or registrar connection changed during validation. Try again.',
+    );
+  const checks = [
+    marketAccountWriteCheck(id, previous),
+    ...(registrarId ? [registrarConnectionWriteCheck(registrarId)] : []),
+  ];
+  const pending = captureNamespaceCondition(...checks);
+  const condition = pending && (await pending);
+  if (condition === null) throw stale();
+  const isCurrent = async () =>
+    route.isHostCurrent() &&
+    (condition
+      ? await condition.isCurrent(route.checks)
+      : (await matchPersistedDocuments([...checks, ...route.checks])) &&
+        JSON.stringify(accounts.get(id) ?? null) === expected &&
+        (!registrarId ||
+          getStoredCredentials(registrarId) === registrarCredentials)) &&
+    route.isHostCurrent();
+  const test = async (key: Credentials) => {
+    if (!(await isCurrent())) throw stale();
+    try {
+      const result = await buildAdapter(
+        next.market,
+        id,
+        key,
+        contextOf(next, key, route, isCurrent),
+      ).test();
+      if (!(await isCurrent())) throw stale();
+      return result;
+    } catch (error) {
+      if (error instanceof MarketRequestInterruptedError) throw stale();
+      throw error;
+    }
+  };
+  const publish = async (
+    changes: NamespaceChange[],
+    local: () => Promise<void>,
+  ) => {
+    await saveInOrder(id, () =>
+      withProxyProfileChange(next.proxyId, async () => {
+        if (!route.isHostCurrent()) throw stale();
+        if (condition) {
+          if (!registrarId) {
+            if (
+              !(await commitNamespaceChangesIf(changes, (documents) =>
+                condition.commit(documents, undefined, route.checks),
+              ))
+            )
+              throw stale();
+            return;
+          }
+          // Refresh the collection after a competing publication. The validated
+          // credential and target account versions stay fixed across retries.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            let rejected: Error | undefined;
+            const collection = accounts.collectionCheck((values) => {
+              const rows = Object.values(values);
+              if (
+                rows.some(
+                  (value) =>
+                    !value || typeof value !== 'object' || !('id' in value),
+                )
+              )
+                rejected = new Error(
+                  'Could not verify the existing market links.',
+                );
+              else if (
+                anotherMarketUsesRegistrar(
+                  rows as MarketAccount[],
+                  id,
+                  registrarId,
+                )
+              )
+                rejected = marketLinkConflict(next.market);
+              return !rejected;
+            });
+            if (
+              await commitNamespaceChangesIf(changes, (documents) =>
+                condition.commit(documents, collection, route.checks),
+              )
+            )
+              return;
+            if (rejected) throw rejected;
+            if (
+              !(await condition.isCurrent(route.checks)) ||
+              !route.isHostCurrent()
+            )
+              throw stale();
+          }
+          throw stale();
+        }
+        if (!(await isCurrent())) throw stale();
+        if (registrarId) assertLinkable(next, registrarId);
+        await local();
+      }),
+    );
+  };
+  return { test, publish };
 }
 
 /**
@@ -260,43 +637,40 @@ export async function connectMarketAccount(
     enabled: true,
     createdAt: Date.now(),
   };
-  let test;
-  if (info.registrar && registrarAccountId) {
+  const linked = Boolean(info.registrar && registrarAccountId);
+  if (linked && registrarAccountId) {
     assertLinkable(account, registrarAccountId);
     account.registrarAccountId = registrarAccountId;
-    test = await buildAdapter(
-      market,
-      id,
-      credentialsOf(account),
-      contextOf(account),
-    ).test();
-    await accounts.set(id, account);
-  } else {
-    const clean = cleanCredentials(market, raw);
-    if (info.registrar && !Object.keys(clean).length) {
-      throw new Error(
-        `Choose the ${info.name} registrar account whose API key to use, or enter a separate key.`,
-      );
-    }
-    if (useProxy) account.proxyId = DEFAULT_PROXY_ID;
-    test = await buildAdapter(
-      market,
-      id,
-      clean,
-      contextOf(account, clean),
-    ).test();
-    // Secrets first: a failed write never leaves an account without them.
-    await saveInOrder(id, () => credentials.set(id, clean));
-    await accounts.set(id, account);
+  } else if (useProxy) {
+    account.proxyId = DEFAULT_PROXY_ID;
   }
-  setMarketSyncState(id, {
+  const key = linked ? credentialsOf(account) : cleanCredentials(market, raw);
+  if (!linked && info.registrar && !Object.keys(key).length) {
+    throw new Error(
+      `Choose the ${info.name} registrar account whose API key to use, or enter a separate key.`,
+    );
+  }
+  const route = marketRouteSnapshot(account);
+  const { test, publish } = await prepareMarketAccountPublication(
+    account,
+    route,
+  );
+  const tested = await test(key);
+  const sync = lastSync.prepareSet(id, {
     at: Date.now(),
     lastError: null,
-    listings: test.listings ?? 0,
+    listings: tested.listings ?? 0,
     sales: 0,
     incomplete: false,
-    notes: test.notes,
-    status: test.status ?? [],
+    notes: tested.notes,
+    status: tested.status ?? [],
+  });
+  const publication = [accounts.prepareSet(id, account), sync];
+  const secret = linked ? undefined : credentials.prepareSet(id, key);
+  await publish(secret ? [secret, ...publication] : publication, async () => {
+    // Desktop keeps its existing secrets-first path for standalone accounts.
+    if (secret) await secret.write();
+    await Promise.all(publication.map((change) => change.write()));
   });
   return marketAccountViews().find((a) => a.id === id)!;
 }
@@ -317,11 +691,22 @@ export async function saveMarketCredentials(
   if (useProxy !== undefined) {
     next.proxyId = useProxy ? DEFAULT_PROXY_ID : null;
   }
-  await buildAdapter(current.market, id, clean, contextOf(next, clean)).test();
-  await saveInOrder(id, () => credentials.set(id, clean));
-  if (registrarAccountId || next.proxyId !== current.proxyId) {
-    await accounts.set(id, next);
-  }
+  const route = marketRouteSnapshot(next);
+  const { test, publish } = await prepareMarketAccountPublication(
+    next,
+    route,
+    current,
+  );
+  await test(clean);
+  const secret = credentials.prepareSet(id, clean);
+  const metadata =
+    registrarAccountId || next.proxyId !== current.proxyId
+      ? accounts.prepareSet(id, next)
+      : undefined;
+  await publish(metadata ? [secret, metadata] : [secret], async () => {
+    await secret.write();
+    await metadata?.write();
+  });
 }
 
 /** Move an account onto a registrar account's key, after testing that key. */
@@ -337,25 +722,31 @@ export async function linkMarketAccount(
   }
   assertLinkable(current, registrarAccountId);
   const next: MarketAccount = { ...current, registrarAccountId, proxyId: null };
-  await buildAdapter(
-    current.market,
-    id,
-    credentialsOf(next),
-    contextOf(next),
-  ).test();
-  await accounts.set(id, next);
-  await saveInOrder(id, () => credentials.delete(id));
+  const key = credentialsOf(next);
+  const route = marketRouteSnapshot(next);
+  const { test, publish } = await prepareMarketAccountPublication(
+    next,
+    route,
+    current,
+  );
+  await test(key);
+  const changes = [
+    accounts.prepareSet(id, next),
+    credentials.prepareDelete(id, 'durable'),
+  ];
+  await publish(changes, async () => {
+    await Promise.all(changes.map((change) => change.write()));
+  });
 }
 
 export async function renameMarketAccount(
   id: string,
   label: string,
 ): Promise<void> {
-  const account = marketAccount(id);
-  await accounts.set(id, {
+  await updateMarketAccount(id, (account) => ({
     ...account,
     label: cleanLabel(label, account.market),
-  });
+  }));
 }
 
 /**
@@ -368,14 +759,28 @@ export async function setMarketVerification(
   pasted: string,
 ): Promise<void> {
   const account = marketAccount(id);
-  const verificationId = parseVerificationId(
+  const verificationId = marketVerificationId(account, pasted);
+  await updateMarketAccount(id, (current) => ({
+    ...current,
+    verificationId,
+  }));
+}
+
+function marketVerificationId(account: MarketAccount, pasted: string) {
+  return parseVerificationId(
     account.market,
     pasted,
     marketInfo(account.market).name,
   );
-  await accounts.set(id, {
+}
+
+export function prepareMarketVerification(
+  account: MarketAccount,
+  pasted: string,
+) {
+  return accounts.prepareSet(account.id, {
     ...account,
-    verificationId,
+    verificationId: marketVerificationId(account, pasted),
   });
 }
 
@@ -383,10 +788,20 @@ export async function setMarketAccountEnabled(
   id: string,
   enabled: boolean,
 ): Promise<void> {
-  const account = marketAccount(id);
-  if (account.enabled !== enabled) {
-    await accounts.set(id, { ...account, enabled });
-  }
+  await updateMarketAccount(id, (account) =>
+    account.enabled === enabled ? undefined : { ...account, enabled },
+  );
+}
+
+async function updateMarketAccount(
+  id: string,
+  update: (current: MarketAccount) => MarketAccount | undefined,
+) {
+  await accounts.update(id, (current) => {
+    if (!current)
+      throw new Error('No such market account. Check Settings → Markets.');
+    return update(current);
+  });
 }
 
 /**
@@ -396,9 +811,14 @@ export async function setMarketAccountEnabled(
 export async function removeMarketAccountsOf(
   registrarAccountId: string,
 ): Promise<void> {
-  for (const account of listMarketAccounts()) {
+  // The registrar credential has been revoked. Read after revocation to see
+  // links another Worker committed before it.
+  for (const account of Object.values(await accounts.readPersisted())) {
     if (account.registrarAccountId === registrarAccountId) {
-      await removeMarketAccount(account.id);
+      await removeMarketAccountData(
+        account.id,
+        (current) => current.registrarAccountId === registrarAccountId,
+      );
     }
   }
 }
@@ -409,8 +829,41 @@ export async function removeMarketAccountsOf(
  */
 export async function removeMarketAccount(id: string): Promise<void> {
   marketAccount(id);
-  await saveInOrder(id, () => credentials.delete(id));
-  await accounts.delete(id);
-  await lastSync.delete(id);
-  for (const fn of onRemove) fn(id);
+  await removeMarketAccountData(id, () => true);
+}
+
+async function removeMarketAccountData(
+  id: string,
+  stillLinked: (account: MarketAccount) => boolean,
+): Promise<void> {
+  await saveInOrder(id, async () => {
+    const changes = [
+      credentials.prepareDelete(id, 'durable'),
+      lastSync.prepareDelete(id, 'durable'),
+      ...cleanup.flatMap((prepare) => prepare(id)),
+      accounts.prepareDelete(id, 'durable'),
+    ];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pending = accounts.captureWriteCondition(
+        id,
+        (value) =>
+          value != null &&
+          typeof value === 'object' &&
+          stillLinked(value as MarketAccount),
+      );
+      if (!pending) {
+        const current = accounts.get(id);
+        if (!current || !stillLinked(current)) return;
+        for (const change of changes) await change.write();
+        return;
+      }
+      const condition = await pending;
+      if (
+        !condition ||
+        (await commitNamespaceChangesIf(changes, condition.commit))
+      )
+        return;
+    }
+    throw new Error('The market account changed during removal. Try again.');
+  });
 }

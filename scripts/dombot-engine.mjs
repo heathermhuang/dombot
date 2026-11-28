@@ -8,13 +8,29 @@ import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 const root = process.cwd();
 const name = '@domains-domains/dombot-engine';
-const version = '2.2.2-hosted.17';
 const upstream = {
   repository: 'https://github.com/aoxborrow/dombot',
   revision: 'c933ae929c147c97bf34e4fce2eef38d026d247c',
   version: '2.2.2',
 };
 const rootPackage = JSON.parse(await fs.readFile('package.json', 'utf8'));
+const pin = rootPackage.dependencies[name];
+const archivePrefix = 'vendor/' + name.slice(1).replace('/', '-') + '-';
+// A checkout has the npm pin. Its standalone source snapshot carries the
+// selected version without a dependency on its enclosing artifact.
+const version =
+  typeof pin === 'string'
+    ? pin.slice('file:'.length + archivePrefix.length, -'.tgz'.length)
+    : rootPackage.managedEngineVersion;
+const archivePath = archivePrefix + version + '.tgz';
+if (
+  typeof version !== 'string' ||
+  !/^\d+\.\d+\.\d+-hosted\.\d+$/.test(version) ||
+  (pin !== undefined &&
+    (pin !== 'file:' + archivePath ||
+      rootPackage.managedEngineVersion !== undefined))
+)
+  throw Error('Invalid managed engine pin or packaged source version.');
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const sdkDependency = rootPackage.dependencies['@aoxborrow/registrar-client'];
 if (
@@ -86,11 +102,17 @@ for (const file of sources)
 // Pin the build/runtime dependency declarations without a recursive digest of
 // this artifact's own file dependency or its integrity field in package-lock.
 const { [name]: _engine, ...dependencies } = rootPackage.dependencies;
+const sourcePackage = {
+  ...rootPackage,
+  dependencies,
+  managedEngineVersion: version,
+};
 const buildLock = JSON.parse(await fs.readFile('package-lock.json', 'utf8'));
 delete buildLock.packages['node_modules/' + name];
 delete buildLock.packages[''].dependencies[name];
 sourceHash.update(
   JSON.stringify({
+    version,
     dependencies,
     devDependencies: rootPackage.devDependencies,
     overrides: rootPackage.overrides,
@@ -101,6 +123,14 @@ const sourceSha256 = sourceHash.digest('hex');
 const lockPath = 'hosted/dombot-engine.lock.json';
 if (process.argv[2] === 'verify') {
   const lock = JSON.parse(await fs.readFile(lockPath, 'utf8'));
+  if (
+    pin === undefined ||
+    lock.version !== version ||
+    lock.archive !== archivePath
+  )
+    throw Error(
+      'Engine lock version or archive differs from the repository pin.',
+    );
   if (sourceSha256 !== lock.sourceSha256)
     throw Error(
       'Engine source changed. Run npm run engine:pack and review the new artifact/lock.',
@@ -109,7 +139,7 @@ if (process.argv[2] === 'verify') {
     throw Error('Engine archive integrity mismatch');
   const npmLock = JSON.parse(await fs.readFile('package-lock.json', 'utf8'));
   if (
-    rootPackage.dependencies[name] !== 'file:' + lock.archive ||
+    npmLock.packages['node_modules/' + name]?.version !== version ||
     npmLock.packages['node_modules/' + name]?.integrity !== lock.integrity
   )
     throw Error('npm dependency/integrity does not match engine lock');
@@ -172,6 +202,16 @@ if (process.argv[2] === 'verify') {
 } else if (process.argv[2] === 'pack') {
   execFileSync('npm', ['run', 'web:build'], { cwd: root, stdio: 'inherit' });
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dombot-engine-'));
+  let receipt;
+  try {
+    receipt = await packEngine(temp);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+  console.log(JSON.stringify(receipt));
+} else throw Error('Usage: node scripts/dombot-engine.mjs pack|verify');
+
+async function packEngine(temp) {
   await fs.mkdir(path.join(root, 'vendor'), { recursive: true });
   await fs.mkdir(path.join(root, 'hosted'), { recursive: true });
   await fs.mkdir(path.join(temp, 'web'), { recursive: true });
@@ -209,7 +249,7 @@ if (process.argv[2] === 'verify') {
             // The artifact cannot depend on its previous installed version.
             // Use the same manifest that is included in the source snapshot.
             return {
-              contents: JSON.stringify({ ...rootPackage, dependencies }),
+              contents: JSON.stringify(sourcePackage),
               loader: 'json',
             };
           });
@@ -235,7 +275,6 @@ if (process.argv[2] === 'verify') {
   // A standalone build manifest/lock omits only this artifact's recursive
   // dependency. Rebuild from source with npm ci --ignore-scripts, then
   // npm run engine:pack; no private deployment configuration is included.
-  const sourcePackage = { ...rootPackage, dependencies };
   await fs.writeFile(
     path.join(temp, 'source/package.json'),
     JSON.stringify(sourcePackage, null, 2) + '\n',
@@ -307,7 +346,8 @@ if (process.argv[2] === 'verify') {
       { cwd: temp, encoding: 'utf8' },
     ),
   )[0];
-  const archive = 'vendor/' + packed.filename;
+  if ('vendor/' + packed.filename !== archivePath)
+    throw Error('Packed engine filename differs from the selected version.');
   await fs.writeFile(
     lockPath,
     JSON.stringify(
@@ -315,26 +355,24 @@ if (process.argv[2] === 'verify') {
         name,
         version,
         upstream,
-        archive,
+        archive: archivePath,
         sourceSha256,
         packageSha256: sha(await fs.readFile(path.join(temp, 'package.json'))),
         typesSha256: sha(await fs.readFile(path.join(temp, 'engine.d.ts'))),
         manifestSha256: sha(
           await fs.readFile(path.join(temp, 'engine-manifest.json')),
         ),
-        sha256: sha(await fs.readFile(archive)),
+        sha256: sha(await fs.readFile(archivePath)),
         integrity: packed.integrity,
       },
       null,
       2,
     ) + '\n',
   );
-  console.log(
-    JSON.stringify({
-      archive,
-      version,
-      sourceSha256,
-      integrity: packed.integrity,
-    }),
-  );
-} else throw Error('Usage: node scripts/dombot-engine.mjs pack|verify');
+  return {
+    archive: archivePath,
+    version,
+    sourceSha256,
+    integrity: packed.integrity,
+  };
+}

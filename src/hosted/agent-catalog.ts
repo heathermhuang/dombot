@@ -1,3 +1,5 @@
+import { sha256 } from '../shared/sha256';
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import { Buffer } from 'node:buffer';
 import { saleDomainSchema } from '../shared/hosted-sales';
@@ -161,10 +163,7 @@ export class AgentCursorError extends Error {
   }
 }
 async function cursorKey(pepper: string) {
-  const raw = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode('domains-agent-catalog-cursor:v1:' + pepper),
-  );
+  const raw = await sha256('domains-agent-catalog-cursor:v1:' + pepper);
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, [
     'encrypt',
     'decrypt',
@@ -368,9 +367,7 @@ export async function refreshAgentCatalog(env: HostedEnv) {
 }
 
 export async function pruneAgentEvents(env: HostedEnv) {
-  const exists = await env.CONTROL_DB.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_catalog_events'",
-  ).first();
+  const exists = await hasSqliteTable(env.CONTROL_DB, 'agent_catalog_events');
   if (!exists) return;
   await env.CONTROL_DB.prepare(
     `

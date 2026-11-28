@@ -1,5 +1,6 @@
+import { encodeHex } from '../shared/hex';
 import { aesGcmCipher } from '../core/storage/encrypted';
-import { deriveParkioKey, deriveEncryptionKey, parseRootSecret } from './keys';
+import { deriveParkioKey, tenantDataCipher, parseRootSecret } from './keys';
 import { ParkioStore } from './parkio-store';
 export async function parkioStore(env: Env) {
   const root = parseRootSecret(env.DOMBOT_SECRET);
@@ -16,7 +17,7 @@ export async function parkioStore(env: Env) {
     ['sign'],
   );
   const indexer = async (value: string) =>
-    Array.from(
+    encodeHex(
       new Uint8Array(
         await crypto.subtle.sign(
           'HMAC',
@@ -24,8 +25,7 @@ export async function parkioStore(env: Env) {
           new TextEncoder().encode('account/' + value),
         ),
       ),
-      (b) => b.toString(16).padStart(2, '0'),
-    ).join('');
+    );
   return new ParkioStore(env.DB, { metadata, inventory, credentials }, indexer);
 }
 
@@ -39,9 +39,7 @@ export async function parkioAutomaticUpdates(env: Env): Promise<boolean> {
     const envelope = value as { __sealed: unknown; ct: unknown };
     if (envelope.__sealed !== 1 || typeof envelope.ct !== 'string')
       throw Error('Invalid settings');
-    const cipher = await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    );
+    const cipher = await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET));
     value = JSON.parse(await cipher.open(envelope.ct));
   }
   const minutes = Number(value);

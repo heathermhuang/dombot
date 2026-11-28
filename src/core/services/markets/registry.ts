@@ -63,6 +63,7 @@ export interface AdapterContext {
   limiterKey?: string;
   /** Through the account's proxy, or its registrar account's. */
   fetch?: typeof fetch;
+  proxied?: boolean;
 }
 
 /** An adapter, plus whichever market-only actions its market has. */
@@ -71,8 +72,9 @@ export type AnyMarketAdapter = MarketAdapter &
   Partial<AtomActions> &
   Partial<SedoActions>;
 
-interface MarketEntry {
-  info: MarketInfo;
+interface MarketEntry<Id extends MarketId> {
+  appraisal?: true;
+  info: MarketInfo & { id: Id };
   /** The API's address; a proxied call may go nowhere else. */
   apiBase: string;
   create(
@@ -97,7 +99,7 @@ function askingFor(name: string): DynadotAsking | null {
 /** Afternic listings a page through a proxy; 500 could pass its 2 MB limit. */
 const PROXIED_AFTERNIC_PAGE = 200;
 
-const MARKETS: Partial<Record<MarketId, MarketEntry>> = {
+const MARKETS: { [Id in MarketId]: MarketEntry<Id> } = {
   afternic: {
     info: {
       id: 'afternic',
@@ -115,11 +117,12 @@ const MARKETS: Partial<Record<MarketId, MarketEntry>> = {
       createAfternicAdapter(accountId, credentials, {
         fetch: context.fetch,
         // Proxied responses stop at 2 MB (MAX_PROXY_RESPONSE_BYTES).
-        ...(context.fetch && { listingsPage: PROXIED_AFTERNIC_PAGE }),
+        ...(context.proxied && { listingsPage: PROXIED_AFTERNIC_PAGE }),
       }),
   },
   // Checked live, reads and writes (docs/atom-api.md).
   atom: {
+    appraisal: true,
     info: {
       id: 'atom',
       name: 'Atom',
@@ -214,6 +217,10 @@ export function marketInfo(market: MarketId): MarketInfo {
   const entry = MARKETS[market];
   if (!entry) throw new Error(`Domains.Domains doesn't support ${market} yet.`);
   return entry.info;
+}
+
+export function marketOffersAppraisal(market: MarketId): boolean {
+  return MARKETS[market]?.appraisal === true;
 }
 
 /** Builds adapters in place of the real ones (the demo's in-memory markets). */

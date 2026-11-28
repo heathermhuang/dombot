@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createHttpApi } from '../renderer/api/http';
 import { Miniflare, convertV4MiniflareOptions, Request } from 'miniflare';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -114,6 +115,77 @@ describe('new tenant schema bootstrap', () => {
     expect(health.alarmAt, JSON.stringify(health)).toBeNull();
     expect(health.maintenance.policy).toBe(true);
   });
+  it('returns stored exchange-rate rows through the browser client and pinned tenant engine', async () => {
+    const db = await create();
+    expect((await call()).status).toBe(200);
+    const day = '2026-11-27';
+    const row = { rates: { USD: 1.21 } };
+    await db
+      .prepare('INSERT INTO docs(ns,key,value,updated_at) VALUES(?,?,?,?)')
+      .bind('exchange-rates', day, JSON.stringify(row), Date.parse(day))
+      .run();
+    const prefix = '/w/' + workspace;
+    vi.stubGlobal('window', { location: { pathname: prefix + '/' } });
+    vi.stubGlobal('document', { addEventListener: vi.fn() });
+    const fetcher = vi.fn<typeof fetch>((input, init) =>
+      call(
+        String(input).slice(prefix.length),
+        String(init?.body),
+        'qualification',
+      ),
+    );
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      await expect(createHttpApi().getExchangeRates()).resolves.toEqual({
+        [day]: row,
+      });
+      expect(fetcher.mock.calls[0][0]).toBe(prefix + '/api/getExchangeRates');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('returns account-scoped queued and claimed targets through the signed legacy job read', async () => {
+    const db = await create();
+    expect((await call()).status).toBe(200);
+    const queued = { registrar: 'dynadot', domainName: 'same.example' };
+    const claimed = { ...queued, accountId: 'second-account' };
+    const stored = JSON.stringify({
+      id: 'legacy-bulk-fixture',
+      op: { kind: 'lock', locked: true },
+      status: 'running',
+      total: 2,
+      results: [],
+      counts: {},
+      startedAt: 1000,
+      finishedAt: null,
+      pending: [queued],
+      inFlight: [claimed],
+      cancelRequested: false,
+      notBefore: {},
+    });
+    await db
+      .prepare('INSERT INTO docs(ns,key,value,updated_at) VALUES(?,?,?,?)')
+      .bind('bulk-jobs', 'job', stored, 1000)
+      .run();
+    const response = await call(
+      '/api/getBulkJob',
+      JSON.stringify({ args: [] }),
+      'qualification',
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: {
+        status: 'running',
+        outstandingTargets: [claimed, { ...queued, accountId: 'dynadot' }],
+      },
+    });
+    expect(
+      await db
+        .prepare('SELECT value FROM docs WHERE ns=? AND key=?')
+        .bind('bulk-jobs', 'job')
+        .first('value'),
+    ).toBe(stored);
+  });
   it('rejects owner proofs and altered schema without writing tables', async () => {
     const db = await create();
     expect(
@@ -136,10 +208,11 @@ describe('new tenant schema bootstrap', () => {
           db.prepare(sql),
         ),
       );
-    for (const file of readdirSync('migrations')
-      .filter((file) => file.endsWith('.sql') && !file.startsWith('0013'))
-      .sort())
-      await apply(file);
+    const unlisted = '0013_unlisted_domain_inquiries.sql';
+    const migrations = readdirSync('migrations')
+      .filter((file) => file.endsWith('.sql'))
+      .sort();
+    for (const file of migrations) if (file < unlisted) await apply(file);
     await db.batch([
       db.prepare(
         "INSERT INTO sale_drafts(id,domain_hash,revision,operational_revision,availability,updated_at,sealed) VALUES('listing','digest','revision','operational','available',1,'draft')",
@@ -156,6 +229,9 @@ describe('new tenant schema bootstrap', () => {
       db.prepare(
         "INSERT INTO sales_outbox(id,dedupe_key,lead_id,kind,state,due_at,sealed,updated_at) VALUES('mail','dedupe','case','buyer-reply','accepted',1,'mail cipher',1)",
       ),
+      db.prepare(
+        "INSERT INTO sales_outbox(id,dedupe_key,lead_id,kind,state,attempts,lease_token,lease_expires_at,due_at,sealed,updated_at) VALUES('live-mail','live-dedupe','case','buyer-reply','leased',1,'legacy-lease',2,1,'live mail cipher',1)",
+      ),
     ]);
     const tables = [
       'sales_leads',
@@ -170,7 +246,7 @@ describe('new tenant schema bootstrap', () => {
         )
       ).map(({ results }) => results);
     const before = await read();
-    await apply('0013_unlisted_domain_inquiries.sql');
+    await apply(unlisted);
     expect(await read()).toEqual(before);
     expect(
       (
@@ -181,6 +257,11 @@ describe('new tenant schema bootstrap', () => {
           .first()
       ).required,
     ).toBe(0);
+    for (const file of migrations) if (file > unlisted) await apply(file);
+    expect(await read()).toEqual([
+      ...before.slice(0, 3),
+      before[3].map((row) => ({ ...row, claim_attempt_lease: null })),
+    ]);
     await db.prepare("DELETE FROM sale_drafts WHERE id='listing'").run();
     expect(await read()).toEqual([[], [], [], []]);
   });

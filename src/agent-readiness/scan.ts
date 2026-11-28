@@ -1,30 +1,11 @@
 import { canonicalDomain } from '../shared/publication';
 import { isPublicIpv4 } from '../shared/proxy';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 const types = { A: 1, AAAA: 28, TXT: 16, HTTPS: 65, SVCB: 64 };
 type DnsType = keyof typeof types;
 type DnsAnswer = { type: number; data: string };
 export type ProbeFetch = typeof fetch;
-
-export async function boundedText(response: Response, maxBytes: number) {
-  if (!response.body) return '';
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let size = 0;
-  let text = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
-      size += value.byteLength;
-      if (size > maxBytes) throw new Error('Response exceeds the scan limit');
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
 
 export function scanDomain(raw: string) {
   const value = raw.trim().replace(/\.$/, '');
@@ -59,7 +40,7 @@ export async function lookup(
     await response.body?.cancel();
     throw new Error('Public DNS unavailable');
   }
-  const data = JSON.parse(await boundedText(response, 32768)) as {
+  const data = JSON.parse(await readBoundedUtf8(response.body, 32768)) as {
     Status?: number;
     Answer?: DnsAnswer[];
   };
@@ -153,7 +134,7 @@ async function readPage(
     return {
       url,
       type,
-      text: await boundedText(response, 768 * 1024),
+      text: await readBoundedUtf8(response.body, 768 * 1024),
       links: response.headers.get('Link') ?? '',
     };
   }

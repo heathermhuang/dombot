@@ -5,6 +5,11 @@ import { assertDomainName, toAscii } from '../../shared/domain-name';
 import { userAgentHeaders } from '../app-info';
 import { Namespace } from '../storage/namespace';
 import { resolveRegistrar } from '../../shared/registrar-mapping';
+import {
+  hasExactRegistrationEvidence,
+  isFreshRegistrationObservation,
+  preferRegistrationObservation,
+} from '../../shared/registration-observation';
 
 // Public registration data for names that have left your accounts. Archive
 // uses it so created and expires keep moving after you no longer hold the
@@ -19,10 +24,14 @@ const creationEvidence = new Namespace<RegistrationLookup>(
   'registry-creation-dates',
   { cache: true },
 );
-const FRESH_MS = 24 * 60 * 60 * 1000;
 const CONCURRENCY = 4;
 const TIMEOUT_MS = 10_000;
 const REDIRECTOR = 'rdap.org';
+
+function exactEvidenceFor(name: string) {
+  const stored = creationEvidence.get(name);
+  return hasExactRegistrationEvidence(stored, name) ? stored : undefined;
+}
 
 interface RdapEvent {
   eventAction?: string;
@@ -40,10 +49,14 @@ interface RdapDoc {
   entities?: RdapEntity[];
 }
 
-function fresh(row: RegistrationLookup | undefined, now: number): boolean {
-  if (!row) return false;
-  const checked = Date.parse(row.checkedAt);
-  return Number.isFinite(checked) && now - checked < FRESH_MS;
+function observationFor(name: string, authoritative: boolean) {
+  const current = store.get(name);
+  if (!authoritative) return current;
+  const exact = exactEvidenceFor(name);
+  const usable = hasExactRegistrationEvidence(current, name)
+    ? current
+    : undefined;
+  return exact ? preferRegistrationObservation(name, usable, exact) : usable;
 }
 
 function eventDate(doc: RdapDoc, action: string): string | null {
@@ -132,36 +145,30 @@ async function queryRdap(
   authority?: string,
 ): Promise<RegistrationLookup | null> {
   let response: Response;
+  let url: string;
   try {
-    response = await fetch(
-      authority
-        ? new URL('domain/' + encodeURIComponent(name), authority).href
-        : `https://${REDIRECTOR}/domain/${encodeURIComponent(name)}`,
-      {
-        redirect: authority ? 'manual' : 'follow',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: {
-          accept: 'application/rdap+json, application/json',
-          ...userAgentHeaders(),
-        },
+    url = authority
+      ? new URL('domain/' + encodeURIComponent(name), authority).href
+      : `https://${REDIRECTOR}/domain/${encodeURIComponent(name)}`;
+    response = await fetch(url, {
+      redirect: authority ? 'manual' : 'follow',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: {
+        accept: 'application/rdap+json, application/json',
+        ...userAgentHeaders(),
       },
-    );
+    });
   } catch {
     return null;
   }
   const checkedAt = new Date().toISOString();
+  const exact = authority ? { domainName: name, rdapUrl: url } : {};
   // Only the registry's own 404 means the name is free; the redirector's is
   // unknown.
   if (response.status === 404 && (authority || !fromRedirector(response))) {
     return {
+      ...exact,
       registered: false,
-      ...(authority
-        ? {
-            domainName: name,
-            rdapUrl: new URL('domain/' + encodeURIComponent(name), authority)
-              .href,
-          }
-        : {}),
       registrar: null,
       registrarIanaId: null,
       reseller: null,
@@ -171,53 +178,53 @@ async function queryRdap(
     };
   }
   if (!response.ok) return null;
-  let doc: RdapDoc;
   try {
-    doc = (await readRdapJson(response)) as RdapDoc;
+    const payload = await readRdapJson(response);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      return null;
+    const doc = payload as RdapDoc;
+    // Ordinary lookups accept older responses without an explicit name.
+    // A supplied identity must match before we use any registration fields.
     if (
-      authority &&
+      (authority || Object.hasOwn(doc, 'ldhName')) &&
       (typeof doc.ldhName !== 'string' || toAscii(doc.ldhName) !== name)
     )
       return null;
+
+    const created = eventDate(doc, 'registration');
+    const expires = eventDate(doc, 'expiration');
+    if (authority) {
+      if (!Array.isArray(doc.events)) return null;
+      const registrationDates = new Set(
+        doc.events
+          .filter((event) => event?.eventAction === 'registration')
+          .map((event) => event.eventDate),
+      );
+      if (
+        registrationDates.size !== 1 ||
+        !created ||
+        !qualifyCreationDate({
+          createdDate: new Date(created),
+          expirationDate: expires ? new Date(expires) : null,
+        }).createdDate
+      )
+        return null;
+    }
+    const registrar = registrarOf(doc);
+    return {
+      ...exact,
+      registered: true,
+      registrar: registrar.name,
+      registrarIanaId: registrar.ianaId,
+      reseller: registrar.reseller,
+      created,
+      expires,
+      checkedAt,
+    };
   } catch {
+    // A malformed provider document leaves only this name unresolved.
     return null;
   }
-  if (authority) {
-    if (!Array.isArray(doc.events)) return null;
-    const registrationDates = new Set(
-      doc.events
-        .filter((e) => e?.eventAction === 'registration')
-        .map((e) => e.eventDate),
-    );
-    const created = eventDate(doc, 'registration'),
-      expires = eventDate(doc, 'expiration');
-    if (
-      registrationDates.size !== 1 ||
-      !created ||
-      !qualifyCreationDate({
-        createdDate: new Date(created),
-        expirationDate: expires ? new Date(expires) : null,
-      }).createdDate
-    )
-      return null;
-  }
-  const registrar = registrarOf(doc);
-  return {
-    registered: true,
-    ...(authority
-      ? {
-          domainName: name,
-          rdapUrl: new URL('domain/' + encodeURIComponent(name), authority)
-            .href,
-        }
-      : {}),
-    registrar: registrar.name,
-    registrarIanaId: registrar.ianaId,
-    reseller: registrar.reseller,
-    created: eventDate(doc, 'registration'),
-    expires: eventDate(doc, 'expiration'),
-    checkedAt,
-  };
 }
 
 async function pooled<T>(
@@ -257,12 +264,11 @@ export async function lookupRegistrations(
   const out: Record<string, RegistrationLookup> = {};
   const stale: string[] = [];
   for (const key of keys) {
-    const cached = store.get(key);
+    const cached = observationFor(key, options.authoritative === true);
     if (
       !options.refresh &&
-      fresh(cached, now) &&
       cached &&
-      (!options.authoritative || (cached.domainName === key && cached.rdapUrl))
+      isFreshRegistrationObservation(cached.checkedAt, now)
     )
       out[key] = withMappedRegistrar(cached);
     else stale.push(key);
@@ -282,24 +288,27 @@ export async function lookupRegistrations(
     }
     const row = await queryRdap(key, authority);
     if (!row) return;
-    await store.set(key, row);
-    if (options.authoritative) await creationEvidence.set(key, row);
-    out[key] = withMappedRegistrar(row);
+    if (preferRegistrationObservation(key, store.get(key), row) === row)
+      await store.set(key, row);
+    if (options.authoritative) {
+      if (
+        preferRegistrationObservation(key, exactEvidenceFor(key), row) === row
+      )
+        await creationEvidence.set(key, row);
+      out[key] = withMappedRegistrar(exactEvidenceFor(key) ?? row);
+    } else {
+      out[key] = withMappedRegistrar(store.get(key) ?? row);
+    }
   });
   return out;
 }
 
-/**
- * What the last lookup said about each name being registered, from the cache
- * alone (no network): `toAscii` name → registered. Archive's Deleted label
- * reads it outside the app (MCP, export).
- */
-export function cachedRegistered(): Map<string, boolean> {
-  const out = new Map<string, boolean>();
-  for (const [key, row] of Object.entries(store.all()))
-    if (row && typeof row.registered === 'boolean')
-      out.set(key, row.registered);
-  return out;
+/** Current cached registration evidence for one name, without a lookup. */
+export function cachedRegistrationLookup(
+  name: string,
+): RegistrationLookup | undefined {
+  const row = store.get(toAscii(name));
+  if (typeof row?.registered === 'boolean') return withMappedRegistrar(row);
 }
 
 /** Store lookups as if just fetched (the demo, whose names aren't real). */
@@ -318,11 +327,9 @@ export function cachedRegistryCreation(
 ): Pick<Domain, 'createdDate' | 'createdDateSource'> | null {
   if (!creationEvidence.loaded) return null;
   const key = toAscii(domain),
-    row = creationEvidence.get(key);
+    row = exactEvidenceFor(key);
   if (
     !row?.registered ||
-    row.domainName !== key ||
-    !row.rdapUrl ||
     !row.created ||
     !Number.isFinite(Date.parse(row.checkedAt)) ||
     Date.parse(row.checkedAt) > Date.now() + 86_400_000

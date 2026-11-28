@@ -1,20 +1,47 @@
 import { z } from 'zod';
-import { SalesHostnames, salesDns, type HostBinding } from './sales-hostnames';
+import {
+  SalesHostnames,
+  salesDns,
+  salesHostnameDetachStarted,
+  type HostBinding,
+} from './sales-hostnames';
 import { certificateInstructions } from './portfolio-domain-provider';
 import { canonicalDomain } from '../shared/publication';
 import { type LanderHostingPlan } from '../shared/lander-connection';
-import { claimHostname, rememberHostnameProvider } from './hostname-claims';
+import {
+  claimHostname,
+  finishAcknowledgedSalesDetach,
+  holdLanderCleanupClaim,
+  rememberHostnameProvider,
+  requireLanderCleanupClaim,
+  salesHostnameCreateIntentPath,
+} from './hostname-claims';
 import { workspaceSchema } from './workspaces';
 import { salesHostingProvider } from './sales-hosting-provider';
 import {
   dynadotDnsSetupScope,
   dynadotDnsSetupScopeSchema,
 } from '../shared/dynadot-dns-setup';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
+import {
+  readCloudflareCustomHostnameDeletion,
+  readCloudflareCustomHostnameFailure,
+} from './cloudflare-custom-hostname-outcomes';
+import {
+  readCloudflareWorkerRouteReceipt,
+  readCloudflareWorkerRoutes,
+  removeCloudflareWorkerRoute,
+} from './cloudflare-worker-route-receipt';
 
 interface ConnectionHost extends HostBinding {
   connection_key: string | null;
   connection_route_id: string | null;
   connection_intent: string | null;
+}
+interface ZoneOperation {
+  releaseIntent?: () => Promise<unknown>;
+  authorize?: () => Promise<void>;
 }
 const providerSchema = z
   .object({
@@ -111,62 +138,80 @@ export class LanderHosting {
       );
     canonicalDomain(this.env.LANDER_QUALIFIED_CNAME_TARGET);
   }
-  async zoneCall(path: string, method = 'GET', body?: unknown) {
+  private async sendZoneRequest(
+    path: string,
+    method: string,
+    body?: unknown,
+    operation?: ZoneOperation,
+  ) {
     const provider = salesHostingProvider(this.env);
-    if (method !== 'GET') await this.fence();
-    const r = await this.fetcher(
-      `https://api.cloudflare.com/client/v4/zones/${provider.zoneId}${path}`,
-      {
-        method,
-        headers: {
-          Authorization: `Bearer ${provider.token}`,
-          'Content-Type': 'application/json',
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(10000),
-      },
-    );
-    if (
-      r.status === 404 &&
-      /^\/custom_hostnames\/[a-f0-9-]+$/.test(path) &&
-      ['GET', 'DELETE'].includes(method)
-    ) {
-      await r.body?.cancel();
-      return { result: null, result_info: undefined, responseStatus: r.status };
-    }
-    const reader = r.body?.getReader(),
-      decoder = new TextDecoder();
-    let text = '',
-      size = 0;
-    if (reader)
+    if (method !== 'GET') {
       try {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.length;
-          if (size > 1000000)
-            throw Error('Hosting reply exceeded its safety limit.');
-          text += decoder.decode(chunk.value, { stream: true });
-        }
-        text += decoder.decode();
+        await this.fence();
+        await operation?.authorize?.();
       } catch (error) {
-        await reader.cancel().catch(() => {});
+        await operation?.releaseIntent?.();
         throw error;
       }
+    }
+    return sendCloudflareZoneRequest(this.fetcher, provider, path, method, {
+      body,
+    });
+  }
+  async zoneCall(
+    path: string,
+    method = 'GET',
+    body?: unknown,
+    operation?: ZoneOperation,
+  ): Promise<{
+    result: unknown;
+    result_info?: { total_count: number };
+    responseStatus: number;
+  }> {
+    const r = await this.sendZoneRequest(path, method, body, operation);
+    if (method === 'POST' && path === '/custom_hostnames' && !r.ok) {
+      if ((await readCloudflareCustomHostnameFailure(r)) === 'rejected')
+        await operation?.releaseIntent?.();
+      throw new HostingProviderReplyError(r.status);
+    }
+    if (method === 'POST' && path === '/workers/routes') {
+      const route = await readCloudflareWorkerRouteReceipt(r);
+      if (!route) throw new HostingProviderReplyError(r.status);
+      return {
+        result: route,
+        result_info: undefined,
+        responseStatus: r.status,
+      };
+    }
+    const retainedId = /^\/custom_hostnames\/([a-f0-9-]+)$/.exec(path)?.[1];
+    if (retainedId && method === 'DELETE') {
+      const outcome = await readCloudflareCustomHostnameDeletion(r, retainedId);
+      if (
+        outcome === 'removed' ||
+        (outcome === 'verify' && (await this.zoneCall(path)).result === null)
+      )
+        return { result: null, responseStatus: r.status };
+      throw new HostingProviderReplyError(r.status);
+    }
+    if (retainedId && method === 'GET' && r.status !== 200) {
+      if (
+        r.status === 404 &&
+        (await readCloudflareCustomHostnameFailure(r)) === 'missing'
+      )
+        return { result: null, responseStatus: r.status };
+      throw new HostingProviderReplyError(r.status);
+    }
+    const text = await readBoundedUtf8(
+      r.body,
+      1000000,
+      'Hosting reply exceeded its safety limit.',
+    );
     let decoded: unknown;
     try {
       decoded = JSON.parse(text);
     } catch {
       throw new HostingProviderReplyError(r.status);
     }
-    if (
-      method === 'GET' &&
-      r.ok &&
-      decoded === null &&
-      /^\/custom_hostnames\/[a-f0-9-]+$/.test(path)
-    )
-      return { result: null, result_info: undefined, responseStatus: r.status };
     const value = z
       .object({
         success: z.literal(true),
@@ -175,7 +220,15 @@ export class LanderHosting {
       })
       .safeParse(decoded);
     if (!r.ok || !value.success) throw new HostingProviderReplyError(r.status);
+    if (retainedId && method === 'GET' && value.data.result == null)
+      throw new HostingProviderReplyError(r.status);
     return { ...value.data, responseStatus: r.status };
+  }
+  private async workerRoutes() {
+    const response = await this.sendZoneRequest('/workers/routes', 'GET');
+    const routes = await readCloudflareWorkerRoutes(response);
+    if (!routes) throw new HostingProviderReplyError(response.status);
+    return routes;
   }
   /** Fixed current-fixture inspection only; no credentials, IDs, proofs or mutations. */
   async inspectQualification() {
@@ -288,7 +341,19 @@ export class LanderHosting {
     id: string,
     justCreated = false,
   ) {
-    const value = (await this.zoneCall(`/custom_hostnames/${id}`)).result;
+    const value = await this.zoneCall(`/custom_hostnames/${id}`).then(
+      (reply) => reply.result,
+      (error: unknown) => {
+        // Preparation can recover a positive, exact match from the list.
+        // These by-ID replies do not confirm absence for cleanup.
+        if (
+          error instanceof HostingProviderReplyError &&
+          [200, 404].includes(error.providerStatus)
+        )
+          return null;
+        throw error;
+      },
+    );
     if (value === null) {
       const listed = z
         .array(providerSchema)
@@ -342,7 +407,7 @@ export class LanderHosting {
   ): Promise<LanderHostingPlan[]> {
     this.qualified(workspace, domain);
     const correlated = this.env.LANDER_CUSTOM_METADATA_QUALIFIED === 'true';
-    const controller = new SalesHostnames(this.env, this.fetcher),
+    const controller = new SalesHostnames(this.env, this.fetcher, this.fence),
       plans: LanderHostingPlan[] = [];
     for (const hostname of [domain, `www.${domain}`]) {
       let row = await this.env.CONTROL_DB.prepare(
@@ -354,16 +419,18 @@ export class LanderHosting {
         throw Error(
           'An existing hostname setup is preserved. Review or detach it before a new connection.',
         );
+      if (row?.status === 'detaching')
+        throw Error('Hostname revocation is still in progress.');
       if (!row || row.connection_key !== generation) {
-        await this.fence();
         const plan = await controller.plan(
           workspace,
           listing,
           hostname,
           domain,
+          'lander',
         );
         row = await this.env.CONTROL_DB.prepare(
-          "UPDATE sales_hostnames SET connection_key=?,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status='pending-proof' RETURNING *",
+          `UPDATE sales_hostnames SET connection_key=?,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status='pending-proof' AND json_type(plan,'${salesHostnameCreateIntentPath}') IS NULL RETURNING *`,
         )
           .bind(generation, hostname, workspace, listing, plan.epoch)
           .first<ConnectionHost>();
@@ -376,6 +443,7 @@ export class LanderHosting {
       )
         throw Error('Hostname generation changed.');
       const claim = `${workspace}:${listing}:${row.epoch}`;
+      await this.fence();
       await claimHostname(
         this.env.CONTROL_DB,
         hostname,
@@ -431,6 +499,8 @@ export class LanderHosting {
             throw Error(
               'Qualified hostname capacity is unavailable. No paid entitlement was added.',
             );
+          await this.fence();
+          const epoch = row.epoch;
           const admitted = await this.env.CONTROL_DB.prepare(
             "UPDATE sales_hostnames SET connection_intent='create-hostname' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent IS NULL RETURNING hostname",
           )
@@ -440,17 +510,29 @@ export class LanderHosting {
             throw Error('Hostname creation is already in progress.');
           provider = providerSchema.parse(
             (
-              await this.zoneCall('/custom_hostnames', 'POST', {
-                hostname,
-                ...(correlated
-                  ? { custom_metadata: { domains_connection: generation } }
-                  : {}),
-                ssl: {
-                  method: 'txt',
-                  type: 'dv',
-                  settings: { min_tls_version: '1.2' },
+              await this.zoneCall(
+                '/custom_hostnames',
+                'POST',
+                {
+                  hostname,
+                  ...(correlated
+                    ? { custom_metadata: { domains_connection: generation } }
+                    : {}),
+                  ssl: {
+                    method: 'txt',
+                    type: 'dv',
+                    settings: { min_tls_version: '1.2' },
+                  },
                 },
-              })
+                {
+                  releaseIntent: () =>
+                    this.env.CONTROL_DB.prepare(
+                      "UPDATE sales_hostnames SET connection_intent=NULL WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-hostname' AND provider_id IS NULL",
+                    )
+                      .bind(hostname, epoch, generation)
+                      .run(),
+                },
+              )
             ).result,
           );
           justCreated = true;
@@ -514,17 +596,11 @@ export class LanderHosting {
       // already belong to this retained intent; never adopt foreign resources.
       let routeId = row.connection_route_id;
       if (!routeId) {
-        const routes = z
-          .array(
-            z.object({
-              id: z.string(),
-              pattern: z.string(),
-              script: z.string().nullable().optional(),
-            }),
-          )
-          .parse((await this.zoneCall('/workers/routes')).result);
+        const routes = await this.workerRoutes();
         if (routes.some((r) => r.pattern === hostname + '/*'))
           throw Error('An existing edge route needs ownership reconciliation.');
+        await this.fence();
+        const epoch = row.epoch;
         const admitted = await this.env.CONTROL_DB.prepare(
           "UPDATE sales_hostnames SET connection_intent='create-route' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent!='create-route' RETURNING hostname",
         )
@@ -539,10 +615,22 @@ export class LanderHosting {
           })
           .parse(
             (
-              await this.zoneCall('/workers/routes', 'POST', {
-                pattern: hostname + '/*',
-                script: 'domains-sales-lander',
-              })
+              await this.zoneCall(
+                '/workers/routes',
+                'POST',
+                {
+                  pattern: hostname + '/*',
+                  script: 'domains-sales-lander',
+                },
+                {
+                  releaseIntent: () =>
+                    this.env.CONTROL_DB.prepare(
+                      "UPDATE sales_hostnames SET connection_intent='prepared-hostname' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-route' AND connection_route_id IS NULL",
+                    )
+                      .bind(hostname, epoch, generation)
+                      .run(),
+                },
+              )
             ).result,
           );
         routeId = route.id;
@@ -588,6 +676,7 @@ export class LanderHosting {
     revision: string,
   ) {
     this.qualified(workspace, domain);
+    const controller = new SalesHostnames(this.env, this.fetcher, this.fence);
     let ready = true,
       certificates = true;
     for (const host of hosts) {
@@ -596,7 +685,7 @@ export class LanderHosting {
       )
         .bind(host.hostname, workspace, listing, host.epoch, generation)
         .first<ConnectionHost>();
-      if (!row?.provider_id || row.status === 'detached')
+      if (!row?.provider_id || salesHostnameDetachStarted(row.status))
         throw Error('Hostname generation changed.');
       const provider = providerSchema.parse(
         (await this.zoneCall('/custom_hostnames/' + row.provider_id)).result,
@@ -622,10 +711,10 @@ export class LanderHosting {
         throw new LanderCertificatePlanChanged(
           'Certificate validation changed; review the updated DNS records.',
         );
-      const certificateValidation = await new SalesHostnames(
-        this.env,
-        this.fetcher,
-      ).recheckCertificate(row, provider, this.fence);
+      const certificateValidation = await controller.recheckCertificate(
+        row,
+        provider,
+      );
       await this.env.CONTROL_DB.prepare(
         'UPDATE sales_hostnames SET connection_receipt=? WHERE hostname=? AND epoch=? AND connection_key=?',
       )
@@ -673,8 +762,7 @@ export class LanderHosting {
           continue;
         }
       }
-      await this.fence();
-      const result = await new SalesHostnames(this.env, this.fetcher).activate(
+      const result = await controller.activate(
         workspace,
         listing,
         host.hostname,
@@ -770,11 +858,9 @@ export class LanderHosting {
           'An unknown edge-route creation must reconcile before preparation cleanup.',
         );
       const base =
-        row.status === 'control-lost'
+        row.status === 'control-lost' || salesHostnameDetachStarted(row.status)
           ? row.epoch - 1
-          : row.status === 'detached'
-            ? row.epoch - 1
-            : row.epoch;
+          : row.epoch;
       await this.finishRestore(workspace, listing, generation, [
         { hostname: row.hostname, epoch: base },
       ]);
@@ -787,6 +873,7 @@ export class LanderHosting {
     generation: string,
     hosts: Pick<LanderHostingPlan, 'hostname' | 'epoch'>[],
   ) {
+    const controller = new SalesHostnames(this.env, this.fetcher, this.fence);
     for (const host of hosts) {
       const row = await this.env.CONTROL_DB.prepare(
         'SELECT * FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND connection_key=?',
@@ -798,58 +885,90 @@ export class LanderHosting {
         !(
           row.epoch === host.epoch ||
           (row.status === 'control-lost' && row.epoch === host.epoch + 1) ||
-          (row.status === 'detached' &&
+          (salesHostnameDetachStarted(row.status) &&
             [host.epoch + 1, host.epoch + 2].includes(row.epoch))
         )
       )
         throw Error('Restore hostname generation changed.');
-      await this.fence();
-      if (row.status !== 'detached')
-        await new SalesHostnames(this.env, this.fetcher).detach(
-          workspace,
-          listing,
-          host.hostname,
-          row.epoch,
+      const revoked = await controller.revokeBinding(
+        workspace,
+        listing,
+        host.hostname,
+        row.epoch,
+        generation,
+      );
+      const retained = {
+        hostname: host.hostname,
+        listing_id: listing,
+        epoch: revoked.epoch,
+        connection_key: generation,
+        provider_id: revoked.provider_id,
+        connection_route_id: revoked.connection_route_id ?? null,
+      };
+      if (
+        (!retained.provider_id &&
+          revoked.connection_intent === 'create-hostname') ||
+        (!retained.connection_route_id &&
+          revoked.connection_intent === 'create-route')
+      )
+        throw Error(
+          'An unknown provider creation must reconcile before cleanup.',
         );
-      if (row.connection_route_id) {
-        const routes = z
-            .array(
-              z.object({
-                id: z.string(),
-                pattern: z.string(),
-                script: z.string().nullable().optional(),
-              }),
-            )
-            .parse((await this.zoneCall('/workers/routes')).result),
-          route = routes.find((r) => r.id === row.connection_route_id);
-        if (route) {
-          if (
-            route.pattern !== host.hostname + '/*' ||
-            route.script !== 'domains-sales-lander'
-          )
-            throw Error('Restore route identity changed.');
-          await this.zoneCall(
-            '/workers/routes/' + encodeURIComponent(route.id),
-            'DELETE',
-          );
-        }
+      const hasResources =
+        retained.provider_id !== null || retained.connection_route_id !== null;
+      const db = this.env.CONTROL_DB;
+      if (hasResources) {
+        await this.fence();
+        await holdLanderCleanupClaim(db, workspace, retained);
       }
-      if (row.provider_id) {
+      const cleanup = {
+        authorize: () => requireLanderCleanupClaim(db, workspace, retained),
+      };
+      if (retained.connection_route_id) {
+        const outcome = await removeCloudflareWorkerRoute(
+          {
+            id: retained.connection_route_id,
+            pattern: host.hostname + '/*',
+            script: 'domains-sales-lander',
+          },
+          () => this.workerRoutes(),
+          (path) => this.sendZoneRequest(path, 'DELETE', undefined, cleanup),
+        );
+        if (outcome === 'mismatch')
+          throw Error('Restore route identity changed.');
+        if (outcome === 'unknown')
+          throw Error('Restore route deletion awaits provider confirmation.');
+      }
+      if (retained.provider_id) {
         const value = (
-          await this.zoneCall('/custom_hostnames/' + row.provider_id)
+          await this.zoneCall('/custom_hostnames/' + retained.provider_id)
         ).result;
-        if (value) {
+        if (value !== null) {
           const provider = providerSchema.parse(value);
           if (
+            provider.id !== retained.provider_id ||
             provider.hostname !== host.hostname ||
             ((this.env.LANDER_CUSTOM_METADATA_QUALIFIED === 'true' ||
               provider.custom_metadata?.domains_connection !== undefined) &&
               provider.custom_metadata?.domains_connection !== generation)
           )
             throw Error('Restore provider identity changed.');
-          await this.zoneCall('/custom_hostnames/' + row.provider_id, 'DELETE');
+          await this.zoneCall(
+            '/custom_hostnames/' + retained.provider_id,
+            'DELETE',
+            undefined,
+            cleanup,
+          );
         }
       }
+      await this.fence();
+      if (hasResources)
+        await requireLanderCleanupClaim(db, workspace, retained);
+      const [completed] = await finishAcknowledgedSalesDetach(db, workspace, {
+        kind: 'lander',
+        binding: retained,
+      });
+      if (!completed) throw Error('Lander cleanup ownership changed.');
     }
     return 'detached';
   }

@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import { assertDomainName } from '../../../shared/domain-name';
 import {
   AtomClient,
@@ -304,21 +305,6 @@ export function checkAtomChange(change: MarketListingChange): void {
   }
 }
 
-function failed(
-  name: string,
-  code: string,
-  message: string,
-): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
-}
-
 /**
  * Sold names stay in Atom's list as "Transfer Complete" (observed). They
  * aren't live listings: never reprice, re-add or change them.
@@ -328,7 +314,7 @@ function isSold(l: AtomListing): boolean {
 }
 
 function soldResult(name: string): MarketWriteResult {
-  return failed(
+  return failedMarketWrite(
     name,
     'SOLD',
     `${name} sold on Atom, so its listing can't be changed there.`,
@@ -455,7 +441,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
       if (current && isSold(current)) return soldResult(name);
       if (!current) {
         if (price === undefined) {
-          return failed(
+          return failedMarketWrite(
             name,
             'NO_PRICE',
             'Give a price to list a name on Atom.',
@@ -517,7 +503,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
         if (done.includes('price') && after?.price === current?.price) {
           const shown =
             current?.price == null ? 'Make an Offer' : `$${current.price}`;
-          return failed(
+          return failedMarketWrite(
             name,
             'NOT_APPLIED',
             `Atom said it saved the price, but the listing still shows ${shown}. Change it on atom.com.${
@@ -541,7 +527,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
     } catch (error) {
       const e = errorOf(error);
       const partial = done.length ? ` (already saved: ${done.join(', ')})` : '';
-      return failed(name, e.code, `${e.message}${partial}`);
+      return failedMarketWrite(name, e.code, `${e.message}${partial}`);
     }
   }
 
@@ -570,7 +556,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
         }
         if (current?.type === 'premium') {
           out.push(
-            failed(
+            failedMarketWrite(
               name,
               'PREMIUM',
               'Atom removes Premium listings only on a 7-day notice: ask Atom support (service@atom.com).',
@@ -589,7 +575,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
         });
       } catch (error) {
         const e = errorOf(error);
-        out.push(failed(name, e.code, e.message));
+        out.push(failedMarketWrite(name, e.code, e.message));
       }
     }
     return out;
@@ -629,7 +615,11 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
       const dollars = amount ? wholeDollars('discount', amount) : 0;
       const current = await this.client.getListing(key);
       if (!current)
-        return failed(key, 'NOT_LISTED', 'Not listed on this Atom account.');
+        return failedMarketWrite(
+          key,
+          'NOT_LISTED',
+          'Not listed on this Atom account.',
+        );
       if (isSold(current)) return soldResult(key);
       if (current.price === null) {
         unsupported(
@@ -671,7 +661,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
       };
     } catch (error) {
       const e = errorOf(error);
-      return failed(key, e.code, e.message);
+      return failedMarketWrite(key, e.code, e.message);
     }
   }
 
@@ -693,7 +683,7 @@ export class AtomAdapter implements MarketAdapter, AtomActions {
       };
     } catch (error) {
       const e = errorOf(error);
-      return failed(key, e.code, e.message);
+      return failedMarketWrite(key, e.code, e.message);
     }
   }
 

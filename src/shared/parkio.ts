@@ -1,8 +1,10 @@
+import { sha256Hex } from './sha256';
 import { z } from 'zod';
-import { parseCsv } from './csv';
+import { hasStrictCsvQuoting, parseCsv } from './csv';
 import { assertDomainName, toAscii } from './domain-name';
 import { importedRow } from './imported-domains';
-import type { Domain } from './ipc';
+import type { Domain } from './domain';
+import { collectBoundedBytes } from './bounded-bytes';
 
 export const PARKIO_MAX_BYTES = 2 * 1024 * 1024;
 export const PARKIO_MAX_ROWS = 10000;
@@ -14,6 +16,27 @@ export class ParkioError extends Error {
     super(code);
   }
 }
+/** Read a Park.io document within the byte budget before validating UTF-8. */
+export async function readParkioResponseText(
+  body: ReadableStream<Uint8Array> | null,
+  BodyError: new (
+    code: 'empty_response' | 'export_too_large',
+  ) => Error = ParkioError,
+): Promise<string> {
+  const reader = body?.getReader();
+  if (!reader) throw new BodyError('empty_response');
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await collectBoundedBytes(reader, PARKIO_MAX_BYTES);
+    if (!bytes) throw new BodyError('export_too_large');
+  } finally {
+    await reader.cancel();
+  }
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+    bytes,
+  );
+}
+
 const day = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -179,32 +202,7 @@ export function parseParkioExport(
   if (new TextEncoder().encode(text).length > PARKIO_MAX_BYTES)
     throw new ParkioError('export_too_large');
   const clean = text.replace(/^\uFEFF/, '');
-  let quoted = false,
-    start = true,
-    after = false;
-  for (let i = 0; i < clean.length; i++) {
-    const c = clean[i];
-    if (quoted) {
-      if (c === '"') {
-        if (clean[i + 1] === '"') i++;
-        else {
-          quoted = false;
-          after = true;
-        }
-      }
-    } else if (c === ',' || c === '\r' || c === '\n') {
-      start = true;
-      after = false;
-    } else if (c === '"') {
-      if (!start || after) throw new ParkioError('invalid_csv');
-      quoted = true;
-      start = false;
-    } else {
-      if (after) throw new ParkioError('invalid_csv');
-      start = false;
-    }
-  }
-  if (quoted) throw new ParkioError('invalid_csv');
+  if (!hasStrictCsvQuoting(clean)) throw new ParkioError('invalid_csv');
   const [head, ...rows] = parseCsv(clean);
   if (JSON.stringify(head?.map((s) => s.trim())) !== JSON.stringify(headers))
     throw new ParkioError('schema_changed');
@@ -300,15 +298,7 @@ export async function parkioContentHash(records: ParkioRecord[]) {
       missing: missingSince !== null,
     }),
   );
-  return Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(JSON.stringify(values)),
-      ),
-    ),
-    (b) => b.toString(16).padStart(2, '0'),
-  ).join('');
+  return await sha256Hex(JSON.stringify(values));
 }
 export function parkioRows(
   sources: { source: ParkioSource; records: ParkioRecord[] }[],

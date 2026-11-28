@@ -418,7 +418,18 @@ describe('ownership', () => {
       META,
       { ownership: 'archive', nameContains: 'gone' },
       ownership,
-      { registered: new Map([['gone.com', false]]) },
+      {
+        registration: (key) =>
+          key === 'gone.com'
+            ? {
+                registered: false,
+                registrar: null,
+                created: null,
+                expires: null,
+                checkedAt: '2026-11-27',
+              }
+            : undefined,
+      },
     );
     expect(deleted.rows[0].archiveLabel).toBe('deleted');
   });

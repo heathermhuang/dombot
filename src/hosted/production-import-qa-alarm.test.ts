@@ -113,11 +113,13 @@ it('native lease alarm cleans an abandoned account and its journal without touch
     async () => expect((await readQaRun(db, run.run_id))?.state).toBe('retry'),
     { timeout: 5000, interval: 50 },
   );
+  const retryAt = (await readQaRun(db, run.run_id))?.next_cleanup_at;
+  expect(retryAt).toBeGreaterThan(Date.now());
   await vi.waitFor(
     async () =>
-      expect(
-        Number((await call(run.workspace_id, 'inspect')).body.alarm),
-      ).toBeGreaterThan(Date.now()),
+      expect((await call(run.workspace_id, 'inspect')).body.alarm).toBe(
+        retryAt,
+      ),
     { timeout: 5000, interval: 50 },
   );
   await db

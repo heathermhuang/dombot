@@ -14,6 +14,7 @@ import { configureStore, hydrateStores } from '../core/storage/namespace';
 import { createAccount } from '../core/services/accounts';
 import { DynadotDnsSetup } from './dynadot-dns-setup';
 import { SalesStore } from './sales-store';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { exportLanderRecovery, landerRecoverySchema } from './lander-backup';
 import { dynadotDnsSetupScope } from '../shared/dynadot-dns-setup';
 let runtime: Miniflare,
@@ -112,11 +113,12 @@ beforeAll(async () => {
     }),
   );
   db = await runtime.getD1Database('DB');
-  await db.exec(
-    readFileSync('migrations/0012_lander_connections.sql', 'utf8')
-      .replace(/^--.*$/gm, '')
-      .replace(/\n/g, ' '),
-  );
+  for (const migration of ['0001_docs.sql', '0012_lander_connections.sql'])
+    await db.exec(
+      readFileSync('migrations/' + migration, 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/\n/g, ' '),
+    );
 }, 30000);
 afterAll(async () => runtime?.dispose());
 beforeEach(async () => {
@@ -193,6 +195,61 @@ it('uses the stored API connection once, retains encrypted rollback configuratio
   await new DynadotDnsSetup(env, fetcher).initialize(requestId, true);
   expect(writes).toBe(1);
 });
+it.each(['remove the lock', 'expire the scope'] as const)(
+  'stops the single-domain Dynadot write when another request can %s at final admission',
+  async (action) => {
+    const connectionDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            if (action === 'remove the lock')
+              await target
+                .prepare('DELETE FROM lander_domain_locks WHERE job_id=?')
+                .bind(requestId)
+                .run();
+            else {
+              const scope = JSON.parse(env.DYNDNS_SETUP_FIXTURE!);
+              env.DYNDNS_SETUP_FIXTURE = JSON.stringify({
+                ...scope,
+                expiresAt: 1,
+              });
+            }
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    env.DB = connectionDb;
+    const store = await SalesStore.from(env);
+    const { store: documents } = await openTenantDocuments(
+      connectionDb,
+      store.root,
+    );
+    await documents.put('registrar-credentials', 'dynadot', {
+      apiKey: 'fixture-key',
+      apiSecret: 'fixture-secret',
+    });
+    configureStore(documents);
+    await hydrateStores();
+
+    await expect(
+      new DynadotDnsSetup(env, fetcher).initialize(requestId, true),
+    ).rejects.toMatchObject({
+      code: 'DNS_LEASE',
+      uncertain: false,
+    });
+    expect(writes).toBe(0);
+    expect(await exportLanderRecovery(store)).toMatchObject([
+      { payload: { snapshot: { settings: { phase: 'rejected' } } } },
+    ]);
+    expect(
+      await db.prepare('SELECT count(*) n FROM lander_domain_locks').first(),
+    ).toEqual({ n: 0 });
+  },
+  12000,
+);
+
 it.each([
   'disabled',
   'other-workspace',

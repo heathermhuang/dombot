@@ -1,8 +1,11 @@
+import { retryMarketRequest } from '../request-retry';
+import { requestMarketText } from '../request-transport';
+import { DYNADOT_RETRY_FALLBACK_SECONDS } from '../../../shared/dynadot-rate-limit';
+import { encodeBase64 } from '../../../shared/base64.mjs';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
 import {
   RateLimiter,
-  pacedFetch,
   realClock,
   sharedLimiter,
   type Clock,
@@ -21,7 +24,7 @@ import {
   asciiName,
   cents,
   dataOf,
-  envelopeCode,
+  dynadotResponseStatus,
   listingTypeParam,
   listOf,
   messageOf,
@@ -72,32 +75,6 @@ export function dynadotLimiter(
   );
 }
 
-/**
- * A fetch for the registrar side's calls on a Dynadot key (registrar-client
- * takes one): it waits its turn on the key's limiter, and a 429, as the
- * status or Dynadot's envelope code, pauses the limiter for the market
- * client too.
- */
-export function dynadotPacedFetch(
-  key: string,
-  inner: typeof fetch = (...args) => fetch(...args),
-): typeof fetch {
-  return pacedFetch(dynadotLimiter(key), inner, {
-    pauseMs: RATE_LIMIT_PAUSE_MS,
-    rateLimited: async (response) => {
-      if (response.status === 429) return true;
-      if (!response.ok) return false;
-      try {
-        return envelopeCode(JSON.parse(await response.clone().text())) === 429;
-      } catch {
-        return false;
-      }
-    },
-  });
-}
-
-/** How long to hold off after a 429 that doesn't say: Dynadot's message says 60 seconds. */
-const RATE_LIMIT_PAUSE_MS = 60_000;
 /** A call slower than this is logged (by endpoint only). */
 const SLOW_CALL_MS = 5_000;
 /** A walk stops here whatever Dynadot says, in case it ignores `page`. */
@@ -134,9 +111,7 @@ async function hmacBase64(key: CryptoKey, message: string): Promise<string> {
     key,
     new TextEncoder().encode(message),
   );
-  let binary = '';
-  for (const byte of new Uint8Array(sig)) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return encodeBase64(new Uint8Array(sig));
 }
 
 export class DynadotClient {
@@ -147,7 +122,7 @@ export class DynadotClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: DynadotClientOptions) {
@@ -172,7 +147,7 @@ export class DynadotClient {
     this.limiter =
       options.limiter ??
       dynadotLimiter(options.limiterKey ?? this.apiKey.slice(0, 8), this.clock);
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? 30_000;
   }
 
@@ -439,22 +414,15 @@ export class DynadotClient {
   }
 
   /** A GET, retried with backoff when it's worth it. */
-  private async call(pathAndQuery: string): Promise<unknown> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send('GET', pathAndQuery);
-      } catch (error) {
-        const retry =
-          error instanceof DynadotError &&
-          error.retryable &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        // A 429 already paused the limiter; the next take() waits it out.
-        if (error.code !== 'RATE_LIMITED') {
-          await this.clock.sleep(2000 * 2 ** attempt);
-        }
-      }
-    }
+  private call(pathAndQuery: string): Promise<unknown> {
+    return retryMarketRequest(() => this.send('GET', pathAndQuery), {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure(error) {
+        if (!(error instanceof DynadotError) || !error.retryable) return 'stop';
+        return error.code === 'RATE_LIMITED' ? 'paced' : 'backoff';
+      },
+    });
   }
 
   private async send(
@@ -468,60 +436,57 @@ export class DynadotClient {
       `${this.apiKey}\n${pathAndQuery}\n\n${bodyText}`,
     );
     const endpoint = pathAndQuery.split('?')[0];
-    // The answer is read inside the turn: the key's next request, the
-    // registrar side's included, waits for this one to finish.
-    const { response, raw, started } = await this.limiter.run(async () => {
-      const started = this.clock.now();
-      let response: Response;
-      try {
-        response = await this.fetchImpl(`${this.baseUrl}${pathAndQuery}`, {
-          method,
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/json',
-            authorization: `Bearer ${this.apiKey}`,
-            'x-signature': signature,
-            ...this.userAgent,
+    // The next request on this key waits for the response and its cooldown.
+    const { response, parsed, status, took } = await this.limiter.run(
+      async () => {
+        const started = this.clock.now();
+        const { response, text: raw } = await requestMarketText(
+          () =>
+            this.fetchImpl(`${this.baseUrl}${pathAndQuery}`, {
+              method,
+              headers: {
+                accept: 'application/json',
+                'content-type': 'application/json',
+                authorization: `Bearer ${this.apiKey}`,
+                'x-signature': signature,
+                ...this.userAgent,
+              },
+              ...(body === undefined ? {} : { body: bodyText }),
+              signal: AbortSignal.timeout(this.timeoutMs),
+            }),
+          (code) => {
+            const timedOut = code === 'TIMEOUT';
+            if (timedOut)
+              console.warn(`[dynadot] ${method} ${endpoint} timed out`);
+            return new DynadotError(
+              code,
+              timedOut
+                ? 'Dynadot did not respond in time.'
+                : 'Could not reach Dynadot.',
+              0,
+            );
           },
-          ...(body === undefined ? {} : { body: bodyText }),
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-      } catch (error) {
-        const timedOut =
-          error instanceof Error &&
-          (error.name === 'TimeoutError' || error.name === 'AbortError');
-        if (timedOut) {
-          console.warn(`[dynadot] ${method} ${endpoint} timed out`);
-        }
-        throw new DynadotError(
-          timedOut ? 'TIMEOUT' : 'NETWORK',
-          timedOut
-            ? 'Dynadot did not respond in time.'
-            : 'Could not reach Dynadot.',
-          0,
+          { preserveHttpErrorStatus: true },
         );
-      }
-      return { response, raw: await response.text(), started };
-    });
-    const took = this.clock.now() - started;
+        const took = this.clock.now() - started;
+        let parsed: unknown;
+        try {
+          parsed = raw.trim() ? JSON.parse(raw) : undefined;
+        } catch {
+          parsed = undefined;
+        }
+        const status = dynadotResponseStatus(response, parsed);
+        if (status === 429)
+          this.limiter.pauseForRetryAfter(
+            response.headers,
+            DYNADOT_RETRY_FALLBACK_SECONDS * 1000,
+          );
+        return { response, parsed, status, took };
+      },
+    );
     if (took > SLOW_CALL_MS) {
       console.warn(
         `[dynadot] ${method} ${endpoint} took ${Math.round(took / 1000)}s`,
-      );
-    }
-    let parsed: unknown = undefined;
-    try {
-      parsed = raw.trim() ? JSON.parse(raw) : undefined;
-    } catch {
-      parsed = undefined;
-    }
-    // The envelope's code mirrors the status; trust whichever says failure.
-    const code = envelopeCode(parsed);
-    const status = !response.ok ? response.status : (code ?? response.status);
-    if (status === 429) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      this.limiter.pause(
-        retryAfter > 0 ? retryAfter * 1000 : RATE_LIMIT_PAUSE_MS,
       );
     }
     if (status < 200 || status >= 300) {

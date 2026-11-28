@@ -1,3 +1,4 @@
+import { domainSuffix } from '../../shared/tlds';
 import { usePortfolioAddress } from '../components/owner-site/PortfolioAddress';
 import {
   pageMembership,
@@ -14,8 +15,7 @@ import {
   matchesRegistrarFilters,
   sortManagementRows,
 } from '../../shared/domain-catalog';
-import { domainKey } from '../../shared/account-key';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 const HIDDEN_FOLDER_ID = '__hidden__';
 import LegacyDomains from './Domains';
 import UseLander from './sales/UseLander';
@@ -57,6 +57,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useAppStore } from '../store/app';
+import { selectDisplayedDetail } from '../store/portfolio-optimism';
+import { projectInventoryRows } from '../store/portfolio-snapshot';
 import { portfolioEditor, usePortfolioEditor } from '../lib/publication-client';
 import { hostPath } from '../lib/platform';
 import { importPublication } from '../../shared/publication-import';
@@ -102,32 +104,17 @@ function PublicPortfolioWorkspace({ area }: { area: 'domains' | 'page' }) {
   const syncedInventory = useAppStore((s) => s.portfolio);
   const importedInventory = useAppStore((s) => s.importedDomains);
   const inventory = useMemo(
-    () => [
-      ...syncedInventory,
-      ...importedRows(importedInventory, syncedInventory),
-    ],
+    () => livePortfolioInventory(syncedInventory, importedInventory).live,
     [syncedInventory, importedInventory],
   );
-  const enriched = useAppStore((s) => s.enriched);
+  const enriched = useAppStore(selectDisplayedDetail);
   const pricing = useAppStore((s) => s.pricing);
   const accounts = useAppStore((s) => s.registrars);
   const folders = useAppStore((s) => s.folders);
   const assignments = useAppStore((s) => s.folderAssignments);
   const loadRegistrars = useAppStore((s) => s.loadRegistrars);
   const effectiveInventory = useMemo(
-    () =>
-      inventory.map((record) =>
-        enriched[domainKey(record)]
-          ? {
-              ...record,
-              ...enriched[domainKey(record)],
-              accountId: record.accountId,
-              accountLabel: record.accountLabel,
-              registrar: record.registrar,
-              domainName: record.domainName,
-            }
-          : record,
-      ),
+    () => projectInventoryRows(inventory, enriched),
     [inventory, enriched],
   );
   const draft = useMemo(
@@ -1379,9 +1366,7 @@ function PublicPortfolioWorkspace({ area }: { area: 'domains' | 'page' }) {
                     <option value="">All TLDs</option>
                     {[
                       ...new Set(
-                        draft.listings.map((i) =>
-                          i.domain.split('.').slice(1).join('.'),
-                        ),
+                        draft.listings.map((i) => domainSuffix(i.domain)),
                       ),
                     ]
                       .sort()

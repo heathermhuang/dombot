@@ -7,6 +7,69 @@
 // Services never call this directly: they go through `Namespace` (namespace.ts),
 // which loads a namespace into memory once and keeps reads synchronous.
 
+export interface DocPut {
+  ns: string;
+  key: string;
+  value: unknown;
+}
+
+export interface DocDelete {
+  ns: string;
+  key: string;
+  delete: true;
+  prefix?: true;
+}
+
+export type DocChange = DocPut | DocDelete;
+
+export interface DocWriteCheck {
+  ns: string;
+  key: string;
+  /** Null denotes an absent row. Undefined can denote unreadable ciphertext. */
+  matches(value: unknown): Promise<boolean>;
+}
+
+/** Recheck a namespace at publication, including its complete membership. */
+export interface DocCollectionCheck {
+  ns: string;
+  matches(values: Record<string, unknown>): Promise<boolean>;
+}
+
+/** Return undefined to retain the latest value. Implementations may retry this function. */
+export type DocUpdate = (current: unknown | null) => Promise<unknown>;
+
+export interface DocUpdateResult {
+  value: unknown | null;
+}
+
+/** Host authority that can be checked alongside a stored document version. */
+export interface DocReadGuard {
+  isLive(): boolean;
+  isCurrent(): Promise<boolean>;
+}
+
+/** A captured document version that can admit a dependent write. */
+export interface DocWriteCondition {
+  isCurrent(
+    checks?: readonly DocWriteCheck[],
+    guard?: DocReadGuard,
+  ): Promise<boolean>;
+  fingerprint(ns: string, key: string): Promise<string | null>;
+  commit(
+    changes: readonly DocChange[],
+    collection?: DocCollectionCheck | readonly DocCollectionCheck[],
+    checks?: readonly DocWriteCheck[],
+  ): Promise<boolean>;
+  /** Merge the latest document. Null means the condition was superseded. */
+  update(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+    collection?: DocCollectionCheck,
+    checks?: readonly DocWriteCheck[],
+  ): Promise<DocUpdateResult | null>;
+}
+
 export interface DocStore {
   /** The value stored under `ns`/`key`, or null when absent. */
   get(ns: string, key: string): Promise<unknown | null>;
@@ -18,8 +81,24 @@ export interface DocStore {
    * or a bundle restore goes through here instead of one `put` per row.
    */
   putMany(ns: string, entries: [string, unknown][]): Promise<void>;
+  /** Atomically stores one logical update across namespaces, where supported. */
+  putBatch?(puts: readonly DocPut[]): Promise<void>;
+  /** Atomically update a current document where the adapter supports it. */
+  update?(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+  ): Promise<unknown | null>;
+  /** Capture a validated version for a later conditional batch. */
+  captureWriteCondition?(
+    checks: readonly DocWriteCheck[],
+  ): Promise<DocWriteCondition | null>;
+  /** Opaque identity of the checked stored version, without exposing its value. */
+  readCheckedFingerprint?(check: DocWriteCheck): Promise<string | null>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;
+  /** Remove all durable keys with this literal, nonempty prefix where supported. */
+  deletePrefix?(ns: string, prefix: string): Promise<void>;
   /** Atomically remove and return an entry; one caller wins across hosts. */
   take(ns: string, key: string): Promise<unknown | null>;
   /** Every key/value in a namespace (empty object when none). */
@@ -36,6 +115,7 @@ export interface DocStore {
 /** In-memory store: tests, and the default before a host configures one. */
 export class MemoryDocStore implements DocStore {
   private readonly data = new Map<string, Map<string, unknown>>();
+  private readonly versions = new WeakMap<object, string>();
 
   private ns(ns: string): Map<string, unknown> {
     let m = this.data.get(ns);
@@ -47,7 +127,27 @@ export class MemoryDocStore implements DocStore {
   }
 
   async get(ns: string, key: string): Promise<unknown | null> {
-    return structuredClone(this.ns(ns).get(key) ?? null);
+    return structuredClone(this.data.get(ns)?.get(key) ?? null);
+  }
+
+  async readCheckedFingerprint({
+    ns,
+    key,
+    matches,
+  }: DocWriteCheck): Promise<string | null> {
+    const current = this.ns(ns).get(key);
+    if (
+      !current ||
+      typeof current !== 'object' ||
+      !(await matches(structuredClone(current)))
+    )
+      return null;
+    let fingerprint = this.versions.get(current);
+    if (!fingerprint) {
+      fingerprint = crypto.randomUUID();
+      this.versions.set(current, fingerprint);
+    }
+    return fingerprint;
   }
 
   async put(ns: string, key: string, value: unknown): Promise<void> {
@@ -57,6 +157,16 @@ export class MemoryDocStore implements DocStore {
   async putMany(ns: string, entries: [string, unknown][]): Promise<void> {
     const m = this.ns(ns);
     for (const [key, value] of entries) m.set(key, structuredClone(value));
+  }
+
+  async putBatch(puts: readonly DocPut[]): Promise<void> {
+    // Clone every value before publishing any of them.
+    const values = puts.map(({ ns, key, value }) => ({
+      ns,
+      key,
+      value: structuredClone(value),
+    }));
+    for (const { ns, key, value } of values) this.ns(ns).set(key, value);
   }
 
   async delete(ns: string, key: string): Promise<void> {

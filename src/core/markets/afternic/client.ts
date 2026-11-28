@@ -1,3 +1,9 @@
+import { retryMarketRequest } from '../request-retry';
+import {
+  requestMarketText,
+  type MarketTransportFailure,
+} from '../request-transport';
+import { splitIntoBatches } from '../batches';
 import { API_TIMEOUT_MS } from '../../api-timeout';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName } from '../../../shared/domain-name';
@@ -121,14 +127,6 @@ function list(values: readonly string[] | undefined): string | undefined {
   return values?.length ? values.join(',') : undefined;
 }
 
-function chunks<T>(items: readonly T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    out.push(items.slice(i, i + size));
-  }
-  return out;
-}
-
 export class AfternicClient {
   private readonly fetchImpl: typeof fetch;
   private readonly baseUrl: string;
@@ -136,7 +134,7 @@ export class AfternicClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   private readonly listingsPage: number;
@@ -154,7 +152,7 @@ export class AfternicClient {
       : userAgentHeaders();
     this.clock = options.clock ?? realClock;
     this.limiter = options.limiter ?? limiterFor(options.apiKey, this.clock);
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   }
 
@@ -242,7 +240,7 @@ export class AfternicClient {
   ): Promise<AfternicListing[]> {
     const keys = [...new Set(names.map(assertDomainName))];
     const out: AfternicListing[] = [];
-    for (const batch of chunks(keys, BATCH_SIZE)) {
+    for (const batch of splitIntoBatches(keys, BATCH_SIZE)) {
       const result = await this.request<WireDomainsList>(
         'POST',
         '/domains/$each/get',
@@ -694,7 +692,7 @@ export class AfternicClient {
     call: (batch: string[]) => Promise<WireOperationsMap | null>,
   ): Promise<ListingResult[]> {
     const results: ListingResult[] = [];
-    for (const batch of chunks(names, BATCH_SIZE)) {
+    for (const batch of splitIntoBatches(names, BATCH_SIZE)) {
       try {
         results.push(...toResults(batch, await call(batch)));
       } catch (error) {
@@ -724,27 +722,20 @@ export class AfternicClient {
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    const retry = options.retry ?? method === 'GET';
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send<T>(method, url, options);
-      } catch (error) {
-        if (
-          !retry ||
-          attempt >= this.maxRetries ||
-          !(error instanceof AfternicError) ||
-          !error.retryable
-        ) {
-          throw error;
-        }
-        if (error.status === 429) {
-          // Everyone sharing this key waits, not just this request.
-          this.limiter.pause((error.retryAfter ?? 60) * 1000);
-        } else {
-          await this.clock.sleep(1000 * 2 ** attempt);
-        }
-      }
-    }
+    const send = () => this.send<T>(method, url, options);
+    if (!(options.retry ?? method === 'GET')) return send();
+    return retryMarketRequest(send, {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      baseDelayMs: 1000,
+      onFailure: (error) => {
+        if (!(error instanceof AfternicError) || !error.retryable)
+          return 'stop';
+        if (error.status !== 429) return 'backoff';
+        this.limiter.pause((error.retryAfter ?? 60) * 1000);
+        return 'paced';
+      },
+    });
   }
 
   private async send<T>(
@@ -761,30 +752,22 @@ export class AfternicClient {
         : body !== undefined
           ? 'application/json'
           : undefined;
-    let response: Response;
-    try {
-      response = await this.fetchImpl(url.toString(), {
-        method,
-        headers: {
-          authorization: this.auth,
-          accept: options.text ? '*/*' : 'application/json',
-          'x-request-id': requestId,
-          ...this.userAgent,
-          ...(contentType ? { 'content-type': contentType } : {}),
-        },
-        body: csv ?? (body === undefined ? undefined : JSON.stringify(body)),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      throw transportError(error, requestId);
-    }
-    let text: string;
-    try {
-      // The timeout covers the body too: a big page can stall mid-download.
-      text = await response.text();
-    } catch (error) {
-      throw transportError(error, requestId);
-    }
+    const { response, text } = await requestMarketText(
+      () =>
+        this.fetchImpl(url.toString(), {
+          method,
+          headers: {
+            authorization: this.auth,
+            accept: options.text ? '*/*' : 'application/json',
+            'x-request-id': requestId,
+            ...this.userAgent,
+            ...(contentType ? { 'content-type': contentType } : {}),
+          },
+          body: csv ?? (body === undefined ? undefined : JSON.stringify(body)),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      (code) => transportError(code, requestId),
+    );
     if (!response.ok) {
       throw errorFromResponse(
         response.status,
@@ -809,13 +792,14 @@ export class AfternicClient {
 }
 
 /** No answer, or none in time: retryable, like a server error. */
-function transportError(error: unknown, requestId: string): AfternicError {
-  const timedOut =
-    error instanceof Error &&
-    (error.name === 'TimeoutError' || error.name === 'AbortError');
+function transportError(
+  code: MarketTransportFailure,
+  requestId: string,
+): AfternicError {
+  const timedOut = code === 'TIMEOUT';
   return new AfternicError({
     status: 0,
-    code: timedOut ? 'TIMEOUT' : 'NETWORK',
+    code,
     message: timedOut
       ? 'Afternic did not respond in time.'
       : 'Could not reach Afternic.',

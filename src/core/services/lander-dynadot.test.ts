@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { MemoryDocStore } from '../storage/doc-store';
-import { configureStore, hydrateStores } from '../storage/namespace';
+import { configureStore, getStore, hydrateStores } from '../storage/namespace';
 import { createAccount } from './accounts';
 import { setStoredCredentials } from './credentials';
 import { LanderDynadot } from './lander-dynadot';
@@ -373,8 +373,9 @@ it('requires a new review when the exact approved credential changes', async () 
   expect(writes).toHaveLength(0);
 });
 it('fences the lease immediately before an external mutation', async () => {
-  const p = new LanderDynadot('dynadot', fetcher, async () => {
-      throw Error('lease expired');
+  const p = new LanderDynadot('dynadot', fetcher, {
+      isLive: () => false,
+      isCurrent: async () => false,
     }),
     s = await p.snapshot(domain),
     c = planLanderDns(s, hosts, 'generation')[0];
@@ -435,4 +436,35 @@ it('preserves a web record or proof alias added after the approved plan', async 
     code: 'DNS_CONFLICT',
   });
   expect(writes).toHaveLength(0);
+});
+
+it('discards a DNS reply after credentials change in the persisted store', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const provider = new LanderDynadot('dynadot', async (input, init) => {
+    entered.resolve();
+    await release.promise;
+    return fetcher(input, init);
+  });
+  const read = provider.call(domain, '/records');
+  try {
+    await Promise.race([
+      entered.promise,
+      read.then(() => {
+        throw new Error('Expected the native DNS read to pause.');
+      }),
+    ]);
+    await getStore().put('registrar-credentials', 'dynadot', {
+      apiKey: 'replacement-key',
+      apiSecret: 'replacement-secret',
+    });
+    release.resolve();
+    await expect(read).rejects.toMatchObject({
+      code: 'DNS_CONNECTION',
+      uncertain: false,
+    });
+  } finally {
+    release.resolve();
+    await Promise.allSettled([read]);
+  }
 });

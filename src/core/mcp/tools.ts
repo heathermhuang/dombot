@@ -1,15 +1,11 @@
-import { recoverCreationDates } from '../services/registry-creation';
+import { jsonToolResult } from '../../shared/mcp-json';
 import { mergeDomainDetail } from '../../shared/creation-date';
 import { parkioSourceStatus } from '../services/parkio-projection';
 import { PARKIO_STATUS, parkioStatus } from '../../shared/parkio-status';
-import { missingFeatureReason } from '../../shared/domain-ops';
 import { permitsTool } from './scopes';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {
-  OperationResult,
-  RegistrarName,
-} from '@aoxborrow/registrar-client';
+import type { RegistrarName } from '@aoxborrow/registrar-client';
 import {
   resolveDomainAccount,
   resolveAccount,
@@ -20,10 +16,15 @@ import {
   getMergedPortfolio,
   getPortfolio,
   getPortfolioPricing,
-  getRegistrarClient,
-  getRegistrarFeatures,
+  testRegistrarAccount,
+  getRegistrarPricing,
+  listRegistrarDomains,
+  getRegistrarDomainFallback,
+  getRegistrarNameserversFallback,
+  checkRegistrarAvailability,
   getRegistrarMetadata,
   registerDomainCached,
+  transferDomainIn,
   registrarNames,
   setRegistrarEnabledCached,
   getRenewalPriceLive,
@@ -45,15 +46,18 @@ import {
   setDeparturesDropped,
   setSaleTransferred,
 } from '../services/domain-history';
-import { applyDomainOp, getTransferOut } from '../services/domain-ops';
 import {
-  eventsFor,
-  listEvents,
-  nameNote,
-  putEvents,
-} from '../services/domain-events';
-import { changeEvent } from '../services/domain-changes';
-import { dnsRecordLine, type SettingChange } from '../../shared/domain-changes';
+  applyDomainOp,
+  getUrlForwarding,
+  getEmailForwarding,
+  getDomainDnssec,
+  getDomainDnsRecords,
+  getDomainContacts,
+  replaceDomainDnsRecords,
+  updateDomainContacts,
+  getTransferOut,
+} from '../services/domain-ops';
+import { eventsFor, listEvents, nameNote } from '../services/domain-events';
 import {
   marketSyncFailures,
   notifications,
@@ -63,7 +67,6 @@ import {
 import {
   DomainEventSource,
   DomainEventType,
-  DomainSetting,
   localDay,
   type DomainEvent,
 } from '../../shared/domain-events';
@@ -83,13 +86,16 @@ import {
   type FolderColor,
   type Portfolio,
 } from '../../shared/ipc';
-import { importedRows } from '../../shared/imported-domains';
 import {
-  archiveRows,
+  portfolioRowFor,
   ownershipByDomain,
   standingOf,
 } from '../../shared/ownership';
-import { cachedRegistered } from '../services/registration-lookup';
+import { cachedRegistrationLookup } from '../services/registration-lookup';
+import {
+  buildPortfolioInventory,
+  livePortfolioInventory,
+} from '../../shared/portfolio-inventory';
 import {
   DEFAULT_LIMIT,
   MAX_LIMIT,
@@ -103,38 +109,10 @@ import {
 import { registerMarketTools } from './market-tools';
 import { marketListings, marketSales } from '../services/markets/sync';
 import { exchangeRates } from '../services/exchange-rates';
-import type { MarketListing } from '../../shared/markets';
+import { MARKET_IDS, type MarketListing } from '../../shared/markets';
 import { listedPriceFor } from '../../shared/listed-prices';
 import { marketAccountViews } from '../services/markets/accounts';
 import { marketCatalog } from '../services/markets/registry';
-
-// Serialize a service result as a pretty-printed JSON text block — the simplest
-// MCP tool payload. (Dates become ISO strings via JSON.stringify.)
-function json(data: unknown) {
-  return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
-  };
-}
-
-// Runs a cache-backed write (via a service fn that patches the portfolio/detail
-// caches on success) and, when the registrar reports success, notifies open
-// windows so an open Domains table reflects the change without a manual Sync.
-// With `change`, a success also goes in the name's history, as the agent's.
-// The raw OperationResult is returned so the caller sees the provider's message.
-async function cachedWrite(
-  op: () => Promise<OperationResult>,
-  change?: { domain: string; accountId: string; change: SettingChange },
-) {
-  const result = await op();
-  if (result.success && change)
-    putEvents([
-      changeEvent(change.domain, change.change, DomainEventSource.Agent, {
-        accountId: change.accountId,
-      }),
-    ]);
-  if (result.success) broadcastPortfolioChanged();
-  return json(result);
-}
 
 // Runs a per-domain op through the shared dispatcher (services/domain-ops.ts) —
 // the exact path the table's row controls use — so capability gating, cache
@@ -153,7 +131,7 @@ async function domainOp(
     op,
     { source: DomainEventSource.Agent },
   );
-  return json({
+  return jsonToolResult({
     accountId: r.target?.accountId ?? accountId,
     registrar,
     success: r.status === 'ok',
@@ -189,8 +167,10 @@ function resolveRegistrar(
     // A name that left your accounts is in Archive: syncing won't bring it
     // back, so say that instead.
     const o = ownershipByDomain(eventsFor(key), marketSales()).get(key);
-    const row = o && archiveRows(new Map([[key, o]]), [], null)[0];
-    const label = row && standingOf(row, o, cachedRegistered().get(key)).label;
+    const row = portfolioRowFor(key, [], o);
+    const label =
+      row &&
+      standingOf(row, o, cachedRegistrationLookup(key)?.registered).label;
     if (label) {
       throw new Error(
         `"${domainName}" is in Archive (${label}) and none of your accounts reports it, so there's no registrar to act on. Pass "registrar" if it's in an account Domains.Domains doesn't sync. If it just came back to one of your accounts, run portfolio_sync.`,
@@ -271,7 +251,6 @@ const contactSet = z.object({
   tech: contact.optional(),
   billing: contact.optional(),
 });
-const CONTACT_ROLES = ['registrant', 'admin', 'tech', 'billing'] as const;
 
 // A single DNS record in provider-agnostic form.
 const dnsRecord = z.object({
@@ -442,13 +421,13 @@ const queryShape = {
       'Only domains with a nameserver containing this substring (case-insensitive). Needs the domain enriched with detail; un-enriched domains without list nameservers are excluded.',
     ),
   listedOn: z
-    .enum(['afternic', 'atom', 'dynadot', 'sedo', 'spaceship'])
+    .enum(MARKET_IDS)
     .optional()
     .describe(
       'Only names listed on this market (any listing status), as of the last market_sync.',
     ),
   notListedOn: z
-    .enum(['afternic', 'atom', 'dynadot', 'sedo', 'spaceship'])
+    .enum(MARKET_IDS)
     .optional()
     .describe(
       'Only names not listed on this market: the ones you could list there.',
@@ -584,10 +563,15 @@ function runQuery(args: QueryArgs): QueryResult {
   const ownership = ownershipByDomain(listEvents(), marketSales());
   // As on the Domains page: synced names, then imported names no account
   // reports, then names in Archive that neither covers (from the event log).
-  const listed = [...domains, ...importedRows(getImportedDomains(), domains)];
   const meta = getRegistrarMetadata();
+  const inventory = buildPortfolioInventory(
+    domains,
+    getImportedDomains(),
+    ownership,
+    meta,
+  );
   const result = queryPortfolio(
-    [...listed, ...archiveRows(ownership, listed, meta)],
+    [...inventory.live, ...inventory.archived],
     folders,
     assignments,
     { fetchedAt, registrars, errors, staleAccounts: staleAccounts(meta) },
@@ -597,7 +581,7 @@ function runQuery(args: QueryArgs): QueryResult {
       purchases: getPurchases(),
       listPrices: getListPrices(),
       pricing: getPortfolioPricing(),
-      registered: cachedRegistered(),
+      registration: cachedRegistrationLookup,
       listedMarkets:
         args.listedOn || args.notListedOn ? listedMarkets() : undefined,
     },
@@ -734,7 +718,7 @@ function folderCounts(assignments: Record<string, string>) {
  *  re-read it all (store/app.ts applyPortfolioCacheUpdate). */
 function localWrite<T>(result: T) {
   broadcastPortfolioChanged();
-  return json(result);
+  return jsonToolResult(result);
 }
 
 /** The normalized name, or an error when Domains.Domains doesn't know it: not synced,
@@ -762,12 +746,13 @@ function assertInPortfolio(domain: string): string {
 function ownershipOf(key: string) {
   const o = ownershipByDomain(eventsFor(key), marketSales()).get(key);
   const { domains } = getMergedPortfolio();
-  const listed = [...domains, ...importedRows(getImportedDomains(), domains)];
-  const row =
-    listed.find((d) => toAscii(d.domainName) === key) ??
-    (o ? archiveRows(new Map([[key, o]]), listed, null)[0] : undefined);
+  const { live: listed } = livePortfolioInventory(
+    domains,
+    getImportedDomains(),
+  );
+  const row = portfolioRowFor(key, listed, o);
   const s = row
-    ? standingOf(row, o, cachedRegistered().get(key))
+    ? standingOf(row, o, cachedRegistrationLookup(key)?.registered)
     : { archived: false, label: null, salePending: false };
   return {
     ownership: s.archived ? ('archive' as const) : ('owned' as const),
@@ -853,7 +838,7 @@ export function registerTools(
         annotations: { readOnlyHint: true },
       },
       async () =>
-        json({
+        jsonToolResult({
           all: registrarNames,
           accounts: getRegistrarMetadata().map((r) => ({
             accountId: r.accountId,
@@ -881,7 +866,7 @@ export function registerTools(
         inputSchema: queryShape,
         annotations: { readOnlyHint: true },
       },
-      async (args) => json(runQuery(args)),
+      async (args) => jsonToolResult(runQuery(args)),
     );
 
   if (allow('portfolio_sync'))
@@ -897,7 +882,7 @@ export function registerTools(
       async () => {
         const portfolio = await getPortfolio(true);
         broadcastPortfolioChanged();
-        return json(syncSummary(portfolio));
+        return jsonToolResult(syncSummary(portfolio));
       },
     );
 
@@ -916,7 +901,7 @@ export function registerTools(
       async () => {
         const { folders, assignments } = getFolders();
         const counts = folderCounts(assignments);
-        return json({
+        return jsonToolResult({
           folders: [
             ...folders.map((f) => ({
               id: f.id,
@@ -1078,7 +1063,7 @@ export function registerTools(
         for (const n of all) counts[n.kind] += 1;
         const matching = kind ? all.filter((n) => n.kind === kind) : all;
         const start = offset ?? 0;
-        return json({
+        return jsonToolResult({
           total: matching.length,
           counts,
           alerts: matching.slice(start, start + (limit ?? DEFAULT_LIMIT)),
@@ -1140,7 +1125,7 @@ export function registerTools(
         annotations: { readOnlyHint: true },
       },
       async ({ accountId, registrar }) =>
-        json(await getRegistrarClient(registrar, accountId).testConnection()),
+        jsonToolResult(await testRegistrarAccount(registrar, accountId)),
     );
 
   if (allow('registrar_domains'))
@@ -1152,22 +1137,8 @@ export function registerTools(
         inputSchema: { accountId, registrar },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId, registrar }) => {
-        const account = resolveAccount(registrar, accountId);
-        const domains = await getRegistrarClient(
-          registrar,
-          account.id,
-        ).listDomains();
-        const recovered = await recoverCreationDates(domains);
-        return json(
-          recovered.map((d) => ({
-            ...d,
-            registrar,
-            accountId: account.id,
-            accountLabel: account.label,
-          })),
-        );
-      },
+      async ({ accountId, registrar }) =>
+        jsonToolResult(await listRegistrarDomains(registrar, accountId)),
     );
 
   if (allow('registrar_sync'))
@@ -1183,7 +1154,7 @@ export function registerTools(
       async ({ accountId, registrar }) => {
         const portfolio = await syncRegistrar(registrar, accountId);
         broadcastPortfolioChanged();
-        return json(syncSummary(portfolio));
+        return jsonToolResult(syncSummary(portfolio));
       },
     );
 
@@ -1209,7 +1180,7 @@ export function registerTools(
           account.id,
         );
         broadcastPortfolioChanged();
-        return json({
+        return jsonToolResult({
           accountId: account.id,
           registrar,
           enabled,
@@ -1239,10 +1210,8 @@ export function registerTools(
         annotations: { readOnlyHint: true },
       },
       async ({ accountId, registrar, domains }) =>
-        json(
-          await getRegistrarClient(registrar, accountId).checkAvailability(
-            domains,
-          ),
+        jsonToolResult(
+          await checkRegistrarAvailability(registrar, domains, accountId),
         ),
     );
 
@@ -1263,7 +1232,7 @@ export function registerTools(
         annotations: { readOnlyHint: true },
       },
       async ({ accountId, registrar, tld }) =>
-        json(await getRegistrarClient(registrar, accountId).getPricing(tld)),
+        jsonToolResult(await getRegistrarPricing(registrar, tld, accountId)),
     );
 
   if (allow('registrar_register_domain'))
@@ -1280,15 +1249,16 @@ export function registerTools(
           idempotentHint: false,
         },
       },
-      async ({ accountId, registrar, domain, input }) =>
-        cachedWrite(() =>
-          registerDomainCached(
-            registrar,
-            domain,
-            input,
-            resolveAccount(registrar, accountId).id,
-          ),
-        ),
+      async ({ accountId, registrar, domain, input }) => {
+        const result = await registerDomainCached(
+          registrar,
+          domain,
+          input,
+          accountId,
+        );
+        if (result.success) broadcastPortfolioChanged();
+        return jsonToolResult(result);
+      },
     );
 
   if (allow('registrar_transfer_domain'))
@@ -1306,11 +1276,8 @@ export function registerTools(
         },
       },
       async ({ accountId, registrar, domain, input }) =>
-        json(
-          await getRegistrarClient(registrar, accountId).transferIn(
-            domain,
-            input,
-          ),
+        jsonToolResult(
+          await transferDomainIn(registrar, domain, input, accountId),
         ),
     );
 
@@ -1337,7 +1304,7 @@ export function registerTools(
             (d) => toAscii(d.domainName) === toAscii(domain),
           );
           if (cached?.parkio)
-            return json({
+            return jsonToolResult({
               ...cached,
               registrar: null,
               accountId: null,
@@ -1361,19 +1328,16 @@ export function registerTools(
           refresh ?? false,
           account.id,
         );
-        // getDomainDetail returns null only when neither the registrar nor the
-        // registry could resolve anything — fall back to a live getDomain so the
-        // Detail overlays the synced row, which owns list-only fields such as
-        // Namecheap auto-renew. Retain hosted OAuth tool admission above.
+        // Retain the direct fallback for a missing detail. Merge it over
+        // list-only fields such as Namecheap auto-renew.
         const key = toAscii(domain);
         const row = getMergedPortfolio().domains.find(
           (d) => d.accountId === account.id && toAscii(d.domainName) === key,
         );
-        return json({
+        return jsonToolResult({
           ...mergeDomainDetail(
             row ?? {},
-            detail ??
-              (await getRegistrarClient(r, account.id).getDomain(domain)),
+            detail ?? (await getRegistrarDomainFallback(account, domain)),
           ),
           registrar: r,
           accountId: account.id,
@@ -1848,7 +1812,7 @@ export function registerTools(
           if (e.resolves) answeredBy.set(e.resolves, e.id);
         const order = (e: DomainEvent) =>
           `${e.date ?? localDay(e.createdAt)}|${e.id}`;
-        return json({
+        return jsonToolResult({
           domain: key,
           ...ownershipOf(key),
           notes: nameNote(key)?.text || null,
@@ -1889,9 +1853,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return json(
-          await getRegistrarClient(r, account.id).getContacts(domain),
+        return jsonToolResult(
+          await getDomainContacts({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -1956,9 +1923,9 @@ export function registerTools(
           refresh ?? false,
           account.id,
         );
-        return json(
+        return jsonToolResult(
           detail?.nameservers ??
-            (await getRegistrarClient(r, account.id).getNameservers(domain)),
+            (await getRegistrarNameserversFallback(account, domain)),
         );
       },
     );
@@ -2036,9 +2003,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return json(
-          await getRegistrarClient(r, account.id).getDnsRecords(domain),
+        return jsonToolResult(
+          await getDomainDnsRecords({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2064,23 +2034,14 @@ export function registerTools(
           idempotentHint: true,
         },
       },
-      // DNS records aren't part of the portfolio/detail cache (nothing in the
-      // Domains table shows them), so there's no cached field to patch — but we
-      // still emit the change event for consistency with the other writes.
       async ({ accountId, registrar, domain, records }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return cachedWrite(
-          () =>
-            getRegistrarClient(r, account.id).setDnsRecords(domain, records),
-          {
-            domain,
-            accountId: account.id,
-            change: {
-              setting: DomainSetting.Dns,
-              after: records.map(dnsRecordLine),
-            },
-          },
+        return jsonToolResult(
+          await replaceDomainDnsRecords(
+            { registrar: r, domainName: domain, accountId },
+            records,
+            DomainEventSource.Agent,
+          ),
         );
       },
     );
@@ -2100,23 +2061,14 @@ export function registerTools(
         },
         annotations: { readOnlyHint: false, idempotentHint: true },
       },
-      // Contacts aren't part of the portfolio/detail cache; emit the event for
-      // consistency (see domain_dns_set).
       async ({ accountId, registrar, domain, contacts }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return cachedWrite(
-          () =>
-            getRegistrarClient(r, account.id).updateContacts(domain, contacts),
-          // The roles only: contact details stay out of the history.
-          {
-            domain,
-            accountId: account.id,
-            change: {
-              setting: DomainSetting.Contacts,
-              after: CONTACT_ROLES.filter((role) => contacts[role]),
-            },
-          },
+        return jsonToolResult(
+          await updateDomainContacts(
+            { registrar: r, domainName: domain, accountId },
+            contacts,
+            DomainEventSource.Agent,
+          ),
         );
       },
     );
@@ -2202,9 +2154,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return json(
-          await getRegistrarClient(r, account.id).getEmailForwarding(domain),
+        return jsonToolResult(
+          await getEmailForwarding({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2254,15 +2209,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        if (
-          !getRegistrarFeatures(r, account.id).includes('getDomainForwarding')
-        )
-          throw new Error(
-            missingFeatureReason(r, 'getDomainForwarding', 'URL forwarding'),
-          );
-        return json(
-          await getRegistrarClient(r, account.id).getDomainForwarding(domain),
+        return jsonToolResult(
+          await getUrlForwarding({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2319,7 +2271,7 @@ export function registerTools(
         );
         // A read: surface a non-ok outcome as the tool's error, as before.
         if (result.status !== 'ok') throw new Error(result.message);
-        return json({ domain, authCode: result.data?.authCode });
+        return jsonToolResult({ domain, authCode: result.data?.authCode });
       },
     );
 
@@ -2335,13 +2287,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return json({
+        return jsonToolResult({
           domain,
           transferOut: await getTransferOut({
             registrar: r,
             domainName: domain,
-            accountId: account.id,
+            accountId,
           }),
         });
       },
@@ -2380,11 +2331,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        // The RegistrarClient wrapper doesn't re-expose this extended method;
-        // reach through to the underlying provider.
-        return json(
-          await getRegistrarClient(r, account.id).provider.getDnssec(domain),
+        return jsonToolResult(
+          await getDomainDnssec({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2402,7 +2354,7 @@ export function registerTools(
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
         const account = resolveDomainAccount(r, domain, accountId);
-        return json(await getRenewalPriceLive(r, domain, account.id));
+        return jsonToolResult(await getRenewalPriceLive(r, domain, account.id));
       },
     );
 

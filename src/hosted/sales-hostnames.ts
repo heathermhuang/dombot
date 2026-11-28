@@ -1,7 +1,13 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import {
   claimHostname,
-  releaseSalesHostname,
+  canWriteSalesHostname,
+  finishAcknowledgedSalesDetach,
+  openHostingWorkspace,
   rememberHostnameProvider,
+  salesHostnameCreateIntentKey,
+  salesHostnameCreateIntentPath,
+  unresolvedSalesHostnameCreation,
 } from './hostname-claims';
 import { managedHosts, operatorHosts } from '../shared/sales-managed-control';
 import { z } from 'zod';
@@ -13,6 +19,8 @@ import {
   salesHostingProvider,
   salesHostingTarget,
 } from './sales-hosting-provider';
+import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
 
 export interface HostBinding {
   hostname: string;
@@ -23,6 +31,9 @@ export interface HostBinding {
   status: string;
   challenge_hash: string;
   provider_id: string | null;
+  connection_key?: string | null;
+  connection_route_id?: string | null;
+  connection_intent?: string | null;
   plan: string;
   updated_at: number;
   control_expires_at: number;
@@ -32,7 +43,30 @@ export interface HostBinding {
   next_check_at: number;
 }
 
-/** Renew only existing approved bindings. Never discover or activate private inventory. */
+export function salesHostnameDetachStarted(status: string) {
+  return status === 'detaching' || status === 'detached';
+}
+
+const salesProviderHostnameSchema = z
+  .object({
+    id: z.string().min(1),
+    hostname: z.string(),
+    status: z.string(),
+    ssl: z.object({ status: z.string() }).passthrough(),
+  })
+  .passthrough();
+const pendingHostnameCreation =
+  'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.';
+const detachedCreateReadbackKey = 'hostnameCreateDetachedReadback';
+const detachedCreateReadbackPath = '$.' + detachedCreateReadbackKey;
+class SalesHostnameMissing extends Error {}
+
+function storedCreateIntent(plan: Record<string, unknown> | null) {
+  const intent = plan?.[salesHostnameCreateIntentKey];
+  return typeof intent === 'string' ? intent : null;
+}
+
+/** Renew existing approved bindings and reconcile retained revocations. */
 export async function refreshSalesHostnames(
   env: HostedEnv,
   fetcher?: typeof fetch,
@@ -47,22 +81,51 @@ export async function refreshSalesHostnames(
   const names = (env.SALES_HOST_ALLOWLIST ?? '')
     .split(',')
     .filter((name) => !!name && (!legacy.has(name) || policies.has(name)));
-  if (!names.length) return;
   const now = Date.now(),
     rows = await env.CONTROL_DB.prepare(
-      "SELECT h.* FROM sales_hostnames h JOIN workspaces w ON w.id=h.workspace_id WHERE h.hostname IN (SELECT value FROM json_each(?)) AND h.status IN ('active','checking-page','pending-dns','pending-tls') AND h.next_check_at<=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id) ORDER BY h.next_check_at LIMIT 20",
+      `SELECT s.* FROM sales_hostnames s JOIN workspaces w ON w.id=s.workspace_id
+       WHERE (s.status='detaching'
+         OR (s.status='detached' AND ${unresolvedSalesHostnameCreation})
+         OR (s.hostname IN (SELECT value FROM json_each(?)) AND s.status IN ('active','checking-page','pending-dns','pending-tls')))
+       AND s.next_check_at<=? AND ${openHostingWorkspace}
+       ORDER BY s.next_check_at LIMIT 20`,
     )
       .bind(JSON.stringify(names), now)
       .all<HostBinding>();
   const controller = new SalesHostnames(env, fetcher);
-  for (const row of rows.results) {
-    const claimed = await env.CONTROL_DB.prepare(
-      'UPDATE sales_hostnames SET next_check_at=? WHERE hostname=? AND epoch=? AND next_check_at<=? RETURNING hostname',
+  for (const queued of rows.results) {
+    const row = await env.CONTROL_DB.prepare(
+      `UPDATE sales_hostnames AS s SET next_check_at=?
+       WHERE s.hostname=? AND s.epoch=? AND s.next_check_at<=?
+       AND EXISTS(SELECT 1 FROM workspaces w WHERE w.id=s.workspace_id AND ${openHostingWorkspace})
+       RETURNING *`,
     )
-      .bind(now + 120_000, row.hostname, row.epoch, now)
-      .first();
-    if (!claimed) continue;
+      .bind(now + 120_000, queued.hostname, queued.epoch, now)
+      .first<HostBinding>();
+    if (!row) continue;
     try {
+      if (row.status === 'detached') {
+        await controller.reconcileDetachedCreation(row);
+        continue;
+      }
+      if (row.status === 'detaching') {
+        if (row.connection_key)
+          await controller.revokeBinding(
+            row.workspace_id,
+            row.listing_id,
+            row.hostname,
+            row.epoch,
+            row.connection_key,
+          );
+        else
+          await controller.detach(
+            row.workspace_id,
+            row.listing_id,
+            row.hostname,
+            row.epoch,
+          );
+        continue;
+      }
       const configured = await workspaceFor(env, row.workspace_id);
       if (!configured) throw Error('Account unavailable');
       const request = new Request(
@@ -176,6 +239,7 @@ async function bindingWrite(
   listing: string,
   epoch: number,
   enabled: boolean,
+  fence?: () => Promise<void>,
 ) {
   const configured = await workspaceFor(env, workspace);
   if (!configured) throw new Error('Workspace not configured');
@@ -199,6 +263,7 @@ async function bindingWrite(
       },
     ),
   );
+  await fence?.();
   if (!(await workspaceService(env, configured.binding).fetch(r)).ok)
     throw new Error('Tenant binding update failed');
 }
@@ -206,7 +271,23 @@ export class SalesHostnames {
   constructor(
     readonly env: HostedEnv,
     readonly fetcher: typeof fetch = (...args) => fetch(...args),
+    readonly fence: () => Promise<void> = async () => {},
   ) {}
+  private async requireCurrentBinding(row: HostBinding, createIntent?: string) {
+    await this.fence();
+    const { hostname, workspace_id, listing_id, epoch } = row;
+    if (
+      !(await canWriteSalesHostname(
+        this.env.CONTROL_DB,
+        hostname,
+        workspace_id,
+        `${workspace_id}:${listing_id}:${epoch}`,
+        row.provider_id,
+        createIntent,
+      ))
+    )
+      throw Error('Hostname claim changed. Prepare a fresh plan.');
+  }
   async list(workspace: string, listing: string) {
     const rows = await this.env.CONTROL_DB.prepare(
       'SELECT * FROM sales_hostnames WHERE workspace_id=? AND listing_id=? ORDER BY hostname LIMIT 10',
@@ -216,7 +297,12 @@ export class SalesHostnames {
     return rows.results.map((row) => {
       const r: Partial<HostBinding> = { ...row };
       delete r.challenge_hash;
-      return { ...r, plan: JSON.parse(row.plan) };
+      const plan = JSON.parse(row.plan);
+      if (plan && typeof plan === 'object') {
+        delete plan[salesHostnameCreateIntentKey];
+        delete plan[detachedCreateReadbackKey];
+      }
+      return { ...r, plan };
     });
   }
   async plan(
@@ -224,6 +310,7 @@ export class SalesHostnames {
     listing: string,
     hostname: string,
     domain: string,
+    source: 'sales' | 'lander' = 'sales',
   ) {
     hostname = canonicalDomain(hostname);
     domain = canonicalDomain(domain);
@@ -272,6 +359,33 @@ export class SalesHostnames {
       throw new Error(
         'The operator must renew the managed hostname observation.',
       );
+    const storedPlan: Record<string, unknown> | null = current
+      ? JSON.parse(current.plan)
+      : null;
+    const observedIntent = storedCreateIntent(storedPlan);
+    const unresolved = observedIntent && !current?.provider_id;
+    const sameBinding =
+      current?.workspace_id === workspace &&
+      current.listing_id === listing &&
+      current.domain === domain;
+    const retainedIntent =
+      sameBinding &&
+      source === 'sales' &&
+      (unresolved ||
+        current.status !== 'detached' ||
+        storedPlan?.[detachedCreateReadbackKey] === current.provider_id)
+        ? observedIntent
+        : null;
+    if (unresolved && source === 'lander')
+      throw Error(
+        'Review the retained Sales hostname setup before preparing a Lander connection.',
+      );
+    let providerId = retainedIntent ? (current?.provider_id ?? null) : null;
+    if (unresolved) {
+      if (!retainedIntent) throw Error(pendingHostnameCreation);
+      providerId = (await this.findProviderHostname(hostname))?.id ?? null;
+      if (!providerId) throw Error(pendingHostnameCreation);
+    }
     const epoch = (current?.epoch ?? 0) + 1,
       challenge = randomBytes(32).toString('base64url');
     const before = await Promise.all(
@@ -311,13 +425,15 @@ export class SalesHostnames {
       rollback:
         'Detach this binding first, then restore only the exact A/AAAA/CNAME records in this snapshot if those records still equal your reviewed change. Keep unrelated later changes and mail/verification records.',
     };
-    const resetConnection = (await this.env.CONTROL_DB.prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lander_workspaces'",
-    ).first())
+    const resetConnection = (await hasSqliteTable(
+      this.env.CONTROL_DB,
+      'lander_workspaces',
+    ))
       ? ',connection_key=NULL,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL'
       : '';
+    await this.fence();
     const row = await this.env.CONTROL_DB.prepare(
-      `INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at) VALUES(?,?,?,?,?,'pending-proof',?,?,?) ON CONFLICT(hostname) DO UPDATE SET workspace_id=excluded.workspace_id,listing_id=excluded.listing_id,domain=excluded.domain,epoch=excluded.epoch,status=excluded.status,challenge_hash=excluded.challenge_hash,provider_id=NULL,plan=excluded.plan,updated_at=excluded.updated_at,control_expires_at=0,observed_revision=NULL${resetConnection} WHERE sales_hostnames.epoch=? RETURNING hostname`,
+      `INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,provider_id,plan,updated_at) VALUES(?,?,?,?,?,'pending-proof',?,?,?,?) ON CONFLICT(hostname) DO UPDATE SET workspace_id=excluded.workspace_id,listing_id=excluded.listing_id,domain=excluded.domain,epoch=excluded.epoch,status=excluded.status,challenge_hash=excluded.challenge_hash,provider_id=excluded.provider_id,plan=excluded.plan,updated_at=excluded.updated_at,control_expires_at=0,observed_revision=NULL${resetConnection} WHERE sales_hostnames.epoch=? AND sales_hostnames.status IS ? AND sales_hostnames.provider_id IS ? AND json_extract(sales_hostnames.plan,'${salesHostnameCreateIntentPath}') IS ? RETURNING hostname`,
     )
       .bind(
         hostname,
@@ -326,13 +442,76 @@ export class SalesHostnames {
         domain,
         epoch,
         digest(challenge),
-        JSON.stringify(plan),
+        providerId,
+        JSON.stringify(
+          retainedIntent
+            ? { ...plan, [salesHostnameCreateIntentKey]: retainedIntent }
+            : plan,
+        ),
         Date.now(),
         current?.epoch ?? 0,
+        current?.status ?? null,
+        current?.provider_id ?? null,
+        observedIntent,
       )
       .first();
     if (!row) throw new Error('The binding changed. Prepare a fresh plan.');
     return { ...plan, challenge };
+  }
+  private async findProviderHostname(hostname: string) {
+    const query = encodeURIComponent(hostname);
+    const reply = await this.provider(
+      `?hostname.exact=${query}&page=1&per_page=100`,
+    );
+    const candidates = z
+      .array(salesProviderHostnameSchema)
+      .parse(reply?.result);
+    if (reply?.result_info !== undefined) {
+      // total_count can include unfiltered hostnames.
+      const page = z
+        .object({
+          page: z.literal(1).optional(),
+          count: z.number().int().nonnegative().optional(),
+          per_page: z.number().int().positive().optional(),
+        })
+        .parse(reply.result_info);
+      if (
+        (page.count !== undefined && page.count !== candidates.length) ||
+        (page.per_page !== undefined && candidates.length > page.per_page)
+      )
+        throw Error('Provider hostname discovery needs reconciliation.');
+    }
+    if (
+      candidates.length > 1 ||
+      candidates.some((candidate) => candidate.hostname !== hostname)
+    )
+      throw Error('Provider hostname identity needs reconciliation.');
+    return candidates[0];
+  }
+  async reconcileDetachedCreation(row: HostBinding) {
+    if (row.status !== 'detached' || row.provider_id) return;
+    const intent = storedCreateIntent(JSON.parse(row.plan));
+    if (!intent) return;
+    const provider = await this.findProviderHostname(row.hostname);
+    if (!provider) return;
+    await this.env.CONTROL_DB.prepare(
+      `UPDATE sales_hostnames AS s SET provider_id=?,updated_at=?,plan=json_set(plan,'${detachedCreateReadbackPath}',?)
+       WHERE s.hostname=? AND s.workspace_id=? AND s.listing_id=? AND s.epoch=?
+       AND s.status='detached' AND ${unresolvedSalesHostnameCreation}
+       AND json_extract(s.plan,'${salesHostnameCreateIntentPath}')=?
+       AND EXISTS(SELECT 1 FROM workspaces w WHERE w.id=s.workspace_id AND ${openHostingWorkspace})`,
+    )
+      .bind(
+        provider.id,
+        Date.now(),
+        provider.id,
+        row.hostname,
+        row.workspace_id,
+        row.listing_id,
+        row.epoch,
+        intent,
+      )
+      .run();
   }
   /** One recheck per retained claim, including before routing cutover. */
   async recheckCertificate(
@@ -343,7 +522,6 @@ export class SalesHostnames {
       status: string;
       ssl: { status: string };
     },
-    fence: () => Promise<void> = async () => {},
   ) {
     const {
       hostname,
@@ -399,55 +577,180 @@ export class SalesHostnames {
     ).length;
     const progress = { required: records.length, visible };
     if (visible !== records.length) return progress;
-    await fence();
+    await this.fence();
     // Claim before sending, so concurrent callers and ambiguous responses
     // cannot replay a refresh. A new hostname epoch has a separate budget.
+    const attempt = Date.now();
     const claimed = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status!='detached' AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
+      "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND status NOT IN ('detaching','detached') AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
     )
-      .bind(Date.now(), hostname, workspace, listing, epoch)
+      .bind(attempt, hostname, workspace, listing, epoch, row.provider_id)
       .first();
     if (!claimed) return { ...progress, recheck: 'already-attempted' };
-    await fence();
     const ssl = {
       method: dcv.data.method,
       type: dcv.data.type,
       ...(dcv.data.settings ? { settings: dcv.data.settings } : {}),
     };
-    try {
-      await this.provider(`/${provider.id}`, { ssl }, 'PATCH');
-    } catch {
-      // Keep normal read-only status polling. An uncertain request is never
-      // replayed or treated as evidence of certificate readiness.
-    }
+    await this.provider(`/${encodeURIComponent(provider.id)}`, {
+      row,
+      method: 'PATCH',
+      body: { ssl },
+      // Keep normal polling if the request might have reached the provider.
+      allowUnknownOutcome: true,
+      releaseIntent: () =>
+        this.env.CONTROL_DB.prepare(
+          "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND json_extract(plan,'$.dcvRecheckAt')=?",
+        )
+          .bind(hostname, workspace, listing, epoch, row.provider_id, attempt)
+          .run(),
+    });
     return { ...progress, recheck: 'attempted' };
   }
   async provider(
     path: string,
-    body?: unknown,
-    method: 'POST' | 'PATCH' = 'POST',
-  ): Promise<unknown> {
-    const config = salesHostingProvider(this.env);
-    const r = await this.fetcher(
-      `https://api.cloudflare.com/client/v4/zones/${config.zoneId}/custom_hostnames${path}`,
-      {
-        method: body ? method : 'GET',
-        headers: {
-          Authorization: `Bearer ${config.token}`,
-          'Content-Type': 'application/json',
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(10_000),
-        redirect: 'manual',
-      },
-    );
-    if (!r.ok) throw new Error('Custom hostname provider refused the request.');
-    const result = (await r.json()) as { success?: boolean; result?: unknown };
-    if (!r.ok || !result.success)
-      throw new Error(
-        'Custom hostname provider refused the request. Check provider access and certificate/DNS settings.',
+    mutation?: {
+      row: HostBinding;
+      body: unknown;
+      releaseIntent: () => Promise<unknown>;
+    } & (
+      | { method: 'POST'; createIntent: string }
+      | { method: 'PATCH'; allowUnknownOutcome: true }
+    ),
+  ) {
+    let config: ReturnType<typeof salesHostingProvider>;
+    try {
+      config = salesHostingProvider(this.env);
+      if (mutation)
+        await this.requireCurrentBinding(
+          mutation.row,
+          mutation.method === 'POST' ? mutation.createIntent : undefined,
+        );
+    } catch (error) {
+      await mutation?.releaseIntent();
+      throw error;
+    }
+    try {
+      const r = await sendCloudflareZoneRequest(
+        this.fetcher,
+        config,
+        `/custom_hostnames${path}`,
+        mutation?.method ?? 'GET',
+        { body: mutation?.body },
       );
-    return result.result;
+      if (!r.ok || (!mutation && r.status !== 200)) {
+        const creation = mutation?.method === 'POST' && path === '';
+        const outcome =
+          creation || (r.status === 404 && !mutation)
+            ? await readCloudflareCustomHostnameFailure(r)
+            : 'unknown';
+        if (!mutation && outcome === 'missing')
+          throw new SalesHostnameMissing(
+            'Custom hostname provider no longer has the retained ID.',
+          );
+        if (creation && outcome === 'rejected') await mutation.releaseIntent();
+        throw new Error('Custom hostname provider refused the request.');
+      }
+      const result = (await r.json()) as {
+        success?: boolean;
+        result?: unknown;
+        result_info?: unknown;
+      };
+      if (result.success !== true)
+        throw new Error(
+          'Custom hostname provider refused the request. Check provider access and certificate/DNS settings.',
+        );
+      return result;
+    } catch (error) {
+      if (mutation?.method !== 'PATCH' || !mutation.allowUnknownOutcome)
+        throw error;
+    }
+  }
+  private async recoverMissingProvider(row: HostBinding) {
+    const candidate = await this.findProviderHostname(row.hostname);
+    if (candidate?.id === row.provider_id)
+      throw Error('Provider hostname identity needs reconciliation.');
+    await this.requireCurrentBinding(row);
+    const db = this.env.CONTROL_DB;
+    const manualBinding = (await hasSqliteTable(db, 'lander_workspaces'))
+      ? 'AND connection_key IS NULL'
+      : '';
+    const binding = await db
+      .prepare(
+        `
+      UPDATE sales_hostnames SET provider_id=?,provider_status=NULL,ssl_status=NULL,
+        status='pending-proof',observed_revision=NULL,control_expires_at=0,updated_at=?,
+        plan=json_remove(plan,'${salesHostnameCreateIntentPath}','${detachedCreateReadbackPath}','$.dcvRecheckAt')
+      WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id=?
+        AND status NOT IN ('detaching','detached') ${manualBinding} RETURNING *
+    `,
+      )
+      .bind(
+        candidate?.id ?? null,
+        Date.now(),
+        row.hostname,
+        row.workspace_id,
+        row.listing_id,
+        row.epoch,
+        row.provider_id,
+      )
+      .first<HostBinding>();
+    if (!binding)
+      throw Error('Binding changed during provider reconciliation.');
+    return { candidate, binding };
+  }
+  private async createProviderHostname(row: HostBinding) {
+    const db = this.env.CONTROL_DB;
+    const identity = [
+      row.hostname,
+      row.workspace_id,
+      row.listing_id,
+      row.epoch,
+    ] as const;
+    const intent = crypto.randomUUID();
+    const manualBinding = (await hasSqliteTable(db, 'lander_workspaces'))
+      ? 'AND connection_key IS NULL'
+      : '';
+    const armed = await db
+      .prepare(
+        `
+      UPDATE sales_hostnames SET plan=json_set(plan,'${salesHostnameCreateIntentPath}',?)
+      WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=?
+      AND status NOT IN ('detaching','detached') AND provider_id IS NULL
+      AND json_type(plan,'${salesHostnameCreateIntentPath}') IS NULL ${manualBinding}
+      RETURNING hostname
+    `,
+      )
+      .bind(intent, ...identity)
+      .first();
+    if (!armed) {
+      await this.requireCurrentBinding(row);
+      throw Error(pendingHostnameCreation);
+    }
+    return this.provider('', {
+      row,
+      method: 'POST',
+      createIntent: intent,
+      body: {
+        hostname: row.hostname,
+        ssl: {
+          method: 'txt',
+          type: 'dv',
+          settings: { min_tls_version: '1.2' },
+        },
+      },
+      releaseIntent: () =>
+        db
+          .prepare(
+            `
+        UPDATE sales_hostnames SET plan=json_remove(plan,'${salesHostnameCreateIntentPath}')
+        WHERE hostname=? AND workspace_id=? AND listing_id=? AND provider_id IS NULL
+        AND json_extract(plan,'${salesHostnameCreateIntentPath}')=?
+      `,
+          )
+          .bind(row.hostname, row.workspace_id, row.listing_id, intent)
+          .run(),
+    });
   }
   async activate(
     workspace: string,
@@ -464,12 +767,16 @@ export class SalesHostnames {
       throw new Error(
         'This hostname has not been qualified for the controlled rollout.',
       );
-    const r = await this.env.CONTROL_DB.prepare(
+    let r = await this.env.CONTROL_DB.prepare(
       'SELECT * FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=?',
     )
       .bind(hostname, workspace, listing, epoch)
       .first<HostBinding>();
-    if (!r || r.status === 'detached' || digest(challenge) !== r.challenge_hash)
+    if (
+      !r ||
+      salesHostnameDetachStarted(r.status) ||
+      digest(challenge) !== r.challenge_hash
+    )
       throw new Error('Hostname claim changed. Prepare a fresh plan.');
     const policy = operatorHosts(this.env.SALES_OPERATOR_HOSTS).find(
       (v) => v.hostname === hostname,
@@ -508,10 +815,18 @@ export class SalesHostnames {
         )
       ) {
         if (r.status === 'active') {
+          await this.fence();
           const lost = await this.env.CONTROL_DB.prepare(
-            "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? RETURNING epoch",
+            "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND status='active' RETURNING epoch",
           )
-            .bind(Date.now(), hostname, workspace, epoch)
+            .bind(
+              Date.now(),
+              hostname,
+              workspace,
+              listing,
+              epoch,
+              r.provider_id,
+            )
             .first<{ epoch: number }>();
           if (lost)
             await bindingWrite(
@@ -526,6 +841,7 @@ export class SalesHostnames {
         throw new Error('The domain-control TXT proof is not visible yet.');
       }
     }
+    await this.fence();
     await claimHostname(
       this.env.CONTROL_DB,
       hostname,
@@ -533,14 +849,6 @@ export class SalesHostnames {
       workspace,
       `${workspace}:${listing}:${epoch}`,
     );
-    const providerSchema = z
-      .object({
-        id: z.string(),
-        hostname: z.string(),
-        status: z.string(),
-        ssl: z.object({ status: z.string() }).passthrough(),
-      })
-      .passthrough();
     let provider;
     if (managed || policy) {
       provider = {
@@ -549,37 +857,42 @@ export class SalesHostnames {
         status: 'active',
         ssl: { status: 'active' },
       };
-    } else if (r.provider_id)
-      provider = providerSchema.parse(await this.provider(`/${r.provider_id}`));
-    else {
-      // Reconcile any earlier ambiguous creation before issuing another request.
-      const candidates = z
-        .array(providerSchema)
-        .parse(
-          await this.provider(`?hostname=${encodeURIComponent(hostname)}`),
-        );
-      provider =
-        candidates.find((v) => v.hostname === hostname) ??
-        providerSchema.parse(
-          await this.provider('', {
-            hostname,
-            ssl: {
-              method: 'txt',
-              type: 'dv',
-              settings: { min_tls_version: '1.2' },
-            },
-          }),
-        );
+    } else {
+      // Continue readback after a possible earlier send, even if discovery is empty.
+      if (r.provider_id) {
+        try {
+          provider = salesProviderHostnameSchema.parse(
+            (await this.provider(`/${encodeURIComponent(r.provider_id)}`))
+              ?.result,
+          );
+        } catch (error) {
+          if (!(error instanceof SalesHostnameMissing) || r.connection_key)
+            throw error;
+          const recovered = await this.recoverMissingProvider(r);
+          r = recovered.binding;
+          provider = recovered.candidate;
+        }
+      } else provider = await this.findProviderHostname(hostname);
+      provider ??= salesProviderHostnameSchema.parse(
+        (await this.createProviderHostname(r))?.result,
+      );
     }
     if (provider.hostname !== hostname)
       throw new Error('Provider hostname mismatch.');
-    await rememberHostnameProvider(
-      this.env.CONTROL_DB,
-      hostname,
-      'sales',
-      `${workspace}:${listing}:${epoch}`,
-      provider.id,
-    );
+    if (!managed && !policy) {
+      if (r.provider_id && r.provider_id !== provider.id)
+        throw Error('Provider hostname identity changed.');
+      if (
+        !r.provider_id &&
+        !(await this.env.CONTROL_DB.prepare(
+          "UPDATE sales_hostnames SET provider_id=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') AND (provider_id IS NULL OR provider_id=?) RETURNING hostname",
+        )
+          .bind(provider.id, hostname, workspace, listing, epoch, provider.id)
+          .first())
+      )
+        throw Error('Binding changed during provider reconciliation.');
+      r = { ...r, provider_id: provider.id };
+    }
     if (!managed && !policy) await this.recheckCertificate(r, provider);
     const ready =
       provider.status === 'active' && provider.ssl.status === 'active';
@@ -590,9 +903,10 @@ export class SalesHostnames {
       : r.status === 'active' && r.control_expires_at > Date.now()
         ? 'active'
         : 'checking-page';
+    await this.fence();
     if (
       !(await this.env.CONTROL_DB.prepare(
-        'UPDATE sales_hostnames SET provider_id=?,provider_status=?,ssl_status=?,status=?,updated_at=?,control_expires_at=? WHERE hostname=? AND workspace_id=? AND epoch=? RETURNING hostname',
+        'UPDATE sales_hostnames SET provider_id=?,provider_status=?,ssl_status=?,status=?,updated_at=?,control_expires_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? RETURNING hostname',
       )
         .bind(
           provider.id,
@@ -607,18 +921,36 @@ export class SalesHostnames {
               : Date.now() + 86400_000,
           hostname,
           workspace,
+          listing,
           epoch,
+          r.provider_id,
         )
         .first())
     )
       throw new Error('Binding changed during activation.');
+    const bound = { ...r, provider_id: provider.id };
+    await rememberHostnameProvider(
+      this.env.CONTROL_DB,
+      hostname,
+      'sales',
+      `${workspace}:${listing}:${epoch}`,
+      provider.id,
+    );
     if (!ready)
       return {
         status: state,
         providerStatus: provider.status,
         sslStatus: provider.ssl.status,
       };
-    await bindingWrite(this.env, workspace, hostname, listing, epoch, true);
+    await bindingWrite(
+      this.env,
+      workspace,
+      hostname,
+      listing,
+      epoch,
+      true,
+      () => this.requireCurrentBinding(bound),
+    );
     // The edge allows checking-page only for a signed controller probe, handled by the registry status below.
     const probe = new Request(`https://${hostname}/`, {
       redirect: 'manual',
@@ -640,11 +972,12 @@ export class SalesHostnames {
     );
     const served = await this.fetcher(probe);
     const observed = served.headers.get('X-Domains-Sales-Revision');
+    await this.fence();
     if (!served.ok || observed !== revision) {
       await this.env.CONTROL_DB.prepare(
-        "UPDATE sales_hostnames SET status='checking-page',control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=?",
+        "UPDATE sales_hostnames SET status='checking-page',control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND provider_id=?",
       )
-        .bind(Date.now(), hostname, workspace, epoch)
+        .bind(Date.now(), hostname, workspace, epoch, provider.id)
         .run();
       return {
         status: 'checking-page',
@@ -652,7 +985,7 @@ export class SalesHostnames {
       };
     }
     const updated = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='active',observed_revision=?,updated_at=?,control_expires_at=?,next_check_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND status IN ('checking-page','active') RETURNING hostname",
+      "UPDATE sales_hostnames SET status='active',observed_revision=?,updated_at=?,control_expires_at=?,next_check_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND provider_id=? AND status IN ('checking-page','active') RETURNING hostname",
     )
       .bind(
         revision,
@@ -662,10 +995,46 @@ export class SalesHostnames {
         hostname,
         workspace,
         epoch,
+        provider.id,
       )
       .first();
     if (!updated) throw new Error('Binding changed during page verification.');
     return { status: 'active', revision, epoch };
+  }
+  async revokeBinding(
+    workspace: string,
+    listing: string,
+    hostname: string,
+    epoch: number,
+    generation?: string,
+  ) {
+    await this.fence();
+    const identity = [hostname, workspace, listing] as const;
+    const connection = generation !== undefined ? 'AND connection_key=?' : '';
+    const scope = generation !== undefined ? [generation] : [];
+    const revoked =
+      (await this.env.CONTROL_DB.prepare(
+        `UPDATE sales_hostnames SET status='detaching',epoch=epoch+1,challenge_hash='',control_expires_at=0,updated_at=?,next_check_at=0 WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') ${connection} RETURNING *`,
+      )
+        .bind(Date.now(), ...identity, epoch, ...scope)
+        .first<HostBinding>()) ??
+      (await this.env.CONTROL_DB.prepare(
+        `SELECT * FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch IN (?,?) AND status IN ('detaching','detached') ${connection}`,
+      )
+        .bind(...identity, epoch, epoch + 1, ...scope)
+        .first<HostBinding>());
+    if (!revoked) throw new Error('Binding changed. Reload before detaching.');
+    // Replaying the same disabled epoch reconciles a lost response and
+    // detached rows written by the former controller.
+    await bindingWrite(
+      this.env,
+      workspace,
+      hostname,
+      listing,
+      revoked.epoch,
+      false,
+    );
+    return revoked;
   }
   async detach(
     workspace: string,
@@ -673,20 +1042,33 @@ export class SalesHostnames {
     hostname: string,
     epoch: number,
   ) {
-    const r = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='detached',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? RETURNING epoch",
-    )
-      .bind(Date.now(), hostname, workspace, listing, epoch)
-      .first<{ epoch: number }>();
-    if (!r) throw new Error('Binding changed. Reload before detaching.');
-    await bindingWrite(this.env, workspace, hostname, listing, r.epoch, false);
-    await releaseSalesHostname(
-      this.env.CONTROL_DB,
-      hostname,
+    const revoked = await this.revokeBinding(
       workspace,
       listing,
+      hostname,
       epoch,
     );
-    return { status: 'detached', epoch: r.epoch };
+    if (revoked.connection_key) {
+      if (
+        revoked.status === 'detached' &&
+        !revoked.provider_id &&
+        !revoked.connection_route_id &&
+        !revoked.connection_intent
+      )
+        return { status: 'detached', epoch: revoked.epoch };
+      throw Error(
+        'Routing is disabled. Restore the Lander connection to finish detaching.',
+      );
+    }
+    const [confirmed] = await finishAcknowledgedSalesDetach(
+      this.env.CONTROL_DB,
+      workspace,
+      {
+        kind: 'binding',
+        binding: { hostname, listing_id: listing, epoch: revoked.epoch },
+      },
+    );
+    if (!confirmed) throw new Error('Binding changed during detachment.');
+    return { status: 'detached', epoch: confirmed.epoch };
   }
 }

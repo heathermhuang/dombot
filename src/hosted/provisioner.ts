@@ -1,6 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { ArtifactReadTimeout } from './provisioning-artifact';
+import { QA_CLEANUP_MAX_ATTEMPTS } from './production-import-qa-contract';
 import {
   qaTemplate,
   readQaRun,
@@ -41,7 +42,7 @@ export class PortfolioSetup extends DurableObject<ProvisioningEnv> {
         this.ctx.id.toString() !==
           this.env.SETUPS.idFromName(run.workspace_id).toString() ||
         run.state !== 'retry' ||
-        run.attempts >= 3
+        run.attempts >= QA_CLEANUP_MAX_ATTEMPTS
       )
         return false;
       await this.ctx.storage.put('qa-run', id);

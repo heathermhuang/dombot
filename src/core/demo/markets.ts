@@ -1,3 +1,4 @@
+import { failedMarketWrite } from '../services/markets/write-result';
 import type {
   AccountSettingsInput,
   AfternicAccountSettings,
@@ -78,17 +79,6 @@ function ok(saved: MarketListing | null, name: string): MarketWriteResult {
     saved,
     adjusted: [],
     error: null,
-  };
-}
-
-function refused(name: string, message: string): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code: 'UNSUPPORTED', message },
   };
 }
 
@@ -183,7 +173,7 @@ export class DemoMarketAdapter {
         price,
         currency,
       );
-      if (why) return refused(name, why);
+      if (why) return failedMarketWrite(name, 'UNSUPPORTED', why);
       const now = new Date().toISOString();
       const next: MarketListing = {
         ...(current ?? newListing(this.market, this.accountId, name, now)),
@@ -370,8 +360,9 @@ export class DemoMarketAdapter {
     }
     const last = dnsChecks.get(this.accountId);
     if (last !== undefined && Date.now() - last < 12 * 60 * 60 * 1000) {
-      return refused(
+      return failedMarketWrite(
         key,
+        'UNSUPPORTED',
         'DNS check Request in progress, please try again after 12 hrs',
       );
     }

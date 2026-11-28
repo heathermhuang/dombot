@@ -1,5 +1,6 @@
 import { registrars } from '@aoxborrow/registrar-client';
-import { escapeHtml as e, page } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 
 export const importStartScriptPath = '/auth/import-start.js';
 /** The entire editor/review runs before a tenant exists. */

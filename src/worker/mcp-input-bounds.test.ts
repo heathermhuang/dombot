@@ -1,28 +1,41 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRegistrar, type Registrar } from '@aoxborrow/registrar-client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMcpRoutes } from '../core/mcp/routes';
 import { MemoryDocStore } from '../core/storage/doc-store';
-import { configureStore, hydrateStores } from '../core/storage/namespace';
+import {
+  configureStore,
+  flushWrites,
+  hydrateStores,
+} from '../core/storage/namespace';
+import {
+  saveRegistrarCredentials,
+  configureRegistrarFactory,
+} from '../core/services/registrars';
 import { updateSettings } from '../core/services/settings';
-const calls = vi.hoisted(() => ({
-  availability: vi.fn<(domains: string[]) => Promise<unknown[]>>(
-    async () => [],
-  ),
-}));
-vi.mock('../core/services/registrars', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../core/services/registrars')>();
-  return {
-    ...actual,
-    getRegistrarClient: () => ({ checkAvailability: calls.availability }),
-  };
-});
+
 const origin = 'https://bounded-mcp.example';
 let app: ReturnType<typeof createMcpRoutes>;
+let store: MemoryDocStore;
+const availability = vi.fn<Registrar['checkAvailability']>(async () => [
+  { domainName: 'controlled-0.example', available: true },
+]);
+const pricing = vi.fn<Registrar['getPricing']>(async () => ({
+  tld: 'example',
+  currency: 'EUR',
+  registration: 12,
+}));
 beforeEach(async () => {
-  configureStore(new MemoryDocStore());
+  store = new MemoryDocStore();
+  configureStore(store);
   await hydrateStores();
   updateSettings({ mcpEnabled: true });
-  calls.availability.mockClear();
+  await saveRegistrarCredentials('gandi', { apiKey: 'synthetic-key' });
+  const provider = createRegistrar('gandi', { apiKey: 'synthetic-key' });
+  provider.checkAvailability = availability;
+  provider.getPricing = pricing;
+  configureRegistrarFactory(() => provider);
+  availability.mockClear();
+  pricing.mockClear();
   app = createMcpRoutes({
     version: 'controlled',
     enforceScopes: true,
@@ -34,6 +47,10 @@ beforeEach(async () => {
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     }),
   });
+});
+afterEach(async () => {
+  await flushWrites();
+  configureRegistrarFactory(null);
 });
 async function rpc(method: string, params?: unknown) {
   const r = await app.request(origin + '/mcp', {
@@ -66,7 +83,10 @@ describe('availability input bounds before registrar calls', () => {
     });
     expect(r.error).toBeUndefined();
     expect(r.result.isError).not.toBe(true);
-    expect(calls.availability).toHaveBeenCalledExactlyOnceWith(requested);
+    expect(JSON.parse(r.result.content[0].text)).toEqual([
+      { domainName: 'controlled-0.example', available: true },
+    ]);
+    expect(availability).toHaveBeenCalledExactlyOnceWith(requested, undefined);
   });
   it('rejects 101 names without invoking a provider', async () => {
     const r = await rpc('tools/call', {
@@ -74,7 +94,7 @@ describe('availability input bounds before registrar calls', () => {
       arguments: { registrar: 'gandi', domains: domains(101) },
     });
     expect(r.error?.message ?? r.result?.content?.[0]?.text).toMatch(/100/);
-    expect(calls.availability).not.toHaveBeenCalled();
+    expect(availability).not.toHaveBeenCalled();
   });
   it('keeps the existing nonempty requirement', async () => {
     const r = await rpc('tools/call', {
@@ -82,6 +102,50 @@ describe('availability input bounds before registrar calls', () => {
       arguments: { registrar: 'gandi', domains: [] },
     });
     expect(r.error ?? r.result?.isError).toBeTruthy();
-    expect(calls.availability).not.toHaveBeenCalled();
+    expect(availability).not.toHaveBeenCalled();
   });
+});
+it('returns the raw registrar pricing shape for an active connection', async () => {
+  const r = await rpc('tools/call', {
+    name: 'registrar_pricing',
+    arguments: { registrar: 'gandi', tld: 'example' },
+  });
+  expect(r.error).toBeUndefined();
+  expect(r.result.isError).not.toBe(true);
+  expect(JSON.parse(r.result.content[0].text)).toEqual({
+    tld: 'example',
+    currency: 'EUR',
+    registration: 12,
+  });
+});
+it.each([
+  ['registrar_check_availability', { domains: domains(1) }],
+  ['registrar_pricing', { tld: 'example' }],
+] as const)('admits %s against committed enablement', async (name, args) => {
+  // Another isolate changes the durable state during this request's hydrated view.
+  await store.put('registrars', 'disabled', ['gandi']);
+  const r = await rpc('tools/call', {
+    name,
+    arguments: { registrar: 'gandi', ...args },
+  });
+  expect(r.error?.message ?? r.result?.content?.[0]?.text).toMatch(
+    /disabled.*No operation was sent/,
+  );
+  expect(availability).not.toHaveBeenCalled();
+  expect(pricing).not.toHaveBeenCalled();
+});
+
+it('rejects a late availability result after the provider connection is disabled', async () => {
+  availability.mockImplementationOnce(async () => {
+    await store.put('registrars', 'disabled', ['gandi']);
+    return [{ domainName: 'controlled-0.example', available: true }];
+  });
+  const r = await rpc('tools/call', {
+    name: 'registrar_check_availability',
+    arguments: { registrar: 'gandi', domains: domains(1) },
+  });
+  expect(r.result.isError).toBe(true);
+  expect(r.result.content[0].text).toMatch(/connection changed while reading/);
+  expect(r.result.content[0].text).not.toContain('controlled-0.example');
+  expect(availability).toHaveBeenCalledTimes(1);
 });

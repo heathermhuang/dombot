@@ -97,12 +97,6 @@ export function compactMoney(
   );
 }
 
-/** Everything after the first dot, lowercased. "example.co.uk" → "co.uk". */
-export function tldOf(domainName: string): string {
-  const dot = domainName.indexOf('.');
-  return dot === -1 ? '' : domainName.slice(dot + 1).toLowerCase();
-}
-
 export interface RenewalSummary {
   /** The currency the yearly figures are in: your preferred one. */
   currency: string;

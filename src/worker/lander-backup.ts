@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import {
   landerPlanSchema,
@@ -29,11 +30,7 @@ export const landerRecoverySchema = z
   })
   .strict();
 export async function landerTables(db: D1Database) {
-  return !!(await db
-    .prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lander_recovery_archive'",
-    )
-    .first());
+  return hasSqliteTable(db, 'lander_recovery_archive');
 }
 export async function exportLanderRecovery(store: SalesStore) {
   if (!(await landerTables(store.db))) return [];

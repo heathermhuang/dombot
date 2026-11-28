@@ -11,7 +11,7 @@ import {
 import { getImportedDomains } from './imported-domains';
 import { listEvents } from './domain-events';
 import { getSettings } from './settings';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 import { ownedAndRenewing } from '../../shared/ownership';
 import { qualifyRenewalDate } from '../../shared/renewal-date';
 import { domainKey } from '../../shared/account-key';
@@ -38,7 +38,7 @@ export function renewalNotificationRows(now = Date.now()): RenewalNoticeRow[] {
       errors: [],
     },
   ).domains;
-  const input = [...cached, ...importedRows(getImportedDomains(), cached)];
+  const input = livePortfolioInventory(cached, getImportedDomains()).live;
   const metadata = new Map(
     getRegistrarMetadata().map((a) => [a.accountId ?? a.name, a]),
   );

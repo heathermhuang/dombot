@@ -16,7 +16,9 @@ import {
 import { readEntry, writeEntry } from './cache';
 import { setRegistrarEnabled } from './registrar-state';
 import { encodeDynadotRateLimit } from '../../shared/dynadot-rate-limit';
-import { syncAll } from './auto-sync';
+import { stepRenewalPricing, syncAll } from './auto-sync';
+import { coreMethods, invoke } from '../api';
+import { resetBulkMemory } from './bulk-jobs';
 import {
   configureIncrementalRenewalPricing,
   configureRegistrarFactory,
@@ -26,7 +28,7 @@ import {
   getRenewalPricingStatus,
   resetRegistrarClients,
   saveRegistrarCredentials,
-  stepRenewalPricing,
+  type RegistrarPortfolioEntry,
 } from './registrars';
 
 const domains = ['first.ai', 'second.ai', 'third.ai'].map((domainName) =>
@@ -66,9 +68,37 @@ afterEach(async () => {
   configureIncrementalRenewalPricing(false);
   configureRegistrarFactory(null);
   resetRegistrarClients();
+  resetBulkMemory();
 });
 
 describe('hosted renewal pricing', () => {
+  it('defers quote steps through the application API while a registrar bulk job is running', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await getPortfolio(true);
+    const job = await invoke('startBulk', coreMethods.startBulk, [
+      [{ registrar: 'dynadot', domainName: 'first.ai' }],
+      { kind: 'authCode' },
+    ]);
+    expect(
+      await invoke('stepRenewalPricing', coreMethods.stepRenewalPricing, []),
+    ).toEqual({
+      remaining: 3,
+      failed: 0,
+      nextAt: Date.now() + 15_000,
+    });
+    expect(pricing).not.toHaveBeenCalled();
+
+    await invoke('cancelBulk', coreMethods.cancelBulk, [job.id]);
+    await invoke('stepBulk', coreMethods.stepBulk, [job.id]);
+    expect(
+      await invoke('stepRenewalPricing', coreMethods.stepRenewalPricing, []),
+    ).toEqual({
+      remaining: 2,
+      failed: 0,
+    });
+    expect(pricing).toHaveBeenCalledTimes(1);
+  });
+
   it('turns a pricing restriction into native inventory recovery without losing pending prices', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await getPortfolio(true);
@@ -106,9 +136,18 @@ describe('hosted renewal pricing', () => {
       notBefore: restriction.notBefore,
     });
     expect(
-      readEntry<{ lastSyncedAt: number }>('portfolio', 'dynadot')!.data
-        .lastSyncedAt,
-    ).toBe(lastGood);
+      readEntry<RegistrarPortfolioEntry>('portfolio', 'dynadot')!.data,
+    ).toMatchObject({
+      lastSyncedAt: lastGood,
+      lastError:
+        'Dynadot failed-request IP restriction. Cached domains are retained; renewal pricing is blocked with pending work retained.',
+      recovery: {
+        state: 'deferred',
+        attempts: 0,
+        retryAt: restriction.notBefore,
+        restriction,
+      },
+    });
     await stepRenewalPricing();
     expect(pricing).toHaveBeenCalledTimes(1);
     vi.setSystemTime(restriction.notBefore + 1);
@@ -121,6 +160,51 @@ describe('hosted renewal pricing', () => {
       failed: 0,
     });
   });
+  it('retains the previous queue and inventory when a restricted outcome batch fails', async () => {
+    await getPortfolio(true);
+    await flushWrites();
+    const prior = await raw.get('renewal-pricing-jobs', 'dynadot');
+    const portfolio = readEntry<RegistrarPortfolioEntry>(
+      'portfolio',
+      'dynadot',
+    );
+    const restriction = {
+      state: 'open' as const,
+      reason: 'failed_request_ip' as const,
+      scope: 'global' as const,
+      probes: 0,
+      notBefore: Date.now() + 60_000,
+    };
+    pricing.mockRejectedValueOnce(
+      new RateLimitError(
+        'HTTP 429 ' +
+          encodeDynadotRateLimit({
+            reason: 'failed_request_ip',
+            endpoint: 'pricing',
+            format: 'json',
+            retryAfterSeconds: 60,
+            retryAfterSource: 'fallback',
+            circuit: restriction,
+          }),
+        60,
+      ),
+    );
+    const commit = vi
+      .spyOn(raw, 'putBatch')
+      .mockRejectedValueOnce(new Error('synthetic batch failure'));
+    await expect(stepRenewalPricing()).rejects.toThrow(
+      'synthetic batch failure',
+    );
+    await expect(flushWrites()).rejects.toThrow('synthetic batch failure');
+    expect(commit.mock.calls[0][0].map(({ ns }) => ns)).toEqual([
+      'registrar-domains',
+      'renewal-pricing-jobs',
+    ]);
+    expect(await raw.get('renewal-pricing-jobs', 'dynadot')).toEqual(prior);
+    expect(await raw.get('registrar-domains', 'dynadot')).toEqual(portfolio);
+    expect(readEntry('portfolio', 'dynadot')).toEqual(portfolio);
+  });
+
   it('quotes every Dynadot holding, including uniform TLDs, after each inventory generation', async () => {
     listedDomains = ['ordinary.com', 'ordinary.net', 'premium.ai'].map(
       (domainName) => createDomain({ domainName, registrar: 'dynadot' }),
@@ -212,6 +296,26 @@ describe('hosted renewal pricing', () => {
     vi.setSystemTime(Date.now() + 60_001);
     expect(await stepRenewalPricing()).toEqual({ remaining: 2, failed: 0 });
   });
+  it.each(['local', 'shared'])(
+    'keeps the quote pending through repeated %s cooldowns',
+    async (source) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await getPortfolio(true);
+      pricing.mockRejectedValue(
+        new RateLimitError(`HTTP 429 [dynadot:${source}-cooldown]`, 60),
+      );
+      for (let i = 0; i < 4; i++) {
+        expect(await stepRenewalPricing()).toEqual({
+          remaining: 3,
+          failed: 0,
+          nextAt: Date.now() + 60_000,
+        });
+        vi.setSystemTime(Date.now() + 60_001);
+      }
+      expect(pricing).toHaveBeenCalledTimes(4);
+    },
+  );
+
   it('bounds fast rate-limit retries without draining the quote queue', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     writeEntry('detail', 'dynadot:first.ai', {
@@ -327,7 +431,7 @@ describe('hosted renewal pricing', () => {
 
   it('drops work for a disabled account without contacting the provider', async () => {
     await getPortfolio(true);
-    setRegistrarEnabled('dynadot', false);
+    await setRegistrarEnabled('dynadot', false);
     expect(await stepRenewalPricing()).toEqual({ remaining: 0, failed: 0 });
     expect(pricing).not.toHaveBeenCalled();
   });
@@ -406,3 +510,69 @@ it('retries legacy-strategy failures once without losing cooldown, attempt count
   await stepRenewalPricing();
   expect(pricing).not.toHaveBeenCalled();
 });
+
+it.each([
+  [
+    'fresh quote in the current generation',
+    10,
+    false,
+    ['second.ai', 'third.ai'],
+  ],
+  [
+    'quote from before the inventory snapshot',
+    -10,
+    false,
+    ['first.ai', 'second.ai', 'third.ai'],
+  ],
+  ['recorded strategy retry', 10, true, ['first.ai', 'second.ai', 'third.ai']],
+] as const)(
+  'reconciles a pending name with %s',
+  async (_scenario, offset, strategyRetry, pending) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await getPortfolio(true);
+    const syncedAt = readEntry<RegistrarPortfolioEntry>('portfolio', 'dynadot')!
+      .data.lastSyncedAt!;
+    vi.setSystemTime(syncedAt + 30);
+    const notBefore = Date.now() + 60_000;
+    await flushWrites();
+    await raw.put('registrar-details', 'dynadot:first.ai', {
+      data: {
+        renewalQuote: { renewal: 70, currency: 'USD' },
+        renewalQuoteFetchedAt: syncedAt + offset,
+      },
+      fetchedAt: syncedAt + offset,
+    });
+    await raw.put('renewal-pricing-jobs', 'dynadot', {
+      syncedAt,
+      quoteStrategy: strategyRetry
+        ? 'previous-strategy'
+        : 'rest-single-search-v1',
+      pending: ['first.ai', 'second.ai', 'third.ai'],
+      failed: strategyRetry ? 1 : 0,
+      ...(strategyRetry && {
+        failures: { 'first.ai': { code: 'quote_unavailable', at: syncedAt } },
+      }),
+      notBefore,
+      attempts: 2,
+    });
+    configureStore(raw);
+    await hydrateStores();
+
+    expect(await stepRenewalPricing()).toEqual({
+      remaining: pending.length,
+      failed: 0,
+      nextAt: notBefore,
+    });
+    await flushWrites();
+    expect(await raw.get('renewal-pricing-jobs', 'dynadot')).toMatchObject({
+      pending,
+      attempts: 2,
+      notBefore,
+    });
+    expect(pricing).not.toHaveBeenCalled();
+
+    vi.setSystemTime(notBefore);
+    await stepRenewalPricing();
+    expect(pricing).toHaveBeenCalledExactlyOnceWith(pending[0], { retries: 0 });
+  },
+);

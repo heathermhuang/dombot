@@ -68,14 +68,54 @@ unknown attempts retain the evidence needed for reconciliation.
 Atomic leases, final claims, preference/recipient checks and weekly reservations
 prevent concurrent send duplication. Known-unsent quota deferral is not charged as
 a provider attempt. Actual transient provider attempts stop after five failures.
-Provider acceptance followed by an acknowledgement failure retries the ack only.
-Ambiguous sends stay unknown; they are not automatically resent.
+Apply control migration `0030_notification_acknowledgements.sql` before rolling
+out the gateway that reconciles notification outcomes. An acknowledgement
+failure queues the saved outcome for exact replay inside the tenant. This
+continues for an open workspace after opt-out or when sending is paused.
+Ambiguous sends stay unknown.
+
+Apply control migration `0031_sales_receipt_reconciliation.sql` before
+rolling out the gateway that recovers Sales acceptance receipts. Tenant
+engine `.150` keeps the exact claimed lease across expiry. The recovery
+path needs that identity and the recorded provider acceptance. Earlier
+attempts whose claim identity was already cleared remain unresolved.
+
+Control migration `0032_sales_rate_limit_reconciliation.sql` extends
+the receipt queue for explicit provider rate-limit rejections.
+Tenant engine `.151` restores an eligible exact claim to the
+one-hour retry queue. Revoked links stay suppressed and ambiguous
+provider failures stay unknown.
+
+Control migration `0033_sales_terminal_receipt_reconciliation.sql`
+extends the queue to definitive provider suppression and rejection.
+Tenant engine `.152` recovers these outcomes on the original claim
+and preserves the terminal state.
+
+Control migration `0034_sales_unsent_reconciliation.sql` records
+gateway suppression separately from provider receipts. Tenant
+engine `.153` reconciles that evidence against the original
+claimed attempt. Older suppressed rows with empty receipts
+remain unclassified.
+
+Tenant engine `.154` reclaims expired Sales reservations
+that never received a send claim. A new lease makes them
+available for current admission checks. Claimed expiries
+and historical unknown outcomes retain their recovery rules.
+
+Apply tenant migration `0018_sales_claim_attempts.sql` before
+rolling out engine `.155`. This version counts Sales attempts
+at successful claim. Quota deferrals still wait for their
+retry deadline. Let active `.155` reservations settle before
+rolling back to an engine that charges attempts at lease issuance.
 
 Optional sending needs explicit daily/monthly allowance and shared-campaign
-headroom. Existing campaign IDs/counters, provider ceilings and authentication/
-conversation controls are retained. A denied atomic budget reservation does not
-partially consume another bucket. Admission reservations are conservative;
+headroom. Authentication, Sales and portfolio mail each reserve their required
+quota buckets atomically, using the existing campaign and feature ledgers.
+A denied reservation leaves every bucket intact. Admission reservations are conservative;
 they are not a report of physical provider sends or inbox delivery.
+
+Hourly maintenance expires both email quota ledgers and retains
+live counters and the campaign lifetime allowance.
 
 New flags default off in repository templates. Managed deployment must preserve
 all current bindings, secrets, identities, credentials, publications and schedules.

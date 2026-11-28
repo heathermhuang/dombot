@@ -1,5 +1,6 @@
 import type { Domain } from '../../shared/ipc';
 import { qualifyCreationDate } from '../../shared/creation-date';
+import { isFreshRegistrationObservation } from '../../shared/registration-observation';
 import { Namespace } from '../storage/namespace';
 import {
   cachedRegistryCreation,
@@ -54,7 +55,7 @@ export async function recoverCreationDates<T extends Partial<Domain>>(
     const known = cachedRegistryCreation(name);
     const stale =
       !known ||
-      Date.now() - Date.parse(known.createdDateSource!.checkedAt) >= 86_400_000;
+      !isFreshRegistrationObservation(known.createdDateSource!.checkedAt);
     return stale && (!retry.loaded || (retry.get(name) ?? 0) <= Date.now());
   });
   if (names.length) {

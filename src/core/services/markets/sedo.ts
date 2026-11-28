@@ -1,3 +1,4 @@
+import { failedMarketWrite } from './write-result';
 import { assertDomainName } from '../../../shared/domain-name';
 import {
   SedoClient,
@@ -235,21 +236,6 @@ export function mergeSedoChange(
   return input;
 }
 
-function failed(
-  name: string,
-  code: string,
-  message: string,
-): MarketWriteResult {
-  return {
-    name,
-    ok: false,
-    pending: false,
-    saved: null,
-    adjusted: [],
-    error: { code, message },
-  };
-}
-
 /** What a written listing will look like, before Sedo shows it. */
 function asSaved(
   input: SedoListingInput,
@@ -352,7 +338,7 @@ export class SedoAdapter implements MarketAdapter, SedoActions {
       } catch (error) {
         results.set(
           key,
-          failed(
+          failedMarketWrite(
             key,
             error instanceof MarketUnsupportedError ? 'UNSUPPORTED' : 'INVALID',
             error instanceof Error ? error.message : String(error),
@@ -379,7 +365,7 @@ export class SedoAdapter implements MarketAdapter, SedoActions {
       } catch (error) {
         results.set(
           change.name,
-          failed(
+          failedMarketWrite(
             change.name,
             'UNSUPPORTED',
             error instanceof Error ? error.message : String(error),
@@ -406,29 +392,31 @@ export class SedoAdapter implements MarketAdapter, SedoActions {
       if (!inputs.length) return;
       const byName = new Map(inputs.map((i) => [i.name, i]));
       for (const r of await write(inputs)) {
+        if (!r.ok) {
+          results.set(
+            r.name,
+            failedMarketWrite(r.name, r.code ?? 'UNKNOWN', r.message ?? ''),
+          );
+          continue;
+        }
         const input = byName.get(r.name);
         results.set(r.name, {
           name: r.name,
-          ok: r.ok,
-          pending: r.ok && pending,
+          ok: true,
+          pending,
           // An `ok` edit is live at once (checked live). A new name shows in
           // Sedo's list within seconds but not for sale until its checks
           // pass; the next sync brings that state in.
-          saved:
-            r.ok && input
-              ? asSaved(
-                  input,
-                  this.accountId,
-                  pending,
-                  pending
-                    ? listedAt
-                    : (current.get(r.name)?.insertedAt ?? null),
-                )
-              : null,
+          saved: input
+            ? asSaved(
+                input,
+                this.accountId,
+                pending,
+                pending ? listedAt : (current.get(r.name)?.insertedAt ?? null),
+              )
+            : null,
           adjusted: [],
-          error: r.ok
-            ? null
-            : { code: r.code ?? 'UNKNOWN', message: r.message ?? '' },
+          error: null,
         });
       }
     };
@@ -438,7 +426,11 @@ export class SedoAdapter implements MarketAdapter, SedoActions {
     return keys.map(
       (key) =>
         results.get(key) ??
-        failed(key, 'NO_RESULT', 'Sedo returned no result for this name.'),
+        failedMarketWrite(
+          key,
+          'NO_RESULT',
+          'Sedo returned no result for this name.',
+        ),
     );
   }
 
@@ -447,15 +439,15 @@ export class SedoAdapter implements MarketAdapter, SedoActions {
     return results.map((r) => {
       // E4101: "not yet in our database or has possibly been deleted".
       const gone = r.ok || r.code === 'E4101';
+      if (!gone)
+        return failedMarketWrite(r.name, r.code ?? 'UNKNOWN', r.message ?? '');
       return {
         name: r.name,
-        ok: gone,
+        ok: true,
         pending: false,
         saved: null,
         adjusted: [],
-        error: gone
-          ? null
-          : { code: r.code ?? 'UNKNOWN', message: r.message ?? '' },
+        error: null,
       };
     });
   }

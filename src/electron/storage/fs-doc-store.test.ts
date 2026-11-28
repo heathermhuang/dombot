@@ -3,9 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FsDocStore } from './fs-doc-store';
-import { migrateLegacyCredentials } from './migrate';
+import { migrateLegacyCredentials, migrateLegacyMcpTokens } from './migrate';
+import { createHash } from 'node:crypto';
 import { runMigrations } from '../../core/storage/migrations';
 import { MemoryDocStore } from '../../core/storage/doc-store';
+import { configureStore, hydrateStores } from '../../core/storage/namespace';
+import {
+  captureRegistrarConnection,
+  setStoredCredentials,
+} from '../../core/services/credentials';
 
 let dir: string;
 beforeEach(() => {
@@ -16,6 +22,25 @@ afterEach(() => {
 });
 
 describe('FsDocStore', () => {
+  it('binds plaintext desktop credential versions to the local session', async () => {
+    configureStore(new FsDocStore(dir));
+    try {
+      await hydrateStores();
+      const credentials = { apiToken: 'synthetic-test-key' };
+      await setStoredCredentials('namecom', credentials);
+      const version = async () =>
+        (await captureRegistrarConnection('namecom'))?.version();
+      const first = await version();
+      expect(first).toMatch(/^[0-9a-f-]{36}$/);
+      await setStoredCredentials('another', { apiToken: 'another-test-key' });
+      expect(await version()).toBe(first);
+      await setStoredCredentials('namecom', credentials);
+      expect(await version()).not.toBe(first);
+    } finally {
+      configureStore(new MemoryDocStore());
+    }
+  });
+
   it("renames an old install's namespace files in place", async () => {
     const store = new FsDocStore(dir);
     await store.put('cache-portfolio', 'dynadot', { fetchedAt: 1 });
@@ -165,4 +190,35 @@ describe('migrateLegacyCredentials', () => {
     expect(fs.existsSync(legacy)).toBe(true);
     expect(await store.list('registrar-credentials')).toEqual({});
   });
+});
+
+it('migrates a legacy pairing to its existing durable key once', async () => {
+  const file = path.join(dir, 'mcp-tokens.json');
+  const token = 'synthetic-legacy-pairing';
+  fs.writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        token,
+        clientId: 'fixture-client',
+        expiresAt: 4_000_000_000,
+        scopes: ['portfolio'],
+        extra: { pairedAt: 45, clientName: 'Fixture Client' },
+      },
+    ]),
+  );
+  const store = new FsDocStore(dir);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(1);
+  expect(await store.list('mcp')).toEqual({
+    ['token:' + createHash('sha256').update(token).digest('hex')]: {
+      clientId: 'fixture-client',
+      clientName: 'Fixture Client',
+      expiresAt: 4_000_000_000,
+      scopes: ['portfolio'],
+      pairedAt: 45,
+    },
+  });
+  expect(fs.existsSync(file)).toBe(false);
+  expect(fs.existsSync(file + '.pre-v1.bak')).toBe(true);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
 });

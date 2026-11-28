@@ -167,6 +167,35 @@ it('includes imports with their own currency and avoids duplicating registrar-he
     'Private registrar',
   );
 });
+it('classifies imported ownership at the same time as the inventory snapshot', () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 180 * 86_400_000);
+  try {
+    const expirationDate = new Date(now - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const data = project(
+      [],
+      {},
+      {
+        imported: {
+          'import.test': {
+            registrar: null,
+            expirationDate,
+            addedAt: now,
+            updatedAt: null,
+          },
+        },
+      },
+    );
+    expect(data).toMatchObject({ at: now, owned: 1, archived: 0 });
+    expect(data.rows[0]).toMatchObject({
+      domain: 'import.test',
+      archived: false,
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
 it('reads the actual cache without network calls, credential output or cache writes', async () => {
   const store = new MemoryDocStore();
   await store.put('registrar-credentials', 'dynadot', {

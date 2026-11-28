@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+export const NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE =
+  'notification-preference-drafts';
+export const NOTIFICATION_PREFERENCE_DRAFT_KEY = 'choices';
+
 export const DAY = 86_400_000;
 export const notificationPreferencesSchema = z
   .object({

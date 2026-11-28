@@ -51,10 +51,12 @@ it('rearms only the exact failed incident without changing protected cached data
   expect(result.domains).toBe(entry.domains);
   expect(result.lastSyncedAt).toBe(100);
   expect(result.lastErrorAt).toBe(210);
+  expect(result.lastError).toContain('after the application quiet period');
   expect(result.recovery).toMatchObject({
     attempts: 3,
     state: 'deferred',
     retryAt: 1800000,
+    restriction: circuit,
   });
   for (const changed of [
     { ...event, source: 'b'.repeat(64) },

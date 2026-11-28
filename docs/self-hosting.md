@@ -205,6 +205,34 @@ web:rotate-secret` uses the root-retirement protocol described below
   running job; reopening resumes it. A job interrupted mid-request shows
   those items as "outcome unknown" rather than re-running them.
 
+### Renewal pricing across Worker instances
+
+Apply D1 migration `0014_renewal_pricing_lease.sql` before upgrading a
+self-hosted Worker. The standard deploy script applies migrations first.
+The lease covers renewal quote steps from the browser and scheduled
+Worker runs. While a quote step holds the lease, another request can
+read the current progress. A crashed step's five-minute lease expires
+and a later request can continue. An expired owner cannot save a late
+quote or queue update.
+
+### Lander restoration after listing deletion
+
+Apply D1 migration `0015_lander_listing_retirements.sql` before
+using listing deletion with active Lander jobs. It records the
+exact listing retirement alongside deletion. Restore can use
+that receipt while the original DNS authority still matches.
+Older listing deletions without a receipt remain held for review.
+
+### Lander review and hosting authority
+
+Apply D1 migrations `0016_lander_reviewed_listings.sql` and
+`0017_lander_private_review_revision.sql` before rolling out
+the runtime that checks current Sales publication eligibility.
+Approval and forward connection work pause until the lookup
+schema is ready. Restore and cleanup can continue. Existing
+jobs recover their reviewed revisions from their sealed plans
+and Sales reviews when they next seek approval or forward work.
+
 ### Root-key rotation maintenance
 
 Deploy the protocol-compatible release and its D1 migrations as a separate

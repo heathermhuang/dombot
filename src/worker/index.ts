@@ -1,3 +1,5 @@
+import { publishSelfHostedRegistrar } from './registrar-publication';
+import { acquireRenewalPricingLease } from './renewal-pricing-lease';
 import { configureNamecomTransferEvidence } from '../core/services/namecom-transfer-evidence';
 import { hasParkio } from './parkio-backup';
 import { parkioFetch } from './parkio-routes';
@@ -5,11 +7,9 @@ import { ParkioSync } from './parkio-sync';
 import { configureParkioProjection } from '../core/services/parkio-projection';
 import { parkioRows, parkioCacheStatus } from '../shared/parkio';
 import { parkioStore } from './parkio-runtime';
-import { heldNames } from '../core/services/domain-import';
-import { toAscii } from '../shared/domain-name';
 import { connectionResponse } from './connection-response';
 import { CONNECTION_RESULT_HEADER } from '../shared/connection-contract';
-import type { ConnectRegistrarResult } from '../shared/ipc';
+import type { ApiMethodName, ConnectRegistrarResult } from '../shared/ipc';
 import { getAdminInventory } from '../core/services/admin-inventory';
 import { adminInventoryQuerySchema } from '../shared/admin-inventory';
 import {
@@ -19,22 +19,32 @@ import {
 } from './login-rate-limit';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { delegatedMcpAuth } from '../shared/gateway-proof';
-import { ApiValidationError, invoke, type ApiMethodName } from '../core/api';
+import {
+  ApiValidationError,
+  deleteDomainsMethod,
+  invoke,
+  type ApiMethod,
+} from '../core/api';
+import {
+  DOMAIN_DELETION_RECEIPT_HEADER,
+  DOMAIN_DELETION_RECEIPT_VERSION,
+  domainDeletionReceipt,
+} from '../shared/domain-deletion';
 import { MCP_PUBLIC_PATHS, createMcpRoutes } from '../core/mcp/routes';
 import { setAppIdentity } from '../core/app-info';
-import { syncAll } from '../core/services/auto-sync';
+import { stepRenewalPricing, syncAll } from '../core/services/auto-sync';
 import { enableRateFetch } from '../core/services/exchange-rates';
 import { configureSyncDiagnostics } from '../core/services/sync-diagnostics';
 import {
   configureIncrementalRenewalPricing,
-  stepRenewalPricing,
+  connectRegistrarAccount,
+  getRenewalPricingStatus,
   getCachedPortfolio,
   getRegistrarMetadata,
 } from '../core/services/registrars';
 import { resetBulkMemory } from '../core/services/bulk-jobs';
 import { getSettings } from '../core/services/settings';
 import { BundleError } from '../core/storage/bundle';
-import { EncryptedDocStore, aesGcmCipher } from '../core/storage/encrypted';
 import {
   configureStore,
   flushWrites,
@@ -54,9 +64,9 @@ import {
   sessionCookie,
   type AuthConfig,
 } from './auth';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
+import { tenantDataCipher, parseRootSecret } from './keys';
 import { withRequestLock } from './lock';
-import { D1DocStore } from './storage/d1-doc-store';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { runMigrations } from '../core/storage/migrations';
 import { configureProxyTransport } from '../core/services/proxy-transport';
 import { configureConsentIp } from '../core/services/consent-ip';
@@ -103,6 +113,7 @@ import { retireRootRequest, withRootLease } from './root-retirement';
 
 interface Boot {
   auth: AuthConfig;
+  raw: Awaited<ReturnType<typeof openTenantDocuments>>['raw'];
 }
 
 let boot: Boot | null = null;
@@ -149,9 +160,7 @@ async function bootOnce(env: Env): Promise<Boot> {
     setAppIdentity({ version: APP_VERSION, platform: 'web' });
     enableRateFetch();
     const root = parseRootSecret(env.DOMBOT_SECRET);
-    const cipher = await aesGcmCipher(await deriveEncryptionKey(root));
-    const raw = new D1DocStore(env.DB);
-    const store = new EncryptedDocStore(raw, cipher);
+    const { raw, store } = await openTenantDocuments(env.DB, root);
     configureStore(store);
     // Once per isolate, before any request hydrates. Renames copy raw rows,
     // so values move still sealed.
@@ -198,11 +207,36 @@ async function bootOnce(env: Env): Promise<Boot> {
       if (!requestIp) throw new Error('This request has no client IP address.');
       return requestIp;
     });
-    return { auth: await buildAuthConfig(env, root) };
+    return { auth: await buildAuthConfig(env, root), raw };
   })();
   bootFor = fp;
   boot = initialized;
   return boot;
+}
+
+/** Enter after local request admission. Hosted pricing already uses its coordinator. */
+async function runRenewalPricing<T>(env: Env, run: () => Promise<T>) {
+  if (env.DOMBOT_AUTH === 'gateway') return run();
+  const { raw } = await bootOnce(env);
+  // Cron can have pending inventory writes before entering the quote step.
+  await flushWrites();
+  const lease = await acquireRenewalPricingLease(env.DB);
+  if (!lease) return getRenewalPricingStatus();
+  try {
+    return await raw.withWriteGuard(lease.guard, async () => {
+      // The outside hydrate may precede another isolate's completed step.
+      await hydrateStores();
+      try {
+        return await run();
+      } finally {
+        await flushWrites();
+      }
+    });
+  } finally {
+    await lease
+      .release()
+      .catch(() => console.warn('renewal-pricing-lease release failed'));
+  }
 }
 
 /** Fresh view of the store for this request. */
@@ -495,9 +529,51 @@ app.post(
     } | null;
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
     try {
+      if (name === 'deleteDomains') {
+        const sendReceipt =
+          c.env.DOMBOT_AUTH === 'gateway' &&
+          c.req.header(DOMAIN_DELETION_RECEIPT_HEADER) ===
+            DOMAIN_DELETION_RECEIPT_VERSION;
+        let receipt: string | undefined;
+        const result = await invoke(
+          name,
+          deleteDomainsMethod(async (removed, requested) => {
+            if (await hasSales(c.env.DB))
+              await (await SalesStore.from(c.env)).removeNames(removed);
+            if (
+              await c.env.DB.prepare(
+                "SELECT 1 FROM sqlite_master WHERE name='notification_outbox'",
+              ).first()
+            )
+              await (await NotificationStore.from(c.env)).forgetNames(removed);
+            if (sendReceipt)
+              receipt = domainDeletionReceipt(requested, removed);
+          }),
+          args,
+        );
+        return c.json(
+          { result },
+          200,
+          receipt ? { [DOMAIN_DELETION_RECEIPT_HEADER]: receipt } : undefined,
+        );
+      }
+      if (
+        name === 'connectRegistrarAccount' &&
+        c.env.DOMBOT_AUTH !== 'gateway'
+      ) {
+        const { raw } = await bootOnce(c.env);
+        const checked: ApiMethod<'connectRegistrarAccount'> = {
+          ...webApi.connectRegistrarAccount,
+          handler: (...args) =>
+            connectRegistrarAccount(...args, (publish) =>
+              publishSelfHostedRegistrar(raw, publish),
+            ),
+        };
+        entry = checked;
+      }
       if (name === 'exportData' || name === 'importData') {
-        const cipher = await aesGcmCipher(
-          await deriveEncryptionKey(parseRootSecret(c.env.DOMBOT_SECRET)),
+        const cipher = await tenantDataCipher(
+          parseRootSecret(c.env.DOMBOT_SECRET),
         );
         entry = publicationBackupMethods(
           new PublicationStore(c.env.DB, cipher),
@@ -507,26 +583,25 @@ app.post(
           await NotificationStore.from(c.env),
         )[name];
       }
-      const result = await invoke(name, entry, args);
+      const method = entry;
+      const run = () => invoke(name, method, args);
+      let result: unknown;
+      if (name === 'stepRenewalPricing') {
+        result = await runRenewalPricing(c.env, run);
+      } else if (
+        c.env.DOMBOT_AUTH !== 'gateway' &&
+        (name === 'createRegistrarAccount' || name === 'renameRegistrarAccount')
+      ) {
+        const { raw } = await bootOnce(c.env);
+        result = await publishSelfHostedRegistrar(raw, run);
+      } else {
+        result = await run();
+      }
       if (name === 'connectRegistrarAccount')
         return connectionResponse(
           result as ConnectRegistrarResult,
           c.req.header(CONNECTION_RESULT_HEADER),
         );
-      if (name === 'deleteDomains') {
-        const held = heldNames();
-        const removed = (args[0] as string[])
-          .map(toAscii)
-          .filter((n) => !held.has(n));
-        if (await hasSales(c.env.DB))
-          await (await SalesStore.from(c.env)).removeNames(removed);
-        if (
-          await c.env.DB.prepare(
-            "SELECT 1 FROM sqlite_master WHERE name='notification_outbox'",
-          ).first()
-        )
-          await (await NotificationStore.from(c.env)).forgetNames(removed);
-      }
       return c.json({ result: result === undefined ? null : result });
     } catch (err) {
       if (err instanceof ApiValidationError || err instanceof BundleError) {
@@ -658,7 +733,7 @@ export default {
         // Hosted continuation shares the browser quota at the gateway. Avoid
         // an additional unmetered native step once that service is enabled.
         if (Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true')
-          await stepRenewalPricing();
+          await runRenewalPricing(env, stepRenewalPricing);
         if (await hasSales(env.DB))
           await (
             await SalesStore.from(env)

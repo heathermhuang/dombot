@@ -24,3 +24,4 @@ export const domainControlLeaseSchema = z
           v.expiresAt - v.observedAt <= 86400_000)),
     'Control observations last at most 24 hours.',
   );
+export type DomainControlLease = z.infer<typeof domainControlLeaseSchema>;

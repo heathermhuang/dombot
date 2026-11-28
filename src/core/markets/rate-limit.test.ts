@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RateLimiter, pacedFetch, type Clock } from './rate-limit';
-
-// A fetch that waits its turn on a limiter shared with a market client.
+import { RateLimiter, type Clock } from './rate-limit';
 
 function fakeClock(): Clock & { slept: number[] } {
   let now = 0;
@@ -16,43 +14,56 @@ function fakeClock(): Clock & { slept: number[] } {
   };
 }
 
-describe('pacedFetch', () => {
-  it('takes from the same budget as everything else on the limiter', async () => {
+describe('a shared request budget', () => {
+  it('draws from the same budget through take and run', async () => {
     const clock = fakeClock();
     const limiter = new RateLimiter(clock, 2);
-    const sent: string[] = [];
-    const fetch = pacedFetch(limiter, async (input) => {
-      sent.push(String(input));
-      return new Response('ok');
-    });
-    await limiter.take(); // the market client's call
-    await fetch('https://api.dynadot.com/a');
+    await limiter.take();
+    expect(await limiter.run(async () => 'first')).toBe('first');
     expect(clock.slept).toEqual([]);
-    // The budget (two a minute) is spent: the next request waits.
-    await fetch('https://api.dynadot.com/b');
-    expect(clock.slept.length).toBeGreaterThan(0);
-    expect(sent).toEqual([
-      'https://api.dynadot.com/a',
-      'https://api.dynadot.com/b',
-    ]);
+    expect(await limiter.run(async () => 'second')).toBe('second');
+    expect(clock.slept).toEqual([30_000]);
   });
 
-  it('pauses everyone on the limiter after a 429', async () => {
+  it.each([
+    ['30', 30_000],
+    ['1.5', 1500],
+    ['0', 60_000],
+    ['-2', 60_000],
+    ['Infinity', 60_000],
+    ['1e306', 60_000],
+    ['1e13', 60_000],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', 60_000],
+    [null, 60_000],
+  ])('pauses the shared limiter for Retry-After %s', async (header, delay) => {
     const clock = fakeClock();
     const limiter = new RateLimiter(clock, 60);
-    const fetch = pacedFetch(
-      limiter,
-      async () =>
-        new Response('slow down', {
-          status: 429,
-          headers: { 'retry-after': '30' },
-        }),
-      { pauseMs: 60_000 },
+    limiter.pauseForRetryAfter(
+      new Headers(header === null ? undefined : { 'Retry-After': header }),
+      60_000,
     );
-    await fetch('https://api.dynadot.com/a');
-    // The market client's next call waits out Retry-After.
     await limiter.take();
-    expect(clock.slept).toEqual([30_000]);
+    expect(clock.slept).toEqual([delay]);
+  });
+});
+
+describe('market cooldown deadlines', () => {
+  it('waits through a long valid cooldown in timer-sized intervals', async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(clock, 60);
+    limiter.pauseForRetryAfter(new Headers({ 'Retry-After': '3000000' }));
+    await limiter.take();
+    expect(clock.slept).toEqual([2_147_483_647, 852_516_353]);
+    expect(clock.now()).toBe(3_000_000_000);
+  });
+
+  it('retains an existing cooldown when a direct pause is not finite', async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(clock, 60);
+    limiter.pause(5000);
+    limiter.pause(NaN);
+    await limiter.take();
+    expect(clock.slept).toEqual([5000]);
   });
 });
 
@@ -101,36 +112,5 @@ describe('a serial limiter', () => {
     expect(events).toEqual(['a start', 'b start']);
     first.resolve();
     await a;
-  });
-
-  it('reads a paced fetch’s body inside its turn', async () => {
-    const limiter = new RateLimiter(fakeClock(), 60, { serial: true });
-    const started: string[] = [];
-    const body = deferred<string>();
-    const fetch = pacedFetch(limiter, async (input) => {
-      started.push(String(input));
-      if (String(input).endsWith('/a')) {
-        // A body that arrives later.
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            controller.enqueue(new TextEncoder().encode(await body.promise));
-            controller.close();
-          },
-        });
-        return new Response(stream);
-      }
-      return new Response(null, { status: 204 });
-    });
-    const a = fetch('https://api.dynadot.com/a');
-    const b = fetch('https://api.dynadot.com/b');
-    await new Promise((r) => setTimeout(r, 0));
-    expect(started).toEqual(['https://api.dynadot.com/a']);
-    body.resolve('done');
-    expect(await (await a).text()).toBe('done');
-    expect((await b).status).toBe(204);
-    expect(started).toEqual([
-      'https://api.dynadot.com/a',
-      'https://api.dynadot.com/b',
-    ]);
   });
 });

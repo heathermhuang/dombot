@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -6,7 +7,7 @@ import {
   runReferralQualification,
 } from '../../scripts/referral-browser-qualification.mjs';
 import { Accounts } from './accounts';
-import { salesRecipientHash } from './sales-notifications';
+import { recipientEmailHash } from './verified-recipient';
 import { tokenHash } from './crypto';
 import { ownerReferralActivity, saveReferralConsent } from './agent-referrals';
 import { agentListingSchema } from './agent-openapi';
@@ -30,6 +31,11 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
 import { publicDomainRequest } from './public-domain-routes';
+import readiness from '../agent-readiness/worker';
+import { brandFontPath } from '../shared/brand-font';
+import { createPublicSalesRoutes } from '../worker/public-sales';
+import landerEdge from './lander-edge';
+import { publicAddressRequest } from './portfolio-addresses';
 import gateway from './gateway';
 import {
   verifyGatewayRequest,
@@ -769,6 +775,47 @@ it('signs original public inquiry context and strips forged internal headers bef
   });
 });
 
+it('serves the immutable brand font across the public runtimes', async () => {
+  const request = new Request(origin + brandFontPath);
+  const gatewayFont = await gateway.fetch(request, env);
+  const sources = {
+    gateway: gatewayFont,
+    portfolio: await publicAddressRequest(
+      new Request('https://showcase.localhost' + brandFontPath),
+      {
+        ...env,
+        PUBLIC_SITE_ADDRESSES_ENABLED: 'true',
+        PUBLIC_SITE_SUBDOMAINS_ENABLED: 'true',
+      },
+    ),
+    lander: await landerEdge.fetch(request, env),
+    readiness: await readiness.fetch(request, {
+      SCAN_LIMIT: { limit: async () => ({ success: true }) },
+    }),
+    tenantSales: await createPublicSalesRoutes().request(request),
+  };
+  for (const [site, response] of Object.entries(sources)) {
+    expect(response?.status, site).toBe(200);
+    expect(response?.headers.get('Content-Type'), site).toBe('font/woff2');
+    expect(
+      response?.headers
+        .get('Cache-Control')
+        ?.split(',')
+        .map((part) => part.trim()),
+      site,
+    ).toEqual(['public', 'max-age=31536000', 'immutable']);
+    const bytes = await response!.arrayBuffer();
+    expect(
+      createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
+      site,
+    ).toBe('7150c0ec5ad356453013d11affec1fbab95de0dd2dcecb043b4f1cb7f87c4ba4');
+  }
+  expect(gatewayFont.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  expect(gatewayFont.headers.get('Content-Security-Policy')).toContain(
+    "font-src 'self'",
+  );
+});
+
 describe('public agent catalog', () => {
   const listingPath = '/api/agent/listings/working.io';
   const fetchGateway = (path: string, init?: RequestInit) =>
@@ -1075,8 +1122,18 @@ describe('public agent catalog', () => {
       arguments: { domain: 'working.io' },
     });
     const payload = await result.json();
-    expect(JSON.parse(payload.result.content[0].text)).toMatchObject({
-      askingPrice: override,
+    const listing = JSON.parse(payload.result.content[0].text);
+    expect(payload.result.content).toEqual([
+      { type: 'text', text: JSON.stringify(listing) },
+    ]);
+    expect(listing).toMatchObject({ askingPrice: override });
+    const missing = await send('tools/call', {
+      name: 'domain_price',
+      arguments: { domain: 'unlisted.example' },
+    });
+    expect((await missing.json()).result).toEqual({
+      content: [{ type: 'text', text: '{"error":"Listing unavailable."}' }],
+      isError: true,
     });
 
     const tenant = await mf.getWorker('tenant2');
@@ -1364,7 +1421,7 @@ it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS)(
               .prepare(
                 'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
               )
-              .bind(workspace, salesRecipientHash(env, email), Date.now())
+              .bind(workspace, recipientEmailHash(env, email), Date.now())
               .run();
             const token = await accounts.newSession({
               id: reviewer,

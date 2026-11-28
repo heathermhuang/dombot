@@ -1,3 +1,4 @@
+import { tldOf } from '../../shared/tlds';
 import { Link } from 'react-router-dom';
 import RenewalReminderControls from '../components/RenewalReminderControls';
 import { multiAccountRegistrars } from '../lib/registrar-accounts';
@@ -15,7 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { Domain } from '../../shared/ipc';
-import { importedRows } from '../../shared/imported-domains';
+import { livePortfolioInventory } from '../../shared/portfolio-inventory';
 import { ownedAndRenewing } from '../../shared/ownership';
 import { useAppStore } from '../store/app';
 import { StatCard, StatCardRow } from '../components/StatCard';
@@ -34,7 +35,6 @@ import {
   leavesOut,
   pastRenewalDates,
   summarize,
-  tldOf,
   upcomingByMonth,
   type Group,
   type MonthBucket,
@@ -137,7 +137,7 @@ export default function Renewals() {
   const allDomains = useMemo(
     () =>
       ownedAndRenewing(
-        [...syncedDomains, ...importedRows(importedDomains, syncedDomains)],
+        livePortfolioInventory(syncedDomains, importedDomains).live,
         domainEvents,
         registrationLookups,
         undefined,

@@ -34,10 +34,12 @@ const holding = (names: string[], known = true) => [
 ];
 
 describe('domain history', () => {
-  it('starts tracking on the first sync, then records what changes', async () => {
-    expect(recordSync(holding(['a.com']))).toEqual([]);
+  it('publishes the first tracking marker before an overlapping sync records changes', async () => {
+    const first = recordSync(holding(['a.com']));
+    const second = recordSync(holding(['b.com']));
+    expect(await first).toEqual([]);
     expect(trackedAccountIds().has(acct())).toBe(true);
-    const events = recordSync(holding(['b.com']));
+    const events = await second;
     expect(events.map((e) => [e.type, e.domain])).toEqual([
       ['removed', 'a.com'],
       ['added', 'b.com'],
@@ -47,9 +49,9 @@ describe('domain history', () => {
   });
 
   it('still sees a change made while the cache was cleared', async () => {
-    recordSync(holding(['a.com', 'b.com']));
+    await recordSync(holding(['a.com', 'b.com']));
     clearAll();
-    const events = recordSync(holding(['b.com']));
+    const events = await recordSync(holding(['b.com']));
     expect(events.map((e) => [e.type, e.domain])).toEqual([
       ['removed', 'a.com'],
     ]);
@@ -59,9 +61,9 @@ describe('domain history', () => {
     });
   });
 
-  it('a sale replaces your earlier sale and keeps answering the alert', () => {
-    recordSync(holding(['a.com']));
-    const [left] = recordSync(holding([]));
+  it('a sale replaces your earlier sale and keeps answering the alert', async () => {
+    await recordSync(holding(['a.com']));
+    const [left] = await recordSync(holding([]));
     markSold([{ domainName: 'a.com', resolves: left.id }]);
     setSale({
       domainName: 'a.com',
@@ -80,9 +82,9 @@ describe('domain history', () => {
     expect(answers()).toHaveLength(1);
   });
 
-  it('marks a name Sold with no details, dated today, closing its alert', () => {
-    recordSync(holding(['a.com']));
-    const [left] = recordSync(holding([]));
+  it('marks a name Sold with no details, dated today, closing its alert', async () => {
+    await recordSync(holding(['a.com']));
+    const [left] = await recordSync(holding([]));
     setSale({
       domainName: 'a.com',
       saleDate: null,
@@ -103,7 +105,7 @@ describe('domain history', () => {
     });
   });
 
-  it('records a second sale when a sold name comes back and is sold again', () => {
+  it('records a second sale when a sold name comes back and is sold again', async () => {
     const sell = (mark: boolean) =>
       setSale({
         domainName: 'a.com',
@@ -113,17 +115,17 @@ describe('domain history', () => {
         notes: '',
         ...(mark ? { mark } : {}),
       });
-    recordSync(holding(['a.com']));
+    await recordSync(holding(['a.com']));
     sell(false);
-    recordSync(holding([]));
-    recordSync(holding(['a.com']));
+    await recordSync(holding([]));
+    await recordSync(holding(['a.com']));
     expect(ownershipByDomain(listEvents()).get('a.com')?.sale).toBeNull();
     sell(true);
     const sales = listEvents().filter((e) => e.type === 'sold');
     expect(sales.map((e) => e.amount)).toEqual(['50.00', null]);
   });
 
-  it('records an arrival as a new purchase instead of editing the old one', () => {
+  it('records an arrival as a new purchase instead of editing the old one', async () => {
     setPurchase({
       domainName: 'a.com',
       purchaseDate: '2020-01-01',
@@ -138,8 +140,8 @@ describe('domain history', () => {
       currency: 'USD',
       notes: '',
     });
-    recordSync(holding([]));
-    const [arrived] = recordSync(holding(['a.com']));
+    await recordSync(holding([]));
+    const [arrived] = await recordSync(holding(['a.com']));
     setPurchase({
       domainName: 'a.com',
       purchaseDate: '2025-01-01',
@@ -156,11 +158,11 @@ describe('domain history', () => {
     });
   });
 
-  it("answering an old arrival leaves a later holding's purchase alone", () => {
-    recordSync(holding([]));
-    const [first] = recordSync(holding(['a.com']));
-    recordSync(holding([]));
-    const [again] = recordSync(holding(['a.com']));
+  it("answering an old arrival leaves a later holding's purchase alone", async () => {
+    await recordSync(holding([]));
+    const [first] = await recordSync(holding(['a.com']));
+    await recordSync(holding([]));
+    const [again] = await recordSync(holding(['a.com']));
     setPurchase({
       domainName: 'a.com',
       purchaseDate: '2025-01-01',
@@ -188,19 +190,19 @@ describe('domain history', () => {
     ]);
   });
 
-  it('dismisses an alert and brings it back', () => {
-    recordSync(holding([]));
-    const [added] = recordSync(holding(['a.com']));
+  it('dismisses an alert and brings it back', async () => {
+    await recordSync(holding([]));
+    const [added] = await recordSync(holding(['a.com']));
     setAlertsDismissed([added.id], true);
     expect(listEvents()[0].dismissed).toBe(true);
     setAlertsDismissed([added.id], false);
     expect(listEvents()[0].dismissed).toBe(false);
   });
 
-  it('marks a departure dropped and back, leaving dismissed alone', () => {
-    recordSync(holding(['a.com', 'b.com']));
-    const [removed] = recordSync(holding(['b.com']));
-    const [added] = recordSync(holding(['a.com', 'b.com', 'c.com']));
+  it('marks a departure dropped and back, leaving dismissed alone', async () => {
+    await recordSync(holding(['a.com', 'b.com']));
+    const [removed] = await recordSync(holding(['b.com']));
+    const [added] = await recordSync(holding(['a.com', 'b.com', 'c.com']));
     setDeparturesDropped([removed.id, added.id], true);
     const byId = (id: string) => listEvents().find((e) => e.id === id)!;
     expect(byId(removed.id)).toMatchObject({ dropped: true });
@@ -224,7 +226,7 @@ describe('domain history', () => {
       'a.com',
       createFolder({ name: 'Keep', description: '', color: 'gray' }).id,
     );
-    expect(deleteDomains(['A.com'], new Set())).toBe(1);
+    expect(deleteDomains(['A.com'], new Set())).toEqual(['a.com']);
     expect(listEvents()).toEqual([]);
     expect(nameNote('a.com')).toBeUndefined();
     expect(getFolders().assignments['a.com']).toBeUndefined();
@@ -234,7 +236,9 @@ describe('domain history', () => {
 
   it('Delete skips names an account holds', () => {
     markSold([{ domainName: 'a.com' }, { domainName: 'b.com' }]);
-    expect(deleteDomains(['a.com', 'b.com'], new Set(['a.com']))).toBe(1);
+    expect(
+      deleteDomains(['a.com', 'B.com.', 'b.com'], new Set(['a.com'])),
+    ).toEqual(['b.com']);
     expect(listEvents().map((e) => e.domain)).toEqual(['a.com']);
     expect(() => deleteDomains(['a.com'], new Set(['a.com']))).toThrow(
       /auto-renew/,
@@ -263,7 +267,7 @@ describe('domain history', () => {
     ];
 
     it('fills in expiries on the first sync after upgrading, recording nothing', async () => {
-      recordSync(holding(['a.com']));
+      await recordSync(holding(['a.com']));
       await flushWrites();
       expect(
         (await store.get('registrar-last-sync', acct())) as object,
@@ -274,20 +278,20 @@ describe('domain history', () => {
         syncedAt: 1,
       });
       await hydrateStores();
-      expect(recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
       await flushWrites();
       expect(await store.get('registrar-last-sync', acct())).toMatchObject({
         expirations: { 'a.com': '2027-10-01' },
       });
       // Now a renewal is seen.
-      const events = recordSync(at({ 'a.com': '2028-10-01' }));
+      const events = await recordSync(at({ 'a.com': '2028-10-01' }));
       expect(events.map((e) => [e.type, e.domain, e.years])).toEqual([
         ['renewed', 'a.com', 1],
       ]);
     });
 
-    it('records a DomBot renewal once, and the next sync adds nothing', () => {
-      recordSync(at({ 'a.com': '2026-10-01' }));
+    it('records a DomBot renewal once, and the next sync adds nothing', async () => {
+      await recordSync(at({ 'a.com': '2026-10-01' }));
       const [event] = recordRenewals([
         {
           domainName: 'a.com',
@@ -304,57 +308,57 @@ describe('domain history', () => {
         amount: '10.99',
         currency: 'USD',
       });
-      expect(recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
       expect(listEvents().filter((e) => e.type === 'renewed')).toHaveLength(1);
     });
 
-    it('a DomBot renewal without the new expiry is still counted once', () => {
-      recordSync(at({ 'a.com': '2026-10-01' }));
+    it('a DomBot renewal without the new expiry is still counted once', async () => {
+      await recordSync(at({ 'a.com': '2026-10-01' }));
       const [event] = recordRenewals([
         { domainName: 'a.com', accountId: acct(), years: 1 },
       ]);
       expect(event.amount).toBeUndefined();
-      expect(recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
       expect(listEvents().filter((e) => e.type === 'renewed')).toHaveLength(1);
     });
 
-    it('counts a DomBot renewal once when the registrar shows it late', () => {
-      recordSync(at({ 'a.com': '2026-10-01' }));
+    it('counts a DomBot renewal once when the registrar shows it late', async () => {
+      await recordSync(at({ 'a.com': '2026-10-01' }));
       recordRenewals([{ domainName: 'a.com', accountId: acct(), years: 1 }]);
       // Syncs that still see the old expiry keep waiting for it.
-      expect(recordSync(at({ 'a.com': '2026-10-01' }))).toEqual([]);
-      expect(recordSync(at({ 'a.com': '2026-10-01' }))).toEqual([]);
-      expect(recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2026-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2026-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2027-10-01' }))).toEqual([]);
       expect(listEvents().filter((e) => e.type === 'renewed')).toHaveLength(1);
       // Landed: next year's auto-renewal is a new one.
       expect(
-        recordSync(at({ 'a.com': '2028-10-01' })).map((e) => e.type),
+        (await recordSync(at({ 'a.com': '2028-10-01' }))).map((e) => e.type),
       ).toEqual(['renewed']);
     });
 
-    it('adds up two DomBot renewals one jump shows', () => {
-      recordSync(at({ 'a.com': '2026-10-01' }));
+    it('adds up two DomBot renewals one jump shows', async () => {
+      await recordSync(at({ 'a.com': '2026-10-01' }));
       recordRenewals([{ domainName: 'a.com', accountId: acct(), years: 1 }]);
       recordRenewals([{ domainName: 'a.com', accountId: acct(), years: 1 }]);
-      expect(recordSync(at({ 'a.com': '2028-10-01' }))).toEqual([]);
+      expect(await recordSync(at({ 'a.com': '2028-10-01' }))).toEqual([]);
       // One more year than DomBot renewed: an auto-renewal on top.
       recordRenewals([{ domainName: 'a.com', accountId: acct(), years: 1 }]);
       expect(
-        recordSync(at({ 'a.com': '2030-10-01' })).map((e) => e.years),
+        (await recordSync(at({ 'a.com': '2030-10-01' }))).map((e) => e.years),
       ).toEqual([1]);
     });
 
-    it('records each yearly auto-renewal sync sees', () => {
-      recordSync(at({ 'a.com': '2026-10-01' }));
-      expect(recordSync(at({ 'a.com': '2027-10-01' }))).toHaveLength(1);
-      expect(recordSync(at({ 'a.com': '2028-10-01' }))).toHaveLength(1);
+    it('records each yearly auto-renewal sync sees', async () => {
+      await recordSync(at({ 'a.com': '2026-10-01' }));
+      expect(await recordSync(at({ 'a.com': '2027-10-01' }))).toHaveLength(1);
+      expect(await recordSync(at({ 'a.com': '2028-10-01' }))).toHaveLength(1);
       expect(listEvents().filter((e) => e.type === 'renewed')).toHaveLength(2);
     });
 
-    it('deletes a sync renewal whose expiry moves back', () => {
-      recordSync(at({ 'a.com': '2026-10-01' }));
-      expect(recordSync(at({ 'a.com': '2027-10-01' }))).toHaveLength(1);
-      recordSync(at({ 'a.com': '2026-10-01' }));
+    it('deletes a sync renewal whose expiry moves back', async () => {
+      await recordSync(at({ 'a.com': '2026-10-01' }));
+      expect(await recordSync(at({ 'a.com': '2027-10-01' }))).toHaveLength(1);
+      await recordSync(at({ 'a.com': '2026-10-01' }));
       expect(listEvents().filter((e) => e.type === 'renewed')).toEqual([]);
     });
   });

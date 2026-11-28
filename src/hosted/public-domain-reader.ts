@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
-import { readPublicSale } from '../shared/read-public-sale';
+import {
+  PUBLIC_SALE_AVAILABILITY_SQL,
+  readPublicSale,
+} from '../shared/read-public-sale';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 
 /** A narrow anonymous projection reader admitted only by the main gateway key. */
@@ -45,7 +48,7 @@ export async function publicDomainEligibility(
       .max(253)
       .parse(url.searchParams.get('cursor') ?? '');
     const rows = await env.DB.prepare(
-      "SELECT p.domain,p.id AS listing,p.revision FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.domain>? AND d.availability IN ('available','source-stale') AND d.control_expires_at>? ORDER BY p.domain LIMIT ?",
+      `SELECT p.domain,p.id AS listing,p.revision FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.domain>? AND d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL}) AND d.control_expires_at>? ORDER BY p.domain LIMIT ?`,
     )
       .bind(cursor, Date.now(), limit + 1)
       .all<{ domain: string; listing: string; revision: string }>();

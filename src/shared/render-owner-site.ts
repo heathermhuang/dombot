@@ -1,5 +1,5 @@
 import { publicPageStyles } from './public-page-style';
-import { escapeHtml as e } from './render-portfolio';
+import { escapeHtml as e } from './html-escape';
 import type { PublishedOwnerSite } from './owner-site';
 import { salePriceLabel, type SaleMoney } from './hosted-sales';
 export interface ResolvedSiteLink {

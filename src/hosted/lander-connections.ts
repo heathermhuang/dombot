@@ -7,18 +7,20 @@ import {
   type LanderJobView,
   canonicalJson,
 } from '../shared/lander-connection';
+import { landerWorkAuthoritySchema } from '../shared/lander-work';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import {
   LanderHosting,
   LanderPreparationPending,
   LanderCertificatePlanChanged,
 } from './lander-hosting';
-import { salesRecipient } from './sales-notifications';
+import { recipientStatus } from './verified-recipient';
 import {
   dynadotDnsSetupScope,
   dynadotDnsSetupScopeSchema,
 } from '../shared/dynadot-dns-setup';
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 
 export async function landerInternal(
   env: HostedEnv,
@@ -160,7 +162,7 @@ export async function landerRequest(
     !/^jobs(?:\/[0-9a-f-]{36}(?:\/(?:approve|cancel|restore))?)?$/.test(suffix)
   )
     return Response.json({ error: 'Not found' }, { status: 404 });
-  const recipient = (await salesRecipient(env, workspace, email)).verified;
+  const recipient = (await recipientStatus(env, workspace, email)).verified;
   let body: unknown;
   if (request.method === 'POST') {
     if (suffix === 'jobs') {
@@ -233,16 +235,19 @@ export async function landerRequest(
     },
   });
 }
-const workSchema = z.object({
-  job: z.string().uuid(),
-  ordinal: z.number().int(),
-  generation: z.string().uuid(),
-  domain: z.string(),
-  listing: z.string().uuid(),
-  state: z.string(),
-  hosts: z.array(hostingPlanSchema).nullable(),
-  publication: z.object({ revision: z.string() }).passthrough().nullable(),
-});
+const workSchema = landerWorkAuthoritySchema
+  .strip()
+  .partial({ authority: true })
+  .extend({
+    domain: z.string(),
+    listing: z.string().uuid(),
+    state: z.string(),
+    hosts: z.array(hostingPlanSchema).nullable(),
+    publication: z.object({ revision: z.string() }).passthrough().nullable(),
+  });
+const workAuthorityResultSchema = z.object({ current: z.literal(true) });
+class LanderWorkAuthorityLost extends Error {}
+
 /** Fair finite work slices. Progress is driven by the existing cron, not tabs. */
 export async function drainLanderConnections(env: HostedEnv) {
   if (env.LANDER_CONNECTIONS_ENABLED !== 'true') return;
@@ -271,7 +276,6 @@ export async function drainLanderConnections(env: HostedEnv) {
         )
           throw Error('Connection scheduler lease expired.');
       };
-      const service = new LanderHosting(env, fetch, fence);
       for (let n = 0; n < 4; n++) {
         await fence();
         const response = await landerInternal(env, workspace, 'work');
@@ -280,31 +284,68 @@ export async function drainLanderConnections(env: HostedEnv) {
           .object({ work: workSchema.nullable() })
           .parse(await response.json()).work;
         if (!work) break;
+        const ref = {
+          job: work.job,
+          ordinal: work.ordinal,
+          generation: work.generation,
+          authority: work.authority,
+        };
+        const stepFence = async () => {
+          if (!ref.authority) throw new LanderWorkAuthorityLost();
+          try {
+            const check = await landerInternal(
+              env,
+              workspace,
+              'work-authority',
+              false,
+              ref,
+            );
+            if (!check.ok) {
+              await check.body?.cancel();
+              throw Error('Connection authority unavailable');
+            }
+            workAuthorityResultSchema.parse(await check.json());
+            await fence();
+          } catch {
+            throw new LanderWorkAuthorityLost();
+          }
+        };
+        const service = new LanderHosting(env, fetch, stepFence);
         let hosts: z.infer<typeof hostingPlanSchema>[] | undefined,
           hostingState: string | undefined;
+        const prepare = async () => {
+          await stepFence();
+          return service.prepare(
+            workspace,
+            work.listing,
+            work.domain,
+            work.generation,
+          );
+        };
         try {
-          if (work.state === 'preparing')
-            hosts = await service.prepare(
-              workspace,
-              work.listing,
-              work.domain,
-              work.generation,
-            );
-          else if (work.state === 'cleanup')
+          if (work.state === 'preparing') hosts = await prepare();
+          else if (work.state === 'cleanup') {
+            await stepFence();
             hostingState = await service.finishPreparation(
               workspace,
               work.listing,
               work.domain,
               work.generation,
             );
-          else if (work.state === 'restored-dns' && work.hosts)
+          } else if (work.state === 'restored-dns' && work.hosts) {
+            await stepFence();
             hostingState = await service.finishRestore(
               workspace,
               work.listing,
               work.generation,
               work.hosts,
             );
-          else if (work.hosts && work.publication && work.state !== 'restore')
+          } else if (
+            work.hosts &&
+            work.publication &&
+            work.state !== 'restore'
+          ) {
+            await stepFence();
             hostingState = await service.verify(
               workspace,
               work.listing,
@@ -313,14 +354,16 @@ export async function drainLanderConnections(env: HostedEnv) {
               work.hosts,
               work.publication.revision,
             );
+          }
         } catch (e) {
+          if (e instanceof LanderWorkAuthorityLost) break;
           if (e instanceof LanderCertificatePlanChanged) {
-            hosts = await service.prepare(
-              workspace,
-              work.listing,
-              work.domain,
-              work.generation,
-            );
+            try {
+              hosts = await prepare();
+            } catch (error) {
+              if (error instanceof LanderWorkAuthorityLost) break;
+              throw error;
+            }
             hostingState = 'certificate-review';
           } else {
             if (e instanceof LanderPreparationPending) continue;
@@ -331,9 +374,7 @@ export async function drainLanderConnections(env: HostedEnv) {
           }
         }
         const step = await landerInternal(env, workspace, 'step', false, {
-          job: work.job,
-          ordinal: work.ordinal,
-          generation: work.generation,
+          ...ref,
           ...(hosts ? { hosts } : {}),
           ...(hostingState ? { hostingState } : {}),
         });

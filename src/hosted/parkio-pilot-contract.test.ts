@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { PARKIO_MAX_BYTES } from '../shared/parkio';
 import {
   exportUrl,
   qualifiedCookies,
@@ -8,7 +9,6 @@ import {
   readBounded,
   sealPilot,
   openPilot,
-  PILOT_MAX_BYTES,
   type PilotCookie,
 } from './parkio-pilot-contract';
 
@@ -127,7 +127,7 @@ describe('Park.io pilot read contract', () => {
   });
   it('bounds actual streamed bytes and rejects redirects', async () => {
     await expect(
-      readBounded(new Response('x'.repeat(PILOT_MAX_BYTES + 1))),
+      readBounded(new Response('x'.repeat(PARKIO_MAX_BYTES + 1))),
     ).rejects.toThrow('export_too_large');
     await expect(
       readBounded(
@@ -137,6 +137,28 @@ describe('Park.io pilot read contract', () => {
         }),
       ),
     ).rejects.toThrow('export_rejected');
+  });
+  it('checks the whole byte budget before strict UTF-8 decoding', async () => {
+    await expect(
+      readBounded(new Response(new Uint8Array([0xff]))),
+    ).rejects.toBeInstanceOf(TypeError);
+    let canceled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0xff]));
+        controller.enqueue(new Uint8Array(PARKIO_MAX_BYTES));
+      },
+      cancel() {
+        canceled++;
+      },
+    });
+    await expect(readBounded(new Response(body))).rejects.toThrow(
+      'export_too_large',
+    );
+    expect(canceled).toBe(1);
+    await expect(readBounded(new Response(null))).rejects.toThrow(
+      'empty_response',
+    );
   });
   it('encrypts session data and binds it to an owner and root', async () => {
     const secret = 'synthetic-pilot-root-'.repeat(3);

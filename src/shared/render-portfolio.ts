@@ -1,15 +1,6 @@
 import type { PublishedPortfolio } from './publication';
 import { publicPageStyles } from './public-page-style';
-
-export function escapeHtml(value: string): string {
-  return value.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        char
-      ]!,
-  );
-}
+import { escapeHtml } from './html-escape';
 
 const collectionNames = (value: string) =>
   value

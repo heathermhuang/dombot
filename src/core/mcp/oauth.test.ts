@@ -1,3 +1,6 @@
+import { verifyPkce } from '../../shared/pkce';
+import { legacyTokenEntry, mcpTokenKey } from './storage-contract';
+import { MCP_NAMESPACE } from '../storage/names';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryDocStore } from '../storage/doc-store';
 import {
@@ -13,18 +16,14 @@ import {
   getApprovalStatus,
   getClient,
   hasPairedClients,
-  hashToken,
-  legacyTokenEntry,
   listMcpClients,
   listPendingApprovals,
-  MCP_NAMESPACE,
   pruneStale,
   registerClient,
   resolvePending,
   revokeMcpClient,
   revokeToken,
   verifyAccessToken,
-  verifyPkce,
 } from './oauth';
 
 let store: MemoryDocStore;
@@ -176,9 +175,7 @@ describe('approval → code → token', () => {
     // The store holds the hash, never the token.
     await flushWrites();
     const raw = await store.list(MCP_NAMESPACE);
-    expect(Object.keys(raw)).toContain(
-      'token:' + (await hashToken(tokens.access_token)),
-    );
+    expect(Object.keys(raw)).toContain(await mcpTokenKey(tokens.access_token));
     expect(JSON.stringify(raw)).not.toContain(tokens.access_token);
 
     expect(hasPairedClients()).toBe(true);
@@ -287,7 +284,9 @@ describe('helpers', () => {
       expiresAt: 4_000_000_000,
       extra: { clientName: 'Old Client', pairedAt: 123 },
     });
-    expect(key).toBe('token:' + (await hashToken('legacy-token')));
+    expect(key).toBe(
+      'token:8b7d507cddc8d8950f283613360e85abbfcc4d245494ee90b1e6d1585bd2f37b',
+    );
     expect(value).toEqual({
       clientId: 'c1',
       clientName: 'Old Client',

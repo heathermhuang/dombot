@@ -1,16 +1,11 @@
-import { qualifyCreationDate } from '../../shared/creation-date';
+import { marketId as apiMarketId } from '../api/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { localDay, type DomainEvent } from '../../shared/domain-events';
-import type { ImportedDomain } from '../../shared/ipc';
+import type { ImportedDomain, RegistrationLookup } from '../../shared/ipc';
 import type { ParkioCacheStatus } from '../../shared/parkio';
 
-vi.mock('../services/registry-creation', () => ({
-  recoverCreationDates: async (domains: unknown[]) =>
-    domains.map((d) => qualifyCreationDate(d as never)),
-  withCachedRegistryCreation: (d: unknown) => qualifyCreationDate(d as never),
-}));
 // ── Mock every service the tool handlers reach ───────────────────────────────
 // registrarNames must be a real non-empty array: tools.ts builds z.enum() from
 // it at module load. Everything else is a vi.fn scripted per test.
@@ -18,13 +13,10 @@ vi.mock('../services/registry-creation', () => ({
 const findRegistrarsForDomain = vi.fn<(d: string) => string[]>();
 const getConfiguredRegistrars = vi.fn(() => ['dynadot']);
 const getActiveRegistrars = vi.fn(() => ['dynadot']);
-const setDnsRecords = vi.fn();
+const replaceDomainDnsRecords = vi.fn();
+const updateDomainContacts = vi.fn();
 const getDomain = vi.fn();
 const listDomains = vi.fn();
-const getRegistrarClient = vi.fn((name: string) => {
-  void name;
-  return { setDnsRecords, getDomain, listDomains };
-});
 const registerDomainCached = vi.fn();
 const getDomainDetail = vi.fn();
 const getMergedPortfolio = vi.fn();
@@ -77,9 +69,9 @@ vi.mock('../services/domain-history', () => ({
   // Market sync hands over its names under sale when it loads.
   provideSellingNames: () => {},
 }));
-const cachedRegistered = vi.fn(() => new Map<string, boolean>());
+const cachedLookup = vi.fn<(name: string) => RegistrationLookup | undefined>();
 vi.mock('../services/registration-lookup', () => ({
-  cachedRegistered: () => cachedRegistered(),
+  cachedRegistrationLookup: (name: string) => cachedLookup(name),
 }));
 
 vi.mock('../services/registrars', () => ({
@@ -97,7 +89,9 @@ vi.mock('../services/registrars', () => ({
   findRegistrarsForDomain: (d: string) => findRegistrarsForDomain(d),
   getConfiguredRegistrars: () => getConfiguredRegistrars(),
   getActiveRegistrars: () => getActiveRegistrars(),
-  getRegistrarClient: (n: string) => getRegistrarClient(n),
+  testRegistrarAccount: vi.fn(),
+  listRegistrarDomains: (...args: unknown[]) => listDomains(...args),
+  getRegistrarDomainFallback: (...args: unknown[]) => getDomain(...args),
   registerDomainCached: (...a: unknown[]) => registerDomainCached(...a),
   getDomainDetail: (...a: unknown[]) => getDomainDetail(...a),
   getMergedPortfolio: () => getMergedPortfolio(),
@@ -131,6 +125,8 @@ const applyDomainOp = vi.fn();
 const getTransferOut = vi.fn();
 vi.mock('../services/domain-ops', () => ({
   applyDomainOp: (...a: unknown[]) => applyDomainOp(...a),
+  replaceDomainDnsRecords: (...a: unknown[]) => replaceDomainDnsRecords(...a),
+  updateDomainContacts: (...a: unknown[]) => updateDomainContacts(...a),
   getTransferOut: (...a: unknown[]) => getTransferOut(...a),
 }));
 
@@ -162,7 +158,6 @@ vi.mock('../services/folders', () => ({
 
 const listEvents = vi.fn<() => DomainEvent[]>(() => []);
 const nameNote = vi.fn<(d: string) => { text: string } | undefined>();
-const putEvents = vi.fn<(events: DomainEvent[]) => void>();
 vi.mock('../services/domain-events', () => ({
   listEvents: () => listEvents(),
   eventsFor: (d: string) => listEvents().filter((e) => e.domain === d),
@@ -173,7 +168,6 @@ vi.mock('../services/domain-events', () => ({
     createdAt: now,
     updatedAt: null,
   }),
-  putEvents: (events: DomainEvent[]) => putEvents(events),
 }));
 
 const broadcastPortfolioChanged = vi.fn();
@@ -285,7 +279,6 @@ const schema = (name: string) => z.object(tools.get(name)!.config.inputSchema);
 beforeEach(() => {
   vi.clearAllMocks();
   parkioSourceStatus.mockReturnValue([]);
-  getRegistrarClient.mockReturnValue({ setDnsRecords, getDomain, listDomains });
   getConfiguredRegistrars.mockReturnValue(['dynadot']);
   getActiveRegistrars.mockReturnValue(['dynadot']);
   getFolders.mockReturnValue({ folders: [], assignments: {} });
@@ -298,7 +291,7 @@ beforeEach(() => {
   getRegistrarMetadata.mockReturnValue([]);
   holdings.mockReturnValue(new Map());
   nameNote.mockReturnValue(undefined);
-  cachedRegistered.mockReturnValue(new Map());
+  cachedLookup.mockReturnValue(undefined);
   getMergedPortfolio.mockReturnValue({
     domains: [],
     fetchedAt: 0,
@@ -321,17 +314,41 @@ const event = (patch: Partial<DomainEvent>): DomainEvent => ({
   ...patch,
 });
 
+it('uses the API marketplace IDs in listings and portfolio tool filters', () => {
+  const listings = schema('market_listings');
+  const portfolio = schema('portfolio_query');
+  for (const market of apiMarketId.options) {
+    expect(listings.safeParse({ market }).success).toBe(true);
+    expect(
+      portfolio.safeParse({ listedOn: market, notListedOn: market }).success,
+    ).toBe(true);
+  }
+  expect(listings.safeParse({ market: 'constructor' }).success).toBe(false);
+  expect(portfolio.safeParse({ notListedOn: 'constructor' }).success).toBe(
+    false,
+  );
+});
+
 describe('json() payload shape', () => {
   it('wraps a result in a single pretty-printed text block', async () => {
     const tool = tools.get('registrar_list')!;
     const res = await tool.handler({});
-    expect(res.content).toHaveLength(1);
-    expect(res.content[0]).toMatchObject({ type: 'text' });
-    expect(JSON.parse(res.content[0].text)).toEqual({
-      accounts: [],
-      all: ['dynadot', 'porkbun', 'godaddy'],
-      configured: ['dynadot'],
-      active: ['dynadot'],
+    expect(res).toEqual({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              all: ['dynadot', 'porkbun', 'godaddy'],
+              accounts: [],
+              configured: ['dynadot'],
+              active: ['dynadot'],
+            },
+            null,
+            2,
+          ),
+        },
+      ],
     });
   });
 });
@@ -351,7 +368,17 @@ describe('resolveRegistrar (via domain_set_autorenew)', () => {
       call('domain_set_autorenew', { domain: 'gone.com', enabled: true }),
     ).rejects.toThrow(/is in Archive \(removed\)/);
     // The lookup's answer makes it Deleted.
-    cachedRegistered.mockReturnValue(new Map([['gone.com', false]]));
+    cachedLookup.mockImplementation((key) =>
+      key === 'gone.com'
+        ? {
+            registered: false,
+            registrar: null,
+            created: null,
+            expires: null,
+            checkedAt: '2026-11-27',
+          }
+        : undefined,
+    );
     await expect(
       call('domain_set_autorenew', { domain: 'gone.com', enabled: true }),
     ).rejects.toThrow(/is in Archive \(deleted\)/);
@@ -463,71 +490,34 @@ describe('domainOp() result mapping', () => {
   });
 });
 
-describe('cachedWrite() (via domain_dns_set)', () => {
+describe('DNS and contact writes', () => {
   beforeEach(() => findRegistrarsForDomain.mockReturnValue(['dynadot']));
 
-  it('broadcasts on success and returns the raw OperationResult', async () => {
-    setDnsRecords.mockResolvedValue({
-      success: true,
-      message: 'Records written',
-    });
-    const out = await call('domain_dns_set', { domain: 'a.com', records: [] });
-    expect(out).toEqual({ success: true, message: 'Records written' });
-    expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
+  it('delegates an empty DNS replacement and returns the raw registrar result', async () => {
+    const result = { success: true, message: 'Records written' };
+    replaceDomainDnsRecords.mockResolvedValue(result);
+    expect(
+      await call('domain_dns_set', { domain: 'a.com', records: [] }),
+    ).toEqual(result);
+    expect(replaceDomainDnsRecords).toHaveBeenCalledWith(
+      expect.objectContaining({ registrar: 'dynadot', domainName: 'a.com' }),
+      [],
+      'agent',
+    );
   });
 
-  it('does not broadcast on failure', async () => {
-    setDnsRecords.mockResolvedValue({ success: false, message: 'nope' });
-    const out = await call('domain_dns_set', { domain: 'a.com', records: [] });
-    expect(out).toEqual({ success: false, message: 'nope' });
-    expect(broadcastPortfolioChanged).not.toHaveBeenCalled();
-    expect(putEvents).not.toHaveBeenCalled();
-  });
-
-  it('records the records set in the history, as the agent', async () => {
-    setDnsRecords.mockResolvedValue({ success: true, message: '' });
-    await call('domain_dns_set', {
-      domain: 'a.com',
-      records: [
-        { type: 'A', name: '@', value: '203.0.113.7' },
-        { type: 'MX', name: '@', value: 'mail.a.com', priority: 10 },
-      ],
-    });
-    expect(putEvents).toHaveBeenCalledWith([
-      expect.objectContaining({
-        domain: 'a.com',
-        type: 'changed',
-        source: 'agent',
-        accountId: 'dynadot',
-        setting: 'dns',
-        after: ['A @ 203.0.113.7', 'MX @ mail.a.com (10)'],
-      }),
-    ]);
-  });
-});
-
-describe('domain_contacts_set', () => {
-  beforeEach(() => findRegistrarsForDomain.mockReturnValue(['dynadot']));
-
-  it('records which roles changed, never the contact details', async () => {
-    const updateContacts = vi.fn().mockResolvedValue({ success: true });
-    getRegistrarClient.mockReturnValueOnce({
-      setDnsRecords,
-      getDomain,
-      updateContacts,
-    } as never);
-    await call('domain_contacts_set', {
-      domain: 'a.com',
-      contacts: { registrant: fullContact(), tech: fullContact() },
-    });
-    const [[events]] = putEvents.mock.calls;
-    expect(events).toEqual([
-      expect.objectContaining({
-        setting: 'contacts',
-        after: ['registrant', 'tech'],
-      }),
-    ]);
-    expect(JSON.stringify(events)).not.toContain(fullContact().email);
+  it('delegates only the supplied contact roles and returns the raw result', async () => {
+    const result = { success: false, message: 'Denied' };
+    updateDomainContacts.mockResolvedValue(result);
+    const contacts = { registrant: fullContact(), tech: fullContact() };
+    expect(
+      await call('domain_contacts_set', { domain: 'a.com', contacts }),
+    ).toEqual(result);
+    expect(updateDomainContacts).toHaveBeenCalledWith(
+      expect.objectContaining({ registrar: 'dynadot', domainName: 'a.com' }),
+      contacts,
+      'agent',
+    );
   });
 });
 
@@ -721,6 +711,76 @@ describe('end-to-end handlers', () => {
     ]);
   });
 
+  it('adds cached Archive observations while retaining historical registrar and dates', async () => {
+    const checkedAt = '2026-11-27T01:00:00Z';
+    const known = 'observed.test',
+      free = 'free.test',
+      unknown = 'unknown.test';
+    getRegistrarMetadata.mockReturnValue([
+      { name: 'dynadot', accountId: 'dynadot', accountLabel: 'Last account' },
+    ]);
+    listEvents.mockReturnValue(
+      [known, free, unknown].map((domain) =>
+        event({
+          domain,
+          type: 'removed',
+          accountId: 'dynadot',
+          expires: '2026-10-01',
+        }),
+      ),
+    );
+    cachedLookup.mockImplementation((domain) =>
+      domain === known
+        ? {
+            registered: true,
+            registrar: 'Current registrar, Inc.',
+            registrarLabel: 'Current registrar',
+            created: '2020-01-03T00:00:00Z',
+            expires: '2029-01-03T00:00:00Z',
+            checkedAt,
+          }
+        : domain === free
+          ? {
+              registered: false,
+              registrar: null,
+              created: null,
+              expires: null,
+              checkedAt,
+            }
+          : undefined,
+    );
+    const { rows } = await call('portfolio_query', { ownership: 'archive' });
+    const byName = Object.fromEntries(
+      (rows as Record<string, unknown>[]).map((row) => [row.domainName, row]),
+    );
+    expect(byName[known]).toMatchObject({
+      accountId: 'dynadot',
+      registrar: 'dynadot',
+      accountLabel: 'Last account',
+      createdDate: null,
+      expirationDate: '2026-10-01T00:00:00.000Z',
+      registrationObservation: {
+        registered: true,
+        registrar: 'Current registrar',
+        createdDate: '2020-01-03T00:00:00.000Z',
+        expirationDate: '2029-01-03T00:00:00.000Z',
+        checkedAt,
+      },
+    });
+    expect(byName[free]).toMatchObject({
+      archiveLabel: 'deleted',
+      expirationDate: '2026-10-01T00:00:00.000Z',
+      registrationObservation: {
+        registered: false,
+        registrar: null,
+        createdDate: null,
+        expirationDate: null,
+        checkedAt,
+      },
+    });
+    expect(byName[unknown]).not.toHaveProperty('registrationObservation');
+  });
+
   it('portfolio_query keeps held names Owned and reads Archive from the event log', async () => {
     const live = (domainName: string) => ({
       registrar: 'dynadot',
@@ -783,59 +843,20 @@ describe('end-to-end handlers', () => {
     expect(await rows({ ownership: 'all' })).toHaveLength(3);
   });
 
-  it('direct registrar domains suppress future creation without changing expiry', async () => {
-    listDomains.mockResolvedValue([
-      {
-        domainName: 'two-year.example',
-        createdDate: new Date('2099-12-28'),
-        expirationDate: new Date('2100-12-28'),
-      },
-    ]);
-    const out = await call('registrar_domains', { registrar: 'namecheap' });
-    expect(out).toMatchObject([
-      {
-        createdDate: null,
-        createdDateIssue: 'future',
-        expirationDate: '2100-12-28T00:00:00.000Z',
-      },
-    ]);
-  });
-
-  it('domain_get qualifies the direct provider fallback too', async () => {
-    findRegistrarsForDomain.mockReturnValue(['namecheap']);
-    getDomainDetail.mockResolvedValue(null);
-    getDomain.mockResolvedValue({
+  it('delegates live registrar inventory with the selected account', async () => {
+    const row = {
       domainName: 'two-year.example',
-      createdDate: new Date('2099-12-28'),
-      expirationDate: new Date('2100-12-28'),
-    });
-    const out = await call('domain_get', {
-      domain: 'two-year.example',
-      refresh: true,
-    });
-    expect(out).toMatchObject({
-      createdDate: null,
-      createdDateIssue: 'future',
-      expirationDate: '2100-12-28T00:00:00.000Z',
-    });
-  });
-
-  it('direct registrar domains suppress future creation without changing expiry', async () => {
-    listDomains.mockResolvedValue([
-      {
-        domainName: 'two-year.example',
-        createdDate: new Date('2099-12-28'),
-        expirationDate: new Date('2100-12-28'),
-      },
-    ]);
-    const out = await call('registrar_domains', { registrar: 'namecheap' });
-    expect(out).toMatchObject([
-      {
-        createdDate: null,
-        createdDateIssue: 'future',
-        expirationDate: '2100-12-28T00:00:00.000Z',
-      },
-    ]);
+      registrar: 'namecheap',
+      accountId: 'sibling',
+    };
+    listDomains.mockResolvedValue([row]);
+    expect(
+      await call('registrar_domains', {
+        registrar: 'namecheap',
+        accountId: 'sibling',
+      }),
+    ).toEqual([row]);
+    expect(listDomains).toHaveBeenCalledExactlyOnceWith('namecheap', 'sibling');
   });
 
   it('domain_get qualifies the direct provider fallback too', async () => {
@@ -904,7 +925,10 @@ describe('end-to-end handlers', () => {
     getDomain.mockResolvedValue({ domainName: 'a.com', status: 'active' });
     const out = await call('domain_get', { domain: 'a.com', refresh: true });
     expect(out).toMatchObject({ domainName: 'a.com', status: 'active' });
-    expect(getDomain).toHaveBeenCalledWith('a.com');
+    expect(getDomain).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'dynadot', registrar: 'dynadot' }),
+      'a.com',
+    );
   });
 
   it('domain_renew dispatches a renew op with the given years', async () => {

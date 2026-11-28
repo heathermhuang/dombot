@@ -1,5 +1,8 @@
 import { RateLimitError } from '@aoxborrow/registrar-client';
-import { encodeDynadotRateLimit } from '../shared/dynadot-rate-limit';
+import {
+  DYNADOT_SHARED_COOLDOWN_MARKER,
+  encodeDynadotRateLimit,
+} from '../shared/dynadot-rate-limit';
 import type { ProxyRoute } from '../shared/proxy';
 import {
   PROXY_NETWORK_MS,
@@ -98,13 +101,16 @@ function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
+type ProxyLease = ((
+  retryAfterMs?: number,
+  outcome?: DynadotOutcome,
+) => Promise<ProxyQueueReply>) & { hasNetworkWindow(): boolean };
+
 /** No URL, headers, body, proxy credentials or registrar credentials cross this binding. */
 export async function acquireProxyLease(
   settings: ProxySchedulerSettings,
   signal?: AbortSignal | null,
-): Promise<
-  (retryAfterMs?: number, outcome?: DynadotOutcome) => Promise<ProxyQueueReply>
-> {
+): Promise<ProxyLease> {
   if (!settings.service || !settings.tenant)
     throw failure('PROXY_QUEUE_UNAVAILABLE');
   const id = crypto.randomUUID(),
@@ -146,29 +152,24 @@ export async function acquireProxyLease(
       if (signal?.aborted) throw failure('PROXY_QUEUE_CANCELLED');
       const reply = await call('acquire');
       if (reply.status === 'granted') {
-        if (
-          !reply.token ||
-          !Number.isFinite(reply.expiresAt) ||
-          reply.expiresAt - Date.now() < PROXY_NETWORK_MS + 5000
-        )
+        const hasNetworkWindow = () =>
+          Number.isFinite(reply.expiresAt) &&
+          reply.expiresAt - Date.now() >= PROXY_NETWORK_MS + 5000;
+        if (!reply.token || !hasNetworkWindow())
           throw failure('PROXY_QUEUE_UNAVAILABLE');
         granted = true;
-        return async (retryAfterMs, outcome) =>
+        const release = (retryAfterMs?: number, outcome?: DynadotOutcome) =>
           call('release', reply.token, retryAfterMs, outcome);
+        return Object.assign(release, { hasNetworkWindow });
       }
       if (reply.status === 'deferred') {
         const seconds = Math.max(1, Math.ceil(reply.retryAfterMs / 1000));
         throw new RateLimitError(
-          '[dynadot:shared-cooldown]' +
+          DYNADOT_SHARED_COOLDOWN_MARKER +
             (reply.circuit
               ? encodeDynadotRateLimit({
                   reason: 'failed_request_ip',
-                  endpoint:
-                    settings.purpose === 'inventory'
-                      ? 'inventory'
-                      : settings.purpose === 'pricing'
-                        ? 'pricing'
-                        : 'other',
+                  endpoint: settings.purpose ?? 'other',
                   format: 'empty',
                   retryAfterSeconds: seconds,
                   retryAfterSource: 'fallback',

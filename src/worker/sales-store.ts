@@ -1,3 +1,5 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import type { D1ReadGuard } from './storage/d1-doc-store';
 import type { MarketPublicOffer } from '../shared/market-public-offer';
 import {
   saleRouteReservation,
@@ -6,6 +8,8 @@ import {
 import type { SalesListing } from '../shared/sales-api';
 import { anyPublishedSchema, isOwnerSite } from '../shared/owner-site';
 import { canonicalDomain } from '../shared/publication';
+import { hasSqliteTable } from '../shared/sqlite-schema';
+import { PUBLIC_SALE_AVAILABILITY_SQL } from '../shared/read-public-sale';
 import { z } from 'zod';
 import { aesGcmCipher, type Cipher } from '../core/storage/encrypted';
 import {
@@ -25,6 +29,8 @@ import {
   salesReviewSchema,
   conflict,
   SalesError,
+  matchLanderPublicationReviewItem,
+  type LanderPublicationTarget,
   type SalesReview,
 } from '../shared/sales-review';
 import type { ListPrice } from '../shared/ipc';
@@ -52,6 +58,15 @@ export type SaleObserver = (
   draft: SaleDraft,
 ) => SaleObservation | Promise<SaleObservation>;
 export type SavedSale = SalesListing;
+export interface LanderPublicationApproval extends LanderPublicationTarget {
+  read: D1ReadGuard;
+  guard(): D1PreparedStatement[];
+}
+type SalePublicationContext =
+  | { kind: 'job'; jobId: string }
+  | { kind: 'lander'; approval: LanderPublicationApproval }
+  | { kind: 'change-set'; parent: D1ReadGuard };
+
 export class SalesStore {
   constructor(
     readonly db: D1Database,
@@ -141,9 +156,9 @@ export class SalesStore {
     ];
   }
 
-  async atomic(statements: D1PreparedStatement[]): Promise<void> {
+  async atomic(statements: D1PreparedStatement[]) {
     try {
-      await this.db.batch(statements);
+      return await this.db.batch(statements);
     } catch (e) {
       if (
         e instanceof Error &&
@@ -239,7 +254,11 @@ export class SalesStore {
       cursor: results.length > size ? page.at(-1)!.id : null,
     };
   }
-  async save(input: SaleDraft, expected: string | null): Promise<string> {
+  async save(
+    input: SaleDraft,
+    expected: string | null,
+    guards: D1PreparedStatement[] = [],
+  ): Promise<string> {
     const draft = saleDraftSchema.parse({ ...input, version: 2 }),
       revision = crypto.randomUUID(),
       hash = await this.hash('domain', draft.domain);
@@ -274,7 +293,10 @@ export class SalesStore {
             Date.now(),
             ...(await this.indexFields(draft)),
           );
-    if (!(await statement.first())) throw conflict();
+    const saved = guards.length
+      ? (await this.atomic([...guards, statement])).at(-1)?.results[0]
+      : await statement.first();
+    if (!saved) throw conflict();
     return revision;
   }
   async destinations(): Promise<SaleDestination[]> {
@@ -460,48 +482,113 @@ export class SalesStore {
     ]);
     return review;
   }
+  async reviews(ids: readonly string[]): Promise<Map<string, SalesReview>> {
+    if (!ids.length) return new Map();
+    const { results } = await this.db
+      .prepare(
+        'SELECT id,sealed FROM sales_reviews WHERE id IN (SELECT value FROM json_each(?))',
+      )
+      .bind(JSON.stringify(ids))
+      .all<{ id: string; sealed: string }>();
+    return new Map(
+      await Promise.all(
+        results.map(
+          async (row) =>
+            [row.id, await this.open(row.sealed, salesReviewSchema)] as const,
+        ),
+      ),
+    );
+  }
   async review(id: string): Promise<SalesReview> {
-    const r = await this.db
-      .prepare('SELECT sealed FROM sales_reviews WHERE id=?')
-      .bind(id)
-      .first<{ sealed: string }>();
-    if (!r) throw new SalesError('MISSING', 'Review not found.', 404);
-    return this.open(r.sealed, salesReviewSchema);
+    const review = (await this.reviews([id])).get(id);
+    if (!review) throw new SalesError('MISSING', 'Review not found.', 404);
+    return review;
   }
   async preparePublication(
     id: string,
     observe: SaleObserver,
-    jobId?: string,
+    context?: SalePublicationContext,
   ): Promise<{
     statements: D1PreparedStatement[];
     receipt: { id: string; revision: string; domain: string }[];
   }> {
+    const jobId = context?.kind === 'job' ? context.jobId : undefined;
+    const approval = context?.kind === 'lander' ? context.approval : undefined;
+    const parent = context?.kind === 'change-set' ? context.parent : undefined;
+    const authority = approval?.read ?? parent;
+    const requireApproval = async () => {
+      if (
+        approval &&
+        (approval.read.db !== this.db || !(await approval.read.isCurrent()))
+      )
+        throw conflict('The Lander approval changed. No page was published.');
+    };
+    const mayReserve = async (listingCheck: D1PreparedStatement) =>
+      authority
+        ? authority.db === this.db &&
+          (await authority.isCurrent([listingCheck]))
+        : Boolean(await listingCheck.first());
     const row = await this.db
-      .prepare('SELECT receipt,expires_at FROM sales_reviews WHERE id=?')
+      .prepare('SELECT sealed,receipt,expires_at FROM sales_reviews WHERE id=?')
       .bind(id)
-      .first<{ receipt: string | null; expires_at: number }>();
+      .first<{ sealed: string; receipt: string | null; expires_at: number }>();
     if (row?.receipt) {
       const receipt = JSON.parse(row.receipt) as {
         id: string;
         revision: string;
         domain: string;
       }[];
+      if (approval) {
+        await requireApproval();
+        if (
+          receipt.length !== 1 ||
+          receipt[0].id !== approval.listingId ||
+          receipt[0].revision !== approval.publicationRevision
+        )
+          throw conflict(
+            'The publication receipt does not match Lander approval.',
+          );
+        return { statements: [], receipt };
+      }
       // Retry only repairs the exact currently committed revision; an old
       // receipt must never move a locator back from a newer publication.
       for (const item of receipt) {
         const current = await this.get(item.id);
-        if (current.published?.revision === item.revision)
-          await this.reserveRoute?.({
+        if (
+          current.published?.revision === item.revision &&
+          this.reserveRoute
+        ) {
+          if (
+            parent &&
+            !(await mayReserve(
+              this.db
+                .prepare(
+                  'SELECT 1 FROM published_sales WHERE id=? AND revision=?',
+                )
+                .bind(item.id, item.revision),
+            ))
+          )
+            throw conflict(
+              'The publication review or dependency changed. Review again.',
+            );
+          await this.reserveRoute({
             domain: item.domain,
             listing: item.id,
             revision: item.revision,
           });
+        }
       }
       return { statements: [], receipt };
     }
-    const review = await this.review(id);
-    if (!row || row.expires_at <= Date.now())
+    if (!row) throw new SalesError('MISSING', 'Review not found.', 404);
+    const review = await this.open(row.sealed, salesReviewSchema);
+    if (approval) {
+      if (!matchLanderPublicationReviewItem(review, approval))
+        throw conflict('The review does not match Lander approval.');
+      await requireApproval();
+    } else if (row.expires_at <= Date.now()) {
       throw conflict('This review expired. Review the latest changes.');
+    }
     const statements: D1PreparedStatement[] = [];
     const receipt = review.items.map((i) => ({
       id: i.id,
@@ -542,12 +629,11 @@ export class SalesStore {
     }
     if (shop.revision !== expectedShopRevision)
       throw conflict('The shop changed. Review again.');
-    statements.push(
-      ...this.guard(
-        'EXISTS(SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND expires_at>?)',
-        [id, Date.now()],
-      ),
-    );
+    const activeReview =
+      'SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND sealed=?' +
+      (approval ? '' : ` AND expires_at>${SQLITE_NOW_MS}`);
+    const reviewArgs = [id, row.sealed];
+    statements.push(...this.guard(`EXISTS(${activeReview})`, reviewArgs));
     statements.push(
       ...this.guard(
         expectedShopRevision
@@ -582,23 +668,39 @@ export class SalesStore {
       );
       if (JSON.stringify(current) !== JSON.stringify(item.after))
         throw conflict();
-      await this.reserveRoute?.({
-        domain: item.after.domain,
-        listing: item.id,
-        revision: item.after.revision,
-      });
-      statements.push(
-        ...this.guard(
-          'EXISTS(SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=?)',
-          [item.id, item.revision, item.operationalRevision],
-        ),
-      );
+      const listingQuery = `SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=? AND ?>${SQLITE_NOW_MS}`;
+      const listingArgs = [
+        item.id,
+        item.revision,
+        item.operationalRevision,
+        o.controlExpiresAt,
+      ];
+      const destinationQuery =
+        'SELECT 1 FROM sale_destinations WHERE id=? AND revision=?';
+      const destinationArgs = destination
+        ? [destination.id, destination.revision]
+        : [];
+      if (this.reserveRoute) {
+        const listingCheck = this.db
+          .prepare(
+            `${activeReview} AND EXISTS(${listingQuery})` +
+              (destination ? ` AND EXISTS(${destinationQuery})` : ''),
+          )
+          .bind(...reviewArgs, ...listingArgs, ...destinationArgs);
+        if (!(await mayReserve(listingCheck)))
+          throw conflict(
+            'The review or verified domain control expired or changed. Review the latest changes.',
+          );
+        await this.reserveRoute({
+          domain: item.after.domain,
+          listing: item.id,
+          revision: item.after.revision,
+        });
+      }
+      statements.push(...this.guard(`EXISTS(${listingQuery})`, listingArgs));
       if (destination)
         statements.push(
-          ...this.guard(
-            'EXISTS(SELECT 1 FROM sale_destinations WHERE id=? AND revision=?)',
-            [destination.id, destination.revision],
-          ),
+          ...this.guard(`EXISTS(${destinationQuery})`, destinationArgs),
         );
       statements.push(
         this.db
@@ -675,14 +777,17 @@ export class SalesStore {
         .prepare('UPDATE sales_reviews SET consumed_at=?,receipt=? WHERE id=?')
         .bind(Date.now(), JSON.stringify(receipt), id),
     );
-    return { statements, receipt };
+    return {
+      statements: approval ? [...approval.guard(), ...statements] : statements,
+      receipt,
+    };
   }
   async publish(
     id: string,
     observe: SaleObserver,
-    jobId?: string,
+    context?: Exclude<SalePublicationContext, { kind: 'change-set' }>,
   ): Promise<{ id: string; revision: string; domain: string }[]> {
-    const prepared = await this.preparePublication(id, observe, jobId);
+    const prepared = await this.preparePublication(id, observe, context);
     if (prepared.statements.length) await this.atomic(prepared.statements);
     return prepared.receipt;
   }
@@ -734,6 +839,19 @@ export class SalesStore {
     if (!ids.length) return;
     const encoded = JSON.stringify(ids),
       statements = [
+        ...((await hasSqliteTable(this.db, 'lander_listing_retirements'))
+          ? [
+              this.db
+                .prepare(
+                  `INSERT OR IGNORE INTO lander_listing_retirements(job_id,ordinal,generation,listing_id,domain_hash)
+             SELECT i.job_id,i.ordinal,i.generation,d.id,i.domain_hash
+             FROM lander_items i JOIN sale_drafts d ON d.domain_hash=i.domain_hash
+               AND (i.listing_id IS NULL OR d.id=i.listing_id)
+             WHERE d.id IN (SELECT value FROM json_each(?)) AND i.state!='restored'`,
+                )
+                .bind(encoded),
+            ]
+          : []),
         this.db
           .prepare(
             'DELETE FROM sales_reviews WHERE id IN (SELECT review_id FROM sales_review_items WHERE listing_id IN (SELECT value FROM json_each(?)))',
@@ -806,21 +924,25 @@ export class SalesStore {
       if (!hashes.length) continue;
       const rows = await this.db
         .prepare(
-          `SELECT d.id,d.sealed,d.availability,s.sealed AS source FROM sale_drafts d LEFT JOIN sale_public_sources s ON s.listing_id=d.id WHERE d.availability IN ('available','source-stale') AND d.domain_hash IN (${hashes.map(() => '?').join(',')})`,
+          `SELECT d.id,d.revision,d.availability,d.operational_revision,d.control_expires_at,
+             s.revision AS source_revision,COALESCE(s.sealed,d.sealed) AS source
+           FROM sale_drafts d LEFT JOIN sale_public_sources s ON s.listing_id=d.id
+           WHERE d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL})
+             AND d.domain_hash IN (${hashes.map(() => '?').join(',')})`,
         )
         .bind(...hashes)
         .all<{
           id: string;
-          sealed: string;
+          revision: string;
           availability: string;
-          source: string | null;
+          operational_revision: string;
+          control_expires_at: number;
+          source_revision: string | null;
+          source: string;
         }>();
       for (const row of rows.results) {
         // Editing an unpublished draft cannot replace the approved source contract.
-        const approved = await this.open(
-            row.source ?? row.sealed,
-            saleDraftSchema,
-          ),
+        const approved = await this.open(row.source, saleDraftSchema),
           o = await observe(approved);
         let state = row.availability;
         if (o.transactionState === 'completed') state = 'sold';
@@ -843,9 +965,15 @@ export class SalesStore {
           approved.priceSource.fingerprint !== sourcePriceFingerprint(o.price)
         )
           state = 'source-stale';
+        // Observation may await provider evidence. A newer publication or
+        // control renewal owns its state even when the availability matches.
         await this.db
           .prepare(
-            'UPDATE sale_drafts SET availability=?,control_expires_at=?,operational_revision=CASE WHEN availability=? THEN operational_revision ELSE ? END WHERE id=? AND availability=?',
+            `UPDATE sale_drafts SET availability=?,control_expires_at=?,
+               operational_revision=CASE WHEN availability=? THEN operational_revision ELSE ? END
+             WHERE id=? AND availability=? AND operational_revision=? AND control_expires_at=?
+               AND (SELECT revision FROM sale_public_sources WHERE listing_id=sale_drafts.id) IS ?
+               AND (? IS NOT NULL OR revision=?)`,
           )
           .bind(
             state,
@@ -854,6 +982,11 @@ export class SalesStore {
             crypto.randomUUID(),
             row.id,
             row.availability,
+            row.operational_revision,
+            row.control_expires_at,
+            row.source_revision,
+            row.source_revision,
+            row.revision,
           )
           .run();
       }

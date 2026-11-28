@@ -1,3 +1,6 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import { D1ReadGuard } from './storage/d1-doc-store';
+import { sha256Hex } from '../shared/sha256';
 import { z } from 'zod';
 import {
   anyPublishedSchema,
@@ -44,17 +47,7 @@ const manifestSchema = z
   })
   .strict();
 type Manifest = z.infer<typeof manifestSchema>;
-const digest = async (v: unknown) =>
-  [
-    ...new Uint8Array(
-      await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(JSON.stringify(v)),
-      ),
-    ),
-  ]
-    .map((x) => x.toString(16).padStart(2, '0'))
-    .join('');
+const digest = async (v: unknown) => await sha256Hex(JSON.stringify(v));
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 
@@ -247,7 +240,9 @@ export class PublicationChangeSets {
       .bind(value)
       .run();
   }
-  async get(id: string): Promise<Manifest> {
+  private async readManifest(
+    id: string,
+  ): Promise<{ manifest: Manifest; sealed: string }> {
     const row = await this.sales.db
       .prepare('SELECT sealed FROM publication_change_sets WHERE id=?')
       .bind(id)
@@ -255,7 +250,10 @@ export class PublicationChangeSets {
     if (!row) throw conflict('Review not found.');
     const manifest = await this.sales.open(row.sealed, manifestSchema);
     if (manifest.tenant !== this.tenant) throw conflict();
-    return manifest;
+    return { manifest, sealed: row.sealed };
+  }
+  async get(id: string): Promise<Manifest> {
+    return (await this.readManifest(id)).manifest;
   }
   async receipt(id: string, key: string): Promise<PublicationReceipt | null> {
     const row = await this.sales.db
@@ -283,7 +281,7 @@ export class PublicationChangeSets {
       .bind(request.requestKey)
       .first<{ id: string }>();
     if (existing) {
-      const m = await this.get(existing.id);
+      const { manifest: m } = await this.readManifest(existing.id);
       if (!same(m.request, request) || m.authority !== authority)
         throw conflict('This operation key belongs to another review.');
       return m;
@@ -453,7 +451,7 @@ export class PublicationChangeSets {
   ): Promise<PublicationReceipt> {
     const done = await this.receipt(id, key);
     if (done) return done;
-    const m = await this.get(id);
+    const { manifest: m, sealed } = await this.readManifest(id);
     if (
       m.request.requestKey !== key ||
       m.authority !== authority ||
@@ -467,20 +465,25 @@ export class PublicationChangeSets {
     if (saved.revision !== m.request.draftRevision) throw conflict();
     let nextDraft = saved.draft;
     const operation = m.request.operation;
+    const dependencyQuery =
+      "SELECT 1 FROM publication_dependencies WHERE id='main' AND generation=?";
+    const parentQuery = `SELECT 1 FROM publication_change_sets WHERE id=? AND request_key=? AND sealed=? AND consumed_at IS NULL AND expires_at>${SQLITE_NOW_MS}`;
+    const parentArgs = [id, key, sealed];
     const statements = [
-      ...this.sales.guard(
-        "EXISTS(SELECT 1 FROM publication_dependencies WHERE id='main' AND generation=?)",
-        [generation],
-      ),
-      ...this.sales.guard(
-        'EXISTS(SELECT 1 FROM publication_change_sets WHERE id=? AND request_key=? AND consumed_at IS NULL AND expires_at>?)',
-        [id, key, Date.now()],
-      ),
+      ...this.sales.guard(`EXISTS(${dependencyQuery})`, [generation]),
+      ...this.sales.guard(`EXISTS(${parentQuery})`, parentArgs),
     ];
     if (m.salesReviewId) {
       const prepared = await this.sales.preparePublication(
         m.salesReviewId,
         observe,
+        {
+          kind: 'change-set',
+          parent: new D1ReadGuard(this.sales.db, () => [
+            this.sales.db.prepare(dependencyQuery).bind(generation),
+            this.sales.db.prepare(parentQuery).bind(...parentArgs),
+          ]),
+        },
       );
       statements.push(...prepared.statements);
       if (isOwnerSite(nextDraft) && nextDraft.version === 3) {

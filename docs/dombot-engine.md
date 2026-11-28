@@ -25,12 +25,13 @@ waits for the actual runtime headers and platform release marker to agree.
 
 To update the maintained engine:
 
-1. Change the engine package version in `scripts/dombot-engine.mjs` and the file
-   dependency in `package.json` for a new reviewed release. Record the exact upstream
-   revision when incorporating upstream changes.
+1. Update the engine file dependency in `package.json` to select the next
+   reviewed version. Record the exact upstream revision when incorporating
+   upstream changes.
 2. Make the source change, then run `npm run engine:pack`. This builds the renderer,
    bundles the Worker and writes the archive/provenance lock.
 3. Install the exact new file dependency with npm and review `package-lock.json`.
+   When only the engine changed, keep the other dependency entries intact.
 4. Run `npm run engine:verify`, typecheck, lint, all tests, the separate security
    regressions and required Worker/UI dry-run builds. Review the artifact and lock.
 5. Roll out the engine/UI pair with the coordinator binding, live configuration,

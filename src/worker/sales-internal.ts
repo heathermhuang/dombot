@@ -1,9 +1,14 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
+import {
+  salesRateLimitCodeSchema,
+  salesTerminalOutcomeSchema,
+} from '../shared/sales-delivery-outcome';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { deliveryStateSchema } from '../shared/hosted-sales';
 import { SalesStore } from './sales-store';
+import { recordSalesControlLease } from './sales-control-leases';
 import { SalesInquiryStore } from './sales-inquiry-store';
 import {
   domainControlLeaseSchema,
@@ -56,78 +61,15 @@ export function createSalesInternalRoutes() {
       (v.valid && v.expiresAt <= now)
     )
       return c.json({ ok: false }, 409);
-    const store = await SalesStore.from(c.env),
-      saved = await store.get(v.listing);
-    if (saved.draft.domain !== v.domain) return c.json({ ok: false }, 409);
-    const old = await c.env.DB.prepare(
-      'SELECT * FROM sales_control_leases WHERE listing_id=?',
-    )
-      .bind(v.listing)
-      .first<{
-        epoch: number;
-        review_after: number;
-        observed_at: number;
-        proof_id: string;
-        expires_at: number;
-        revoked_at: number | null;
-      }>();
-    if (
-      old &&
-      (old.epoch > v.epoch ||
-        (old.epoch === v.epoch && old.observed_at >= v.observedAt))
-    )
-      return c.json(
-        {
-          ok:
-            old.epoch === v.epoch &&
-            old.observed_at === v.observedAt &&
-            old.proof_id === v.proofId &&
-            old.expires_at === v.expiresAt &&
-            (old.revoked_at === null) === v.valid,
-        },
-        200,
-      );
-    const hash = await store.hash('domain', v.domain);
-    await store.atomic([
-      ...store.guard(
-        'EXISTS(SELECT 1 FROM sale_drafts WHERE id=? AND domain_hash=?)',
-        [v.listing, hash],
-      ),
-      ...store.guard(
-        old
-          ? 'EXISTS(SELECT 1 FROM sales_control_leases WHERE listing_id=? AND epoch=? AND observed_at=? AND revoked_at IS ?)'
-          : 'NOT EXISTS(SELECT 1 FROM sales_control_leases WHERE listing_id=?)',
-        old
-          ? [v.listing, old.epoch, old.observed_at, old.revoked_at]
-          : [v.listing],
-      ),
-      c.env.DB.prepare(
-        'INSERT INTO sales_control_leases(listing_id,domain_hash,proof_id,epoch,review_after,observed_at,expires_at,revoked_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(listing_id) DO UPDATE SET domain_hash=excluded.domain_hash,proof_id=excluded.proof_id,epoch=excluded.epoch,review_after=excluded.review_after,observed_at=excluded.observed_at,expires_at=excluded.expires_at,revoked_at=excluded.revoked_at',
-      ).bind(
-        v.listing,
-        hash,
-        v.proofId,
-        v.epoch,
-        Math.max(v.reviewAfter, old?.review_after ?? 0),
-        v.observedAt,
-        v.expiresAt,
-        v.valid ? null : now,
-      ),
-      ...(!v.valid || v.reviewAfter > (old?.review_after ?? 0)
-        ? [
-            c.env.DB.prepare(
-              "UPDATE sale_drafts SET availability='ownership-uncertain',control_expires_at=0,operational_revision=? WHERE id=? AND availability='available'",
-            ).bind(crypto.randomUUID(), v.listing),
-          ]
-        : v.valid
-          ? [
-              c.env.DB.prepare(
-                "UPDATE sale_drafts SET control_expires_at=? WHERE id=? AND availability='available'",
-              ).bind(v.expiresAt, v.listing),
-            ]
-          : []),
-    ]);
-    return c.json({ ok: true });
+    const outcome = await recordSalesControlLease(
+      await SalesStore.from(c.env),
+      v,
+      now,
+    );
+    return c.json(
+      { ok: outcome === 'accepted' },
+      outcome === 'domain-mismatch' ? 409 : 200,
+    );
   });
   app.post('/host-binding', async (c) => {
     const v = z
@@ -216,6 +158,56 @@ export function createSalesInternalRoutes() {
   app.post('/cleanup', async (c) => {
     await (await inbox(c.env)).cleanup();
     return c.json({ ok: true });
+  });
+  app.post('/reconcile-accepted', async (c) => {
+    const v = z
+      .object({
+        id: z.string().uuid(),
+        lease: z.string().uuid(),
+        receipt: z.string().min(1).max(200),
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json({
+      ok: await (
+        await inbox(c.env)
+      ).reconcileDelivery(v.id, v.lease, {
+        state: 'accepted',
+        receipt: v.receipt,
+      }),
+    });
+  });
+  app.post('/reconcile-retryable', async (c) => {
+    const v = z
+      .object({
+        id: z.string().uuid(),
+        lease: z.string().uuid(),
+        receipt: salesRateLimitCodeSchema,
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json({
+      ok: await (
+        await inbox(c.env)
+      ).reconcileDelivery(v.id, v.lease, {
+        state: 'retryable',
+        receipt: v.receipt,
+      }),
+    });
+  });
+  app.post('/reconcile-terminal', async (c) => {
+    const v = z
+      .strictObject({
+        id: z.string().uuid(),
+        lease: z.string().uuid(),
+        outcome: salesTerminalOutcomeSchema,
+      })
+      .parse(await c.req.json());
+    return c.json({
+      ok: await (
+        await inbox(c.env)
+      ).reconcileDelivery(v.id, v.lease, v.outcome),
+    });
   });
   return app;
 }

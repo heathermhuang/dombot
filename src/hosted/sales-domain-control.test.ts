@@ -27,6 +27,15 @@ import { sourcePriceFingerprint } from '../core/publication/sales';
 import { Hono } from 'hono';
 import { publicDomainEligibility } from './public-domain-reader';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
+import {
+  observeDeletionBindings,
+  consumeDeletionReceipt,
+} from './domain-deletion';
+import { finishAcknowledgedSalesDetach } from './hostname-claims';
+import {
+  DOMAIN_DELETION_RECEIPT_HEADER,
+  domainDeletionReceipt,
+} from '../shared/domain-deletion';
 
 let mf: Miniflare, control: D1Database, tenant: D1Database, store: SalesStore;
 const workspace = '11111111-1111-4111-8111-111111111111',
@@ -96,6 +105,7 @@ beforeAll(async () => {
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
     '0006_sales_control_leases.sql',
+    '0018_sales_claim_attempts.sql',
   ])
     await tenant.exec(
       readFileSync('migrations/' + file, 'utf8')
@@ -202,6 +212,185 @@ async function publish(saved: Awaited<ReturnType<typeof draft>>) {
   );
   await store.publish(review.id, observe);
 }
+async function publicControlFixture(
+  availability: 'available' | 'source-stale',
+) {
+  const saved = await verified();
+  await publish(saved);
+  if (availability === 'source-stale') {
+    const observe = createVerifiedSaleObserver(tenantEnv);
+    await store.reconcile(
+      async (source) => ({
+        ...(await observe(source)),
+        price: { amount: '150', currency: 'USD', updatedAt: Date.now() },
+      }),
+      [domain],
+    );
+  }
+  expect((await store.get(saved.value.id)).availability).toBe(availability);
+  return saved;
+}
+async function backfillListings() {
+  const request = new Request(
+    'https://accounts.example/platform-internal/public-domain-backfill',
+  );
+  request.headers.set(
+    PROOF_HEADER,
+    await signGatewayRequest(key, workspace, null, request),
+  );
+  const reply = await publicDomainEligibility(request, tenantEnv);
+  expect(reply.status).toBe(200);
+  return ((await reply.json()) as { items: unknown[] }).items;
+}
+it('uses a tenant deletion receipt only for the observed hostname epochs', async () => {
+  const removed = 'removed.fixture.example';
+  const retained = 'retained.fixture.example';
+  for (const hostname of [removed, 'www.' + removed, retained])
+    await control
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,1,'active','fixture','{}',1,9999999999999)",
+      )
+      .bind(
+        hostname,
+        workspace,
+        crypto.randomUUID(),
+        hostname === retained ? retained : removed,
+      )
+      .run();
+  const observed = await observeDeletionBindings(
+    control,
+    workspace,
+    new Request('https://accounts.example/api/deleteDomains', {
+      method: 'POST',
+      body: JSON.stringify({ args: [[retained, removed]] }),
+    }),
+  );
+  if (!observed) throw Error('Missing fixture hostname observation');
+  await control
+    .prepare(
+      "INSERT INTO public_hostname_claims(hostname,kind,workspace_id,owner_key,held,updated_at) SELECT hostname,'sales',workspace_id,workspace_id||':'||listing_id||':'||epoch,1,1 FROM sales_hostnames WHERE workspace_id=?",
+    )
+    .bind(workspace)
+    .run();
+  const read = () =>
+    control
+      .prepare(
+        'SELECT h.hostname,h.status,h.epoch,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname ORDER BY h.hostname',
+      )
+      .all();
+  const previous = await read();
+  const oldTenant = Response.json({ result: [] });
+  await consumeDeletionReceipt(control, workspace, observed, oldTenant);
+  const malformed = Response.json(
+    { result: [] },
+    {
+      headers: { [DOMAIN_DELETION_RECEIPT_HEADER]: '1:1' },
+    },
+  );
+  await consumeDeletionReceipt(control, workspace, observed, malformed);
+  expect((await read()).results).toEqual(previous.results);
+  await control.batch([
+    control
+      .prepare('UPDATE sales_hostnames SET epoch=2 WHERE hostname=?')
+      .bind(removed),
+    control
+      .prepare('UPDATE public_hostname_claims SET owner_key=? WHERE hostname=?')
+      .bind(
+        `${workspace}:${observed.bindings.find((binding) => binding.hostname === removed)!.listing_id}:2`,
+        removed,
+      ),
+  ]);
+  const receipt = domainDeletionReceipt(
+    [retained, 'REMOVED.fixture.example.'],
+    [removed],
+  );
+  expect(receipt).toBe('1:01');
+  const response = Response.json(
+    { result: [] },
+    {
+      headers: { [DOMAIN_DELETION_RECEIPT_HEADER]: receipt },
+    },
+  );
+  await control.exec(
+    "CREATE TRIGGER refuse_fixture_detach BEFORE UPDATE OF status ON sales_hostnames WHEN NEW.status='detached' BEGIN SELECT RAISE(ABORT,'fixture detach failure'); END;",
+  );
+  const beforeFailure = (await read()).results;
+  try {
+    await expect(
+      consumeDeletionReceipt(control, workspace, observed, response),
+    ).rejects.toThrow('fixture detach failure');
+    expect((await read()).results).toEqual(beforeFailure);
+  } finally {
+    await control.exec('DROP TRIGGER refuse_fixture_detach');
+  }
+  await consumeDeletionReceipt(control, workspace, observed, response);
+  expect(response.bodyUsed).toBe(false);
+  expect(await response.json()).toEqual({ result: [] });
+  expect((await read()).results).toEqual([
+    { hostname: removed, status: 'active', epoch: 2, held: 1 },
+    { hostname: retained, status: 'active', epoch: 1, held: 1 },
+    { hostname: 'www.' + removed, status: 'detached', epoch: 2, held: 0 },
+  ]);
+});
+
+it('rolls back all segments of a large acknowledged hostname deletion', async () => {
+  const bindings = Array.from({ length: 1001 }, (_, index) => {
+    const hostname = `wide-${index}.fixture.example`;
+    return {
+      hostname,
+      domain: hostname,
+      listing_id: crypto.randomUUID(),
+      epoch: 1,
+    };
+  });
+  await control.batch([
+    control
+      .prepare(
+        `
+      INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at)
+      SELECT json_extract(value,'$.hostname'),?,json_extract(value,'$.listing_id'),json_extract(value,'$.domain'),1,'active','fixture','{}',1
+      FROM json_each(?)
+    `,
+      )
+      .bind(workspace, JSON.stringify(bindings)),
+    control
+      .prepare(
+        `
+      INSERT INTO public_hostname_claims(hostname,kind,workspace_id,owner_key,held,updated_at)
+      SELECT hostname,'sales',workspace_id,workspace_id||':'||listing_id||':'||epoch,1,1
+      FROM sales_hostnames WHERE workspace_id=?
+    `,
+      )
+      .bind(workspace),
+  ]);
+  await control.exec(
+    "CREATE TRIGGER refuse_last_fixture_detach BEFORE UPDATE OF status ON sales_hostnames WHEN NEW.hostname='wide-1000.fixture.example' BEGIN SELECT RAISE(ABORT,'late segment failed'); END;",
+  );
+  const finish = () =>
+    finishAcknowledgedSalesDetach(control, workspace, {
+      kind: 'deletion',
+      bindings,
+    });
+  const active = () =>
+    control
+      .prepare("SELECT count(*) n FROM sales_hostnames WHERE status='active'")
+      .first('n');
+  const held = () =>
+    control
+      .prepare('SELECT count(*) n FROM public_hostname_claims WHERE held=1')
+      .first('n');
+  try {
+    await expect(finish()).rejects.toThrow('late segment failed');
+    expect(await active()).toBe(bindings.length);
+    expect(await held()).toBe(bindings.length);
+  } finally {
+    await control.exec('DROP TRIGGER refuse_last_fixture_detach');
+  }
+  expect(await finish()).toHaveLength(bindings.length);
+  expect(await active()).toBe(0);
+  expect(await held()).toBe(0);
+});
+
 it('keeps a prepared record private and grants no authority without DNS proof', async () => {
   const saved = await draft();
   await controller.plan(workspace, saved.value.id, domain);
@@ -309,63 +498,114 @@ it('suppresses an existing publication when the first DNS observation is a loss'
   );
   expect(await readPublicSale(tenant, domain)).toBeNull();
 });
-it('renews a due lease without changing the published terms or revision', async () => {
+it.each(['available', 'source-stale'] as const)(
+  'renews a due lease without changing %s publication terms or revision',
+  async (availability) => {
+    const saved = await publicControlFixture(availability);
+    const before = await readPublicSale(tenant, domain);
+    expect(before?.id).toBe(saved.value.id);
+    const old = await controller.read(workspace, saved.value.id);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 3600_000 + 1);
+    await refreshDomainControls(env, fetcher);
+    const after = await controller.read(workspace, saved.value.id);
+    expect(after!.expires_at).toBeGreaterThan(old!.expires_at);
+    expect((await store.get(saved.value.id)).availability).toBe(availability);
+    expect(await readPublicSale(tenant, domain, old!.expires_at + 1)).toEqual(
+      before,
+    );
+    expect(await readPublicSale(tenant, domain, after!.expires_at)).toBeNull();
+  },
+);
+it.each(['available', 'source-stale'] as const)(
+  'revokes DNS control for a %s page and requires review after recovery',
+  async (availability) => {
+    const saved = await publicControlFixture(availability);
+    const published = await readPublicSale(tenant, domain);
+    expect(published?.id).toBe(saved.value.id);
+    expect(await backfillListings()).toEqual([
+      { domain, listing: saved.value.id, revision: published!.revision },
+    ]);
+    const oldGrant = payloads.at(-1)!;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
+    dns.clear();
+    expect(
+      (
+        await controller.check(
+          (await controller.read(workspace, saved.value.id))!,
+        )
+      ).status,
+    ).toBe('lost');
+    expect(await readPublicSale(tenant, domain)).toBeNull();
+    expect(await backfillListings()).toEqual([]);
+    expect((await store.get(saved.value.id)).availability).toBe(
+      'ownership-uncertain',
+    );
+    const request = new Request(
+      'https://accounts.example/sales-internal/domain-control',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(oldGrant),
+      },
+    );
+    request.headers.set(
+      PROOF_HEADER,
+      await signGatewayRequest(key, workspace, null, request, {
+        purpose: 'sales-hostnames',
+      }),
+    );
+    expect(
+      await (
+        await new Hono()
+          .route('/sales-internal', createSalesInternalRoutes())
+          .fetch(request, tenantEnv)
+      ).json(),
+    ).toEqual({ ok: false });
+    const row = (await controller.read(workspace, saved.value.id))!;
+    dns.set(`_domains-inquiry.${domain}`, row.proof);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
+    await controller.check(row);
+    expect(
+      (await createVerifiedSaleObserver(tenantEnv)(saved.value)).available,
+    ).toBe(true);
+    expect(await readPublicSale(tenant, domain)).toBeNull();
+  },
+);
+it('rejects a publication prepared before its DNS proof was revoked', async () => {
   const saved = await verified();
-  await publish(saved);
-  const before = await readPublicSale(tenant, domain);
-  const old = await controller.read(workspace, saved.value.id);
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 3600_000 + 1);
-  await refreshDomainControls(env, fetcher);
-  const after = await controller.read(workspace, saved.value.id);
-  expect(after!.expires_at).toBeGreaterThan(old!.expires_at);
-  expect(await readPublicSale(tenant, domain)).toEqual(before);
-});
-it('revokes proof and never automatically republishes after it is restored', async () => {
-  const saved = await verified();
-  await publish(saved);
-  const oldGrant = payloads.at(-1)!;
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
+  const observe = createVerifiedSaleObserver(tenantEnv);
+  const review = await store.prepare(
+    [{ id: saved.value.id, revision: saved.revision }],
+    observe,
+  );
+  const prepared = await store.preparePublication(review.id, observe);
+  const before = await store.get(saved.value.id);
+  expect(before.availability).toBe('paused');
   dns.clear();
-  expect(
-    (
-      await controller.check(
-        (await controller.read(workspace, saved.value.id))!,
-      )
-    ).status,
-  ).toBe('lost');
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  const control = (await controller.read(workspace, saved.value.id))!;
+  expect((await controller.check(control)).status).toBe('lost');
+  const revoked = await store.get(saved.value.id);
+  expect(revoked.availability).toBe('paused');
+  expect(revoked.operationalRevision).not.toBe(before.operationalRevision);
+  await expect(store.atomic(prepared.statements)).rejects.toMatchObject({
+    code: 'REVISION_CHANGED',
+  });
   expect(await readPublicSale(tenant, domain)).toBeNull();
-  expect((await store.get(saved.value.id)).availability).toBe(
-    'ownership-uncertain',
+
+  const lost = (await controller.read(workspace, saved.value.id))!;
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  await controller.check(lost);
+  expect((await store.get(saved.value.id)).operationalRevision).toBe(
+    revoked.operationalRevision,
   );
-  const request = new Request(
-    'https://accounts.example/sales-internal/domain-control',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(oldGrant),
-    },
-  );
-  request.headers.set(
-    PROOF_HEADER,
-    await signGatewayRequest(key, workspace, null, request, {
-      purpose: 'sales-hostnames',
-    }),
-  );
-  expect(
-    await (
-      await new Hono()
-        .route('/sales-internal', createSalesInternalRoutes())
-        .fetch(request, tenantEnv)
-    ).json(),
-  ).toEqual({ ok: false });
-  const row = (await controller.read(workspace, saved.value.id))!;
-  dns.set(`_domains-inquiry.${domain}`, row.proof);
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
-  await controller.check(row);
-  expect(
-    (await createVerifiedSaleObserver(tenantEnv)(saved.value)).available,
-  ).toBe(true);
+  dns.set(`_domains-inquiry.${domain}`, lost.proof);
+  const recovered = (await controller.read(workspace, saved.value.id))!;
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  expect((await controller.check(recovered)).status).toBe('verified');
   expect(await readPublicSale(tenant, domain)).toBeNull();
+  await publish(saved);
+  expect((await readPublicSale(tenant, domain))?.id).toBe(saved.value.id);
 });
 it('keeps only the last bounded lease during a DNS outage and stops serving after expiry', async () => {
   const saved = await verified();

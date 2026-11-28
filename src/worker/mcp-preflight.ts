@@ -1,8 +1,13 @@
 import { z } from 'zod';
-import { hashToken } from '../core/mcp/oauth';
-import { EncryptedDocStore, aesGcmCipher } from '../core/storage/encrypted';
-import { deriveEncryptionKey, parseRootSecret } from './keys';
-import { D1DocStore } from './storage/d1-doc-store';
+import {
+  isMcpEnabled,
+  isMcpTokenExpired,
+  mcpTokenKey,
+  MCP_ENABLED_KEY,
+} from '../core/mcp/storage-contract';
+import { MCP_NAMESPACE, SETTINGS_NAMESPACE } from '../core/storage/names';
+import { parseRootSecret } from './keys';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { delegatedMcpAuth } from '../shared/gateway-proof';
 
 /** Reject unpaired callers before the coordinator's stateful request queue.
@@ -47,13 +52,11 @@ export async function mcpPreflight(
   );
   const delegated = await delegatedMcpAuth(request, env);
   if (!match && !delegated) return fail();
-  const store = new EncryptedDocStore(
-    new D1DocStore(env.DB),
-    await aesGcmCipher(
-      await deriveEncryptionKey(parseRootSecret(env.DOMBOT_SECRET)),
-    ),
+  const { store } = await openTenantDocuments(
+    env.DB,
+    parseRootSecret(env.DOMBOT_SECRET),
   );
-  if ((await store.get('settings', 'mcpEnabled')) !== true)
+  if (!isMcpEnabled(await store.get(SETTINGS_NAMESPACE, MCP_ENABLED_KEY)))
     return Response.json(
       { error: 'MCP server is disabled' },
       { status: 404, headers: cors },
@@ -61,10 +64,10 @@ export async function mcpPreflight(
   if (delegated) return null;
   const token = z
     .object({ expiresAt: z.number(), resource: z.string() })
-    .safeParse(await store.get('mcp', 'token:' + (await hashToken(match![1]))));
+    .safeParse(await store.get(MCP_NAMESPACE, await mcpTokenKey(match![1])));
   if (
     !token.success ||
-    token.data.expiresAt < Math.floor(Date.now() / 1000) ||
+    isMcpTokenExpired(token.data.expiresAt) ||
     token.data.resource !== resource
   )
     return fail();

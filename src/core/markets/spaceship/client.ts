@@ -1,3 +1,5 @@
+import { retryMarketRequest } from '../request-retry';
+import { requestMarketText } from '../request-transport';
 import { userAgentHeaders } from '../../app-info';
 import { assertDomainName, toUnicode } from '../../../shared/domain-name';
 import {
@@ -108,7 +110,7 @@ export class SellerHubClient {
   private readonly userAgent: Record<string, string>;
   private readonly limiter: RateLimiter;
   private readonly clock: Clock;
-  private readonly maxRetries: number;
+  private readonly maxRetries?: number;
   private readonly timeoutMs: number;
 
   constructor(options: SellerHubClientOptions) {
@@ -130,7 +132,7 @@ export class SellerHubClient {
         options.limiterKey ?? this.apiKey.slice(0, 8),
         this.clock,
       );
-    this.maxRetries = options.maxRetries ?? 3;
+    this.maxRetries = options.maxRetries;
     this.timeoutMs = options.timeoutMs ?? 30_000;
   }
 
@@ -328,22 +330,16 @@ export class SellerHubClient {
   }
 
   /** A GET, retried with backoff when it's worth it. */
-  private async call(path: string): Promise<unknown> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.send('GET', path);
-      } catch (error) {
-        const retry =
-          error instanceof SpaceshipError &&
-          error.retryable &&
-          attempt < this.maxRetries;
-        if (!retry) throw error;
-        // A 429 already paused the limiter; the next take() waits it out.
-        if (error.code !== 'RATE_LIMITED') {
-          await this.clock.sleep(2000 * 2 ** attempt);
-        }
-      }
-    }
+  private call(path: string): Promise<unknown> {
+    return retryMarketRequest(() => this.send('GET', path), {
+      clock: this.clock,
+      maxRetries: this.maxRetries,
+      onFailure(error) {
+        if (!(error instanceof SpaceshipError) || !error.retryable)
+          return 'stop';
+        return error.code === 'RATE_LIMITED' ? 'paced' : 'backoff';
+      },
+    });
   }
 
   private async send(
@@ -354,34 +350,34 @@ export class SellerHubClient {
     await this.limiter.take();
     const started = this.clock.now();
     const endpoint = path.split('?')[0];
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method,
-        headers: {
-          accept: 'application/json',
-          ...(body !== undefined && { 'content-type': 'application/json' }),
-          'x-api-key': this.apiKey,
-          'x-api-secret': this.apiSecret,
-          ...this.userAgent,
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      const timedOut =
-        error instanceof Error &&
-        (error.name === 'TimeoutError' || error.name === 'AbortError');
-      if (timedOut) console.warn(`[spaceship] ${method} ${endpoint} timed out`);
-      throw new SpaceshipError(
-        timedOut ? 'TIMEOUT' : 'NETWORK',
-        timedOut
-          ? 'Spaceship did not respond in time.'
-          : 'Could not reach Spaceship.',
-        0,
-      );
-    }
-    const raw = await response.text();
+    const { response, text: raw } = await requestMarketText(
+      () =>
+        this.fetchImpl(`${this.baseUrl}${path}`, {
+          method,
+          headers: {
+            accept: 'application/json',
+            ...(body !== undefined && { 'content-type': 'application/json' }),
+            'x-api-key': this.apiKey,
+            'x-api-secret': this.apiSecret,
+            ...this.userAgent,
+          },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        }),
+      (code) => {
+        const timedOut = code === 'TIMEOUT';
+        if (timedOut)
+          console.warn(`[spaceship] ${method} ${endpoint} timed out`);
+        return new SpaceshipError(
+          code,
+          timedOut
+            ? 'Spaceship did not respond in time.'
+            : 'Could not reach Spaceship.',
+          0,
+        );
+      },
+      { preserveHttpErrorStatus: true },
+    );
     const took = this.clock.now() - started;
     if (took > SLOW_CALL_MS) {
       console.warn(
@@ -395,10 +391,7 @@ export class SellerHubClient {
       parsed = undefined;
     }
     if (response.status === 429) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      this.limiter.pause(
-        retryAfter > 0 ? retryAfter * 1000 : RATE_LIMIT_PAUSE_MS,
-      );
+      this.limiter.pauseForRetryAfter(response.headers, RATE_LIMIT_PAUSE_MS);
     }
     if (!response.ok) {
       const spaceshipCode = response.headers.get('spaceship-error-code');

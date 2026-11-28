@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { accountById, listAccounts } from './accounts';
-import { getStoredCredentials } from './credentials';
-import { isRegistrarEnabled } from './registrar-state';
-import { accountProxyRoute } from './proxies';
-import { sendThroughProxy } from './proxy-transport';
+import {
+  landerDnsConnection,
+  LanderDnsError,
+  type LanderDnsGuard,
+} from './lander-dns-connection';
 import { resolveNameservers } from '../dns';
 import { canonicalDomain } from '../../shared/publication';
 import {
@@ -14,16 +14,8 @@ import {
   type DnsChange,
   type NativeDnsRecord,
 } from '../../shared/lander-connection';
+import { readBoundedUtf8 } from '../../shared/bounded-utf8';
 
-export class LanderDnsError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly uncertain = false,
-  ) {
-    super(message);
-  }
-}
 const idSchema = z.string().regex(/^[a-f0-9]{32}$/);
 const normalize = (s: string) => s.toLowerCase().replace(/\.$/, '');
 const writableKeys = [
@@ -63,28 +55,28 @@ export function sameRecord(
 
 /** Native record operations only. No SDK replacement method and no write retry. */
 export class LanderCloudflare {
+  private readonly connection: ReturnType<typeof landerDnsConnection>;
+
   constructor(
     readonly accountId: string,
     readonly fetcher: typeof fetch = fetch,
+    admission?: LanderDnsGuard,
   ) {
     // Worker fetch rejects an unrelated class instance as its receiver.
-    // Keep injected transports callable through this property as well.
     this.fetcher = (input, init) => fetcher(input, init);
+    this.connection = landerDnsConnection(
+      accountId,
+      'cloudflare',
+      (credentials) =>
+        Boolean(credentials.apiToken) &&
+        idSchema.safeParse(credentials.accountId).success,
+      'Connect an enabled Cloudflare DNS account with its exact account ID.',
+      fetcher,
+      admission,
+    );
   }
   async call(path: string, method = 'GET', body?: unknown) {
-    const account = accountById(this.accountId),
-      credentials = getStoredCredentials(account.id);
-    if (
-      account.registrar !== 'cloudflare' ||
-      !isRegistrarEnabled(account.id) ||
-      !credentials.apiToken ||
-      !idSchema.safeParse(credentials.accountId).success
-    )
-      throw new LanderDnsError(
-        'DNS_ACCOUNT',
-        'Connect an enabled Cloudflare DNS account with its exact account ID.',
-      );
-    const proxy = accountProxyRoute(account);
+    const { credentials } = await this.connection.capture();
     let response: Response;
     try {
       const url = 'https://api.cloudflare.com/client/v4' + path;
@@ -98,10 +90,9 @@ export class LanderCloudflare {
         signal: AbortSignal.timeout(15000),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       };
-      response = await (proxy
-        ? sendThroughProxy(proxy, url, init)
-        : this.fetcher(url, init));
-    } catch {
+      response = await this.connection.send(url, init);
+    } catch (error) {
+      if (error instanceof LanderDnsError) throw error;
       throw new LanderDnsError(
         'DNS_UNAVAILABLE',
         'DNS provider response is unavailable. Reconcile submitted writes before retrying.',
@@ -109,29 +100,17 @@ export class LanderCloudflare {
       );
     }
     // Bound all provider replies, including error bodies. Never expose them.
-    const reader = response.body?.getReader();
-    let size = 0,
-      raw = '';
-    const decoder = new TextDecoder();
+    let raw: string;
     try {
-      if (reader) {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.length;
-          if (size > 4 * 1024 * 1024) throw Error();
-          raw += decoder.decode(value, { stream: true });
-        }
-        raw += decoder.decode();
-      }
+      raw = await readBoundedUtf8(response.body, 4 * 1024 * 1024);
     } catch {
-      await reader?.cancel().catch(() => {});
       throw new LanderDnsError(
         'DNS_REPLY',
         'DNS provider returned an unreadable reply.',
         method !== 'GET',
       );
     }
+    if (method === 'GET') await this.connection.requireCurrent();
     if (!response.ok)
       throw new LanderDnsError(
         response.status === 429 ? 'DNS_RATE_LIMIT' : 'DNS_ACCESS',
@@ -222,8 +201,8 @@ export class LanderCloudflare {
   }
   async snapshot(domain: string, zoneId?: string): Promise<DnsSnapshot> {
     domain = canonicalDomain(domain);
-    const credentials = getStoredCredentials(this.accountId),
-      providerAccountId = idSchema.parse(credentials.accountId);
+    const { credentials } = await this.connection.capture();
+    const providerAccountId = idSchema.parse(credentials.accountId);
     const zoneSchema = z
       .object({
         id: idSchema,
@@ -317,7 +296,12 @@ export class LanderCloudflare {
     });
   }
   async write(snapshot: DnsSnapshot, change: DnsChange): Promise<void> {
-    // Caller persists intent and rechecks identity/generation before this call.
+    const { credentials } = await this.connection.capture();
+    if (credentials.accountId !== snapshot.providerAccountId)
+      throw new LanderDnsError(
+        'DNS_CONNECTION',
+        'The approved Cloudflare account identity changed.',
+      );
     if (change.before) {
       const path = `/zones/${snapshot.zoneId}/dns_records/${idSchema.parse(change.before.id)}`;
       if (!change.after) await this.call(path, 'DELETE');
@@ -329,37 +313,4 @@ export class LanderCloudflare {
         writableRecord(change.after),
       );
   }
-}
-export async function discoverLanderZone(
-  domain: string,
-  fetcher?: typeof fetch,
-): Promise<DnsSnapshot> {
-  const matches: DnsSnapshot[] = [];
-  for (const account of listAccounts().filter(
-    (a) =>
-      a.registrar === 'cloudflare' &&
-      isRegistrarEnabled(a.id) &&
-      getStoredCredentials(a.id).apiToken,
-  )) {
-    try {
-      matches.push(
-        await new LanderCloudflare(account.id, fetcher).snapshot(domain),
-      );
-    } catch (error) {
-      if (
-        error instanceof LanderDnsError &&
-        ['DNS_ZONE', 'DNS_AUTHORITY'].includes(error.code)
-      )
-        continue;
-      throw error;
-    }
-  }
-  if (matches.length !== 1)
-    throw new LanderDnsError(
-      'DNS_ACCOUNT',
-      matches.length
-        ? 'Multiple DNS accounts can edit this zone. Resolve the account ambiguity.'
-        : 'Connect the current authoritative Cloudflare DNS account. Other DNS providers are not qualified for automatic changes.',
-    );
-  return matches[0];
 }

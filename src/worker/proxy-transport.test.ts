@@ -1,10 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClientOptions } from 'tunnelfetch';
-import { MAX_PROXY_RESPONSE_BYTES } from '../core/services/proxy-transport';
-import { advanceProxyQueue, emptyProxyQueue } from '../shared/proxy-scheduler';
+import {
+  configureProxyTransport,
+  MAX_PROXY_RESPONSE_BYTES,
+} from '../core/services/proxy-transport';
+import {
+  advanceProxyQueue,
+  emptyProxyQueue,
+  type ProxyQueueCommand,
+} from '../shared/proxy-scheduler';
 import { createDynadotFetch } from '../core/services/dynadot-transport';
 import { readDynadotRateLimit } from '../shared/dynadot-rate-limit';
 import { createRegistrar } from '@aoxborrow/registrar-client';
+
+import { createAccount } from '../core/services/accounts';
+import { LanderCloudflare } from '../core/services/lander-cloudflare';
+import {
+  connectMarketAccount,
+  getMarketListingDefaults,
+  linkMarketAccount,
+  saveMarketCredentials,
+} from '../core/services/markets/accounts';
+import { saveProxyProfile } from '../core/services/proxies';
+import {
+  connectRegistrarAccount,
+  saveRegistrarCredentials,
+  setAutoRenewCached,
+  testRegistrarAccount,
+} from '../core/services/registrars';
+import { MemoryDocStore } from '../core/storage/doc-store';
+import { configureStore, hydrateStores } from '../core/storage/namespace';
 
 const mock = vi.hoisted(() => ({
   options: [] as ClientOptions[],
@@ -36,48 +61,70 @@ beforeEach(() => {
 });
 
 describe('Worker proxy transport lifecycle', () => {
-  it('preserves another registrar network error while the Dynadot circuit is open', async () => {
-    const error = new Error('Namecheap connection failed');
-    const service = {
-      fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
-        const c = JSON.parse(String(init?.body));
-        return Response.json(
-          c.action === 'acquire'
-            ? {
-                status: 'granted',
-                token: crypto.randomUUID(),
-                expiresAt: Date.now() + 60000,
-              }
-            : {
-                status: 'released',
-                circuit: {
-                  state: 'open',
-                  reason: 'failed_request_ip',
-                  scope: 'global',
-                  probes: 0,
-                  notBefore: Date.now() + 1800000,
-                },
-              },
-        );
-      }),
-    };
-    mock.fetch.mockRejectedValue(error);
-    await expect(
-      createWorkerProxyFetch({
+  it.each(['namecheap', 'dynadot'] as const)(
+    'handles a %s network error with a Dynadot circuit record',
+    async (provider) => {
+      const error = new Error('Synthetic connection failure');
+      const circuit = {
+        state: 'open',
+        reason: 'failed_request_ip',
+        scope: 'global',
+        probes: 0,
+        notBefore: Date.now() + 1_800_000,
+      };
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const command = JSON.parse(String(init?.body));
+          return Response.json(
+            command.action === 'acquire'
+              ? {
+                  status: 'granted',
+                  token: crypto.randomUUID(),
+                  expiresAt: Date.now() + 60_000,
+                }
+              : { status: 'released', circuit },
+          );
+        }),
+      };
+      mock.fetch.mockRejectedValue(error);
+      const transport = createWorkerProxyFetch({
         ip: proxy.ip,
         tenant: crypto.randomUUID(),
         service,
-      })(proxy, 'https://api.namecheap.com/xml.response', {}),
-    ).rejects.toBe(error);
-  });
+      });
+      const result = await transport(
+        proxy,
+        provider === 'dynadot'
+          ? 'https://api.dynadot.com/restful/v2/domains'
+          : 'https://api.namecheap.com/xml.response',
+        {},
+      ).catch((failure: unknown) => failure);
+      if (provider === 'namecheap') {
+        expect(result).toBe(error);
+      } else {
+        expect(result).toMatchObject({ name: 'RateLimitError' });
+        expect(readDynadotRateLimit(result)).toMatchObject({
+          endpoint: 'inventory',
+          outcome: 'uncertain',
+          format: 'empty',
+          circuit,
+        });
+      }
+    },
+  );
   it.each([
     [{ code: 200, data: { domain_info_list: [] } }, true],
     [{ code: 400, error: { description: 'bad command' } }, false],
     [{ code: 200, data: {} }, false],
     [{ code: 200, data: { domain_info_list: [null] } }, false],
+    [
+      { code: 200, data: { domain_info_list: [{ domain_name: 'bad/name' }] } },
+      false,
+    ],
+    [{ code: 200, data: { domain_info_list: [] } }, false, 201],
   ])(
     'closes recovery only for semantically valid inventory: %j',
-    async (payload, success) => {
+    async (payload, success, status = 200) => {
       const state = emptyProxyQueue();
       const policy = { concurrency: 4, cooldownMs: 0, relayOnly: true };
       const now = Date.now();
@@ -106,7 +153,7 @@ describe('Worker proxy transport lifecycle', () => {
           );
         }),
       };
-      mock.fetch.mockResolvedValue(Response.json(payload));
+      mock.fetch.mockResolvedValue(Response.json(payload, { status }));
       const worker = createWorkerProxyFetch({
         tenant: crypto.randomUUID(),
         service,
@@ -128,6 +175,7 @@ describe('Worker proxy transport lifecycle', () => {
         const error = await registrar.listDomains().catch((e) => e);
         expect(readDynadotRateLimit(error)).toMatchObject({
           outcome: 'uncertain',
+          format: 'json',
           circuit: { state: 'open', probes: 1 },
         });
         expect(state.dynadotCircuit).toMatchObject({
@@ -142,6 +190,53 @@ describe('Worker proxy transport lifecycle', () => {
       expect(commands).not.toContain(proxy.url);
     },
   );
+  it.each([
+    ['/restful/v2/domains', 'GET', 'inventory', 'inventory_success'],
+    ['/restful/v2/domains', 'POST', 'other', 'uncertain'],
+    ['/restful/v2/accounts/info', 'GET', 'other', 'uncertain'],
+    ['/api3.json?command=renew&price_check=1', 'GET', 'pricing', 'uncertain'],
+    ['/api3.json?command=renew&price_check=0', 'GET', 'other', 'uncertain'],
+  ])(
+    'applies %s %s to the real lease and outcome',
+    async (path, method, purpose, outcome) => {
+      const commands: unknown[] = [];
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const command = JSON.parse(String(init?.body));
+          commands.push(command);
+          return Response.json(
+            command.action === 'acquire'
+              ? {
+                  status: 'granted',
+                  token: crypto.randomUUID(),
+                  expiresAt: Date.now() + 60_000,
+                }
+              : { status: 'released' },
+          );
+        }),
+      };
+      mock.fetch.mockResolvedValue(
+        Response.json({ code: 200, data: { domain_info_list: [] } }),
+      );
+      const transport = createWorkerProxyFetch({
+        ip: proxy.ip,
+        managedUrl: proxy.url,
+        tenant: crypto.randomUUID(),
+        service,
+      });
+      const response = await transport(
+        proxy,
+        'https://api.dynadot.com' + path,
+        { method },
+      );
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+      expect(commands).toHaveLength(2);
+      expect(commands[0]).toMatchObject({ action: 'acquire', purpose });
+      expect(commands[1]).toMatchObject({ action: 'release', outcome });
+    },
+  );
+
   it('records the real failed-request outcome while the fenced lease is held', async () => {
     const commands: Record<string, unknown>[] = [];
     const service = {
@@ -516,26 +611,50 @@ describe('Dynadot upstream feedback', () => {
     expect(workerProxyPolicy(settings)(custom, 'namecheap')).toEqual({});
   });
 
-  it('returns a distinguishable cooldown without opening a socket', async () => {
-    const service = {
-      fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
-        Response.json(
-          JSON.parse(String(init?.body)).action === 'acquire'
-            ? { status: 'deferred', retryAfterMs: 180000 }
-            : { status: 'cancelled' },
+  it.each([false, true])(
+    'returns the cooldown with circuit=%s without opening a socket',
+    async (withCircuit) => {
+      const circuit = {
+        state: 'open',
+        reason: 'failed_request_ip',
+        scope: 'global',
+        probes: 1,
+        notBefore: Date.now() + 180_000,
+      };
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+          Response.json(
+            JSON.parse(String(init?.body)).action === 'acquire'
+              ? {
+                  status: 'deferred',
+                  retryAfterMs: 180000,
+                  ...(withCircuit && { circuit }),
+                }
+              : { status: 'cancelled' },
+          ),
         ),
-      ),
-    };
-    const response = await createWorkerProxyFetch({
-      ip: proxy.ip,
-      tenant: crypto.randomUUID(),
-      service,
-    })(proxy, 'https://api.dynadot.com/restful/v2/domains', {});
-    expect(response.status).toBe(429);
-    expect(response.headers.get('Retry-After')).toBe('180');
-    expect(await response.text()).toBe('[dynadot:shared-cooldown]');
-    expect(mock.fetch).not.toHaveBeenCalled();
-  });
+      };
+      const response = await createWorkerProxyFetch({
+        ip: proxy.ip,
+        tenant: crypto.randomUUID(),
+        service,
+      })(proxy, 'https://api.dynadot.com/restful/v2/domains', {});
+      expect(response.status).toBe(429);
+      expect(response.headers.get('Retry-After')).toBe('180');
+      const body = await response.text();
+      if (withCircuit) {
+        expect(body.startsWith('[dynadot:shared-cooldown]')).toBe(true);
+        expect(readDynadotRateLimit(new Error(body))).toMatchObject({
+          endpoint: 'inventory',
+          retryAfterSeconds: 180,
+          circuit,
+        });
+      } else {
+        expect(body).toBe('[dynadot:shared-cooldown]');
+      }
+      expect(mock.fetch).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it('uses the approved alternate queue without substituting managed relay credentials', async () => {
@@ -573,4 +692,611 @@ it('uses the approved alternate queue without substituting managed relay credent
   expect(calls[1].route).toBe('alternate');
   expect(mock.options[0].proxy).toBe(alternate.url);
   expect(JSON.stringify(calls)).not.toMatch(/customer|secret|dynadot.com/);
+});
+
+describe('admission through a shared proxy lease', () => {
+  function scheduler(waitForLease?: () => Promise<void>) {
+    const commands: ProxyQueueCommand[] = [];
+    const service = {
+      async fetch(_url: RequestInfo | URL, init?: RequestInit) {
+        const command = JSON.parse(String(init?.body)) as ProxyQueueCommand;
+        commands.push(command);
+        if (command.action === 'acquire') {
+          await waitForLease?.();
+          return Response.json({
+            status: 'granted',
+            token: crypto.randomUUID(),
+            expiresAt: Date.now() + 60_000,
+          });
+        }
+        return Response.json({
+          status: 'released',
+          circuit: {
+            state: 'open',
+            reason: 'failed_request_ip',
+            scope: 'global',
+            probes: 0,
+            notBefore: Date.now() + 30_000,
+          },
+        });
+      },
+    };
+    return {
+      transport: createWorkerProxyFetch({
+        ip: proxy.ip,
+        tenant: crypto.randomUUID(),
+        service,
+      }),
+      commands,
+    };
+  }
+
+  it.each(['native DNS', 'saved registrar', 'saved market'] as const)(
+    'releases the fenced lease without opening a tunnel when %s changes during acquisition',
+    async (kind) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const cloudflare = {
+        apiToken: 'synthetic-before',
+        accountId: 'b'.repeat(32),
+      };
+      const dynadot = {
+        apiKey: 'synthetic-before',
+        apiSecret: 'fixture-secret',
+      };
+      if (kind === 'native DNS')
+        await createAccount(
+          'cloudflare',
+          'Synthetic',
+          cloudflare,
+          'default',
+          'cloudflare',
+        );
+      if (kind === 'saved registrar')
+        await createAccount(
+          'dynadot',
+          'Synthetic',
+          dynadot,
+          'default',
+          'dynadot',
+        );
+      if (kind === 'saved market') {
+        await store.put('market-accounts', 'fixture', {
+          id: 'fixture',
+          market: 'afternic',
+          label: 'Synthetic',
+          proxyId: 'default',
+          createdAt: 1,
+          enabled: true,
+        });
+        await store.put('market-credentials', 'fixture', {
+          apiKey: 'fixture-key',
+          apiSecret: 'fixture-secret',
+        });
+        await hydrateStores();
+      }
+
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { transport, commands } = scheduler(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      configureProxyTransport(transport);
+      // A handed-off request would only reach this in-process fixture.
+      mock.fetch.mockResolvedValue(
+        Response.json({ success: true, result: [] }),
+      );
+      const pending =
+        kind === 'native DNS'
+          ? new LanderCloudflare('cloudflare').call('/zones/fixture', 'POST')
+          : kind === 'saved registrar'
+            ? testRegistrarAccount('dynadot', 'dynadot')
+            : getMarketListingDefaults('fixture');
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected to wait for proxy acquisition.');
+          }),
+        ]);
+        if (kind === 'native DNS')
+          await store.put('registrar-credentials', 'cloudflare', {
+            ...cloudflare,
+            apiToken: 'synthetic-after',
+          });
+        else if (kind === 'saved registrar')
+          await store.put('registrar-credentials', 'dynadot', {
+            ...dynadot,
+            apiKey: 'synthetic-after',
+          });
+        else
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        release.resolve();
+        if (kind === 'native DNS') {
+          await expect(pending).rejects.toMatchObject({
+            code: 'DNS_CONNECTION',
+            uncertain: false,
+          });
+        } else {
+          await expect(pending).rejects.toThrow(/connection changed/i);
+        }
+        expect(mock.fetch).not.toHaveBeenCalled();
+        expect(mock.options).toHaveLength(0);
+        expect(commands.map((command) => command.action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+        expect(commands[1].token).toBeTruthy();
+        expect(commands[1]).not.toHaveProperty('outcome');
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it('keeps an admitted write receipt and releases the lease after credentials rotate in flight', async () => {
+    const store = new MemoryDocStore();
+    configureStore(store);
+    await hydrateStores();
+    await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+    const credentials = {
+      apiToken: 'synthetic-before',
+      accountId: 'b'.repeat(32),
+    };
+    await createAccount(
+      'cloudflare',
+      'Synthetic',
+      credentials,
+      'default',
+      'cloudflare',
+    );
+
+    const sent = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<Response>();
+    const { transport, commands } = scheduler();
+    configureProxyTransport(transport);
+    mock.fetch.mockImplementation(() => {
+      sent.resolve();
+      return respond.promise;
+    });
+    const pending = new LanderCloudflare('cloudflare').call(
+      '/zones/fixture',
+      'POST',
+    );
+    try {
+      await Promise.race([
+        sent.promise,
+        pending.then(() => {
+          throw new Error('Expected the admitted tunnel send to pause.');
+        }),
+      ]);
+      expect(commands.map(({ action }) => action)).toEqual(['acquire']);
+      await store.put('registrar-credentials', 'cloudflare', {
+        ...credentials,
+        apiToken: 'synthetic-after',
+      });
+      respond.resolve(
+        Response.json({ success: true, result: { id: 'synthetic-receipt' } }),
+      );
+      await expect(pending).resolves.toMatchObject({
+        result: { id: 'synthetic-receipt' },
+      });
+      expect(mock.fetch).toHaveBeenCalledOnce();
+      expect(mock.close).toHaveBeenCalledOnce();
+      expect(commands.map(({ action }) => action)).toEqual([
+        'acquire',
+        'release',
+      ]);
+    } finally {
+      respond.resolve(Response.json({ success: true, result: [] }));
+      await Promise.allSettled([pending]);
+      configureProxyTransport();
+    }
+  });
+
+  it('releases a lease that no longer covers the full tunnel budget after admission', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const { transport, commands } = scheduler();
+    try {
+      await expect(
+        transport.withAdmission!(
+          proxy,
+          'https://api.namecheap.com/xml.response',
+          {},
+          async () => {
+            now += 30_000;
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'PROXY_QUEUE_UNAVAILABLE' });
+      expect(mock.options).toHaveLength(0);
+      expect(commands.map((command) => command.action)).toEqual([
+        'acquire',
+        'release',
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['replace', 'rename'] as const)(
+    'qualifies a queued Namecheap candidate after another request can %s its proxy',
+    async (change) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      const profile = await saveProxyProfile({
+        url: proxy.url,
+        egressIp: proxy.ip,
+      });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { transport, commands } = scheduler(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      configureProxyTransport(transport);
+      mock.fetch.mockResolvedValue(
+        new Response(
+          '<ApiResponse Status="OK"><CommandResponse><DomainGetListResult></DomainGetListResult><Paging><TotalItems>0</TotalItems><CurrentPage>1</CurrentPage><PageSize>100</PageSize></Paging></CommandResponse></ApiResponse>',
+        ),
+      );
+      const pending = connectRegistrarAccount(
+        'namecheap',
+        { username: 'fixture', apiKey: 'synthetic-key' },
+        'Queued candidate',
+        true,
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected the candidate to wait for a lease.');
+          }),
+        ]);
+        if (change === 'replace')
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        else
+          await store.put('registrar-proxies', profile.id, {
+            ...profile,
+            label: 'Renamed',
+          });
+        release.resolve();
+        if (change === 'replace') {
+          await expect(pending).rejects.toThrow(
+            /route changed during validation/,
+          );
+          expect(mock.options).toHaveLength(0);
+          expect(await store.list('registrar-accounts')).toEqual({});
+          expect(await store.list('registrar-credentials')).toEqual({});
+        } else {
+          await expect(pending).resolves.toMatchObject({
+            success: true,
+            account: { proxyId: 'default' },
+          });
+          expect(mock.fetch).toHaveBeenCalledOnce();
+        }
+        expect(commands.map(({ action }) => action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it.each(['new account', 'existing account'] as const)(
+    'checks the GoDaddy Optional lookup after the queue for a %s',
+    async (kind) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const current = { apiToken: 'fixture-pat' };
+      if (kind === 'existing account')
+        await createAccount(
+          'godaddy',
+          'Existing',
+          current,
+          'default',
+          'godaddy',
+        );
+      const credentials = {
+        ...current,
+        customerId: '123456789',
+        apiKey: 'fixture-key',
+        apiSecret: 'fixture-secret',
+      };
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let acquired = 0;
+      const { transport, commands } = scheduler(async () => {
+        if (++acquired === (kind === 'new account' ? 2 : 1)) {
+          entered.resolve();
+          await release.promise;
+        }
+      });
+      configureProxyTransport(transport);
+      mock.fetch.mockImplementation(async () =>
+        Response.json({ items: [], customerId: 'synthetic-uuid' }),
+      );
+      const pending =
+        kind === 'new account'
+          ? connectRegistrarAccount('godaddy', credentials, 'Candidate', true)
+          : saveRegistrarCredentials('godaddy', credentials, 'godaddy', true);
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error(
+              'Expected the Optional lookup to wait for a lease.',
+            );
+          }),
+        ]);
+        if (kind === 'new account')
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        else
+          await store.put('registrar-accounts', 'godaddy', {
+            registrar: 'godaddy',
+            id: 'godaddy',
+            label: 'Existing',
+            removed: true,
+          });
+        release.resolve();
+        await expect(pending).rejects.toThrow(
+          /route changed during validation/,
+        );
+        expect(mock.fetch).toHaveBeenCalledTimes(
+          kind === 'new account' ? 1 : 0,
+        );
+        expect(await store.list('registrar-credentials')).toEqual(
+          kind === 'new account' ? {} : { godaddy: current },
+        );
+        expect(commands.map(({ action }) => action)).toEqual(
+          kind === 'new account'
+            ? ['acquire', 'release', 'acquire', 'release']
+            : ['acquire', 'release'],
+        );
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it.each(['new market', 'replace credentials', 'link registrar'] as const)(
+    'checks the captured market connection after the queue for %s',
+    async (kind) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const existing = {
+        apiKey: 'fixture-before',
+        apiSecret: 'fixture-secret',
+      };
+      const next = { ...existing, apiKey: 'fixture-after' };
+      if (kind === 'link registrar')
+        await createAccount(
+          'dynadot',
+          'Registrar fixture',
+          existing,
+          'default',
+          'dynadot',
+        );
+      if (kind !== 'new market') {
+        await store.put('market-accounts', 'fixture', {
+          id: 'fixture',
+          market: kind === 'link registrar' ? 'dynadot' : 'afternic',
+          label: 'Synthetic',
+          proxyId: 'default',
+          createdAt: 1,
+          enabled: true,
+        });
+        await store.put('market-credentials', 'fixture', existing);
+        await hydrateStores();
+      }
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { transport, commands } = scheduler(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      configureProxyTransport(transport);
+      mock.fetch.mockImplementation(async () => Response.json({ result: [] }));
+      const pending =
+        kind === 'new market'
+          ? connectMarketAccount(
+              'afternic',
+              next,
+              'Candidate',
+              'fixture',
+              null,
+              true,
+            )
+          : kind === 'replace credentials'
+            ? saveMarketCredentials('fixture', next)
+            : linkMarketAccount('fixture', 'dynadot');
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected market validation to wait for a lease.');
+          }),
+        ]);
+        if (kind === 'link registrar')
+          await store.put('registrar-credentials', 'dynadot', next);
+        else
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        release.resolve();
+        await expect(pending).rejects.toThrow(/changed during validation/i);
+        expect(mock.options).toHaveLength(0);
+        expect(await store.get('market-credentials', 'fixture')).toEqual(
+          kind === 'new market' ? null : existing,
+        );
+        expect(
+          (await store.get('market-accounts', 'fixture')) ?? {},
+        ).not.toHaveProperty('registrarAccountId');
+        expect(commands.map(({ action }) => action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it('keeps a saved request unsent when a single-writer store rotates credentials during enablement', async () => {
+    const store = new MemoryDocStore();
+    configureStore(store);
+    await hydrateStores();
+    await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+    await createAccount(
+      'namecheap',
+      'Fixture',
+      { username: 'fixture', apiKey: 'synthetic-before' },
+      'default',
+      'namecheap',
+    );
+    const { transport, commands } = scheduler();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const read = store.get.bind(store);
+    let paused = false;
+    const spy = vi.spyOn(store, 'get').mockImplementation(async (ns, key) => {
+      if (
+        ns === 'registrars' &&
+        key === 'disabled' &&
+        commands.some(({ action }) => action === 'acquire') &&
+        paused === false
+      ) {
+        paused = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return read(ns, key);
+    });
+    configureProxyTransport(transport);
+    mock.fetch.mockResolvedValue(
+      new Response(
+        '<ApiResponse Status="OK"><CommandResponse><DomainGetListResult></DomainGetListResult><Paging><TotalItems>0</TotalItems><CurrentPage>1</CurrentPage><PageSize>100</PageSize></Paging></CommandResponse></ApiResponse>',
+      ),
+    );
+    const pending = testRegistrarAccount('namecheap', 'namecheap');
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw Error('Expected to pause during final enablement.');
+        }),
+      ]);
+      await store.put('registrar-credentials', 'namecheap', {
+        username: 'fixture',
+        apiKey: 'synthetic-after',
+      });
+      release.resolve();
+      await expect(pending).rejects.toThrow(/connection changed/);
+      expect(mock.options).toHaveLength(0);
+      expect(mock.fetch).not.toHaveBeenCalled();
+      expect(commands.map(({ action }) => action)).toEqual([
+        'acquire',
+        'release',
+      ]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+      spy.mockRestore();
+      configureProxyTransport();
+    }
+  });
+
+  it.each(['before tunnel handoff', 'after tunnel handoff'] as const)(
+    'keeps the saved auto-renew dispatch contract when the credential changes %s',
+    async (stage) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const original = { username: 'fixture', apiToken: 'synthetic-original' };
+      await createAccount('namecom', 'Fixture', original, 'default', 'namecom');
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stop = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const { transport, commands } = scheduler(
+        stage === 'before tunnel handoff' ? stop : undefined,
+      );
+      configureProxyTransport(transport);
+      mock.fetch.mockImplementation(async () => {
+        if (stage === 'after tunnel handoff') await stop();
+        return Response.json({
+          domainName: 'fixture.ai',
+          autorenewEnabled: true,
+        });
+      });
+
+      const pending = setAutoRenewCached(
+        'namecom',
+        'fixture.ai',
+        true,
+        undefined,
+        'namecom',
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected the saved mutation to pause.');
+          }),
+        ]);
+        await store.put('registrar-credentials', 'namecom', {
+          ...original,
+          apiToken: 'synthetic-replacement',
+        });
+        release.resolve();
+        if (stage === 'before tunnel handoff') {
+          await expect(pending).rejects.toThrow(/connection changed/i);
+          expect(mock.options).toHaveLength(0);
+          expect(mock.fetch).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toMatchObject({ success: true });
+          expect(mock.fetch).toHaveBeenCalledOnce();
+        }
+        expect(commands.map(({ action }) => action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
 });

@@ -4,6 +4,9 @@
 // client sets its own rate (Afternic publishes 150 a minute; Sedo doesn't
 // say).
 
+// Common timer implementations narrow delays outside a signed 32-bit count.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export interface Clock {
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -28,7 +31,7 @@ export interface RateLimiterOptions {
  * minute, so a burst can use the whole budget and steady use stays under it.
  */
 export class RateLimiter {
-  readonly serial: boolean;
+  private readonly serial: boolean;
   private tokens: number;
   private last: number;
   private queue: Promise<void> = Promise.resolve();
@@ -71,7 +74,22 @@ export class RateLimiter {
 
   /** Stop everyone until `ms` from now (the server said to back off). */
   pause(ms: number): void {
-    this.pausedUntil = Math.max(this.pausedUntil, this.clock.now() + ms);
+    this.extendPause(ms);
+  }
+
+  /** Apply a numeric Retry-After once the caller has classified its response. */
+  pauseForRetryAfter(headers: Headers, fallbackMs?: number): void {
+    const ms = Number(headers.get('Retry-After')) * 1000;
+    if (ms > 0 && this.extendPause(ms)) return;
+    if (fallbackMs !== undefined) this.pause(fallbackMs);
+  }
+
+  private extendPause(ms: number): boolean {
+    const deadline = this.clock.now() + ms;
+    // Keep fractional seconds while rejecting deadlines without millisecond precision.
+    if (!Number.isSafeInteger(Math.ceil(deadline))) return false;
+    this.pausedUntil = Math.max(this.pausedUntil, deadline);
+    return true;
   }
 
   private refill(): void {
@@ -88,7 +106,7 @@ export class RateLimiter {
     for (;;) {
       const paused = this.pausedUntil - this.clock.now();
       if (paused > 0) {
-        await this.clock.sleep(paused);
+        await this.clock.sleep(Math.min(paused, MAX_TIMER_DELAY_MS));
         continue;
       }
       this.refill();
@@ -101,53 +119,6 @@ export class RateLimiter {
       );
     }
   }
-}
-
-/**
- * `fetch` that waits its turn on `limiter` first, for a library that takes a
- * fetch (registrar-client) to share a market client's budget. A response
- * that says to back off pauses the limiter for everyone on it, the market
- * client included: for `Retry-After`'s seconds, else `pauseMs`.
- */
-export function pacedFetch(
-  limiter: RateLimiter,
-  inner: typeof fetch = (...args) => fetch(...args),
-  options: {
-    pauseMs: number;
-    /** Whether a response is a rate-limit answer (default: HTTP 429). */
-    rateLimited?: (response: Response) => boolean | Promise<boolean>;
-  } = { pauseMs: 60_000 },
-): typeof fetch {
-  const rateLimited =
-    options.rateLimited ?? ((response: Response) => response.status === 429);
-  return async (input, init) => {
-    const response = await limiter.run(async () => {
-      const r = await inner(input, init);
-      // On a serial limiter the body is read inside the turn, so the next
-      // request doesn't start while this one is still arriving.
-      return limiter.serial ? buffered(r) : r;
-    });
-    if (await rateLimited(response)) {
-      const retryAfter = Number(response.headers.get('retry-after'));
-      limiter.pause(retryAfter > 0 ? retryAfter * 1000 : options.pauseMs);
-    }
-    return response;
-  };
-}
-
-/** Statuses whose responses can't carry a body. */
-const NULL_BODY = new Set([204, 205, 304]);
-
-/** The same response with its body read to the end. */
-async function buffered(response: Response): Promise<Response> {
-  const body = NULL_BODY.has(response.status)
-    ? null
-    : await response.arrayBuffer();
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
 }
 
 const shared = new Map<string, RateLimiter>();

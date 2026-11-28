@@ -1,17 +1,18 @@
 import { listAccounts } from './accounts';
 import { getStoredCredentials } from './credentials';
 import { isRegistrarEnabled } from './registrar-state';
-import { LanderCloudflare, LanderDnsError } from './lander-cloudflare';
+import { LanderCloudflare } from './lander-cloudflare';
+import { LanderDnsError, type LanderDnsGuard } from './lander-dns-connection';
 import { LanderDynadot } from './lander-dynadot';
 import type { DnsSnapshot } from '../../shared/lander-connection';
 export function landerDnsProvider(
   snapshot: Pick<DnsSnapshot, 'provider' | 'accountId'>,
   fetcher: typeof fetch = fetch,
-  fence?: () => Promise<void>,
+  admission?: LanderDnsGuard,
 ) {
   return snapshot.provider === 'dynadot'
-    ? new LanderDynadot(snapshot.accountId, fetcher, fence)
-    : new LanderCloudflare(snapshot.accountId, fetcher);
+    ? new LanderDynadot(snapshot.accountId, fetcher, admission)
+    : new LanderCloudflare(snapshot.accountId, fetcher, admission);
 }
 export async function discoverLanderZone(
   domain: string,

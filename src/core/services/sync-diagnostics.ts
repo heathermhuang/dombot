@@ -1,3 +1,4 @@
+import { SYNC_MONITOR_NAMESPACE, SYNC_DIAGNOSTICS_KEY } from '../storage/names';
 import { Namespace } from '../storage/namespace';
 import {
   classifySyncFailure,
@@ -9,7 +10,9 @@ import {
 
 declare const __DOMBOT_ENGINE_VERSION__: string;
 declare const __DOMBOT_ENGINE_SOURCE__: string;
-const records = new Namespace<SyncDiagnostics>('sync-monitor', { local: true });
+const records = new Namespace<SyncDiagnostics>(SYNC_MONITOR_NAMESPACE, {
+  local: true,
+});
 let enabled = false;
 export function configureSyncDiagnostics(value: boolean): void {
   enabled = value;
@@ -22,7 +25,7 @@ export function recordSyncAttempt(
   error?: unknown,
 ): void {
   if (!enabled) return;
-  const previous = records.get('diagnostics');
+  const previous = records.get(SYNC_DIAGNOSTICS_KEY);
   const seq = (previous?.seq ?? 0) + 1;
   const event: SyncEvent = {
     ...input,
@@ -45,7 +48,7 @@ export function recordSyncAttempt(
     .slice(-SYNC_EVENT_LIMIT);
   // One atomic encrypted document pairs the cursor and all retained attempts.
   // Namespace.set updates memory synchronously, including concurrent accounts.
-  void records.set('diagnostics', {
+  void records.set(SYNC_DIAGNOSTICS_KEY, {
     revision: crypto.randomUUID(),
     seq,
     prunedThrough: retained[0].seq - 1,

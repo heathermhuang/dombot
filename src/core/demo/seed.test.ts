@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getBaseRenewal } from '../services/base-pricing';
-import { tldOf } from './registrar';
+import { tldOf } from '../../shared/tlds';
 import { DEFAULT_DEMO_SIZE, generateDemoSeed } from './seed';
 
 describe('generateDemoSeed', () => {

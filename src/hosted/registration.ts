@@ -5,7 +5,11 @@ import { opaqueToken, passwordHash, tokenHash } from './crypto';
 import { legalReady, legalVersion } from './legal';
 import { workspaceSchema } from './workspaces';
 import { authLimit, AuthEmailUnavailable } from './auth-policy';
-import { reserveCampaignEmail } from './email-campaign';
+import {
+  configuredCampaignEmailBuckets,
+  reserveEmailBudgets,
+  type EmailBudgetBucket,
+} from './email-campaign';
 
 export function registrationIds(env: HostedEnv): string[] {
   if (
@@ -220,8 +224,11 @@ export async function sendAccountEmail(
 export async function reserveAuthEmail(env: HostedEnv): Promise<void> {
   if (!emailReady(env)) throw new AuthEmailUnavailable(300);
   const now = new Date();
+  const campaign = configuredCampaignEmailBuckets(env, now);
+  if (!campaign) throw new AuthEmailUnavailable(0);
   const buckets = [
     {
+      ledger: 'email_budgets',
       key: `day:${now.toISOString().slice(0, 10)}`,
       limit: authLimit(env.AUTH_EMAIL_DAILY_LIMIT, 30, 10_000),
       retryAt: Date.UTC(
@@ -229,38 +236,41 @@ export async function reserveAuthEmail(env: HostedEnv): Promise<void> {
         now.getUTCMonth(),
         now.getUTCDate() + 1,
       ),
-      expires: Date.now() + 2 * 86400_000,
+      expires: now.getTime() + 2 * 86400_000,
     },
     {
+      ledger: 'email_budgets',
       key: `month:${now.toISOString().slice(0, 7)}`,
       limit: authLimit(env.AUTH_EMAIL_MONTHLY_LIMIT, 300, 100_000),
       retryAt: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
-      expires: Date.now() + 32 * 86400_000,
+      expires: now.getTime() + 32 * 86400_000,
     },
-  ];
-  // Reserve both quotas before sending. Failed sends remain charged to prevent
-  // provider-error retry storms; no paid-overage auto-upgrade is performed.
-  const limits = await env.CONTROL_DB.batch(
-    buckets.map((b) =>
+  ] satisfies (EmailBudgetBucket & { retryAt: number })[];
+  const all = [...buckets, ...campaign];
+  // Provider failures remain charged. A denied reservation charges nothing.
+  if (await reserveEmailBudgets(env.CONTROL_DB, all)) return;
+  const counts = await env.CONTROL_DB.batch<{ count: number }>(
+    all.map(({ key }) =>
       env.CONTROL_DB.prepare(
-        'INSERT INTO email_budgets(bucket,count,expires_at) VALUES(?1,1,?2) ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count',
-      ).bind(b.key, b.expires),
+        'SELECT count FROM email_budgets WHERE bucket=?',
+      ).bind(key),
     ),
   );
-  const exhausted = buckets.filter(
-    (bucket, i) =>
-      Number((limits[i].results[0] as { count: number }).count) > bucket.limit,
-  );
-  if (exhausted.length)
+  const blocked = all.filter(({ limit }, i) => {
+    const count = counts[i].results[0]?.count ?? 0;
+    return !Number.isSafeInteger(count) || count < 0 || count + 1 > limit;
+  });
+  const own = buckets.filter((bucket) => blocked.includes(bucket));
+  const retrySeconds = (retryAt: number) =>
+    Math.max(1, Math.ceil((retryAt - Date.now()) / 1000));
+  if (own.length)
     throw new AuthEmailUnavailable(
-      Math.max(
-        ...exhausted.map((bucket) =>
-          Math.max(1, Math.ceil((bucket.retryAt - Date.now()) / 1000)),
-        ),
-      ),
+      Math.max(...own.map(({ retryAt }) => retrySeconds(retryAt))),
     );
-  const campaign = await reserveCampaignEmail(env);
-  if (!campaign.allowed) throw new AuthEmailUnavailable(campaign.retryAfter);
+  const campaignRetry = blocked[0]?.retryAt;
+  throw new AuthEmailUnavailable(
+    campaignRetry ? retrySeconds(campaignRetry) : 0,
+  );
 }
 
 /** A reserved send is internal to EmailAuth.issue, never selected by a client. */

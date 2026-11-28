@@ -1,5 +1,13 @@
+import { decodeBase64, encodeBase64 } from '../../shared/base64.mjs';
+import { sha256Hex } from '../../shared/sha256';
 import { storageLogKey } from './names';
-import type { DocStore } from './doc-store';
+import type {
+  DocCollectionCheck,
+  DocPut,
+  DocStore,
+  DocUpdate,
+  DocWriteCheck,
+} from './doc-store';
 
 // Encryption-at-rest decorator for a DocStore. Values in the chosen namespaces
 // are sealed before they reach the inner store and opened on the way back, so
@@ -51,12 +59,153 @@ export class EncryptedDocStore implements DocStore {
     private readonly inner: DocStore,
     private readonly cipher: Cipher,
     private readonly namespaces?: ReadonlySet<string>,
+    private readonly fingerprintLegacy?: (identity: string) => Promise<string>,
   ) {
     // Advertise loadAll only when the inner store can do it.
     if (inner.loadAll) this.loadAll = () => this.loadAllImpl();
+    this.deletePrefix = inner.deletePrefix?.bind(inner);
+    const putBatch = inner.putBatch?.bind(inner);
+    if (putBatch)
+      this.putBatch = async (puts) => putBatch(await this.sealPuts(puts));
+    const capture = inner.captureWriteCondition?.bind(inner);
+    if (capture)
+      this.captureWriteCondition = async (checks) => {
+        const sealed = new Set<DocWriteCheck>();
+        const condition = await capture(this.openChecks(checks, sealed));
+        return (
+          condition && {
+            isCurrent: (projected, guard) =>
+              condition.isCurrent(
+                projected && this.openChecks(projected),
+                guard,
+              ),
+            fingerprint: async (ns, key) => {
+              const check = checks.find(
+                (candidate) => candidate.ns === ns && candidate.key === key,
+              );
+              if (!check) return null;
+              if (sealed.has(check)) return condition.fingerprint(ns, key);
+              if (!this.fingerprintLegacy) return null;
+              const version = await condition.fingerprint(ns, key);
+              return version
+                ? this.fingerprintLegacy(JSON.stringify([ns, key, version]))
+                : null;
+            },
+            commit: async (changes, collection, projected) =>
+              condition.commit(
+                await Promise.all(
+                  changes.map((change) =>
+                    'delete' in change ? change : this.sealPut(change),
+                  ),
+                ),
+                collection &&
+                  ('ns' in collection
+                    ? this.openCollection(collection)
+                    : collection.map((check) => this.openCollection(check))),
+                projected && this.openChecks(projected),
+              ),
+            update: async (ns, key, transform, collection, projected) => {
+              const saved = await condition.update(
+                ns,
+                key,
+                this.sealedUpdate(ns, key, transform),
+                collection && this.openCollection(collection),
+                projected && this.openChecks(projected),
+              );
+              return (
+                saved && {
+                  value: (await this.open(ns, key, saved.value)) ?? null,
+                }
+              );
+            },
+          }
+        );
+      };
+    const update = inner.update?.bind(inner);
+    if (update)
+      this.update = async (ns, key, transform) => {
+        const saved = await update(
+          ns,
+          key,
+          this.sealedUpdate(ns, key, transform),
+        );
+        return (await this.open(ns, key, saved)) ?? null;
+      };
   }
 
+  update?: (
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+  ) => Promise<unknown | null>;
+  putBatch?: (puts: readonly DocPut[]) => Promise<void>;
   loadAll?: () => Promise<Record<string, Record<string, unknown>>>;
+  captureWriteCondition?: DocStore['captureWriteCondition'];
+  deletePrefix?: DocStore['deletePrefix'];
+
+  private sealPuts(puts: readonly DocPut[]): Promise<DocPut[]> {
+    return Promise.all(puts.map((put) => this.sealPut(put)));
+  }
+
+  private async sealPut({ ns, key, value }: DocPut): Promise<DocPut> {
+    return { ns, key, value: this.sealed(ns) ? await this.seal(value) : value };
+  }
+
+  async readCheckedFingerprint({
+    ns,
+    key,
+    matches,
+  }: DocWriteCheck): Promise<string | null> {
+    const raw = await this.inner.get(ns, key);
+    if (!isEnvelope(raw) || !(await matches(await this.open(ns, key, raw))))
+      return null;
+    return sha256Hex(JSON.stringify(raw));
+  }
+
+  private openChecks(
+    checks: readonly DocWriteCheck[],
+    sealed?: Set<DocWriteCheck>,
+  ): DocWriteCheck[] {
+    return checks.map((check) => ({
+      ns: check.ns,
+      key: check.key,
+      matches: async (raw) => {
+        if (isEnvelope(raw)) sealed?.add(check);
+        return check.matches(await this.open(check.ns, check.key, raw));
+      },
+    }));
+  }
+
+  private openCollection(collection: DocCollectionCheck): DocCollectionCheck {
+    const { ns } = collection;
+    return {
+      ns,
+      matches: async (raw) =>
+        collection.matches(
+          Object.fromEntries(
+            await Promise.all(
+              Object.entries(raw).map(
+                async ([key, value]) =>
+                  [key, await this.open(ns, key, value)] as const,
+              ),
+            ),
+          ),
+        ),
+    };
+  }
+
+  private sealedUpdate(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+  ): DocUpdate {
+    return async (raw) => {
+      const current = await this.open(ns, key, raw);
+      if (current === undefined) return undefined;
+      const next = await transform(current);
+      return next === undefined || !this.sealed(ns) ? next : this.seal(next);
+    };
+  }
 
   private sealed(ns: string): boolean {
     return this.namespaces ? this.namespaces.has(ns) : true;
@@ -153,19 +302,6 @@ export class EncryptedDocStore implements DocStore {
 
 const IV_BYTES = 12;
 
-function toBase64(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
-
-function fromBase64(s: string): Uint8Array {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
 /** An AES-256-GCM cipher over a raw 32-byte key. */
 export async function aesGcmCipher(rawKey: Uint8Array): Promise<Cipher> {
   if (rawKey.byteLength !== 32) {
@@ -194,10 +330,10 @@ export async function aesGcmCipher(rawKey: Uint8Array): Promise<Cipher> {
       const out = new Uint8Array(iv.length + ct.length);
       out.set(iv);
       out.set(ct, iv.length);
-      return toBase64(out);
+      return encodeBase64(out);
     },
     async open(sealed) {
-      const bytes = fromBase64(sealed);
+      const bytes = decodeBase64(sealed);
       const iv = bytes.subarray(0, IV_BYTES);
       const ct = bytes.subarray(IV_BYTES);
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);

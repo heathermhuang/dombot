@@ -1,3 +1,10 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import {
+  SALES_RATE_LIMIT_RETRY_MS,
+  salesRecoverableOutcomeSchema,
+  type SalesClaimOutcome,
+} from '../shared/sales-delivery-outcome';
+import { encodeHex } from '../shared/hex';
 import {
   buyerDetailsSchema,
   inquiryRequestSchema,
@@ -26,7 +33,9 @@ import {
 import { conflict, SalesError } from '../shared/sales-review';
 import { saleOutcomeSchema, SALE_RETENTION } from '../shared/sales-events';
 import { SalesStore } from './sales-store';
-import { sha256, toBase64Url, fromBase64Url } from './keys';
+import { PUBLIC_SALE_AVAILABILITY_SQL } from '../shared/read-public-sale';
+import { sha256 } from '../shared/sha256';
+import { decodeBase64Url, encodeBase64Url } from '../shared/base64.mjs';
 import { salesEmailContextSchema } from '../shared/sales-email';
 import {
   type EmailRelayGrant,
@@ -60,8 +69,8 @@ const mailSchema = z
   })
   .strict();
 export type SalesMail = z.infer<typeof mailSchema>;
-export const tokenHash = async (s: string) => toBase64Url(await sha256(s));
-const token = () => toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+export const tokenHash = async (s: string) => encodeBase64Url(await sha256(s));
+const token = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 const confirmationThreadGrant = 'confirmation-thread';
 type LeadRow = {
   id: string;
@@ -77,6 +86,23 @@ type LeadRow = {
 type InquiryInput = SaleInquiry | UnlistedInquiry;
 const inquiryScope = (input: InquiryInput, listing: string | null) =>
   listing ?? ('domain' in input ? 'unlisted-domain' : '');
+const liveOutboxLease = `sales_outbox.id=? AND sales_outbox.state='leased' AND sales_outbox.lease_token=? AND sales_outbox.lease_expires_at>${SQLITE_NOW_MS}`;
+const claimedOutboxAttempt =
+  'id=? AND lease_token=? AND claimed_at IS NOT NULL';
+const salesAttemptLimit = 5;
+const recordOutboxClaim = `claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS},
+  attempts=attempts+CASE WHEN claim_attempt_lease=lease_token THEN 1 ELSE 0 END`;
+const releaseUnclaimedReservation =
+  'CASE WHEN claimed_at IS NULL AND claim_attempt_lease IS NOT lease_token THEN MAX(attempts-1,0) ELSE attempts END';
+const salesOutboxSendAuthorization = `EXISTS(
+    SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam'
+      AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired'))
+        OR (sales_outbox.kind IN ('seller-alert','buyer-reply') AND l.verification='verified')))
+  AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})
+  AND (sales_outbox.kind='seller-alert' OR EXISTS(
+    SELECT 1 FROM sales_tokens t WHERE t.token_hash=? AND t.lead_id=sales_outbox.lead_id
+      AND t.purpose=CASE WHEN sales_outbox.kind='verification' THEN 'verify' ELSE 'thread' END
+      AND t.revoked_at IS NULL AND t.consumed_at IS NULL AND t.expires_at>${SQLITE_NOW_MS}+?))`;
 export class SalesInquiryStore {
   constructor(
     readonly sales: SalesStore,
@@ -278,8 +304,13 @@ export class SalesInquiryStore {
       await this.sales.atomic([
         ...('observedRevision' in input
           ? this.sales.guard(
-              "EXISTS(SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.id=? AND p.revision=? AND d.availability IN ('available','source-stale') AND d.control_expires_at>? AND (?=0 OR (d.availability='available' AND COALESCE(json_extract(p.payload,'$.sourceValidUntil'),9223372036854775807)>?)))",
-              [listing, input.observedRevision, now, offer ? 1 : 0, now],
+              `EXISTS(
+                SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id
+                WHERE p.id=? AND p.revision=? AND d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL})
+                  AND d.control_expires_at>${SQLITE_NOW_MS}
+                  AND (?=0 OR (d.availability='available' AND COALESCE(json_extract(p.payload,'$.sourceValidUntil'),9223372036854775807)>${SQLITE_NOW_MS}))
+              )`,
+              [listing, input.observedRevision, offer ? 1 : 0],
             )
           : []),
         this.db
@@ -366,7 +397,7 @@ export class SalesInquiryStore {
       try {
         await this.sales.atomic([
           ...this.sales.guard(
-            "EXISTS(SELECT 1 FROM sales_tokens t JOIN sales_leads l ON l.id=t.lead_id WHERE t.token_hash=? AND t.purpose='verify' AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND l.verification='pending' AND l.status!='spam')",
+            `EXISTS(SELECT 1 FROM sales_tokens t JOIN sales_leads l ON l.id=t.lead_id WHERE t.token_hash=? AND t.purpose='verify' AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>${SQLITE_NOW_MS} AND l.verification='pending' AND l.status!='spam')`,
             [hash],
           ),
           this.db
@@ -431,7 +462,7 @@ export class SalesInquiryStore {
       try {
         position = z
           .tuple([z.number().int().nonnegative(), z.string().uuid()])
-          .parse(JSON.parse(new TextDecoder().decode(fromBase64Url(cursor))));
+          .parse(JSON.parse(new TextDecoder().decode(decodeBase64Url(cursor))));
       } catch {
         throw new SalesError('CURSOR_INVALID', 'Invalid inbox cursor.');
       }
@@ -471,7 +502,7 @@ export class SalesInquiryStore {
       items: page,
       cursor:
         rows.results.length > 100
-          ? toBase64Url(
+          ? encodeBase64Url(
               new TextEncoder().encode(
                 JSON.stringify([page.at(-1)!.updatedAt, page.at(-1)!.id]),
               ),
@@ -671,7 +702,7 @@ export class SalesInquiryStore {
     const statements = [
       ...(emailGrant
         ? this.sales.guard(
-            "EXISTS(SELECT 1 FROM sales_tokens WHERE token_hash=? AND lead_id=? AND purpose=? AND grant_id=? AND revoked_at IS NULL AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)) AND EXISTS(SELECT 1 FROM sales_leads WHERE id=? AND verification='verified' AND status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))",
+            `EXISTS(SELECT 1 FROM sales_tokens WHERE token_hash=? AND lead_id=? AND purpose=? AND grant_id=? AND revoked_at IS NULL AND expires_at>${SQLITE_NOW_MS}) AND EXISTS(SELECT 1 FROM sales_leads WHERE id=? AND verification='verified' AND status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})`,
             [
               emailGrant.tokenHash,
               id,
@@ -841,7 +872,7 @@ export class SalesInquiryStore {
         statements.push(
           this.db
             .prepare(
-              "UPDATE sale_drafts SET availability='paused',operational_revision=? WHERE id=? AND availability IN ('sale-pending','sold','available','source-stale')",
+              `UPDATE sale_drafts SET availability='paused',operational_revision=? WHERE id=? AND availability IN ('sale-pending','sold',${PUBLIC_SALE_AVAILABILITY_SQL})`,
             )
             .bind(crypto.randomUUID(), l.listing_id),
         );
@@ -850,7 +881,7 @@ export class SalesInquiryStore {
       statements.push(
         this.db
           .prepare(
-            "UPDATE sale_drafts SET availability='sale-pending',operational_revision=? WHERE id=? AND availability IN ('available','source-stale')",
+            `UPDATE sale_drafts SET availability='sale-pending',operational_revision=? WHERE id=? AND availability IN (${PUBLIC_SALE_AVAILABILITY_SQL})`,
           )
           .bind(crypto.randomUUID(), l.listing_id),
       );
@@ -962,21 +993,28 @@ export class SalesInquiryStore {
       ),
     ]);
   }
+  private expireOutboxLeases() {
+    // Provider dispatch requires a claim. Only a claimed expiry has an unknown outcome.
+    return this.db.prepare(
+      `UPDATE sales_outbox SET state=CASE WHEN claimed_at IS NULL THEN 'retryable' ELSE 'unknown' END,
+         attempts=${releaseUnclaimedReservation},claim_attempt_lease=NULL,
+         lease_token=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_token END,
+         lease_expires_at=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_expires_at END,
+         updated_at=${SQLITE_NOW_MS}
+       WHERE state='leased' AND lease_expires_at<=${SQLITE_NOW_MS}`,
+    );
+  }
   async lease(limit = 10) {
-    const now = Date.now();
-    // An expired lease may have reached the provider: never automatically resend.
-    await this.db
-      .prepare(
-        "UPDATE sales_outbox SET state='unknown',lease_token=NULL,updated_at=? WHERE state='leased' AND lease_expires_at<=?",
-      )
-      .bind(now, now)
-      .run();
+    await this.expireOutboxLeases().run();
     const lease = crypto.randomUUID();
     const r = await this.db
       .prepare(
-        "UPDATE sales_outbox SET state='leased',lease_token=?,lease_expires_at=?,claimed_at=NULL,attempts=attempts+1,updated_at=? WHERE id IN (SELECT id FROM sales_outbox WHERE state IN ('queued','retryable') AND due_at<=? ORDER BY due_at,id LIMIT ?) AND state IN ('queued','retryable') RETURNING id,kind,sealed,attempts,lead_id,message_id",
+        `UPDATE sales_outbox SET state='leased',lease_token=?,claim_attempt_lease=?,lease_expires_at=${SQLITE_NOW_MS}+?,
+           claimed_at=NULL,updated_at=${SQLITE_NOW_MS}
+         WHERE id IN (SELECT id FROM sales_outbox WHERE state IN ('queued','retryable') AND due_at<=${SQLITE_NOW_MS} ORDER BY due_at,id LIMIT ?)
+           AND state IN ('queued','retryable') RETURNING id,kind,sealed,attempts,lead_id,message_id`,
       )
-      .bind(lease, now + 60_000, now, now, Math.min(limit, 10))
+      .bind(lease, lease, 60_000, Math.min(limit, 10))
       .all<{
         id: string;
         kind: string;
@@ -1032,6 +1070,20 @@ export class SalesInquiryStore {
         : null,
     });
   }
+  private async outboxSendIdentity(sealed: string) {
+    const mail = await this.sales.open(sealed, mailSchema);
+    const rawLink = new URL(mail.url).pathname.match(
+      /\/(?:i|t)\/([A-Za-z0-9_-]{43})$/,
+    )?.[1];
+    const recipientHash = mail.recipient
+      ? await this.sales.hash('suppression-email', mail.recipient)
+      : '';
+    return {
+      recipientHash,
+      linkHash: rawLink ? await tokenHash(rawLink) : null,
+    };
+  }
+
   /** A cached lease is not permission to send. Claim once at the send boundary. */
   async claim(
     id: string,
@@ -1040,23 +1092,20 @@ export class SalesInquiryStore {
   ): Promise<boolean> {
     const row = await this.db
       .prepare(
-        "SELECT sealed,lead_id,kind FROM sales_outbox WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? AND claimed_at IS NULL",
+        `SELECT sealed,lead_id,kind FROM sales_outbox WHERE ${liveOutboxLease} AND claimed_at IS NULL`,
       )
-      .bind(id, lease, Date.now())
+      .bind(id, lease)
       .first<{ sealed: string; lead_id: string; kind: string }>();
     if (!row) return false;
-    const mail = await this.sales.open(row.sealed, mailSchema);
-    const recipientHash = mail.recipient
-      ? await this.sales.hash('suppression-email', mail.recipient)
-      : '';
-    const now = Date.now();
+    const { recipientHash, linkHash } = await this.outboxSendIdentity(
+      row.sealed,
+    );
     if (emailRelay) {
       const expectedKind =
         emailRelay.purpose === 'email-owner' ? 'seller-alert' : 'buyer-reply';
       const lead = await this.lead(row.lead_id);
       if (
         row.kind !== expectedKind ||
-        emailRelay.expiresAt <= now ||
         (emailRelay.purpose === 'email-buyer' &&
           emailRelay.participant.toLowerCase() !==
             lead.payload.email.toLowerCase())
@@ -1065,27 +1114,31 @@ export class SalesInquiryStore {
       try {
         await this.sales.atomic([
           ...this.sales.guard(
-            "EXISTS(SELECT 1 FROM sales_outbox o JOIN sales_leads l ON l.id=o.lead_id WHERE o.id=? AND o.state='leased' AND o.lease_token=? AND o.lease_expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND o.claimed_at IS NULL AND l.verification='verified' AND l.status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))",
+            `EXISTS(SELECT 1 FROM sales_outbox WHERE ${liveOutboxLease} AND sales_outbox.claimed_at IS NULL
+               AND ${salesOutboxSendAuthorization})
+             AND ?>${SQLITE_NOW_MS}`,
             [
               id,
               lease,
               await this.sales.hash('suppression-email', lead.payload.email),
+              linkHash,
+              0,
+              emailRelay.expiresAt,
             ],
           ),
           this.db
-            .prepare(
-              'UPDATE sales_outbox SET claimed_at=?,updated_at=? WHERE id=?',
-            )
-            .bind(now, now, id),
+            .prepare(`UPDATE sales_outbox SET ${recordOutboxClaim} WHERE id=?`)
+            .bind(id),
           this.db
             .prepare(
-              'INSERT INTO sales_tokens(token_hash,purpose,lead_id,expires_at,grant_id) VALUES(?,?,?,?,?)',
+              `INSERT INTO sales_tokens(token_hash,purpose,lead_id,expires_at,grant_id) VALUES(?,?,?,MIN(?,${SQLITE_NOW_MS}+?),?)`,
             )
             .bind(
               emailRelay.tokenHash,
               emailRelay.purpose,
               row.lead_id,
-              Math.min(emailRelay.expiresAt, now + 7 * 86400_000),
+              emailRelay.expiresAt,
+              7 * 86400_000,
               await this.sales.hash(
                 'email-relay-participant',
                 emailRelay.participant.toLowerCase(),
@@ -1101,9 +1154,12 @@ export class SalesInquiryStore {
     }
     const granted = await this.db
       .prepare(
-        "UPDATE sales_outbox SET claimed_at=?,updated_at=? WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? AND claimed_at IS NULL AND EXISTS(SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam' AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired')) OR (sales_outbox.kind IN ('seller-alert','buyer-reply') AND l.verification='verified'))) AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>?) RETURNING id",
+        `UPDATE sales_outbox SET ${recordOutboxClaim}
+         WHERE ${liveOutboxLease} AND claimed_at IS NULL
+           AND ${salesOutboxSendAuthorization}
+         RETURNING id`,
       )
-      .bind(now, now, id, lease, now, recipientHash, now)
+      .bind(id, lease, recipientHash, linkHash, 0)
       .first();
     return !!granted;
   }
@@ -1160,13 +1216,11 @@ export class SalesInquiryStore {
     input = { ...input, body: redactRelaySecrets(input.body).trim() };
     for (let attempt = 0; attempt < 3; attempt++) {
       const { grant, lead, participantHash } = await this.relayAdmission(input);
-      const digest = [
-        ...(await sha256(
+      const digest = encodeHex(
+        await sha256(
           `${lead.id}:${grant.purpose}:${input.from.toLowerCase()}:${input.messageId}`,
-        )),
-      ]
-        .map((v) => v.toString(16).padStart(2, '0'))
-        .join('');
+        ),
+      );
       const key = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
       const buyer = grant.purpose === 'email-buyer';
       try {
@@ -1236,25 +1290,82 @@ export class SalesInquiryStore {
         'DELIVERY_INVALID',
         'Invalid delivery acknowledgement.',
       );
+    const retainAttempt =
+      state === 'accepted' ||
+      salesRecoverableOutcomeSchema.safeParse({ state, receipt }).success;
     const r = await this.db
       .prepare(
-        "UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,lease_token=NULL,lease_expires_at=NULL,provider_receipt=?,due_at=?,updated_at=? WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? RETURNING id",
+        `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND claimed_at IS NOT NULL AND attempts>=${salesAttemptLimit} THEN 'failed' ELSE ? END,
+           attempts=${releaseUnclaimedReservation},claim_attempt_lease=NULL,
+           lease_token=CASE WHEN ?=1 AND claimed_at IS NOT NULL THEN lease_token ELSE NULL END,
+           lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
+         WHERE ${liveOutboxLease} RETURNING id`,
       )
       .bind(
         state,
         state,
+        retainAttempt ? 1 : 0,
         receipt,
-        Date.now() + Math.max(60_000, retryAfter),
-        Date.now(),
+        Math.max(60_000, retryAfter),
         id,
         lease,
-        Date.now(),
       )
       .first();
     if (!r)
       throw conflict(
         'This delivery lease expired or belongs to another worker.',
       );
+  }
+  /** A saved outcome can resolve only its exact prior send claim. */
+  async reconcileDelivery(
+    id: string,
+    lease: string,
+    outcome: SalesClaimOutcome,
+  ): Promise<boolean> {
+    const retry = outcome.state === 'retryable';
+    const row = retry
+      ? await this.db
+          .prepare(
+            `SELECT sealed FROM sales_outbox WHERE ${claimedOutboxAttempt}`,
+          )
+          .bind(id, lease)
+          .first<{ sealed: string }>()
+      : null;
+    if (retry && !row) return false;
+    const identity = row && (await this.outboxSendIdentity(row.sealed));
+    const updateState = identity
+      ? `CASE WHEN attempts>=${salesAttemptLimit} THEN 'failed'
+           WHEN ${salesOutboxSendAuthorization} THEN 'retryable' ELSE 'suppressed' END`
+      : '?';
+    const stateArgs = identity
+      ? [identity.recipientHash, identity.linkHash, SALES_RATE_LIMIT_RETRY_MS]
+      : [outcome.state];
+    const [recorded, existing] = await this.db.batch<{ id: string }>([
+      this.db
+        .prepare(
+          `UPDATE sales_outbox SET state=${updateState},lease_expires_at=NULL,claim_attempt_lease=NULL,
+           provider_receipt=?,updated_at=${SQLITE_NOW_MS}
+           ${row ? `,due_at=${SQLITE_NOW_MS}+?` : ''}
+         WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown')
+           ${row ? 'AND sealed=?' : ''} RETURNING id`,
+        )
+        .bind(
+          ...stateArgs,
+          outcome.receipt,
+          ...(row ? [SALES_RATE_LIMIT_RETRY_MS] : []),
+          id,
+          lease,
+          ...(row ? [row.sealed] : []),
+        ),
+      this.db
+        .prepare(
+          `SELECT id FROM sales_outbox WHERE ${claimedOutboxAttempt}
+         AND ${retry ? "state IN ('retryable','failed','suppressed')" : 'state=?'}
+         AND provider_receipt IS ?`,
+        )
+        .bind(id, lease, ...(retry ? [] : [outcome.state]), outcome.receipt),
+    ]);
+    return Boolean(recorded.results[0] || existing.results[0]);
   }
   async remove(id: string, revision: string): Promise<void> {
     await this.sales.atomic([
@@ -1269,11 +1380,7 @@ export class SalesInquiryStore {
   async cleanup(): Promise<void> {
     const now = Date.now();
     await this.db.batch([
-      this.db
-        .prepare(
-          "UPDATE sales_outbox SET state='unknown',lease_token=NULL,updated_at=? WHERE state='leased' AND lease_expires_at<=?",
-        )
-        .bind(now, now),
+      this.expireOutboxLeases(),
       this.db
         .prepare(
           "DELETE FROM sales_events WHERE lead_id IN (SELECT id FROM sales_leads WHERE (verification='pending' AND created_at<?) OR (verification IN ('verified','expired','blocked') AND updated_at<?))",

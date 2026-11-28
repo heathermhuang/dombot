@@ -63,7 +63,7 @@ function fakeFetch(respond: (call: Call) => Reply | Promise<Reply>) {
   return { impl, calls };
 }
 
-function client(respond: Parameters<typeof fakeFetch>[0]) {
+function client(respond: Parameters<typeof fakeFetch>[0], maxRetries?: number) {
   const { clock, sleeps } = fakeClock();
   const fetch = fakeFetch(respond);
   const afternic = new AfternicClient({
@@ -73,6 +73,7 @@ function client(respond: Parameters<typeof fakeFetch>[0]) {
     fetch: fetch.impl,
     clock,
     limiter: new RateLimiter(clock),
+    maxRetries,
   });
   return { afternic, calls: fetch.calls, sleeps };
 }
@@ -262,6 +263,40 @@ describe('retries', () => {
     await afternic.getAccountSettings();
     expect(calls).toHaveLength(2);
     expect(sleeps).toContain(7000);
+  });
+
+  it('does not install a cooldown on a request with no retries left', async () => {
+    let attempt = 0;
+    const { afternic, calls, sleeps } = client(
+      () =>
+        attempt++ === 0
+          ? { status: 429, headers: { 'Retry-After': '7' } }
+          : { body: fx.settings },
+      0,
+    );
+    await expect(afternic.getAccountSettings()).rejects.toMatchObject({
+      status: 429,
+    });
+    expect(calls).toHaveLength(1);
+    await afternic.getAccountSettings();
+    expect(calls).toHaveLength(2);
+    expect(sleeps).toEqual([]);
+  });
+
+  it('does not retry with a NaN attempt budget', async () => {
+    let attempt = 0;
+    const { afternic, calls, sleeps } = client(
+      () =>
+        attempt++ === 0
+          ? { status: 502, body: { message: 'Temporary failure' } }
+          : { body: fx.settings },
+      NaN,
+    );
+    await expect(afternic.getAccountSettings()).rejects.toMatchObject({
+      status: 502,
+    });
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toEqual([]);
   });
 
   it('backs off on server errors and gives up after three retries', async () => {

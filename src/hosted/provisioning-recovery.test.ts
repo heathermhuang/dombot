@@ -248,6 +248,25 @@ it('refuses changed code, namespace, database or bootstrap instead of overwritin
   expect(providerWrites).toBe(0);
   expect(tenantCalls).toEqual([]);
 });
+it('keeps provider HTTP and settings rejection distinct before tenant qualification', async () => {
+  for (const [response, message] of [
+    [new Response(null, { status: 404 }), 'Recovery provider read failed'],
+    [Response.json({ success: false }), 'Recovery resource identity changed'],
+  ] as const) {
+    const settingsFailure: typeof fetch = async (input, init) => {
+      expect(new Headers(init?.headers).get('Authorization')).toBe(
+        'Bearer fixture-not-a-real-token',
+      );
+      if (String(input).endsWith('/settings')) return response;
+      return transport(input, init);
+    };
+    await expect(
+      recoverPortfolio(env, state, plan, settingsFailure),
+    ).rejects.toThrow(message);
+  }
+  expect(providerWrites).toBe(0);
+  expect(tenantCalls).toEqual([]);
+});
 it('requires current native provenance and strictly empty, alarm-free maintenance', async () => {
   engine = 'old';
   await expect(recoverPortfolio(env, state, plan, transport)).rejects.toThrow(

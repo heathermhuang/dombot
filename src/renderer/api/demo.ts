@@ -1,12 +1,16 @@
 import { PRODUCT_NAME } from '../../shared/product-brand';
 import { z } from 'zod';
-import type { DombotApi, DomainTarget, RegistrarName } from '../../shared/ipc';
+import type {
+  ApiMethodName,
+  DombotApi,
+  DomainTarget,
+  RegistrarName,
+} from '../../shared/ipc';
 import {
   coreMethods,
   invoke,
   method,
   type ApiMethod,
-  type ApiMethodName,
   type ApiTable,
   type CoreMethodName,
 } from '../../core/api';
@@ -29,11 +33,14 @@ import {
   putEvents,
 } from '../../core/services/domain-events';
 import { marketListings, syncMarkets } from '../../core/services/markets/sync';
-import { marketAdapter } from '../../core/services/markets/accounts';
+import {
+  captureMarketObservation,
+  marketAccount,
+} from '../../core/services/markets/accounts';
 import { syncDomainTraffic } from '../../core/services/markets/traffic';
 import { localDay } from '../../shared/domain-events';
 import {
-  cachedRegistered,
+  cachedRegistrationLookup,
   rememberRegistrationLookups,
 } from '../../core/services/registration-lookup';
 import { toAscii } from '../../shared/domain-name';
@@ -535,11 +542,18 @@ export async function createDemoApi(
   // A real sync fetches per-name traffic a slice at a time; the demo has it
   // all from the start.
   for (const accountId of new Set(marketListings().map((l) => l.accountId))) {
-    await syncDomainTraffic(
-      marketAdapter(accountId),
-      marketListings().filter((l) => l.accountId === accountId),
-      Infinity,
+    const observation = await captureMarketObservation(
+      marketAccount(accountId),
     );
+    if (observation) {
+      await syncDomainTraffic(
+        observation.adapter(),
+        marketListings().filter((l) => l.accountId === accountId),
+        Infinity,
+        Date.now(),
+        observation,
+      );
+    }
   }
   recordSampleSales();
   recordSampleRenewalPrice();
@@ -562,12 +576,11 @@ export async function createDemoApi(
     lookupRegistrations: {
       ...coreMethods.lookupRegistrations,
       handler: async (names) => {
-        const registered = cachedRegistered();
         return Object.fromEntries(
           names.map((name) => [
             toAscii(name),
             {
-              registered: registered.get(toAscii(name)) ?? true,
+              registered: cachedRegistrationLookup(name)?.registered ?? true,
               registrar: null,
               created: null,
               expires: null,

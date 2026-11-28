@@ -63,16 +63,6 @@ export function SearchField({
   );
 }
 
-export interface FilterOption {
-  value: string;
-  label: string;
-  count?: number;
-  /** Optional leading icon shown before this option's label. */
-  icon?: ReactNode;
-  /** A line above this option, starting a new section of the list. */
-  divider?: boolean;
-}
-
 /** A range's chip text: "$10–$500", "≥ $10", "≤ $500"; null when unbounded. */
 export function rangeSummary(
   min: string,

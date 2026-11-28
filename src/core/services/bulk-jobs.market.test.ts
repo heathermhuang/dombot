@@ -1,4 +1,5 @@
 vi.mock('./registrars', () => ({
+  getRegistrarConnectionVersion: async (id: string) => 'version-for-' + id,
   resolveDomainAccount: (registrar: string, _domain: string, id?: string) => ({
     registrar,
     id: id ?? registrar,
@@ -23,6 +24,8 @@ vi.mock('../events', () => ({
   broadcastPortfolioChanged: () => broadcastPortfolioChanged(),
 }));
 vi.mock('./markets/accounts', () => ({
+  MarketConnectionChangedError: class extends Error {},
+  getMarketConnectionVersion: async (id: string) => 'version-for-' + id,
   marketAccount: (id: string) => {
     if (id === 'missing') throw new Error('No such market account.');
     return { id, market: 'atom', label: id, enabled: true };
@@ -36,6 +39,7 @@ const writeMarketListings = vi.fn();
 const pushAskingPrices = vi.fn();
 const deleteMarketListings = vi.fn();
 vi.mock('./markets/writes', () => ({
+  MarketWriteNotSentError: class extends Error {},
   writeMarketListings: (...a: unknown[]) => writeMarketListings(...a),
   pushAskingPrices: (...a: unknown[]) => pushAskingPrices(...a),
   deleteMarketListings: (...a: unknown[]) => deleteMarketListings(...a),
@@ -101,7 +105,7 @@ beforeEach(async () => {
 
 describe('market jobs', () => {
   it('runs one name per account per step, in parallel across accounts', async () => {
-    const job = startMarketBulk(
+    const job = await startMarketBulk(
       [...push('a1', 'one.com', 'two.com'), ...push('a2', 'three.com')],
       { kind: 'pushAskingPrices' },
     );
@@ -114,6 +118,8 @@ describe('market jobs', () => {
     expect(pushAskingPrices.mock.calls[0][2]).toEqual({
       silent: true,
       skipUnchanged: true,
+      connectionVersion: 'version-for-a1',
+      claim: expect.objectContaining({ isLive: expect.any(Function) }),
     });
     // Lanes are spaced a second apart (no published rate).
     expect(first.nextAt).toBe(Date.now() + 1000);
@@ -135,9 +141,12 @@ describe('market jobs', () => {
             : failed(name, 'REJECTED'),
       ],
     );
-    const job = startMarketBulk(push('a1', 'same.com', 'euro.com', 'bad.com'), {
-      kind: 'pushAskingPrices',
-    });
+    const job = await startMarketBulk(
+      push('a1', 'same.com', 'euro.com', 'bad.com'),
+      {
+        kind: 'pushAskingPrices',
+      },
+    );
     for (let i = 0; i < 3; i++) {
       vi.advanceTimersByTime(1000);
       await stepMarketBulk(job.id);
@@ -157,7 +166,7 @@ describe('market jobs', () => {
         ++n <= 2 ? failed(name, 'RATE_LIMITED') : ok(name),
       ],
     );
-    const job = startMarketBulk(push('a1', 'busy.com'), {
+    const job = await startMarketBulk(push('a1', 'busy.com'), {
       kind: 'pushAskingPrices',
     });
     const after429 = await stepMarketBulk(job.id);
@@ -172,7 +181,7 @@ describe('market jobs', () => {
     pushAskingPrices.mockImplementation(
       async (_a: string, [name]: string[]) => [failed(name, 'RATE_LIMITED')],
     );
-    const again = startMarketBulk(push('a1', 'busy.com'), {
+    const again = await startMarketBulk(push('a1', 'busy.com'), {
       kind: 'pushAskingPrices',
     });
     for (let i = 0; i < 5; i++) {
@@ -184,10 +193,10 @@ describe('market jobs', () => {
   });
 
   it('passes each target’s change to a write job, and needs one', async () => {
-    expect(() =>
+    await expect(
       startMarketBulk(push('a1', 'one.com'), { kind: 'write' }),
-    ).toThrow(/No change/);
-    const job = startMarketBulk(
+    ).rejects.toThrow(/No change/);
+    const job = await startMarketBulk(
       [
         {
           accountId: 'a1',
@@ -201,23 +210,29 @@ describe('market jobs', () => {
     expect(writeMarketListings).toHaveBeenCalledWith(
       'a1',
       [{ name: 'one.com', price: '900' }],
-      { silent: true, skipUnchanged: true },
+      {
+        silent: true,
+        skipUnchanged: true,
+        connectionVersion: 'version-for-a1',
+        claim: expect.objectContaining({ isLive: expect.any(Function) }),
+      },
     );
   });
 
-  it('refuses an unknown account, and a second job while one runs', () => {
-    expect(() =>
+  it('refuses an unknown account, and a second job while one runs', async () => {
+    await expect(
       startMarketBulk(push('missing', 'a.com'), { kind: 'delete' }),
-    ).toThrow(/No such market account/);
-    startMarketBulk(push('a1', 'a.com'), { kind: 'delete' });
-    expect(() =>
+    ).rejects.toThrow(/No such market account/);
+    const starting = startMarketBulk(push('a1', 'a.com'), { kind: 'delete' });
+    await expect(
       startMarketBulk(push('a1', 'b.com'), { kind: 'delete' }),
-    ).toThrow(/already running/);
+    ).rejects.toThrow(/already running/);
+    await starting;
   });
 
-  it('runs alongside a registrar bulk job', () => {
-    startMarketBulk(push('a1', 'a.com'), { kind: 'delete' });
-    const registrar = startBulk(
+  it('runs alongside a registrar bulk job', async () => {
+    await startMarketBulk(push('a1', 'a.com'), { kind: 'delete' });
+    const registrar = await startBulk(
       [{ registrar: 'dynadot', domainName: 'b.com', accountId: 'dynadot' }],
       { kind: 'autoRenew', enabled: true },
     );
@@ -227,18 +242,18 @@ describe('market jobs', () => {
   });
 
   it('cancels the names not yet sent', async () => {
-    const job = startMarketBulk(push('a1', 'a.com', 'b.com', 'c.com'), {
+    const job = await startMarketBulk(push('a1', 'a.com', 'b.com', 'c.com'), {
       kind: 'delete',
     });
     await stepMarketBulk(job.id);
-    cancelMarketBulk(job.id);
+    await cancelMarketBulk(job.id);
     const { job: after } = await stepMarketBulk(job.id);
     expect(after.status).toBe('cancelled');
     expect(after.counts).toMatchObject({ ok: 1, cancelled: 2 });
   });
 
   it('resumes after a restart, never re-sending a name that was mid-request', async () => {
-    const job = startMarketBulk(push('a1', 'a.com', 'b.com', 'c.com'), {
+    const job = await startMarketBulk(push('a1', 'a.com', 'b.com', 'c.com'), {
       kind: 'delete',
     });
     await stepMarketBulk(job.id);
@@ -266,6 +281,33 @@ describe('market jobs', () => {
     expect(deleteMarketListings.mock.calls.map((c) => c[1][0])).toEqual([
       'a.com',
       'c.com',
+    ]);
+  });
+  it('records legacy pending targets as unsent and retains the interrupted outcome', async () => {
+    const job = await startMarketBulk(push('a1', 'a.com', 'b.com'), {
+      kind: 'delete',
+    });
+    const checkpoint = (await store.get('bulk-jobs', 'market-job')) as Record<
+      string,
+      unknown
+    >;
+    delete checkpoint.connections;
+    await store.put('bulk-jobs', 'market-job', {
+      ...checkpoint,
+      pending: [{ accountId: 'a1', name: 'b.com' }],
+      inFlight: [{ accountId: 'a1', name: 'a.com' }],
+    });
+    resetBulkMemory();
+    await hydrateStores();
+    const { job: finished } = await stepMarketBulk(job.id);
+    expect(deleteMarketListings).not.toHaveBeenCalled();
+    expect(finished.results).toMatchObject([
+      {
+        name: 'a.com',
+        status: 'cancelled',
+        message: expect.stringContaining('outcome unknown'),
+      },
+      { name: 'b.com', status: 'failed', code: 'CONNECTION_UNVERIFIED' },
     ]);
   });
 });

@@ -1,3 +1,4 @@
+import { FOLDERS_NAMESPACE } from '../storage/names';
 import {
   type Folder,
   type FolderInput,
@@ -17,7 +18,7 @@ import { Namespace } from '../storage/namespace';
 // Unlike the caches in cache.ts, neither is cleared by "Clear cache" — they're
 // user-authored, like credentials and manual prices.
 
-const store = new Namespace<unknown>('folders');
+const store = new Namespace<unknown>(FOLDERS_NAMESPACE);
 const assignments = new Namespace<string>('domain-folders');
 
 function loadFolders(): Folder[] {

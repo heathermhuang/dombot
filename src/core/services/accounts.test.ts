@@ -29,6 +29,8 @@ import {
 } from './registrars';
 import { writeEntry, readEntry } from './cache';
 import { configureConsentIp } from './consent-ip';
+import { saveProxyProfile } from './proxies';
+import { configureProxyTransport } from './proxy-transport';
 import { setRegistrarEnabled } from './registrar-state';
 import { setManualPrice } from './pricing';
 import { createFolder, assignFolder, getFolders } from './folders';
@@ -74,6 +76,8 @@ vi.mock('@aoxborrow/registrar-client', async (original) => {
             'getPricing',
             'getTransferOut',
             'getDomainForwarding',
+            'getEmailForwarding',
+            'getDnssec',
             'resolveCustomerId',
             'setPrivacy',
           ].map((name) => [name, vi.fn()]),
@@ -231,7 +235,7 @@ describe('multi-account storage, routing and portable migration', () => {
     });
     expect(getPortfolioPricing()['dynadot:legacy.com'].renewal).toBe(17);
     expect(getFolders().assignments['legacy.com']).toBe(folder.id);
-    setRegistrarEnabled('dynadot', false);
+    await setRegistrarEnabled('dynadot', false);
     await flushWrites();
     await hydrateStores();
     expect(
@@ -346,6 +350,7 @@ describe('multi-account storage, routing and portable migration', () => {
           }),
       );
       const syncing = syncRegistrar('dynadot', company.id);
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
       if (action === 'disable')
         await setRegistrarEnabledCached('dynadot', false, company.id);
       if (action === 'remove') await removeRegistrarAccount(company.id);
@@ -422,7 +427,10 @@ describe('multi-account storage, routing and portable migration', () => {
     expect(fakes.providers.get('company')!.renewDomain).toHaveBeenCalledWith(
       'company.com',
       2,
-      expect.objectContaining({ signal: undefined }),
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        fetch: expect.any(Function),
+      }),
     );
     expect(fakes.providers.get('personal')!.renewDomain).not.toHaveBeenCalled();
     expect(
@@ -434,7 +442,7 @@ describe('multi-account storage, routing and portable migration', () => {
       { amount: '19', currency: 'USD' },
     ]);
     expect(getPortfolioPricing()[domainKey(target)].renewal).toBe(19);
-    const job = startBulk([target], {
+    const job = await startBulk([target], {
       kind: 'nameservers',
       nameservers: ['ns.company.com'],
     });
@@ -669,6 +677,7 @@ describe('multi-account storage, routing and portable migration', () => {
         }),
     );
     const oldSync = syncRegistrar('dynadot', company.id);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     await saveRegistrarCredentials(
       'dynadot',
       { apiKey: 'company', apiSecret: 'test-secret' },
@@ -688,7 +697,7 @@ describe('multi-account storage, routing and portable migration', () => {
 
   it('never reroutes an old queued job to a newly-added account after the default is removed', async () => {
     const company = await twoAccounts();
-    const job = startBulk(
+    const job = await startBulk(
       [{ registrar: 'dynadot', domainName: 'personal.com' }],
       { kind: 'renew', years: 1 },
     );
@@ -935,7 +944,8 @@ describe('multi-account storage, routing and portable migration', () => {
     await expect(flushWrites()).rejects.toThrow(/keyring unavailable/);
   });
 
-  it('rolls back a new account when publishing its metadata fails', async () => {
+  it('rolls back credentials when a desktop-style store fails to publish an account', async () => {
+    Object.defineProperty(disk, 'putBatch', { value: undefined });
     const put = disk.put.bind(disk);
     vi.spyOn(disk, 'put').mockImplementation(async (namespace, key, value) => {
       if (namespace === 'registrar-accounts')
@@ -1015,6 +1025,31 @@ describe('multi-account storage, routing and portable migration', () => {
   });
 });
 
+it.each([
+  ['domain_url_forwarding_get', 'getDomainForwarding', []],
+  ['domain_email_forwarding_get', 'getEmailForwarding', []],
+  ['domain_dnssec_get', 'getDnssec', { enabled: false, dsRecords: [] }],
+] as const)(
+  'keeps the %s result contract and rejects reads after committed disablement',
+  async (tool, operation, result) => {
+    const company = await twoAccounts();
+    const provider = fakes.providers.get('company')![operation];
+    provider.mockResolvedValue(result);
+    const args = {
+      domain: 'company.com',
+      registrar: 'dynadot',
+      accountId: company.id,
+    };
+    await expect(mcp(tool, args)).resolves.toEqual(result);
+    // Another Worker changes the durable state without replacing this request's hydrated view.
+    await disk.put('registrars', 'disabled', [company.id]);
+    await expect(mcp(tool, args)).rejects.toThrow(
+      /disabled.*No operation was sent/,
+    );
+    expect(provider).toHaveBeenCalledTimes(1);
+  },
+);
+
 describe('GoDaddy Optional settings', () => {
   const OPTIONAL = {
     customerId: '123456789',
@@ -1065,7 +1100,10 @@ describe('GoDaddy Optional settings', () => {
     await expect(transferOut(sold(full.id))).resolves.toBeNull();
     expect(fakes.providers.get('gd-key')!.getTransferOut).toHaveBeenCalledWith(
       'sold.com',
-      {},
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        fetch: expect.any(Function),
+      }),
     );
     // URL forwarding: the app's read, the MCP read and the write.
     const forwarding = (target: DomainTarget) =>
@@ -1141,6 +1179,65 @@ describe('GoDaddy Optional settings', () => {
     ).rejects.toThrow(/Customer Number is required/);
     expect(getStoredCredentials(account.id)).toEqual({ apiToken: 'pat' });
   });
+
+  it.each(['physical proxy', 'saved assignment'] as const)(
+    'keeps saved GoDaddy settings when validation outlives a change to %s',
+    async (change) => {
+      const original = { apiToken: 'fixture-pat' };
+      const proxy = {
+        url: 'https://proxy:fixture@1.1.1.1:8080/',
+        egressIp: '1.0.0.1',
+      };
+      await saveProxyProfile(proxy);
+      await saveRegistrarCredentials('godaddy', original, 'godaddy', true);
+      createRegistrar('godaddy', OPTIONAL);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<string>();
+      const provider = fakes.providers.get(OPTIONAL.apiKey)!;
+      Object.assign(provider, {
+        http: { config: { baseUrl: 'https://api.godaddy.com' } },
+      });
+      const lookup = provider.resolveCustomerId;
+      lookup.mockImplementationOnce(() => {
+        entered.resolve();
+        return release.promise;
+      });
+
+      configureProxyTransport(async () => {
+        throw new Error(
+          'The synthetic GoDaddy lookup should own its response.',
+        );
+      });
+      const save = saveRegistrarCredentials(
+        'godaddy',
+        { ...original, ...OPTIONAL },
+        'godaddy',
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          save.then(() => {
+            throw new Error('Expected the Optional settings lookup to pause.');
+          }),
+        ]);
+        if (change === 'physical proxy')
+          await saveProxyProfile({ ...proxy, egressIp: '8.8.4.4' });
+        else
+          await saveRegistrarCredentials('godaddy', original, 'godaddy', false);
+
+        release.resolve('customer-uuid');
+        await expect(save).rejects.toThrow(
+          /connection route changed during validation/,
+        );
+        expect(getStoredCredentials('godaddy')).toEqual(original);
+        expect(lookup).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve('customer-uuid');
+        await Promise.allSettled([save]);
+        configureProxyTransport();
+      }
+    },
+  );
 
   it('tries new or changed Optional settings before keeping them', async () => {
     const failure =

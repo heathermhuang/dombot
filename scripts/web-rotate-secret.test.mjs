@@ -10,6 +10,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { openBundle } from '../src/shared/bundle-seal.mjs';
+
+const backupPassphrase = 'synthetic-backup-passphrase';
 const command = resolve('scripts/web-rotate-secret.mjs'),
   temporary = [];
 afterEach(() => {
@@ -41,12 +44,13 @@ cp.spawnSync=(_bin,args,options)=>{
 const originalTimeout=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...args)=>originalTimeout(fn,ms===2000?0:ms,...args);
 globalThis.fetch=async(input,init={})=>{
  const path=new URL(input).pathname,headers=new Headers(init.headers),body=init.body?JSON.parse(init.body):{};
- events.push({operation:path,generation:headers.get('X-DomBot-Root-Generation'),...(path==='/api/importData'?{imported:body.args[0]}:{})});save();
+ events.push({operation:path,generation:headers.get('X-DomBot-Root-Generation'),...(path==='/api/importData'?{imported:body.args[0]}:{}),...(path==='/auth/retire-root'?{nextRoot:body.nextRoot}:{})});save();
  const result=(value,status=200,extra={})=>Response.json(value,{status,headers:{'X-DomBot-Root-Generation':generation,...extra}});
  if(path==='/auth/status')return result({mode:'password',rootRetirement:mode!=='incompatible'});
  if(path==='/auth/login')return result({ok:true},200,{'Set-Cookie':'dombot_session=synthetic; Path=/'});
  if(path==='/api/exportData')return result({result:initial});
  if(path==='/auth/retire-root'){
+  if(mode==='retire-rejected')return result({error:'Synthetic retirement rejection'},409);
   if(++retireCalls===1)return result({drained:false,active:1},202);
   return result({drained:true,bundle:final});
  }
@@ -76,22 +80,24 @@ globalThis.fetch=async(input,init={})=>{
       ...env,
       DOMBOT_URL: 'https://synthetic.example',
       DOMBOT_PASSWORD: 'synthetic-password',
-      DOMBOT_BACKUP_PASSPHRASE: 'synthetic-backup-passphrase',
+      DOMBOT_BACKUP_PASSPHRASE: backupPassphrase,
     },
   });
   const events = JSON.parse(readFileSync(join(dir, 'events.json'), 'utf8'));
   return { dir, result, events };
 }
 describe('rotation command fail-closed sequencing', () => {
-  it('drains before secret update and imports the final snapshot with a new-generation binding', () => {
+  it('drains before secret update and imports the final snapshot with a new-generation binding', async () => {
     const { dir, result, events } = run('happy');
     expect(result.status, result.stderr).toBe(0);
     const secret = events.findIndex((e) => e.operation === 'secret-put');
-    expect(
-      events
-        .slice(0, secret)
-        .filter((e) => e.operation === '/auth/retire-root'),
-    ).toHaveLength(2);
+    const retirements = events
+      .slice(0, secret)
+      .filter((e) => e.operation === '/auth/retire-root');
+    expect(retirements.map((e) => e.nextRoot)).toEqual([
+      events[secret].next,
+      events[secret].next,
+    ]);
     const imported = events.find((e) => e.operation === '/api/importData');
     expect(imported.imported).toContain('final-after-drain');
     expect(imported.imported).not.toContain('initial');
@@ -99,18 +105,34 @@ describe('rotation command fail-closed sequencing', () => {
     const key = readdirSync(join(dir, '.wrangler')).find((f) =>
       f.startsWith('rotation-root-'),
     );
+    expect(key).toBe(`rotation-root-${events[secret].next}.txt`);
     const raw = readFileSync(join(dir, '.wrangler', key), 'utf8').trim();
     expect(result.stdout).not.toContain(raw);
     expect(statSync(join(dir, '.wrangler', key)).mode & 0o777).toBe(0o600);
     const backup = readdirSync(dir).find((f) =>
       f.endsWith('-pre-rotation.json'),
     );
-    expect(readFileSync(join(dir, backup), 'utf8')).not.toContain(
-      'final-after-drain',
+    const sealed = readFileSync(join(dir, backup), 'utf8');
+    expect(sealed).not.toContain('final-after-drain');
+    expect(statSync(join(dir, backup)).mode & 0o777).toBe(0o600);
+    expect(await openBundle(sealed, backupPassphrase)).toBe(imported.imported);
+  });
+  it('keeps the initial backup readable when retirement is rejected', async () => {
+    const { dir, result, events } = run('retire-rejected');
+    expect(result.status).not.toBe(0);
+    expect(events.at(-1).operation).toBe('/auth/retire-root');
+    const backup = readdirSync(dir).find((f) =>
+      f.endsWith('-pre-rotation.json'),
     );
-    expect(
-      JSON.parse(readFileSync(join(dir, backup), 'utf8')).encrypted.alg,
-    ).toBe('AES-256-GCM');
+    const opened = await openBundle(
+      readFileSync(join(dir, backup), 'utf8'),
+      backupPassphrase,
+    );
+    expect(JSON.parse(opened)).toEqual({
+      format: 'dombot-data',
+      version: 9,
+      namespaces: { fixture: { value: 'initial' } },
+    });
   });
   it('refuses an incompatible runtime before exporting or changing a secret', () => {
     const { result, events } = run('incompatible');

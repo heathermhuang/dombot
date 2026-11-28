@@ -9,6 +9,7 @@ import {
 import { clearEntry, writeEntry } from './cache';
 import { setTldRate } from './pricing';
 import { createAccount } from './accounts';
+import { setRegistrarEnabled } from './registrar-state';
 import {
   configureRegistrarFactory,
   getPortfolioPricing,
@@ -138,6 +139,63 @@ it('reports a genuine live read time, and keeps last-good price/age when a live 
   await flushWrites();
   expect(await store.loadAll()).toEqual(before);
 });
+
+it.each(['retains a saved quote', 'retires a saved quote'] as const)(
+  'uses persisted MCP estimate inputs when an in-flight connection loses admission and %s',
+  async (scenario) => {
+    const { account } = await seed();
+    const provider = createRegistrar('gandi', { apiKey: 'synthetic' });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const read = vi
+      .spyOn(provider, 'getPricing')
+      .mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return { tld: 'io', currency: 'USD', renewal: 99 };
+      });
+    configureRegistrarFactory(() => provider);
+    const pending = getRenewalPriceLive('gandi', 'owned.io', account.id);
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw Error('Expected the live MCP quote to start');
+        }),
+      ]);
+      const retained = scenario === 'retains a saved quote';
+      if (retained) await setRegistrarEnabled(account.id, false);
+      else {
+        await store.put('registrars', 'disabled', [account.id]);
+        await store.delete('registrar-details', `${account.id}:owned.io`);
+        await store.delete('registrar-domains', account.id);
+        await store.put('registrar-tld-rates', `${account.id}:io`, 67);
+      }
+      const before = await store.loadAll();
+      release.resolve();
+      expect(await pending).toMatchObject(
+        retained
+          ? {
+              renewal: 42,
+              source: 'api',
+              observedAt: now - 2 * 86400000,
+              priceAge: 'stale',
+            }
+          : {
+              renewal: 67,
+              source: 'tld',
+              observedAt: undefined,
+              inventoryAt: null,
+            },
+      );
+      expect(read).toHaveBeenCalledOnce();
+      expect(await store.loadAll()).toEqual(before);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+    }
+  },
+);
 
 it('checks a held name once and returns a dated registrar quote without replacing the saved estimate', async () => {
   const { account } = await seed();

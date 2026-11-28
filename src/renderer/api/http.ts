@@ -3,7 +3,9 @@ import {
   CONNECTION_RESULT_CONTRACT,
 } from '../../shared/connection-contract';
 import { hostPath } from '../lib/platform';
+import { ApiRequestNames } from '../../shared/ipc-requests';
 import type {
+  ApiMethodName,
   BulkJob,
   BulkProgress,
   Domain,
@@ -49,7 +51,13 @@ export function setSessionActive(active: boolean): void {
   sessionActive = active;
 }
 
-async function call<T>(method: string, args: unknown[] = []): Promise<T> {
+type RequestArgs<K extends ApiMethodName> = Parameters<DombotApi[K]>;
+type RequestResult<K extends ApiMethodName> = Awaited<ReturnType<DombotApi[K]>>;
+
+async function call<K extends ApiMethodName>(
+  method: K,
+  ...args: RequestArgs<K>
+): Promise<RequestResult<K>> {
   // JSON has no `undefined`: a trailing omitted optional would arrive as
   // `null` and fail the method's schema. Drop them; `invoke` pads them back.
   while (args.length > 0 && args[args.length - 1] === undefined) args.pop();
@@ -65,7 +73,7 @@ async function call<T>(method: string, args: unknown[] = []): Promise<T> {
     credentials: 'same-origin',
   });
   const body = (await res.json().catch(() => ({}))) as {
-    result?: T;
+    result?: RequestResult<K>;
     error?: string;
   };
   if (!res.ok) {
@@ -82,7 +90,7 @@ async function call<T>(method: string, args: unknown[] = []): Promise<T> {
         : undefined,
     );
   }
-  return body.result as T;
+  return body.result as RequestResult<K>;
 }
 
 function retryTime(value: string | null): number {
@@ -177,10 +185,7 @@ class Poller {
     }
     this.busy = true;
     try {
-      const rev =
-        await call<Awaited<ReturnType<DombotApi['getRevisions']>>>(
-          'getRevisions',
-        );
+      const rev = await call('getRevisions');
       if (rev.renewalPricingPending) void driveRenewalPricing();
       if (this.last) {
         for (const kind of ['portfolio', 'bulk', 'approvals'] as const) {
@@ -228,10 +233,7 @@ async function driveRenewalPricing(): Promise<void> {
   pricingDriving = true;
   try {
     for (;;) {
-      const status =
-        await call<Awaited<ReturnType<DombotApi['stepRenewalPricing']>>>(
-          'stepRenewalPricing',
-        );
+      const status = await call('stepRenewalPricing');
       if (status.remaining === 0) return;
       const wait = (status.nextAt ?? 0) - Date.now();
       if (wait > 0)
@@ -267,10 +269,7 @@ async function driveBulk(jobId: string, seenResults: number): Promise<void> {
   let seen = seenResults;
   try {
     for (;;) {
-      const { job, nextAt } = await call<{
-        job: BulkJob;
-        nextAt: number | null;
-      }>('stepBulk', [jobId]);
+      const { job, nextAt } = await call('stepBulk', jobId);
       const revived = reviveJob(job)!;
       for (let i = seen; i < revived.results.length; i++) {
         const p: BulkProgress = {
@@ -323,18 +322,16 @@ export function saveTextFileInBrowser(
 
 export function createHttpApi(): DombotApi {
   const poller = new Poller(() => driving !== null || pricingDriving);
-  const m =
-    <T>(name: string) =>
-    (...args: unknown[]) =>
-      call<T>(name, args);
+  const bind =
+    <K extends ApiMethodName>(method: K) =>
+    (...args: RequestArgs<K>) =>
+      call(method, ...args);
+  const requests = Object.fromEntries(
+    ApiRequestNames.map((name) => [name, bind(name)]),
+  ) as Pick<DombotApi, ApiMethodName>;
 
   return {
-    ping: m<string>('ping'),
-    getAppInfo: m('getAppInfo'),
-    getReleaseFeed: m('getReleaseFeed'),
-    getUpdaterState: m('getUpdaterState'),
-    downloadUpdate: m('downloadUpdate'),
-    installUpdate: m('installUpdate'),
+    ...requests,
     // A self-hosted instance's log is the Worker's (wrangler tail).
     showLogFile: async () => {},
     openExternal: async (url) => openExternalInBrowser(url),
@@ -342,10 +339,7 @@ export function createHttpApi(): DombotApi {
       saveTextFileInBrowser(content, suggestedName),
 
     hydrateFromCache: async () => {
-      const snap =
-        await call<Awaited<ReturnType<DombotApi['hydrateFromCache']>>>(
-          'hydrateFromCache',
-        );
+      const snap = await call('hydrateFromCache');
       if (snap.portfolio?.renewalPricing?.remaining) void driveRenewalPricing();
       return {
         ...snap,
@@ -355,26 +349,14 @@ export function createHttpApi(): DombotApi {
         ),
       };
     },
-    clearAllCaches: m('clearAllCaches'),
-    exportData: m('exportData'),
-    importData: m('importData'),
-    getPortfolioPricing: m('getPortfolioPricing'),
-    getRegistrarRenewalQuote: m('getRegistrarRenewalQuote'),
-    stepRenewalPricing: m('stepRenewalPricing'),
-    getManualPrices: m('getManualPrices'),
-    setManualPrice: m('setManualPrice'),
 
     listPortfolio: async (refresh) => {
-      const portfolio = await call<
-        Awaited<ReturnType<DombotApi['listPortfolio']>>
-      >('listPortfolio', [refresh]);
+      const portfolio = await call('listPortfolio', refresh);
       if (portfolio.renewalPricing?.remaining) void driveRenewalPricing();
       return reviveDomains(portfolio);
     },
     syncRegistrar: async (name, accountId) => {
-      const portfolio = await call<
-        Awaited<ReturnType<DombotApi['syncRegistrar']>>
-      >('syncRegistrar', [name, accountId]);
+      const portfolio = await call('syncRegistrar', name, accountId);
       if (portfolio.renewalPricing?.remaining) void driveRenewalPricing();
       return reviveDomains(portfolio);
     },
@@ -385,36 +367,30 @@ export function createHttpApi(): DombotApi {
       accountId,
       cacheOnly,
     ) => {
-      const d = await call<Partial<Domain> | null>('getDomainDetail', [
+      const d = await call(
+        'getDomainDetail',
         registrar,
         domainName,
         refresh,
         accountId,
         cacheOnly,
-      ]);
+      );
       return d ? reviveDomain(d) : null;
     },
     applyDomainOp: async (target, op) => {
-      const r = await call<Awaited<ReturnType<DombotApi['applyDomainOp']>>>(
-        'applyDomainOp',
-        [target, op],
-      );
+      const r = await call('applyDomainOp', target, op);
       return r.patch ? { ...r, patch: reviveDomain(r.patch) } : r;
     },
-    getUrlForwarding: m('getUrlForwarding'),
-    getEmailForwarding: m('getEmailForwarding'),
-    getTransferOut: m('getTransferOut'),
 
     startBulk: async (targets, op) => {
-      const job = reviveJob(await call<BulkJob>('startBulk', [targets, op]))!;
+      const job = reviveJob(await call('startBulk', targets, op))!;
       void driveBulk(job.id, 0);
       return job;
     },
-    cancelBulk: m('cancelBulk'),
     getBulkJob: async () => {
       let job: BulkJob | null;
       try {
-        job = reviveJob(await call<BulkJob | null>('getBulkJob'));
+        job = reviveJob(await call('getBulkJob'));
       } catch (error) {
         // This probe runs at startup. A stale session must not force a fresh
         // sign-in just to open the app; job results remain protected server-side.
@@ -427,10 +403,7 @@ export function createHttpApi(): DombotApi {
       return job;
     },
     stepBulk: async (jobId) => {
-      const s = await call<Awaited<ReturnType<DombotApi['stepBulk']>>>(
-        'stepBulk',
-        [jobId],
-      );
+      const s = await call('stepBulk', jobId);
       return { ...s, job: reviveJob(s.job)! };
     },
     onBulkProgress: (cb) => {
@@ -446,32 +419,15 @@ export function createHttpApi(): DombotApi {
       };
     },
 
-    getRegistrarCatalog: m('getRegistrarCatalog'),
-    connectRegistrarAccount: m('connectRegistrarAccount'),
-    createRegistrarAccount: m('createRegistrarAccount'),
-    renameRegistrarAccount: m('renameRegistrarAccount'),
-    removeRegistrarAccount: m('removeRegistrarAccount'),
-    testRegistrarAccount: m('testRegistrarAccount'),
-    getRegistrarMetadata: m('getRegistrarMetadata'),
-    getRegistrarCredentials: m('getRegistrarCredentials'),
-    saveRegistrarCredentials: m('saveRegistrarCredentials'),
-    getProxySettings: m('getProxySettings'),
-    saveProxySettings: m('saveProxySettings'),
-    removeProxySettings: m('removeProxySettings'),
-    testProxySettings: m('testProxySettings'),
     setRegistrarEnabled: async (name, enabled, accountId) =>
       reviveDomains(
-        await call<Awaited<ReturnType<DombotApi['setRegistrarEnabled']>>>(
-          'setRegistrarEnabled',
-          [name, enabled, accountId],
-        ),
+        await call('setRegistrarEnabled', name, enabled, accountId),
       ),
 
     // The host reports a relative endpoint (it doesn't know its public
     // origin); the browser does.
     getMcpInfo: async () => {
-      const info =
-        await call<Awaited<ReturnType<DombotApi['getMcpInfo']>>>('getMcpInfo');
+      const info = await call('getMcpInfo');
       return {
         ...info,
         url: info.url
@@ -479,73 +435,10 @@ export function createHttpApi(): DombotApi {
           : '',
       };
     },
-    listPendingApprovals: m('listPendingApprovals'),
-    resolveApproval: m('resolveApproval'),
-    listMcpClients: m('listMcpClients'),
-    revokeMcpClient: m('revokeMcpClient'),
     onApprovalsChanged: (cb) => poller.subscribe('approvals', cb),
     onPortfolioChanged: (cb) => poller.subscribe('portfolio', cb),
     // No app menu in the browser.
     onSyncRequested: () => () => {},
     onNavigateRequested: () => () => {},
-
-    getFolders: m('getFolders'),
-    createFolder: m('createFolder'),
-    updateFolder: m('updateFolder'),
-    reorderFolders: m('reorderFolders'),
-    deleteFolder: m('deleteFolder'),
-    assignFolder: m('assignFolder'),
-
-    getExchangeRates: m('getSettings'),
-    getSettings: m('getSettings'),
-    updateSettings: m('updateSettings'),
-    getPurchases: m('getPurchases'),
-    setPurchase: m('setPurchase'),
-    setNotes: m('setNotes'),
-    previewDomainImport: m('previewDomainImport'),
-    importDomains: m('importDomains'),
-    getImportedDomains: m('getImportedDomains'),
-    updateImportedDomain: m('updateImportedDomain'),
-    getListPrices: m('getListPrices'),
-    setListPrices: m('setListPrices'),
-    getMarketCatalog: m('getMarketCatalog'),
-    listMarketAccounts: m('listMarketAccounts'),
-    connectMarketAccount: m('connectMarketAccount'),
-    renameMarketAccount: m('renameMarketAccount'),
-    linkMarketAccount: m('linkMarketAccount'),
-    setMarketVerification: m('setMarketVerification'),
-    setMarketAccountEnabled: m('setMarketAccountEnabled'),
-    getMarketCredentials: m('getMarketCredentials'),
-    saveMarketCredentials: m('saveMarketCredentials'),
-    removeMarketAccount: m('removeMarketAccount'),
-    syncMarketAccount: m('syncMarketAccount'),
-    getMarketListings: m('getMarketListings'),
-    getMarketSales: m('getMarketSales'),
-    getMarketTraffic: m('getMarketTraffic'),
-    writeMarketListings: m('writeMarketListings'),
-    pushMarketPrices: m('pushMarketPrices'),
-    startMarketBulk: m('startMarketBulk'),
-    advanceMarketBulk: m('advanceMarketBulk'),
-    cancelMarketBulk: m('cancelMarketBulk'),
-    deleteMarketListings: m('deleteMarketListings'),
-    relistMarketListings: m('relistMarketListings'),
-    refreshMarketListings: m('refreshMarketListings'),
-    requestMarketVerification: m('requestMarketVerification'),
-    setMarketSaleAuthCode: m('setMarketSaleAuthCode'),
-    sendMarketSaleMessage: m('sendMarketSaleMessage'),
-    getMarketListingDefaults: m('getMarketListingDefaults'),
-    setMarketListingDefaults: m('setMarketListingDefaults'),
-    setSale: m('setSale'),
-    getDomainEvents: m('getDomainEvents'),
-    markSold: m('markSold'),
-    setAlertsDismissed: m('setAlertsDismissed'),
-    setDeparturesDropped: m('setDeparturesDropped'),
-    setSaleTransferred: m('setSaleTransferred'),
-    deleteUserEvent: m('deleteUserEvent'),
-    deleteDomains: m('deleteDomains'),
-    getRegistrationQuote: m('getRegistrationQuote'),
-    lookupRegistrations: m('lookupRegistrations'),
-
-    getRevisions: m('getRevisions'),
   };
 }

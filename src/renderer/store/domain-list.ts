@@ -29,6 +29,28 @@ interface DomainListState extends DomainListFilters {
   setPage: (page: number) => void;
   setPicked: (selection: Set<string>) => void;
 }
+function initialFilters(
+  scope: DomainScope = 'registered',
+  ownership: OwnershipFilter = 'all',
+): DomainListFilters {
+  return {
+    scope,
+    ownership,
+    query: '',
+    collection: '',
+    sort: workspaceSort(usePreferences.getState()),
+    account: '',
+    tld: '',
+    expiry: '',
+    folder: '',
+    nameserver: '',
+  };
+}
+
+function resetSelection() {
+  return { page: 1, picked: new Set<string>() };
+}
+
 /** One catalog selection/search survives mode changes and Public page visits. */
 export const useDomainList = create<DomainListState>((set) => ({
   initialized: false,
@@ -44,42 +66,21 @@ export const useDomainList = create<DomainListState>((set) => ({
           },
     ),
   mode: 'manage',
-  scope: 'registered',
-  ownership: 'all',
-  query: '',
-  collection: '',
-  sort: workspaceSort(usePreferences.getState()),
-  account: '',
-  tld: '',
-  expiry: '',
-  folder: '',
-  nameserver: '',
-  page: 1,
-  picked: new Set(),
+  ...initialFilters(),
+  ...resetSelection(),
   startTask: (scope, ownership = 'all') =>
     set({
       initialized: true,
-      scope,
-      ownership,
       mode: scope === 'registered' ? 'manage' : 'publish',
-      query: '',
-      collection: '',
-      sort: workspaceSort(usePreferences.getState()),
-      account: '',
-      tld: '',
-      expiry: '',
-      folder: '',
-      nameserver: '',
-      page: 1,
-      picked: new Set(),
+      ...initialFilters(scope, ownership),
+      ...resetSelection(),
     }),
   setMode: (mode) => set({ mode }),
   setFilters: (patch) =>
     set({
       ...patch,
       ...(patch.scope ? { initialized: true } : {}),
-      page: 1,
-      picked: new Set(),
+      ...resetSelection(),
     }),
   setPage: (page) => set({ page }),
   setPicked: (picked) => set({ picked }),
@@ -88,11 +89,12 @@ export const useDomainList = create<DomainListState>((set) => ({
 // Preferences change the next inventory view while ordinary navigation keeps
 // the user's current filters, sort and selection intact.
 const unsubscribePreferences = usePreferences.subscribe((next, previous) => {
-  if (next.sortKey !== previous.sortKey || next.sortDir !== previous.sortDir)
-    useDomainList.getState().setFilters({ sort: workspaceSort(next) });
-  if (next.pageSize !== previous.pageSize) {
-    useDomainList.getState().setPage(1);
-    useDomainList.getState().setPicked(new Set());
+  const sortChanged =
+    next.sortKey !== previous.sortKey || next.sortDir !== previous.sortDir;
+  if (sortChanged || next.pageSize !== previous.pageSize) {
+    useDomainList
+      .getState()
+      .setFilters(sortChanged ? { sort: workspaceSort(next) } : {});
   }
 });
 if (import.meta.hot) import.meta.hot.dispose(unsubscribePreferences);

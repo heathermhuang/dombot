@@ -1,3 +1,4 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import {
   parkioSourceSchema,
@@ -44,9 +45,5 @@ export const parkioBackupSchema = z
   });
 export type ParkioBackup = z.infer<typeof parkioBackupSchema>;
 export async function hasParkio(db: D1Database) {
-  return !!(await db
-    .prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='parkio_sources'",
-    )
-    .first());
+  return hasSqliteTable(db, 'parkio_sources');
 }

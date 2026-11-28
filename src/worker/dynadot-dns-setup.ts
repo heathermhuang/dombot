@@ -1,6 +1,11 @@
+import { sha256Hex } from '../shared/sha256';
 import { z } from 'zod';
 import { LanderDynadot } from '../core/services/lander-dynadot';
-import { LanderDnsError } from '../core/services/lander-cloudflare';
+import {
+  LanderDnsError,
+  isDnsAdmissionError,
+} from '../core/services/lander-dns-connection';
+import { D1ReadGuard } from './storage/d1-doc-store';
 import { canonicalJson, type DnsSnapshot } from '../shared/lander-connection';
 import {
   dynadotDnsSetupScope,
@@ -10,6 +15,7 @@ import { registrarHostsDns } from '../shared/market-verification';
 import { resolveNameservers } from '../core/dns';
 import { landerRecoverySchema } from './lander-backup';
 import { SalesStore } from './sales-store';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 const oldNameservers = ['a.dns.park.io', 'b.dns.park.io'];
 const normalize = (s: string) => s.toLowerCase().replace(/\.$/, '');
@@ -25,14 +31,7 @@ const nsList = (v: unknown, allowEmpty = false) => {
     throw Error('The registrar did not report the current delegation.');
   return list;
 };
-const sha = async (s: string) =>
-  [
-    ...new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)),
-    ),
-  ]
-    .map((n) => n.toString(16).padStart(2, '0'))
-    .join('');
+const sha = async (s: string) => await sha256Hex(s);
 function scope(env: Env) {
   const s = dynadotDnsSetupScope(
     env.DYNDNS_SETUP_FIXTURE,
@@ -72,36 +71,24 @@ export class DynadotDnsSetup {
       },
     );
     if (!r.ok) throw Error('Public DNSSEC evidence is unavailable.');
-    const reader = r.body?.getReader(),
-      decoder = new TextDecoder();
-    let text = '',
-      bytes = 0;
-    try {
-      if (reader)
-        for (;;) {
-          const c = await reader.read();
-          if (c.done) break;
-          bytes += c.value.length;
-          if (bytes > 65536) throw Error('Oversized DNSSEC evidence.');
-          text += decoder.decode(c.value, { stream: true });
-        }
-      text += decoder.decode();
-      const value = z
-        .object({
-          Status: z.literal(0),
-          Answer: z
-            .array(z.object({ type: z.number() }))
-            .max(256)
-            .optional(),
-        })
-        .parse(JSON.parse(text));
-      if (value.Answer?.some((a) => a.type === 43))
-        throw Error('DNSSEC delegation needs a separate migration review.');
-    } catch (e) {
-      await reader?.cancel().catch(() => {});
-      throw e;
-    }
+    const text = await readBoundedUtf8(
+      r.body,
+      65536,
+      'Oversized DNSSEC evidence.',
+    );
+    const value = z
+      .object({
+        Status: z.literal(0),
+        Answer: z
+          .array(z.object({ type: z.number() }))
+          .max(256)
+          .optional(),
+      })
+      .parse(JSON.parse(text));
+    if (value.Answer?.some((a) => a.type === 43))
+      throw Error('DNSSEC delegation needs a separate migration review.');
   }
+
   /** Fixed-scope, read-only protocol diagnostics. Never returns credentials or
    * record contents, and never creates a receipt, lock or provider mutation. */
   async inspect() {
@@ -280,22 +267,24 @@ export class DynadotDnsSetup {
       throw Error('This request is outside the configured one-domain setup.');
     if (expectedScope && canonicalJson(expectedScope) !== canonicalJson(s))
       throw Error('Gateway and portfolio DNS setup scopes differ.');
-    const fence = async () => {
-      if (
-        canonicalJson(scope(this.env)) !== canonicalJson(s) ||
-        !credentialIdentity ||
-        (await sha(api.credentials().apiKey!)) !== credentialIdentity
-      )
-        throw Error('DNS setup scope or credential changed.');
-      const lock = await store.db
-        .prepare(
-          'SELECT 1 FROM lander_domain_locks WHERE domain_hash=? AND job_id=? AND ordinal=0 AND generation=?',
-        )
-        .bind(domainHash, requestId, requestId)
-        .first();
-      if (!lock) throw Error('DNS setup authority changed.');
-    };
-    const api = new LanderDynadot(s.accountId, this.fetcher, fence);
+    const originalScope = canonicalJson(s);
+    const leaseGuard = new D1ReadGuard(
+      store.db,
+      () =>
+        store.db
+          .prepare(
+            'SELECT 1 FROM lander_domain_locks WHERE domain_hash=? AND job_id=? AND ordinal=0 AND generation=?',
+          )
+          .bind(domainHash, requestId, requestId),
+      () => {
+        try {
+          return canonicalJson(scope(this.env)) === originalScope;
+        } catch {
+          return false;
+        }
+      },
+    );
+    const api = new LanderDynadot(s.accountId, this.fetcher, leaseGuard);
     const credentialIdentity = await sha(api.credentials().apiKey!);
     const retained = await store.db
       .prepare('SELECT sealed FROM lander_recovery_archive WHERE id=?')
@@ -343,7 +332,8 @@ export class DynadotDnsSetup {
       inserted = true;
       // Fence and re-read immediately before the single native append. Never
       // replay an intent, even when a timed-out submission is not yet observable.
-      await fence();
+      if (!(await leaseGuard.isCurrent()))
+        throw Error('DNS setup authority changed.');
       const fresh = z
         .object({ glue_info: z.record(z.string(), z.unknown()) })
         .parse(await api.call(s.domain, '/records'));
@@ -365,6 +355,10 @@ export class DynadotDnsSetup {
         submitted = true;
         await api.call(s.domain, '/records', 'POST', desired);
       } catch (e) {
+        if (isDnsAdmissionError(e)) {
+          submitted = false;
+          throw e;
+        }
         error = e;
       }
       const result = await this.reconcile(

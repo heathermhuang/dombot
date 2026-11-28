@@ -128,8 +128,8 @@ describe('importing domains', () => {
     expect(JSON.stringify(await store.loadAll())).toBe(before);
   });
 
-  it('adds to a synced name without making it imported or asking about it', () => {
-    sync(['example.com']);
+  it('adds to a synced name without making it imported or asking about it', async () => {
+    await sync(['example.com']);
     const plan = apply([
       row('example.com', {
         registration: { expirationDate: '2030-01-01' },
@@ -167,8 +167,8 @@ describe('importing domains', () => {
     });
   });
 
-  it('records a sale from the row, and never replaces one on record', () => {
-    sync(['a.com', 'b.com']);
+  it('records a sale from the row, and never replaces one on record', async () => {
+    await sync(['a.com', 'b.com']);
     setSale({
       domainName: 'b.com',
       saleDate: '2024-01-01',
@@ -191,8 +191,8 @@ describe('importing domains', () => {
     expect(sales.map((e) => e.domain).sort()).toEqual(['a.com', 'b.com']);
   });
 
-  it('ignores Expired, Dropped, Removed and the other old status words', () => {
-    sync(['held.com']);
+  it('ignores Expired, Dropped, Removed and the other old status words', async () => {
+    await sync(['held.com']);
     const plan = apply([
       row('lapsed.com', {
         status: 'ignored',
@@ -242,9 +242,9 @@ describe('importing domains', () => {
     expect(ownershipByDomain(listEvents()).get('sold.com')?.sale).toBeTruthy();
   });
 
-  it('brings a name back from an open removal without a new review', () => {
-    sync(['a.com']);
-    sync([]);
+  it('brings a name back from an open removal without a new review', async () => {
+    await sync(['a.com']);
+    await sync([]);
     expect(openReviews()).toEqual([['removed', 'a.com']]);
     apply([row('a.com', { registration: { registrarLabel: 'Epik' } })]);
     expect(openReviews()).toEqual([]);

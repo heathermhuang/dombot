@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { D1DocStore } from './d1-doc-store';
+import { D1DocStore, openTenantDocuments } from './d1-doc-store';
+import { aesGcmCipher, EncryptedDocStore } from '../../core/storage/encrypted';
+import { deriveEncryptionKey } from '../keys';
 
 // Production SQL against node:sqlite; only the D1 transport is simulated.
 let sqlite: DatabaseSync;
@@ -19,8 +21,16 @@ beforeEach(() => {
           values.map((value, i) => [String(i + 1), value]),
         );
         return {
+          execute() {
+            if (stmt.columns().length) return { results: stmt.all(params) };
+            stmt.run(params);
+            return { results: [] };
+          },
           async run() {
             return stmt.run(params);
+          },
+          async first() {
+            return stmt.get(params) ?? null;
           },
           async all() {
             return { results: stmt.all(params) };
@@ -29,9 +39,17 @@ beforeEach(() => {
       };
       return { ...bind(), bind };
     },
-    async batch(stmts: { run(): Promise<unknown> }[]) {
+    async batch(stmts: { execute(): unknown }[]) {
       batches.push(stmts.length);
-      return Promise.all(stmts.map((s) => s.run()));
+      sqlite.exec('BEGIN');
+      try {
+        const results = stmts.map((statement) => statement.execute());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
     },
   } as unknown as D1Database;
 });
@@ -53,3 +71,319 @@ it('writes many rows in batches, not one query per row', async () => {
   await store.putMany('domain-purchases', [['d0.com', { n: -1 }]]);
   expect((await store.list('domain-purchases'))['d0.com']).toEqual({ n: -1 });
 });
+
+it('opens an existing tenant envelope and preserves its raw migration view', async () => {
+  const root = new Uint8Array(32).fill(42);
+  const original = new D1DocStore(db);
+  const sealed = new EncryptedDocStore(
+    original,
+    await aesGcmCipher(await deriveEncryptionKey(root)),
+  );
+  await sealed.put('settings', 'mcpEnabled', true);
+
+  const { raw, store } = await openTenantDocuments(db, root);
+  expect(await raw.get('settings', 'mcpEnabled')).toEqual(
+    await original.get('settings', 'mcpEnabled'),
+  );
+  expect(await raw.get('settings', 'mcpEnabled')).not.toBe(true);
+  expect(await store.get('settings', 'mcpEnabled')).toBe(true);
+});
+
+it('rejects a collection publication after a same-key change', async () => {
+  const reader = new D1DocStore(db);
+  const writer = new D1DocStore(db);
+  await writer.put('registrar-accounts', 'existing', { label: 'before' });
+
+  await expect(
+    reader.withCollectionSnapshot(['registrar-accounts'], async () => {
+      await reader.loadAll();
+      await writer.put('registrar-accounts', 'existing', { label: 'after' });
+      await reader.putBatch([
+        { ns: 'registrar-accounts', key: 'new', value: { label: 'Fixture' } },
+        { ns: 'registrar-credentials', key: 'new', value: { fixture: true } },
+      ]);
+    }),
+  ).rejects.toThrow(
+    'The document collection changed before the batch was saved.',
+  );
+
+  expect(await reader.list('registrar-accounts')).toEqual({
+    existing: { label: 'after' },
+  });
+  expect(await reader.list('registrar-credentials')).toEqual({});
+});
+
+it('retries an encrypted document update when another store edits the same row', async () => {
+  const root = new Uint8Array(32).fill(12);
+  const reader = await openTenantDocuments(db, root);
+  const writer = await openTenantDocuments(db, root);
+  await writer.store.put('registrar-accounts', 'fixture', { label: 'Before' });
+  let calls = 0;
+  const saved = await reader.store.update!(
+    'registrar-accounts',
+    'fixture',
+    async (current) => {
+      if (++calls === 1)
+        await writer.store.put('registrar-accounts', 'fixture', {
+          label: 'After',
+        });
+      return { ...(current as { label: string }), trackedSince: 20 };
+    },
+  );
+  expect(calls).toBe(2);
+  expect(saved).toEqual({ label: 'After', trackedSince: 20 });
+  expect(await writer.store.get('registrar-accounts', 'fixture')).toEqual(
+    saved,
+  );
+  expect(await writer.raw.get('registrar-accounts', 'fixture')).toMatchObject({
+    __sealed: 1,
+  });
+});
+
+it('retains ciphertext that cannot be opened by a guarded merge', async () => {
+  const { raw, store } = await openTenantDocuments(
+    db,
+    new Uint8Array(32).fill(13),
+  );
+  const damaged = { __sealed: 1, alg: 'aes-gcm', ct: 'AAAA' };
+  await raw.put('registrar-accounts', 'fixture', damaged);
+  expect(
+    await store.update!('registrar-accounts', 'fixture', async () => {
+      throw new Error('Expected the opaque row to be retained');
+    }),
+  ).toBeNull();
+  expect(await raw.get('registrar-accounts', 'fixture')).toEqual(damaged);
+});
+
+it.each(['account', 'unrelated'] as const)(
+  'rechecks a current eligibility collection when a %s toggle races a document merge',
+  async (changed) => {
+    const root = new Uint8Array(32).fill(23);
+    const { store } = await openTenantDocuments(db, root);
+    const { store: writer } = await openTenantDocuments(db, root);
+    await store.put('connections', 'account', { configured: true });
+    await store.put('detail', 'name', { quote: 1 });
+    const condition = await store.captureWriteCondition!([
+      {
+        ns: 'connections',
+        key: 'account',
+        matches: async (row) =>
+          (row as { configured?: boolean })?.configured === true,
+      },
+    ]);
+    expect(condition).not.toBeNull();
+    let calls = 0;
+    const saved = await condition!.update(
+      'detail',
+      'name',
+      async (current) => {
+        if (++calls === 1)
+          await writer.put('enablement', 'disabled', [changed]);
+        return { ...(current as object), nameservers: ['ns.example'] };
+      },
+      {
+        ns: 'enablement',
+        matches: async ({ disabled }) =>
+          !Array.isArray(disabled) || !disabled.includes('account'),
+      },
+    );
+    expect(calls).toBe(changed === 'account' ? 1 : 2);
+    expect(saved).toEqual(
+      changed === 'account'
+        ? null
+        : {
+            value: { quote: 1, nameservers: ['ns.example'] },
+          },
+    );
+    expect(await store.get('detail', 'name')).toEqual(
+      changed === 'account' ? { quote: 1 } : saved?.value,
+    );
+  },
+);
+
+it('checks projected route rows on admission, commit and merge without pinning unrelated labels', async () => {
+  const root = new Uint8Array(32).fill(23);
+  const { store } = await openTenantDocuments(db, root);
+  await store.put('connections', 'account', { credential: 'synthetic' });
+  await store.put('routes', 'selected', { address: 'first', label: 'Before' });
+  const condition = await store.captureWriteCondition!([
+    { ns: 'connections', key: 'account', matches: async (row) => row !== null },
+  ]);
+  expect(condition).not.toBeNull();
+  const projected = [
+    {
+      ns: 'routes',
+      key: 'selected',
+      matches: async (row: unknown) =>
+        (row as { address: string } | null)?.address === 'first',
+    },
+  ];
+  await store.put('routes', 'selected', { address: 'first', label: 'After' });
+  expect(await condition!.isCurrent(projected)).toBe(true);
+  expect(
+    await condition!.commit(
+      [{ ns: 'cache', key: 'detail', value: { version: 1 } }],
+      undefined,
+      projected,
+    ),
+  ).toBe(true);
+  expect(
+    await condition!.update(
+      'cache',
+      'detail',
+      async () => {
+        await store.put('routes', 'selected', {
+          address: 'replacement',
+          label: 'After',
+        });
+        return { version: 2 };
+      },
+      undefined,
+      projected,
+    ),
+  ).toBeNull();
+  expect(await condition!.isCurrent(projected)).toBe(false);
+  expect(await store.get('cache', 'detail')).toEqual({ version: 1 });
+});
+
+it.each(['target', 'dependency'] as const)(
+  'merges against the current target while enforcing the dependency version after a %s edit',
+  async (changed) => {
+    const root = new Uint8Array(32).fill(23);
+    const { store } = await openTenantDocuments(db, root);
+    const { store: writer } = await openTenantDocuments(db, root);
+    await store.put('connections', 'account', { configured: true });
+    await store.put('detail', 'domain', { quote: 1 });
+    const condition = await store.captureWriteCondition!([
+      {
+        ns: 'connections',
+        key: 'account',
+        matches: async (value) =>
+          (value as { configured?: boolean })?.configured === true,
+      },
+    ]);
+    expect(condition).not.toBeNull();
+    let calls = 0;
+    const result = await condition!.update(
+      'detail',
+      'domain',
+      async (current) => {
+        if (++calls === 1) {
+          if (changed === 'target')
+            await writer.put('detail', 'domain', { quote: 2 });
+          else await writer.delete('connections', 'account');
+        }
+        return {
+          ...(current as { quote: number }),
+          nameservers: ['ns.example'],
+        };
+      },
+    );
+    if (changed === 'target') {
+      expect(calls).toBe(2);
+      expect(result).toEqual({
+        value: { quote: 2, nameservers: ['ns.example'] },
+      });
+    } else {
+      expect(calls).toBe(1);
+      expect(result).toBeNull();
+    }
+    expect(await writer.get('detail', 'domain')).toEqual(
+      result?.value ?? { quote: 1 },
+    );
+  },
+);
+
+it.each(['insert', 'replace'] as const)(
+  'rejects publication if the checked collection changes after an intervening %s',
+  async (change) => {
+    const root = new Uint8Array(32).fill(24);
+    const { store } = await openTenantDocuments(db, root);
+    const { store: writer } = await openTenantDocuments(db, root);
+    await store.put('connections', 'fixture', { configured: true });
+    if (change === 'replace')
+      await store.put('market', 'existing', { label: 'Before' });
+    const condition = await store.captureWriteCondition!([
+      {
+        ns: 'connections',
+        key: 'fixture',
+        matches: async (value) => value != null,
+      },
+    ]);
+    expect(condition).not.toBeNull();
+    const published = await condition!.commit(
+      [
+        { ns: 'market', key: 'candidate', value: { registered: true } },
+        { ns: 'sync', key: 'candidate', value: { observed: true } },
+      ],
+      {
+        ns: 'market',
+        matches: async (values) => {
+          expect(values).toEqual(
+            change === 'replace' ? { existing: { label: 'Before' } } : {},
+          );
+          await writer.put('market', 'existing', { label: 'After' });
+          return true;
+        },
+      },
+    );
+    expect(published).toBe(false);
+    expect(await store.list('market')).toEqual({
+      existing: { label: 'After' },
+    });
+    expect(await store.get('sync', 'candidate')).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  'commits two collections and a dependent delete together (competing write: %s)',
+  async (competingWrite) => {
+    const { store } = await openTenantDocuments(
+      db,
+      new Uint8Array(32).fill(32),
+    );
+    const proxy = { ns: 'registrar-proxies', key: 'default' };
+    const attached = { proxyId: 'default' };
+    const detached = { proxyId: null };
+    await store.put(proxy.ns, proxy.key, attached);
+    await store.put('registrar-accounts', 'first', attached);
+    await store.put('market-accounts', 'second', attached);
+    const condition = await store.captureWriteCondition!([
+      { ...proxy, matches: async (value) => value !== null },
+    ]);
+    expect(condition).not.toBeNull();
+
+    const accepted = await condition!.commit(
+      [
+        { ns: 'registrar-accounts', key: 'first', value: detached },
+        { ns: 'market-accounts', key: 'second', value: detached },
+        { ...proxy, delete: true },
+      ],
+      [
+        { ns: 'registrar-accounts', matches: async () => true },
+        {
+          ns: 'market-accounts',
+          matches: async () => {
+            if (competingWrite)
+              await store.put('registrar-accounts', 'third', attached);
+            return true;
+          },
+        },
+      ],
+    );
+
+    expect(accepted).toBe(!competingWrite);
+    expect(await store.get(proxy.ns, proxy.key)).toEqual(
+      competingWrite ? attached : null,
+    );
+    expect(await store.get('registrar-accounts', 'first')).toEqual(
+      competingWrite ? attached : detached,
+    );
+    expect(await store.get('market-accounts', 'second')).toEqual(
+      competingWrite ? attached : detached,
+    );
+    expect(await store.get('registrar-accounts', 'third')).toEqual(
+      competingWrite ? attached : null,
+    );
+  },
+);

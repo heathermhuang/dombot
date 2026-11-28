@@ -31,6 +31,25 @@ export const salesReviewSchema = z
   })
   .strict();
 export type SalesReview = z.infer<typeof salesReviewSchema>;
+
+export interface LanderPublicationTarget {
+  listingId: string;
+  draftRevision: string;
+  publicationRevision: string;
+}
+
+export function matchLanderPublicationReviewItem(
+  review: SalesReview | undefined,
+  target: LanderPublicationTarget,
+) {
+  const item = review?.items.length === 1 ? review.items[0] : null;
+  return item?.id === target.listingId &&
+    item.revision === target.draftRevision &&
+    item.after.revision === target.publicationRevision
+    ? item
+    : null;
+}
+
 export class SalesError extends Error {
   constructor(
     public readonly code: string,
