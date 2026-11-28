@@ -299,6 +299,46 @@ describe('role-scoped email relay grants', () => {
       )?.n,
     ).toBe(0);
   });
+  it('refuses a reply grant that expires before the outbox claim commits', async () => {
+    const fixture = await relayFixture(false);
+    const { now } = (await db
+      .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+      .first<{ now: number }>())!;
+    const expiresAt = now + 500;
+    const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const atomic = store.atomic.bind(store);
+    const delayed = vi
+      .spyOn(store, 'atomic')
+      .mockImplementationOnce(async (statements) => {
+        requestClock.mockRestore();
+        await waitForDeadline(expiresAt);
+        return atomic(statements);
+      });
+    try {
+      expect(
+        await inbox.claim(fixture.notification.id, fixture.notification.lease, {
+          ...fixture.grant,
+          expiresAt,
+        }),
+      ).toBe(false);
+      expect(delayed).toHaveBeenCalledTimes(1);
+      expect(
+        await db
+          .prepare('SELECT claimed_at FROM sales_outbox WHERE id=?')
+          .bind(fixture.notification.id)
+          .first(),
+      ).toEqual({ claimed_at: null });
+      expect(
+        await db
+          .prepare('SELECT token_hash FROM sales_tokens WHERE token_hash=?')
+          .bind(fixture.grant.tokenHash)
+          .first(),
+      ).toBeNull();
+    } finally {
+      requestClock.mockRestore();
+      delayed.mockRestore();
+    }
+  });
   it.each([
     'expired',
     'fresh-link',
@@ -1137,6 +1177,107 @@ describe('durable inquiry and outbox', () => {
     await inbox.remove(first.id, (await inbox.lead(first.id)).revision);
     expect(await inbox.claim(removed.id, removed.lease)).toBe(false);
   });
+  it('uses the D1 clock for outbox eligibility and the new lease lifetime', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const { now } = (await db
+      .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+      .first<{ now: number }>())!;
+    const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now - 120_000);
+    try {
+      const [mail] = await inbox.lease();
+      expect(mail).toBeDefined();
+      const leased = (await db
+        .prepare(
+          'SELECT updated_at,lease_expires_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(mail.id)
+        .first<{ updated_at: number; lease_expires_at: number }>())!;
+      expect(leased.updated_at).toBeGreaterThanOrEqual(now);
+      expect(leased.lease_expires_at - leased.updated_at).toBe(60_000);
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    } finally {
+      requestClock.mockRestore();
+    }
+  });
+  it.each(['claim', 'acknowledgement'] as const)(
+    'rejects an outbox %s that reaches D1 after the delivery lease expires',
+    async (action) => {
+      const page = await live();
+      await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+      const [mail] = await inbox.lease();
+      if (action === 'acknowledgement')
+        expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      const { now } = (await db
+        .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+        .first<{ now: number }>())!;
+      const deadline = now + 1500;
+      await db
+        .prepare('UPDATE sales_outbox SET lease_expires_at=? WHERE id=?')
+        .bind(deadline, mail.id)
+        .run();
+      const read = () =>
+        db
+          .prepare(
+            'SELECT state,claimed_at,provider_receipt FROM sales_outbox WHERE id=?',
+          )
+          .bind(mail.id)
+          .first();
+      const before = await read();
+      const requestClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const target =
+        action === 'claim'
+          ? 'UPDATE sales_outbox SET claimed_at'
+          : 'UPDATE sales_outbox SET state=CASE';
+      let writes = 0;
+      const delayedDb = {
+        prepare(sql: string) {
+          const statement = db.prepare(sql);
+          if (!sql.startsWith(target)) return statement;
+          return {
+            bind(...values: unknown[]) {
+              const bound = statement.bind(...values);
+              return {
+                first: async () => {
+                  writes++;
+                  requestClock.mockRestore();
+                  await waitForDeadline(deadline);
+                  return bound.first();
+                },
+              };
+            },
+          } as D1PreparedStatement;
+        },
+      } as D1Database;
+      const delayed = new SalesInquiryStore(
+        new SalesStore(delayedDb, store.cipher, store.root),
+        inbox.publicBase,
+      );
+      try {
+        if (action === 'claim')
+          expect(await delayed.claim(mail.id, mail.lease)).toBe(false);
+        else
+          await expect(
+            delayed.ack(mail.id, mail.lease, 'accepted', 'fixture-receipt'),
+          ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
+        expect(writes).toBe(1);
+        expect(await read()).toEqual(before);
+        if (action === 'acknowledgement') {
+          const staleClock = vi.spyOn(Date, 'now').mockReturnValue(now);
+          try {
+            await inbox.cleanup();
+          } finally {
+            staleClock.mockRestore();
+          }
+          expect(await read()).toEqual({ ...before, state: 'unknown' });
+        }
+        expect(await inbox.lease()).toEqual([]);
+        expect(await read()).toEqual({ ...before, state: 'unknown' });
+      } finally {
+        requestClock.mockRestore();
+      }
+    },
+  );
   it('fresh-link recovery cancels only unsent obsolete links and preserves unknown delivery evidence', async () => {
     const p = await live(),
       r = await inbox.intake({ ...input(), observedRevision: p.revision }, p),

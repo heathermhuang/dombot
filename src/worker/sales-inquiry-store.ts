@@ -81,6 +81,7 @@ type LeadRow = {
 type InquiryInput = SaleInquiry | UnlistedInquiry;
 const inquiryScope = (input: InquiryInput, listing: string | null) =>
   listing ?? ('domain' in input ? 'unlisted-domain' : '');
+const liveOutboxLease = `sales_outbox.id=? AND sales_outbox.state='leased' AND sales_outbox.lease_token=? AND sales_outbox.lease_expires_at>${SQLITE_NOW_MS}`;
 export class SalesInquiryStore {
   constructor(
     readonly sales: SalesStore,
@@ -971,21 +972,24 @@ export class SalesInquiryStore {
       ),
     ]);
   }
-  async lease(limit = 10) {
-    const now = Date.now();
+  private expireOutboxLeases() {
     // An expired lease may have reached the provider: never automatically resend.
-    await this.db
-      .prepare(
-        "UPDATE sales_outbox SET state='unknown',lease_token=NULL,updated_at=? WHERE state='leased' AND lease_expires_at<=?",
-      )
-      .bind(now, now)
-      .run();
+    return this.db.prepare(
+      `UPDATE sales_outbox SET state='unknown',lease_token=NULL,updated_at=${SQLITE_NOW_MS}
+       WHERE state='leased' AND lease_expires_at<=${SQLITE_NOW_MS}`,
+    );
+  }
+  async lease(limit = 10) {
+    await this.expireOutboxLeases().run();
     const lease = crypto.randomUUID();
     const r = await this.db
       .prepare(
-        "UPDATE sales_outbox SET state='leased',lease_token=?,lease_expires_at=?,claimed_at=NULL,attempts=attempts+1,updated_at=? WHERE id IN (SELECT id FROM sales_outbox WHERE state IN ('queued','retryable') AND due_at<=? ORDER BY due_at,id LIMIT ?) AND state IN ('queued','retryable') RETURNING id,kind,sealed,attempts,lead_id,message_id",
+        `UPDATE sales_outbox SET state='leased',lease_token=?,lease_expires_at=${SQLITE_NOW_MS}+?,
+           claimed_at=NULL,attempts=attempts+1,updated_at=${SQLITE_NOW_MS}
+         WHERE id IN (SELECT id FROM sales_outbox WHERE state IN ('queued','retryable') AND due_at<=${SQLITE_NOW_MS} ORDER BY due_at,id LIMIT ?)
+           AND state IN ('queued','retryable') RETURNING id,kind,sealed,attempts,lead_id,message_id`,
       )
-      .bind(lease, now + 60_000, now, now, Math.min(limit, 10))
+      .bind(lease, 60_000, Math.min(limit, 10))
       .all<{
         id: string;
         kind: string;
@@ -1049,23 +1053,21 @@ export class SalesInquiryStore {
   ): Promise<boolean> {
     const row = await this.db
       .prepare(
-        "SELECT sealed,lead_id,kind FROM sales_outbox WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? AND claimed_at IS NULL",
+        `SELECT sealed,lead_id,kind FROM sales_outbox WHERE ${liveOutboxLease} AND claimed_at IS NULL`,
       )
-      .bind(id, lease, Date.now())
+      .bind(id, lease)
       .first<{ sealed: string; lead_id: string; kind: string }>();
     if (!row) return false;
     const mail = await this.sales.open(row.sealed, mailSchema);
     const recipientHash = mail.recipient
       ? await this.sales.hash('suppression-email', mail.recipient)
       : '';
-    const now = Date.now();
     if (emailRelay) {
       const expectedKind =
         emailRelay.purpose === 'email-owner' ? 'seller-alert' : 'buyer-reply';
       const lead = await this.lead(row.lead_id);
       if (
         row.kind !== expectedKind ||
-        emailRelay.expiresAt <= now ||
         (emailRelay.purpose === 'email-buyer' &&
           emailRelay.participant.toLowerCase() !==
             lead.payload.email.toLowerCase())
@@ -1074,27 +1076,32 @@ export class SalesInquiryStore {
       try {
         await this.sales.atomic([
           ...this.sales.guard(
-            `EXISTS(SELECT 1 FROM sales_outbox o JOIN sales_leads l ON l.id=o.lead_id WHERE o.id=? AND o.state='leased' AND o.lease_token=? AND o.lease_expires_at>${SQLITE_NOW_MS} AND o.claimed_at IS NULL AND l.verification='verified' AND l.status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})`,
+            `EXISTS(SELECT 1 FROM sales_outbox JOIN sales_leads l ON l.id=sales_outbox.lead_id
+               WHERE ${liveOutboxLease} AND sales_outbox.claimed_at IS NULL AND l.verification='verified' AND l.status!='spam')
+             AND ?>${SQLITE_NOW_MS}
+             AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})`,
             [
               id,
               lease,
+              emailRelay.expiresAt,
               await this.sales.hash('suppression-email', lead.payload.email),
             ],
           ),
           this.db
             .prepare(
-              'UPDATE sales_outbox SET claimed_at=?,updated_at=? WHERE id=?',
+              `UPDATE sales_outbox SET claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS} WHERE id=?`,
             )
-            .bind(now, now, id),
+            .bind(id),
           this.db
             .prepare(
-              'INSERT INTO sales_tokens(token_hash,purpose,lead_id,expires_at,grant_id) VALUES(?,?,?,?,?)',
+              `INSERT INTO sales_tokens(token_hash,purpose,lead_id,expires_at,grant_id) VALUES(?,?,?,MIN(?,${SQLITE_NOW_MS}+?),?)`,
             )
             .bind(
               emailRelay.tokenHash,
               emailRelay.purpose,
               row.lead_id,
-              Math.min(emailRelay.expiresAt, now + 7 * 86400_000),
+              emailRelay.expiresAt,
+              7 * 86400_000,
               await this.sales.hash(
                 'email-relay-participant',
                 emailRelay.participant.toLowerCase(),
@@ -1110,9 +1117,15 @@ export class SalesInquiryStore {
     }
     const granted = await this.db
       .prepare(
-        "UPDATE sales_outbox SET claimed_at=?,updated_at=? WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? AND claimed_at IS NULL AND EXISTS(SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam' AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired')) OR (sales_outbox.kind IN ('seller-alert','buyer-reply') AND l.verification='verified'))) AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>?) RETURNING id",
+        `UPDATE sales_outbox SET claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS}
+         WHERE ${liveOutboxLease} AND claimed_at IS NULL
+           AND EXISTS(SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam'
+             AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired'))
+               OR (sales_outbox.kind IN ('seller-alert','buyer-reply') AND l.verification='verified')))
+           AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})
+         RETURNING id`,
       )
-      .bind(now, now, id, lease, now, recipientHash, now)
+      .bind(id, lease, recipientHash)
       .first();
     return !!granted;
   }
@@ -1245,18 +1258,11 @@ export class SalesInquiryStore {
       );
     const r = await this.db
       .prepare(
-        "UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,lease_token=NULL,lease_expires_at=NULL,provider_receipt=?,due_at=?,updated_at=? WHERE id=? AND state='leased' AND lease_token=? AND lease_expires_at>? RETURNING id",
+        `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,
+           lease_token=NULL,lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
+         WHERE ${liveOutboxLease} RETURNING id`,
       )
-      .bind(
-        state,
-        state,
-        receipt,
-        Date.now() + Math.max(60_000, retryAfter),
-        Date.now(),
-        id,
-        lease,
-        Date.now(),
-      )
+      .bind(state, state, receipt, Math.max(60_000, retryAfter), id, lease)
       .first();
     if (!r)
       throw conflict(
@@ -1276,11 +1282,7 @@ export class SalesInquiryStore {
   async cleanup(): Promise<void> {
     const now = Date.now();
     await this.db.batch([
-      this.db
-        .prepare(
-          "UPDATE sales_outbox SET state='unknown',lease_token=NULL,updated_at=? WHERE state='leased' AND lease_expires_at<=?",
-        )
-        .bind(now, now),
+      this.expireOutboxLeases(),
       this.db
         .prepare(
           "DELETE FROM sales_events WHERE lead_id IN (SELECT id FROM sales_leads WHERE (verification='pending' AND created_at<?) OR (verification IN ('verified','expired','blocked') AND updated_at<?))",

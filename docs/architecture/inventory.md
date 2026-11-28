@@ -541,3 +541,7 @@ admission and writers that act on the same states.
 The inquiry store checks current domain control and offer
 freshness in the D1 transaction that creates the inquiry,
 verification token and outbox entry.
+
+The Sales inquiry store owns the outbox lease window,
+send claim and acknowledgement. D1 time governs leasing,
+retry scheduling and the shared unknown-outcome sweep.

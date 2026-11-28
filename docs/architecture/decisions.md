@@ -1805,3 +1805,15 @@ token or outbox entry.
 
 The request timestamp still records creation metadata. Exact
 retries of a previously accepted inquiry return its receipt.
+
+## A148. Sales delivery leases use the D1 clock
+
+The Sales outbox issues leases and calculates retry deadlines
+with the SQLite clock. A single live-lease predicate protects
+ordinary and reply-address claims as well as acknowledgements.
+The reply-address transaction also checks the grant deadline
+before it records the claim and inserts the grant together.
+
+Leasing and maintenance share the same expiry statement.
+An expired lease goes to the existing unknown state and
+remains outside the automatic retry queue.

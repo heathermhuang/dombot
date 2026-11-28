@@ -2487,3 +2487,21 @@
   and acknowledgements until after their delivery lease
   expired. Both still wrote. The work queue records the
   same write-time cutoff for delivery mutations.
+
+## Sales outbox lease mutations use the database clock
+
+- Issuance, claim, acknowledgement and retry scheduling use
+  SQLite time. Leasing and maintenance share the expiry
+  statement, which keeps expired attempts in the existing
+  unknown state. Reply-address claims verify the grant
+  deadline in the same transaction that saves the claim.
+- The Sales and hosted notification suites passed 112 tests.
+  The exact `.148` source passed all four targeted deadline
+  cases, including the maintenance sweep. Architecture,
+  typecheck, lint, D1 lineage, engine verification and
+  seven Worker dry-runs passed. The four packaged Web
+  assets match `.147`. This change adds no migration.
+- Separate portfolio notification fixtures proved a late
+  send claim and an accepted outbox acknowledgement whose
+  event remained pending after retry. The work queue records
+  those two boundaries and the existing recovery contract.
