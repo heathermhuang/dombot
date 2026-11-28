@@ -1427,3 +1427,25 @@
   dry-runs passed. All four Web assets match `.109`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,080
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for direct renewal quotes
+
+- The two-Worker baseline made a Name.com request after disablement and
+  returned late quotes after disablement or credential replacement.
+  The final fixtures send zero requests when already disabled, return
+  an empty held-name result for revoked in-flight quotes, and still
+  return the quote after a label-only rename.
+- The MCP estimate rejects a late live quote and uses the persisted
+  price sources. A retained quote keeps its original age, and a purged
+  per-name quote gives way to the saved shopper rate. The exact route
+  retains the Namecheap premium match, and neither path writes pricing.
+- A separate authenticated two-Worker fixture confirmed a hydrated
+  Name.com detail refresh still sent one request, returned detail, and
+  published it after the account was disabled. Live detail admission
+  is the next scope.
+- Final Node 22 verification passed 1,086 tests across 55 files with
+  one default skip. Engine `.111` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.110`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,080
+  import edges and no runtime or type-inclusive cycles.

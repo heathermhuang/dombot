@@ -52,6 +52,15 @@ export function readEntry<T>(
   return (stores[ns].get(key) as CacheEntry<T> | undefined) ?? null;
 }
 
+/** Read a committed entry without replacing the request's cached view. */
+export async function readPersistedCacheEntry<T>(
+  ns: CacheNamespace,
+  key: string,
+): Promise<CacheEntry<T> | null> {
+  const entry = await stores[ns].readPersistedKey(key);
+  return (entry as CacheEntry<T> | undefined) ?? null;
+}
+
 /** Every cached entry in a namespace, keyed as stored. */
 export function readAll<T>(ns: CacheNamespace): Record<string, CacheEntry<T>> {
   return stores[ns].all() as Record<string, CacheEntry<T>>;

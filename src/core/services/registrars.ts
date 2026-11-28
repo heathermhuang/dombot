@@ -121,10 +121,12 @@ import {
   mergeCacheEntry,
   readAll,
   readEntry,
+  readPersistedCacheEntry,
   type CacheEntry,
 } from './cache';
 import {
   resolvePricing,
+  resolvePersistedPricing,
   prepareRegistrarPriceRemoval,
   prepareTldRate,
   usesPerNameQuote,
@@ -2141,6 +2143,60 @@ export function getPortfolioPricing(): Record<string, RenewalPricing> {
   return out;
 }
 
+/** Qualify live quote results against the same connection used to send them. */
+async function readDirectRenewalQuote(
+  { registrar, id: accountId }: RegistrarAccount,
+  domain: string,
+  kind: 'held-name' | 'estimate',
+): Promise<RenewalQuote | null | 'discarded'> {
+  const exactPremium = kind === 'held-name' && registrar === 'namecheap';
+  let client: RegistrarClient;
+  try {
+    client = getRegistrarClient(registrar, accountId);
+  } catch (error) {
+    if (exactPremium) throw error;
+    console.warn(`[pricing] ${registrar} getPricing(${domain}) failed`, error);
+    return null;
+  }
+
+  const generation = generations.get(accountId) ?? 0;
+  const pending = captureRegistrarCredentialCondition(accountId);
+  const condition = pending && (await pending);
+  if (condition === null) return 'discarded';
+  const observation = registrarObservation(
+    accountId,
+    () => generation,
+    condition,
+  );
+  if (!(await observation.isCurrent())) return 'discarded';
+
+  const options =
+    kind === 'held-name' ? { retries: 0, timeout: 15_000 } : undefined;
+  let quote: RenewalQuote | null;
+  try {
+    if (exactPremium) {
+      const rows = await client.checkAvailability([domain], options);
+      const match = rows.find((row) => toAscii(row.domainName) === domain);
+      quote = match?.premium
+        ? { renewal: match.renewalPrice ?? null, currency: 'USD' }
+        : null;
+    } else {
+      quote = await fetchRenewalQuote(
+        registrar,
+        domain,
+        accountId,
+        options,
+        undefined,
+        client,
+      );
+    }
+  } catch (error) {
+    if (!(await observation.isCurrent())) return 'discarded';
+    throw error;
+  }
+  return (await observation.isCurrent()) ? quote : 'discarded';
+}
+
 /** Current registrar quote for a held name, with no fallback or cache write. */
 export async function getRegistrarRenewalQuote(
   target: DomainTarget,
@@ -2166,21 +2222,9 @@ export async function getRegistrarRenewalQuote(
     );
   }
 
-  const options = { retries: 0, timeout: 15_000 };
-  let quote: RenewalQuote | null;
-  if (registrar === 'namecheap') {
-    const rows = await getRegistrarClient(
-      registrar,
-      accountId,
-    ).checkAvailability([domain], options);
-    const match = rows.find((row) => toAscii(row.domainName) === domain);
-    quote = match?.premium
-      ? { renewal: match.renewalPrice ?? null, currency: 'USD' }
-      : null;
-  } else {
-    quote = await fetchRenewalQuote(registrar, domain, accountId, options);
-  }
+  const quote = await readDirectRenewalQuote(account, domain, 'held-name');
   if (
+    quote === 'discarded' ||
     quote?.renewal == null ||
     !Number.isFinite(quote.renewal) ||
     quote.renewal < 0 ||
@@ -2204,23 +2248,28 @@ export async function getRenewalPriceLive(
   domain: string,
   accountId?: string,
 ): Promise<RenewalPricing> {
-  accountId = resolveDomainAccount(name, domain, accountId).id;
+  const account = resolveDomainAccount(name, domain, accountId);
+  accountId = account.id;
   const live =
     name === 'godaddy' || usesPerNameQuote(name, tldOf(domain))
-      ? await fetchRenewalQuote(name, domain, accountId)
+      ? await readDirectRenewalQuote(account, domain, 'estimate')
       : null;
-  // Without a live quote, use the one Sync stored (a Namecheap premium, say).
-  const cached = readEntry<DetailRecord>(
-    'detail',
-    detailKey(accountId, domain),
-  )?.data;
-  const validLive = live?.renewal != null ? live : null;
-  const quote = validLive ?? cached?.renewalQuote;
+  // A concurrent edit can retire persisted estimates as well as the in-flight quote.
+  const discarded = live === 'discarded';
+  const read = discarded ? readPersistedCacheEntry : readEntry;
+  const [cached, inventory] = await Promise.all([
+    read<DetailRecord>('detail', detailKey(accountId, domain)),
+    read<RegistrarPortfolioEntry>('portfolio', accountId),
+  ]);
+  const validLive = !discarded && live?.renewal != null ? live : null;
+  const quote = validLive ?? cached?.data.renewalQuote;
+  const estimate = discarded
+    ? await resolvePersistedPricing(name, domain, quote, accountId)
+    : resolvePricing(name, domain, quote, accountId);
   return observedPricing(
-    { ...resolvePricing(name, domain, quote, accountId), accountId },
-    validLive ? Date.now() : cached?.renewalQuoteFetchedAt,
-    readEntry<RegistrarPortfolioEntry>('portfolio', accountId)?.data
-      .lastSyncedAt,
+    { ...estimate, accountId },
+    validLive ? Date.now() : cached?.data.renewalQuoteFetchedAt,
+    inventory?.data.lastSyncedAt,
   );
 }
 

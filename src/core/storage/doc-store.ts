@@ -115,7 +115,7 @@ export class MemoryDocStore implements DocStore {
   }
 
   async get(ns: string, key: string): Promise<unknown | null> {
-    return structuredClone(this.ns(ns).get(key) ?? null);
+    return structuredClone(this.data.get(ns)?.get(key) ?? null);
   }
 
   async readCheckedFingerprint({

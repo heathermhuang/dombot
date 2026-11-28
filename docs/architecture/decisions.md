@@ -1072,3 +1072,17 @@ self-hosted lease and inventory snapshot guard. The guard advances its
 local snapshot only when the conditional batch actually wrote. The
 hosted coordinator, provider pacing, retries and cooldowns retain their
 existing authority.
+
+## A100. Direct renewal quote reads share registrar observation
+
+The held-name quote and the live part of the MCP estimate check the same
+captured connection and persisted enablement before sending and before
+accepting a result. The held-name route returns its existing empty result
+when admission is lost. Namecheap continues to require a matching
+per-name premium result for that route.
+
+After admission is lost, the estimate reads the committed inventory,
+per-name quote, override, portal observation and shopper rate. The same
+selector owns both hydrated and persisted estimates. Existing evidence
+retains its age and an invalidated cache entry drops out of selection.
+Neither direct quote path writes quote caches.

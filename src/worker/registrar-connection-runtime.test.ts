@@ -2689,6 +2689,121 @@ it.each(['before send', 'before response', 'unrelated account'] as const)(
   20_000,
 );
 
+it.each([
+  'disable before dispatch',
+  'disable during response',
+  'rotate during response',
+  'rename during response',
+] as const)(
+  'reads an exact registrar quote only from the current connection during %s',
+  async (scenario) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const beforeDispatch = scenario === 'disable before dispatch';
+    let observing = false;
+    let requests = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const synced = await api('one', 'syncRegistrar', [
+          'namecom',
+          'namecom',
+        ]);
+        expect(synced.status).toBe(200);
+        await synced.body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const cached = await store.get(
+          'registrar-details',
+          'namecom:fixture.ai',
+        );
+        observing = true;
+        const pending = api(
+          'one',
+          'getRegistrarRenewalQuote',
+          [
+            {
+              registrar: 'namecom',
+              accountId: 'namecom',
+              domainName: 'fixture.ai',
+            },
+          ],
+          beforeDispatch,
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw Error('Expected the quote request to pause');
+            }),
+          ]);
+          let changed: Response;
+          if (scenario === 'rotate during response') {
+            changed = await api('two', 'saveRegistrarCredentials', [
+              'namecom',
+              { username: 'fixture', apiToken: 'replacement' },
+              'namecom',
+            ]);
+          } else if (scenario === 'rename during response') {
+            changed = await api('two', 'renameRegistrarAccount', [
+              'namecom',
+              'Renamed',
+            ]);
+          } else {
+            changed = await api('two', 'setRegistrarEnabled', [
+              'namecom',
+              false,
+              'namecom',
+            ]);
+          }
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+          release.resolve();
+          const response = await pending;
+          expect(response.status).toBe(200);
+          const { result } = await response.json<{ result: unknown }>();
+          expect(requests).toBe(beforeDispatch ? 0 : 1);
+          if (scenario === 'rename during response') {
+            expect(result).toMatchObject({
+              domain: 'fixture.ai',
+              renewal: 80,
+              source: 'api',
+            });
+          } else {
+            expect(result).toBeNull();
+          }
+          expect(
+            await store.get('registrar-details', 'namecom:fixture.ai'),
+          ).toEqual(scenario === 'rotate during response' ? null : cached);
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      async (read) => {
+        if (read !== 'quote' || !observing) return;
+        requests++;
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);
+
 it('merges concurrent enable and disable updates from two Workers', async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

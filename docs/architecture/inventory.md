@@ -311,3 +311,8 @@ ownership follow-ups, and scheduled renewal quotes. The credential
 condition and current account eligibility jointly control cache writes.
 Self-hosted quote writes also keep their lease and inventory snapshot
 guard in the same D1 transaction.
+
+Direct held-name renewal quotes and MCP live estimates share registrar
+observation admission. Pricing owns one precedence rule for hydrated
+and committed estimates. Detail and portfolio cache owners supply the
+committed rows when a live estimate loses admission.
