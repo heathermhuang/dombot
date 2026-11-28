@@ -74,8 +74,11 @@ export class EncryptedDocStore implements DocStore {
         const condition = await capture(this.openChecks(checks, sealed));
         return (
           condition && {
-            isCurrent: (projected) =>
-              condition.isCurrent(projected && this.openChecks(projected)),
+            isCurrent: (projected, guard) =>
+              condition.isCurrent(
+                projected && this.openChecks(projected),
+                guard,
+              ),
             fingerprint: async (ns, key) => {
               const check = checks.find(
                 (candidate) => candidate.ns === ns && candidate.key === key,

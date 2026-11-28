@@ -1341,3 +1341,20 @@ error. That inspection never permits a send. Cache projection and
 confirmed receipts retain their connection checks after a claim is
 lost. Expired targets remain eligible for existing reconciliation
 without replaying the provider operation.
+
+## A118. Admit native DNS writes against lease and connection together
+
+Native DNS dispatch accepts a host-owned read guard. D1 executes the
+guard and the document-version predicate in one transaction on the
+same binding, then rechecks the time bound. The portable store keeps
+its single-writer behavior. A separate lease read can classify a denial
+and cannot authorize a send. [D1 batch transactions](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+
+Lander jobs guard lease identity, generation, deadline and the captured
+job phase. Intent checkpoints and step saves also check that phase, so
+a previous forward step cannot overwrite a newly requested restore. A
+definite denial can clear its exact unsent intent when the original
+lease still owns that checkpoint. The scoped Dynadot initialization
+checks its domain lock and the live
+configured scope through the same dispatch path. Recovery continues
+to preserve confirmed receipts and reconcile uncertain submissions.

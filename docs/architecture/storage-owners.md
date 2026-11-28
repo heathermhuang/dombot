@@ -43,7 +43,7 @@ namespaces, including two with both flags.
 | `rdap-creation-retries`          | [core/services/registry-creation.ts](../../src/core/services/registry-creation.ts#L9)      | Yes   | —     |
 | `rdap-lookups`                   | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L15) | Yes   | —     |
 | `registrar-accounts`             | [core/services/accounts.ts](../../src/core/services/accounts.ts#L45)                       | —     | —     |
-| `registrar-credentials`          | [core/services/credentials.ts](../../src/core/services/credentials.ts#L32)                 | —     | —     |
+| `registrar-credentials`          | [core/services/credentials.ts](../../src/core/services/credentials.ts#L33)                 | —     | —     |
 | `registrar-details`              | [core/services/cache.ts](../../src/core/services/cache.ts#L34)                             | Yes   | —     |
 | `registrar-domains`              | [core/services/cache.ts](../../src/core/services/cache.ts#L33)                             | Yes   | —     |
 | `registrar-last-sync`            | [core/services/domain-history.ts](../../src/core/services/domain-history.ts#L75)           | —     | —     |

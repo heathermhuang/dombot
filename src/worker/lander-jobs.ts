@@ -20,6 +20,7 @@ import {
   LanderDnsError,
   isDnsAdmissionError,
 } from '../core/services/lander-dns-connection';
+import { D1ReadGuard } from './storage/d1-doc-store';
 import {
   discoverLanderZone,
   landerDnsProvider,
@@ -548,6 +549,16 @@ export class LanderJobs {
     if (!r) return;
     const p = await this.store.open(r.sealed, payloadSchema),
       j = await this.job(r.job_id);
+    const leaseGuard = new D1ReadGuard(
+      this.store.db,
+      () =>
+        this.store.db
+          .prepare(
+            'SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>? AND j.state=?',
+          )
+          .bind(r.job_id, r.ordinal, r.generation, lease, Date.now(), j.state),
+      () => r.lease_until > Date.now(),
+    );
     const save = async (
       state: string,
       reason: string | null = null,
@@ -555,7 +566,7 @@ export class LanderJobs {
     ) => {
       await this.store.db
         .prepare(
-          'UPDATE lander_items SET state=?,sealed=?,reason=?,due_at=?,lease=NULL,lease_until=0 WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>?',
+          'UPDATE lander_items SET state=?,sealed=?,reason=?,due_at=?,lease=NULL,lease_until=0 WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)',
         )
         .bind(
           state,
@@ -567,26 +578,41 @@ export class LanderJobs {
           r.generation,
           lease,
           Date.now(),
+          j.state,
         )
         .run();
     };
+    const staleGeneration = () =>
+      new SalesError(
+        'STALE_GENERATION',
+        'Connection generation or approval changed.',
+        409,
+      );
     const fence = async () => {
-      if (
-        !(await this.store.db
-          .prepare(
-            "SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>? AND j.state IN ('preparing','running','restoring')",
-          )
-          .bind(r.job_id, r.ordinal, r.generation, lease, Date.now())
-          .first())
-      )
-        throw new SalesError(
-          'STALE_GENERATION',
-          'Connection generation or approval changed.',
-          409,
-        );
+      if (!(await leaseGuard.isCurrent())) throw staleGeneration();
+    };
+    const persistDnsIntent = async () => {
+      const intent = await this.store.seal(p);
+      const saved = await this.store.db
+        .prepare(
+          'UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)',
+        )
+        .bind(
+          intent,
+          r.job_id,
+          r.ordinal,
+          r.generation,
+          lease,
+          Date.now(),
+          j.state,
+        )
+        .run();
+      if (saved.meta.changes !== 1) throw staleGeneration();
+      return intent;
     };
     let confirmedDnsWrite = false;
     const submitDns = async (
+      intent: string,
       send: () => Promise<void>,
       clearUnsentIntent: () => void,
     ) => {
@@ -594,7 +620,26 @@ export class LanderJobs {
         await send();
         confirmedDnsWrite = true;
       } catch (error) {
-        if (isDnsAdmissionError(error)) clearUnsentIntent();
+        if (isDnsAdmissionError(error)) {
+          clearUnsentIntent();
+          // A newer phase owns the step state. Clear only this unsent intent
+          // while the original lease and exact checkpoint still match.
+          await this.store.db
+            .prepare(
+              'UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>? AND sealed=? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state<>?)',
+            )
+            .bind(
+              await this.store.seal(p),
+              r.job_id,
+              r.ordinal,
+              r.generation,
+              lease,
+              Date.now(),
+              intent,
+              j.state,
+            )
+            .run();
+        }
         throw error;
       }
     };
@@ -765,7 +810,11 @@ export class LanderJobs {
             'The listing or public terms changed. Review a fresh connection.',
             409,
           );
-        const provider = landerDnsProvider(plan.snapshot, this.fetcher, fence);
+        const provider = landerDnsProvider(
+          plan.snapshot,
+          this.fetcher,
+          leaseGuard,
+        );
         if (j.state !== 'restoring' && !this.dnsAllowed(plan.snapshot))
           throw new SalesError(
             'DNS_PROVIDER_UNQUALIFIED',
@@ -899,19 +948,9 @@ export class LanderJobs {
               return;
             }
             p.restoreIntent = index;
-            await this.store.db
-              .prepare(
-                'UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND lease=? AND lease_until>?',
-              )
-              .bind(
-                await this.store.seal(p),
-                r.job_id,
-                r.ordinal,
-                lease,
-                Date.now(),
-              )
-              .run();
+            const intent = await persistDnsIntent();
             await submitDns(
+              intent,
               () =>
                 provider.write(current, {
                   before: seen.record,
@@ -1005,19 +1044,9 @@ export class LanderJobs {
             const previousWrite = p.write;
             p.write = { index, state: 'intent' };
             // Persist intent before submission, retaining the finite claim.
-            await this.store.db
-              .prepare(
-                'UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND lease=? AND lease_until>?',
-              )
-              .bind(
-                await this.store.seal(p),
-                r.job_id,
-                r.ordinal,
-                lease,
-                Date.now(),
-              )
-              .run();
+            const intent = await persistDnsIntent();
             await submitDns(
+              intent,
               () => provider.write(current, change),
               () => {
                 p.write = previousWrite;

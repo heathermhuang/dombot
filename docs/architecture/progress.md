@@ -1841,3 +1841,26 @@
   dry-runs passed. All four Web assets match `.129`, both migration
   streams are unchanged and the graph has 717 sources, 3,098 edges
   and no runtime or type-inclusive cycles.
+
+## Native DNS lease and connection admission
+
+- Two real Lander job fixtures sent a DNS write in the baseline
+  after either a lease release or a move to restore during connection
+  admission. Both now stop before provider handoff. The restore
+  state survives the previous worker, and the exact unsent intent
+  can be cleared while that worker still owns the captured lease.
+- The scoped Dynadot initialization rejects lock removal and an
+  expired scope before submission. Workerd fixtures cover the same
+  database binding across requests, rotation before handoff and
+  preservation of confirmed responses.
+- A separate Lander job probe edited the listing during the combined
+  lease and connection check. The original approved plan still sent
+  a DNS write. Pinning the draft and publication revision at this
+  boundary is next.
+- Final Node 22 verification covered 82 files with 1,586 passes and one
+  default skip, including the final 99 native DNS tests. Engine
+  `.131` provenance, architecture, lint, typecheck, D1 lineage,
+  security, Relay, Demo, site and seven Worker dry-runs passed.
+  All four Web assets match `.130`, both migration streams are
+  unchanged and the dependency graph has 717 sources, 3,104 edges,
+  and no runtime or type-inclusive cycles.

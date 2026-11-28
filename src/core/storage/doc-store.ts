@@ -42,9 +42,18 @@ export interface DocUpdateResult {
   value: unknown | null;
 }
 
+/** Host authority that can be checked alongside a stored document version. */
+export interface DocReadGuard {
+  isLive(): boolean;
+  isCurrent(): Promise<boolean>;
+}
+
 /** A captured document version that can admit a dependent write. */
 export interface DocWriteCondition {
-  isCurrent(checks?: readonly DocWriteCheck[]): Promise<boolean>;
+  isCurrent(
+    checks?: readonly DocWriteCheck[],
+    guard?: DocReadGuard,
+  ): Promise<boolean>;
   fingerprint(ns: string, key: string): Promise<string | null>;
   commit(
     changes: readonly DocChange[],

@@ -1,3 +1,4 @@
+import type { DocReadGuard } from '../storage/doc-store';
 import { listAccounts } from './accounts';
 import { getStoredCredentials } from './credentials';
 import { isRegistrarEnabled } from './registrar-state';
@@ -8,11 +9,11 @@ import type { DnsSnapshot } from '../../shared/lander-connection';
 export function landerDnsProvider(
   snapshot: Pick<DnsSnapshot, 'provider' | 'accountId'>,
   fetcher: typeof fetch = fetch,
-  fence?: () => Promise<void>,
+  lease?: DocReadGuard,
 ) {
   return snapshot.provider === 'dynadot'
-    ? new LanderDynadot(snapshot.accountId, fetcher, fence)
-    : new LanderCloudflare(snapshot.accountId, fetcher, fence);
+    ? new LanderDynadot(snapshot.accountId, fetcher, lease)
+    : new LanderCloudflare(snapshot.accountId, fetcher, lease);
 }
 export async function discoverLanderZone(
   domain: string,

@@ -1,3 +1,4 @@
+import type { DocReadGuard } from '../storage/doc-store';
 import { sha256Hex } from '../../shared/sha256';
 import { encodeBase64 } from '../../shared/base64.mjs';
 import { z } from 'zod';
@@ -44,7 +45,7 @@ export class LanderDynadot {
   constructor(
     readonly accountId: string,
     readonly fetcher: typeof fetch = fetch,
-    fence?: () => Promise<void>,
+    lease?: DocReadGuard,
   ) {
     this.connection = landerDnsConnection(
       accountId,
@@ -52,7 +53,7 @@ export class LanderDynadot {
       (credentials) => Boolean(credentials.apiKey && credentials.apiSecret),
       'Connect the enabled Dynadot account controlling this domain.',
       fetcher,
-      fence,
+      lease,
     );
     // Run admission from the paced transport's send callback, after its queue.
     this.send = createDynadotFetch(this.connection.send);

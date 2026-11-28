@@ -20,6 +20,7 @@ import { LanderCloudflare } from '../core/services/lander-cloudflare';
 import { LanderDynadot } from '../core/services/lander-dynadot';
 import { SalesStore } from './sales-store';
 import { LanderJobs } from './lander-jobs';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { emptySale } from '../shared/hosted-sales';
 import type {
   NativeDnsRecord,
@@ -366,6 +367,125 @@ describe('durable exact lander manifests and recovery', () => {
           state: 'dns',
           dnsProgress: { verified: 1, tracked: 1 },
         });
+      }
+    },
+    12000,
+  );
+  it.each(['release the lease', 'request restore'] as const)(
+    'stops a real Lander write if another request can %s during connection admission',
+    async (action) => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let armed = false;
+      let waiting = false;
+      const connectionDb = new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare')
+            return (sql: string) => {
+              const statement = target.prepare(sql);
+              if (!sql.startsWith('SELECT value FROM docs WHERE ns'))
+                return statement;
+              return new Proxy(statement, {
+                get(query, method) {
+                  if (method === 'bind')
+                    return (...values: unknown[]) => {
+                      const bound = query.bind(...values);
+                      if (
+                        armed === false ||
+                        waiting ||
+                        values[0] !== 'registrars' ||
+                        values[1] !== 'disabled'
+                      )
+                        return bound;
+                      return new Proxy(bound, {
+                        get(prepared, method) {
+                          if (method === 'first')
+                            return async () => {
+                              const captured = await prepared.first();
+                              waiting = true;
+                              entered.resolve();
+                              await release.promise;
+                              return captured;
+                            };
+                          const value = Reflect.get(prepared, method, prepared);
+                          return typeof value === 'function'
+                            ? value.bind(prepared)
+                            : value;
+                        },
+                      });
+                    };
+                  const value = Reflect.get(query, method, query);
+                  return typeof value === 'function'
+                    ? value.bind(query)
+                    : value;
+                },
+              });
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      const { store: documents } = await openTenantDocuments(
+        connectionDb,
+        store.root,
+      );
+      await documents.put('registrar-credentials', 'cloudflare', {
+        apiToken: 'fixture-secret',
+        accountId: account,
+      });
+      configureStore(documents);
+      await hydrateStores();
+      jobs = new LanderJobs(
+        new SalesStore(connectionDb, store.cipher, store.root),
+        observation,
+        fetcher,
+      );
+      const { id, review } = await prepared();
+      await jobs.approve(id, review.digest!);
+      const write = LanderCloudflare.prototype.write;
+      vi.spyOn(LanderCloudflare.prototype, 'write').mockImplementationOnce(
+        function (this: LanderCloudflare, snapshot, change) {
+          armed = true;
+          return write.call(this, snapshot, change);
+        },
+      );
+      const work = tick();
+      try {
+        await Promise.race([
+          entered.promise,
+          work.then(() => {
+            throw new Error('Expected the DNS authority read to pause.');
+          }),
+        ]);
+        expect(writes).toBe(0);
+        if (action === 'release the lease') {
+          await db
+            .prepare(
+              'UPDATE lander_items SET lease=NULL,lease_until=0 WHERE job_id=?',
+            )
+            .bind(id)
+            .run();
+        } else {
+          const recovery = new LanderJobs(store, observation, fetcher);
+          await recovery.restore(id);
+        }
+        release.resolve();
+        await work;
+        expect(writes).toBe(0);
+        if (action === 'request restore') {
+          const checkpoint = await db
+            .prepare('SELECT state,sealed FROM lander_items WHERE job_id=?')
+            .bind(id)
+            .first<{ state: string; sealed: string }>();
+          expect(checkpoint?.state).toBe('restore');
+          expect(
+            JSON.parse(await store.cipher.open(checkpoint!.sealed)),
+          ).not.toHaveProperty('write');
+        }
+      } finally {
+        release.resolve();
+        await Promise.allSettled([work]);
       }
     },
     12000,

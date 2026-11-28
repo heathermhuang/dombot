@@ -1,4 +1,5 @@
 import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
+import type { DocReadGuard } from '../storage/doc-store';
 import { accountById, registrarRouteSnapshot } from './accounts';
 import { getStoredCredentials } from './credentials';
 import { captureRoutedRegistrarAuthority } from './registrar-authority';
@@ -31,7 +32,7 @@ export function landerDnsConnection(
   configured: (credentials: RegistrarCredentials) => boolean,
   accountError: string,
   fetcher: typeof fetch,
-  fence?: () => Promise<void>,
+  lease?: DocReadGuard,
 ) {
   const resolve = () => {
     const account = accountById(accountId);
@@ -52,13 +53,19 @@ export function landerDnsConnection(
   };
   let captured: ReturnType<typeof captureAuthority> | undefined;
   const capture = () => (captured ??= captureAuthority());
-  async function requireCurrent() {
+  async function requireCurrent(guard?: DocReadGuard) {
     const selected = await capture();
-    if (!(await selected.authority?.isCurrent()))
+    if (!(await selected.authority?.isCurrent([], guard).catch(() => false))) {
+      if (guard && !(await guard.isCurrent().catch(() => false)))
+        throw new LanderDnsError(
+          'DNS_LEASE',
+          'The connection lease is no longer valid. No DNS request was sent.',
+        );
       throw new LanderDnsError(
         'DNS_CONNECTION',
         'The DNS account connection changed. Review the current account before continuing.',
       );
+    }
     return selected;
   }
   return {
@@ -69,17 +76,9 @@ export function landerDnsConnection(
     send: async (input: RequestInfo | URL, init?: RequestInit) => {
       const { proxy } = await capture();
       const admit = async () => {
-        if (fence && (init?.method ?? 'GET') !== 'GET') {
-          try {
-            await fence();
-          } catch {
-            throw new LanderDnsError(
-              'DNS_LEASE',
-              'The connection lease is no longer valid. No DNS request was sent.',
-            );
-          }
-        }
-        await requireCurrent();
+        await requireCurrent(
+          (init?.method ?? 'GET') === 'GET' ? undefined : lease,
+        );
       };
       return proxy
         ? sendThroughProxy(proxy, String(input), init ?? {}, admit)

@@ -29,26 +29,42 @@ beforeAll(async () => {
       import {LanderCloudflare} from './src/core/services/lander-cloudflare';
       import {LanderDynadot} from './src/core/services/lander-dynadot';
       import {LanderDnsError} from './src/core/services/lander-dns-connection';
-      import {openTenantDocuments} from './src/worker/storage/d1-doc-store';
+      import {D1ReadGuard,openTenantDocuments} from './src/worker/storage/d1-doc-store';
       import {MemoryDocStore} from './src/core/storage/doc-store';
       import {configureStore,hydrateStores} from './src/core/storage/namespace';
       import {createAccount} from './src/core/services/accounts';
+      let cachedDocuments;
       export default {async fetch(request, env) {
         try {
           const url = new URL(request.url), path = url.pathname; const transport = url.searchParams.has('explicit') ? fetch : undefined;
           if (path === '/hosting') return Response.json(await new LanderHosting(env,transport).zoneCall('/custom_hostnames'));
+          if (path === '/cached-authority') {
+            cachedDocuments ??= await openTenantDocuments(env.DB, new Uint8Array(32).fill(8));
+            configureStore(cachedDocuments.store);
+            await hydrateStores();
+            const lease = new D1ReadGuard(env.DB, () => env.DB.prepare('SELECT 1'));
+            return Response.json(await new LanderCloudflare('cloudflare',transport,lease).call('/zones','POST'));
+          }
           if (path.startsWith('/authority/')) {
-            const { store } = await openTenantDocuments(env.DB, new Uint8Array(32).fill(8));
+            const mode = url.searchParams.get('mode');
+            const db = mode === 'before-write' ? new Proxy(env.DB, {
+              get(target, property) {
+                if (property === 'batch') return async (statements) => {
+                  await fetch('https://fixture-gate.internal/pause');
+                  return target.batch(statements);
+                };
+                const value = Reflect.get(target, property, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+              },
+            }) : env.DB;
+            const { store } = await openTenantDocuments(db, new Uint8Array(32).fill(8));
             configureStore(store);
             await hydrateStores();
-            const mode = url.searchParams.get('mode');
             const method = mode.startsWith('read') ? 'GET' : 'POST';
-            const fence = async () => {
-              if (mode === 'before-write') await fetch('https://fixture-gate.internal/pause');
-            };
+            const lease = new D1ReadGuard(db, () => db.prepare('SELECT 1'));
             const result = path.endsWith('cloudflare')
-              ? await new LanderCloudflare('cloudflare',transport,fence).call('/zones',method)
-              : await new LanderDynadot('dynadot',transport,fence).call('fixture.example','/records',method);
+              ? await new LanderCloudflare('cloudflare',transport,lease).call('/zones',method)
+              : await new LanderDynadot('dynadot',transport,lease).call('fixture.example','/records',method);
             return Response.json({ result });
           }
           configureStore(new MemoryDocStore()); await hydrateStores();
@@ -111,6 +127,14 @@ beforeAll(async () => {
                   })
                 : Response.json({ code: 200, data: ['synthetic receipt'] });
             }
+            if (
+              u.hostname === 'api.cloudflare.com' &&
+              request.method === 'POST'
+            )
+              return Response.json({
+                success: true,
+                result: ['synthetic receipt'],
+              });
             expect(request.method).toBe('GET');
             if (u.hostname === 'cloudflare-dns.com') {
               dnssecReads++;
@@ -178,6 +202,23 @@ it.each(['', '?explicit=1'])(
     expect(r.status).toBe(200);
   },
 );
+
+it('admits a same-database lease with tenant documents reused across Worker requests', async () => {
+  await documents.put('registrar-credentials', 'cloudflare', {
+    apiToken: 'synthetic',
+    accountId: cloudflareId,
+  });
+  for (let request = 0; request < 2; request++) {
+    const result = await runtime.dispatchFetch(
+      'https://fixture.internal/cached-authority',
+    );
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({
+      success: true,
+      result: ['synthetic receipt'],
+    });
+  }
+});
 
 describe.each(['cloudflare', 'dynadot'] as const)(
   '%s native DNS admission',

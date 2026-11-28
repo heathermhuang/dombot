@@ -5,6 +5,7 @@ import type {
   DocChange,
   DocCollectionCheck,
   DocPut,
+  DocReadGuard,
   DocStore,
   DocUpdate,
   DocUpdateResult,
@@ -78,6 +79,21 @@ const PUT_BATCH_SIZE = 100;
 export class DocumentCollectionChanged extends Error {
   constructor() {
     super('The document collection changed before the batch was saved.');
+  }
+}
+
+/** A host-owned SELECT that can share a transaction with document admission. */
+export class D1ReadGuard implements DocReadGuard {
+  constructor(
+    readonly db: D1Database,
+    readonly prepare: () => D1PreparedStatement,
+    readonly isLive: () => boolean = () => true,
+  ) {}
+
+  async isCurrent(): Promise<boolean> {
+    return (
+      this.isLive() && Boolean(await this.prepare().first()) && this.isLive()
+    );
   }
 }
 
@@ -176,13 +192,27 @@ export class D1DocStore implements DocStore {
     const originals = await this.captureRows(checks);
     if (!originals) return null;
     const versions = JSON.stringify(originals);
-    const isCurrent: DocWriteCondition['isCurrent'] = async (projected) => {
+    const isCurrent: DocWriteCondition['isCurrent'] = async (
+      projected,
+      guard,
+    ) => {
       const expected = projected?.length
         ? await this.collectVersions(originals, undefined, projected)
         : versions;
+      if (expected === null) return false;
+      const admission = this.versionAdmission(expected);
+      if (!guard) return Boolean(await admission.first());
+      if (
+        !(guard instanceof D1ReadGuard) ||
+        guard.db !== this.db ||
+        !guard.isLive()
+      )
+        return false;
+      const results = await this.db.batch([admission, guard.prepare()]);
       return (
-        expected !== null &&
-        Boolean(await this.versionAdmission(expected).first())
+        results.length === 2 &&
+        results.every((result) => result.results.length > 0) &&
+        guard.isLive()
       );
     };
     const commit: DocWriteCondition['commit'] = async (

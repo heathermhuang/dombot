@@ -2,6 +2,7 @@ import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
 import { CREDENTIALS_NAMESPACE } from '../storage/names';
 import type {
   DocChange,
+  DocReadGuard,
   DocWriteCheck,
   DocWriteCondition,
 } from '../storage/doc-store';
@@ -51,9 +52,9 @@ export async function captureRegistrarConnection(
   const localCurrent = () => store.get(id) === credentials;
   if (original === null || !localCurrent()) return null;
   const condition: DocWriteCondition | undefined = original && {
-    isCurrent: async (checks = []) =>
+    isCurrent: async (checks = [], guard) =>
       stillSelected() &&
-      (await original.isCurrent([...projected, ...checks])) &&
+      (await original.isCurrent([...projected, ...checks], guard)) &&
       stillSelected(),
     fingerprint: (ns, key) => original.fingerprint(ns, key),
     commit: async (changes, collection, checks = []) =>
@@ -69,15 +70,19 @@ export async function captureRegistrarConnection(
   };
   return {
     condition,
-    isCurrent: async (checks: readonly DocWriteCheck[] = []) =>
+    isCurrent: async (
+      checks: readonly DocWriteCheck[] = [],
+      guard?: DocReadGuard,
+    ) =>
       (condition
-        ? await condition.isCurrent(checks)
+        ? await condition.isCurrent(checks, guard)
         : stillSelected() &&
           (await matchPersistedDocuments([
             ...projected,
             ...checks,
             ...(credentials ? [check] : []),
           ])) &&
+          (!guard || (await guard.isCurrent())) &&
           stillSelected()) && localCurrent(),
     async version(): Promise<string | null> {
       const version = await readNamespaceFingerprint(check, condition);

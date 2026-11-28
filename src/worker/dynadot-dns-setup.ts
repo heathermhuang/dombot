@@ -5,6 +5,7 @@ import {
   LanderDnsError,
   isDnsAdmissionError,
 } from '../core/services/lander-dns-connection';
+import { D1ReadGuard } from './storage/d1-doc-store';
 import { canonicalJson, type DnsSnapshot } from '../shared/lander-connection';
 import {
   dynadotDnsSetupScope,
@@ -266,22 +267,24 @@ export class DynadotDnsSetup {
       throw Error('This request is outside the configured one-domain setup.');
     if (expectedScope && canonicalJson(expectedScope) !== canonicalJson(s))
       throw Error('Gateway and portfolio DNS setup scopes differ.');
-    const fence = async () => {
-      if (
-        canonicalJson(scope(this.env)) !== canonicalJson(s) ||
-        !credentialIdentity ||
-        (await sha(api.credentials().apiKey!)) !== credentialIdentity
-      )
-        throw Error('DNS setup scope or credential changed.');
-      const lock = await store.db
-        .prepare(
-          'SELECT 1 FROM lander_domain_locks WHERE domain_hash=? AND job_id=? AND ordinal=0 AND generation=?',
-        )
-        .bind(domainHash, requestId, requestId)
-        .first();
-      if (!lock) throw Error('DNS setup authority changed.');
-    };
-    const api = new LanderDynadot(s.accountId, this.fetcher, fence);
+    const originalScope = canonicalJson(s);
+    const leaseGuard = new D1ReadGuard(
+      store.db,
+      () =>
+        store.db
+          .prepare(
+            'SELECT 1 FROM lander_domain_locks WHERE domain_hash=? AND job_id=? AND ordinal=0 AND generation=?',
+          )
+          .bind(domainHash, requestId, requestId),
+      () => {
+        try {
+          return canonicalJson(scope(this.env)) === originalScope;
+        } catch {
+          return false;
+        }
+      },
+    );
+    const api = new LanderDynadot(s.accountId, this.fetcher, leaseGuard);
     const credentialIdentity = await sha(api.credentials().apiKey!);
     const retained = await store.db
       .prepare('SELECT sealed FROM lander_recovery_archive WHERE id=?')
@@ -329,7 +332,8 @@ export class DynadotDnsSetup {
       inserted = true;
       // Fence and re-read immediately before the single native append. Never
       // replay an intent, even when a timed-out submission is not yet observable.
-      await fence();
+      if (!(await leaseGuard.isCurrent()))
+        throw Error('DNS setup authority changed.');
       const fresh = z
         .object({ glue_info: z.record(z.string(), z.unknown()) })
         .parse(await api.call(s.domain, '/records'));

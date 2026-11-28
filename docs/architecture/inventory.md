@@ -399,3 +399,8 @@ privacy and nameserver updates as well as paid operations.
 The bulk runner supplies one durable claim projection to registrar and
 market dispatch. The claim stays outside the post-response publication
 condition so an already confirmed provider result can still be recorded.
+
+Native DNS combines its saved registrar authority with a host-owned
+D1 lease SELECT in the final transaction. Lander jobs retain ownership
+of phase checks and intent, and the scoped Dynadot initialization
+retains ownership of its lock and deadline.

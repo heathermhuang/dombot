@@ -373,8 +373,9 @@ it('requires a new review when the exact approved credential changes', async () 
   expect(writes).toHaveLength(0);
 });
 it('fences the lease immediately before an external mutation', async () => {
-  const p = new LanderDynadot('dynadot', fetcher, async () => {
-      throw Error('lease expired');
+  const p = new LanderDynadot('dynadot', fetcher, {
+      isLive: () => false,
+      isCurrent: async () => false,
     }),
     s = await p.snapshot(domain),
     c = planLanderDns(s, hosts, 'generation')[0];
