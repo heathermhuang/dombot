@@ -231,7 +231,7 @@ describe('market jobs', () => {
 
   it('runs alongside a registrar bulk job', async () => {
     await startMarketBulk(push('a1', 'a.com'), { kind: 'delete' });
-    const registrar = startBulk(
+    const registrar = await startBulk(
       [{ registrar: 'dynadot', domainName: 'b.com', accountId: 'dynadot' }],
       { kind: 'autoRenew', enabled: true },
     );

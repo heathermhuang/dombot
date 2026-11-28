@@ -287,3 +287,9 @@ the job runner binds each command to it before dispatch.
 Market bulk execution also claims its pending slice in the job row before
 dispatch. The same row owns cancellation, expiry recovery and outcome
 settlement across Worker instances.
+
+Registrar bulk now uses the same persisted claim owner, expiry and dispatch
+check as market bulk. Its runner owns provider pacing, per-occurrence
+settlement and session-only result data. The domain operation service
+checks the claim after its asynchronous preflight, and domain history owns
+confirmed operation facts even when a job receipt has already been recovered.

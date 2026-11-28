@@ -2503,3 +2503,201 @@ it.each(['cancel while active', 'recover after expiry'] as const)(
   },
   20_000,
 );
+
+it('claims a queued registrar target once across concurrent Workers', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  await withFixture(
+    async ({ db, api }) => {
+      const setup = await api('one', 'saveRegistrarCredentials', [
+        'namecom',
+        { username: 'fixture', apiToken: 'synthetic' },
+        'namecom',
+      ]);
+      expect(setup.status).toBe(200);
+      await setup.body?.cancel();
+      const inventory = await api('one', 'syncRegistrar', [
+        'namecom',
+        'namecom',
+      ]);
+      expect(inventory.status).toBe(200);
+      await inventory.body?.cancel();
+      const start = await api('one', 'startBulk', [
+        [
+          {
+            registrar: 'namecom',
+            accountId: 'namecom',
+            domainName: 'fixture.ai',
+          },
+        ],
+        { kind: 'autoRenew', enabled: true },
+      ]);
+      expect(start.status).toBe(200);
+      const {
+        result: { id },
+      } = await start.json<{ result: { id: string } }>();
+      const attempts = [
+        api('one', 'stepBulk', [id], true),
+        api('two', 'stepBulk', [id], true),
+      ];
+      try {
+        await Promise.race([
+          entered.promise,
+          ...attempts.map((attempt) =>
+            attempt.then((r) => {
+              throw Error('Expected both hydrated steps: ' + r.status);
+            }),
+          ),
+        ]);
+        expect(writes).toBe(0);
+        release.resolve();
+        const results = await Promise.all(attempts);
+        const statuses = results.map((r) => r.status);
+        await Promise.all(results.map((r) => r.body?.cancel()));
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        expect(statuses).toEqual([200, 200]);
+        expect(writes).toBe(1);
+        expect(await store.get('bulk-jobs', 'job')).toMatchObject({
+          status: 'done',
+          counts: { ok: 1, cancelled: 0 },
+        });
+      } finally {
+        release.resolve();
+        await Promise.allSettled(attempts);
+      }
+    },
+    undefined,
+    async (count) => {
+      if (count === 2) entered.resolve();
+      await release.promise;
+    },
+    async (read) => {
+      if (read === 'domain control') writes++;
+    },
+  );
+}, 20000);
+
+it('keeps an expired registrar claim unknown while recording its late confirmed history', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  await withFixture(
+    async ({ db, api }) => {
+      const setup = await api('one', 'saveRegistrarCredentials', [
+        'namecom',
+        { username: 'fixture', apiToken: 'synthetic' },
+        'namecom',
+      ]);
+      expect(setup.status).toBe(200);
+      await setup.body?.cancel();
+      const inventory = await api('one', 'syncRegistrar', [
+        'namecom',
+        'namecom',
+      ]);
+      expect(inventory.status).toBe(200);
+      await inventory.body?.cancel();
+      const start = await api('one', 'startBulk', [
+        [
+          {
+            registrar: 'namecom',
+            accountId: 'namecom',
+            domainName: 'fixture.ai',
+          },
+        ],
+        { kind: 'autoRenew', enabled: true },
+      ]);
+      expect(start.status).toBe(200);
+      const {
+        result: { id },
+      } = await start.json<{ result: { id: string } }>();
+      const sending = api('one', 'stepBulk', [id]);
+      try {
+        await Promise.race([
+          entered.promise,
+          sending.then(() => {
+            throw Error('Expected the claimed provider request');
+          }),
+        ]);
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const claimed = (await store.get('bulk-jobs', 'job')) as {
+          claim: { id: string; expiresAt: number };
+        };
+        const checkedAt = Date.now();
+        const contender = await api('two', 'stepBulk', [id]);
+        expect(contender.status).toBe(200);
+        const live = await contender.json<{
+          result: { job: { status: string }; nextAt: number };
+        }>();
+        expect(live.result).toMatchObject({
+          job: { status: 'running', results: [] },
+        });
+        expect(live.result.nextAt).toBeGreaterThanOrEqual(checkedAt);
+        expect(live.result.nextAt).toBeLessThanOrEqual(Date.now() + 5000);
+        expect(live.result.nextAt).toBeLessThan(claimed.claim.expiresAt);
+        expect(writes).toBe(1);
+        await store.put('bulk-jobs', 'job', {
+          ...claimed,
+          claim: { ...claimed.claim, expiresAt: 1 },
+        });
+        const recovery = await api('two', 'stepBulk', [id]);
+        expect(recovery.status).toBe(200);
+        const recovered = await recovery.json<{
+          result: { job: { status: string } };
+        }>();
+        expect(recovered.result.job).toMatchObject({
+          status: 'done',
+          results: [
+            {
+              status: 'cancelled',
+              message: expect.stringContaining('outcome unknown'),
+            },
+          ],
+        });
+        release.resolve();
+        const completed = await sending;
+        expect(completed.status).toBe(200);
+        await completed.body?.cancel();
+        expect(writes).toBe(1);
+        const final = await store.get('bulk-jobs', 'job');
+        expect(final).toMatchObject({
+          status: 'done',
+          counts: { ok: 0, cancelled: 1 },
+          results: [
+            {
+              status: 'cancelled',
+              message: expect.stringContaining('outcome unknown'),
+            },
+          ],
+        });
+        expect(final).not.toHaveProperty('claim');
+        expect(Object.values(await store.list('domain-events'))).toContainEqual(
+          expect.objectContaining({
+            type: 'changed',
+            domain: 'fixture.ai',
+            accountId: 'namecom',
+            setting: 'autoRenew',
+            after: true,
+          }),
+        );
+      } finally {
+        release.resolve();
+        await Promise.allSettled([sending]);
+      }
+    },
+    undefined,
+    undefined,
+    async (read) => {
+      if (read !== 'domain control') return;
+      writes++;
+      entered.resolve();
+      await release.promise;
+    },
+  );
+}, 20000);

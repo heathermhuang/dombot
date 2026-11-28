@@ -1000,3 +1000,17 @@ preserves a cancellation made during the request. Expired or legacy
 in-flight targets recover as unknown and stay out of the queue. A late
 response cannot replace a recovered outcome. Explicit rate-limit responses
 keep their existing retry contract.
+
+## A96. Registrar steps share the durable bulk claim protocol
+
+Registrar and market steps use the same persisted claim protocol and
+five-minute recovery window. Reattaching clients recheck at most five
+seconds after observing a live claim. A registrar step preserves its provider
+lanes and settles each selected occurrence independently. Dispatch checks the
+persisted claim before sending, including after asynchronous preflight.
+Cancellation and recovery preserve settled results. Expired and legacy
+in-flight occurrences receive an unknown outcome and stay out of the queue.
+A late confirmed response can still contribute domain history while the
+recovered job receipt stays fixed. Authorization codes and other
+session-only result data never enter the job document. Desktop startup
+continues to close interrupted registrar jobs and resume eligible market work.

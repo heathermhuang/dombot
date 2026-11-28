@@ -445,7 +445,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     async (targets, op) => startBulk(targets, op),
   ),
   cancelBulk: method(z.tuple([z.string()]), async (jobId) => {
-    cancelBulk(jobId);
+    await cancelBulk(jobId);
   }),
   getBulkJob: method(none, async () => getBulkJob()),
   stepBulk: method(z.tuple([z.string()]), async (jobId) => stepBulk(jobId)),

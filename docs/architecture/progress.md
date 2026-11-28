@@ -1328,3 +1328,33 @@
   dry-runs passed. Both D1 migration streams have an empty diff. The
   architecture graph has 713 sources, 3,078 import edges and zero cycles
   including types.
+
+## Durable registrar bulk step claims
+
+- The previous source sent two synthetic Name.com auto-renew requests
+  for a single queued occurrence across two Workers. The regression now
+  observes one request and one successful durable result.
+- Market and registrar slices share persisted claim handling. Registrar
+  results remain visible item by item, including duplicated selections.
+  The expiry regression verifies that a competing Worker recovers an
+  unknown outcome and that a late confirmed response still records domain
+  history. Reattaching clients recheck live claims within five seconds.
+  Authorization codes remain available only in the live session.
+- A separate authenticated two-Worker probe queued an auto-renew
+  operation, replaced the Name.com token and then advanced the job.
+  The synthetic provider observed one command with the replacement
+  token, and the durable result reported success. Enqueue-time
+  registrar connection authority is the next scope.
+- The broad local Node 22 run passed 1,016 tests across 50 files with
+  one default skip. After shortening the reattach interval, nine affected
+  files passed and one unit assertion still expected the lease expiry.
+  The corrected expectation covers both the short interval and recovery
+  at expiry, and all 45 tests in the three bulk and HTTP unit files passed
+  on rerun. The three targeted claim and dispatch regressions also passed.
+- Final engine `.105` provenance, architecture, lint, typecheck, Demo,
+  site, security, Relay, changelog and seven Worker dry-runs passed.
+  The final engine contains the corrected regression. Its Worker payload
+  matches the tested `.104` after normalizing version and provenance,
+  and all four Web assets match `.102`. Both D1 migration streams have
+  an empty diff. The graph has 713 source files, 3,078 import edges and
+  zero runtime or type-inclusive cycles.

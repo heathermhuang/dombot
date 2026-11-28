@@ -2754,6 +2754,7 @@ export interface DomainControlConnection {
   accountId: string;
   condition?: DocWriteCondition;
   isCurrent(): Promise<boolean>;
+  authorize?: () => Promise<void>;
 }
 
 /** Keep the connection used by a registrar operation through any later readback. */
@@ -2894,6 +2895,7 @@ export async function setPrivacyCached(
         message: `Couldn’t find your public IP address, which ${registrars[name].displayName} records when contact details go public. Check your connection and try again.`,
       };
     }
+    await connection.authorize?.();
   }
   const result = await getRegistrarClient(name, accountId).setPrivacy(
     domainName,

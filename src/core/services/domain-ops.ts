@@ -72,6 +72,8 @@ import {
 export interface ApplyOptions {
   /** Abort in-flight requests (bulk cancel). */
   signal?: AbortSignal;
+  /** Verify that the durable bulk claim still owns this target. */
+  beforeSend?: () => Promise<boolean>;
   /**
    * Skip the per-op `portfolioChanged` broadcast. The bulk runner sets this and
    * broadcasts once at the end; the inline and MCP paths leave it off so an
@@ -143,11 +145,26 @@ export async function applyDomainOp(
     // of unknown outcome took effect, and what a setting was before.
     const before = cachedDomain(target);
     const known = knownSettings(before, account.id, target.domainName);
+    const { beforeSend } = opts;
+    const authorize =
+      beforeSend &&
+      (async () => {
+        if (!(await beforeSend()))
+          throw new AbortError(
+            'The bulk job no longer owns this target. No request was sent.',
+          );
+      });
+    if (authorize) await authorize();
     let connection: Promise<DomainControlConnection> | undefined;
     const seen: Seen = {
       known,
+      authorize,
       connection: () =>
-        (connection ??= prepareDomainControlConnection(account.id)),
+        (connection ??= (async () => {
+          const prepared = await prepareDomainControlConnection(account.id);
+          if (authorize) await authorize();
+          return { ...prepared, authorize };
+        })()),
     };
     let result: DomainOpResult;
     try {
@@ -208,6 +225,7 @@ export async function applyDomainOp(
  * after), in place of the one the op implies.
  */
 interface Seen {
+  authorize?: () => Promise<void>;
   connection(): Promise<DomainControlConnection>;
   charge?: ConfirmedRenewal['charge'];
   change?: SettingChange | null;
@@ -604,6 +622,7 @@ async function dispatch(
         ...f,
         url: expandTemplate(f.url, domainName),
       }));
+      await seen.authorize?.();
       return fromResult(
         await client.setDomainForwarding(domainName, forwards, request),
       );
@@ -623,6 +642,7 @@ async function dispatch(
         ...f,
         forwardTo: expandTemplate(f.forwardTo, domainName),
       }));
+      await seen.authorize?.();
       return fromResult(
         await client.setEmailForwarding(domainName, forwards, request),
       );
@@ -688,6 +708,7 @@ async function dispatch(
         after: next.map(dnsRecordLine),
       };
       // Say what was added, not the registrar's "records updated".
+      await seen.authorize?.();
       const r = await client.setDnsRecords(domainName, next, request);
       const there = op.values.length - missing.length;
       const added = `Added ${missing.length === 1 ? 'a TXT record' : `${missing.length} TXT records`}${there ? ` (${there} already there)` : ''}`;

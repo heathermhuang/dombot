@@ -197,6 +197,23 @@ describe('applyDomainOp — happy paths and patches', () => {
     expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
   });
 
+  it('rechecks the bulk claim after preparing a registrar connection', async () => {
+    const beforeSend = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const result = await applyDomainOp(
+      target,
+      { kind: 'autoRenew', enabled: true },
+      { beforeSend },
+    );
+    expect(result).toMatchObject({
+      status: 'cancelled',
+      message: expect.stringContaining('No request was sent'),
+    });
+    expect(setAutoRenewCached).not.toHaveBeenCalled();
+  });
+
   it('privacy: ok with {privacy} patch', async () => {
     setPrivacyCached.mockResolvedValue(ok());
     const r = await applyDomainOp(target, { kind: 'privacy', enabled: false });

@@ -434,7 +434,7 @@ describe('multi-account storage, routing and portable migration', () => {
       { amount: '19', currency: 'USD' },
     ]);
     expect(getPortfolioPricing()[domainKey(target)].renewal).toBe(19);
-    const job = startBulk([target], {
+    const job = await startBulk([target], {
       kind: 'nameservers',
       nameservers: ['ns.company.com'],
     });
@@ -688,7 +688,7 @@ describe('multi-account storage, routing and portable migration', () => {
 
   it('never reroutes an old queued job to a newly-added account after the default is removed', async () => {
     const company = await twoAccounts();
-    const job = startBulk(
+    const job = await startBulk(
       [{ registrar: 'dynadot', domainName: 'personal.com' }],
       { kind: 'renew', years: 1 },
     );
