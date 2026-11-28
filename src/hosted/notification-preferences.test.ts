@@ -122,6 +122,304 @@ beforeEach(async () => {
     .bind(await tokenHash(session), user, Date.now() + 600_000, Date.now())
     .run();
 });
+async function configureReceiptRecovery(reminders: boolean) {
+  const now = Date.now();
+  env.NOTIFICATION_MAIL_ENABLED = reminders ? 'true' : 'false';
+  env.EMAIL_DELIVERY_VERIFIED = 'true';
+  env.EMAIL_FROM = 'accounts@mail.domains.domains';
+  env.WORKSPACES = JSON.stringify([
+    { id: workspace, binding: 'WORKSPACE_0', label: 'Sample' },
+  ]);
+  env.GATEWAY_KEYS = JSON.stringify({
+    [workspace]: 'synthetic-notification-proof'.repeat(3),
+  });
+  await db.batch([
+    db
+      .prepare(
+        'INSERT INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
+      )
+      .bind(workspace, recipientEmailHash(env, email), now),
+    db
+      .prepare(
+        'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
+      )
+      .bind(
+        workspace,
+        recipientEmailHash(env, email),
+        crypto.randomUUID(),
+        JSON.stringify({
+          ...notificationDefaults,
+          renewalReminders: reminders,
+          weeklyOverview: false,
+        }),
+        now,
+      ),
+  ]);
+  const send = vi.fn();
+  env.EMAIL = { send } as unknown as SendEmail;
+  return send;
+}
+
+async function recordRecoveryFixture(
+  state: string,
+  ackState: 'pending' | null,
+) {
+  const id = crypto.randomUUID(),
+    envelope = crypto.randomUUID(),
+    lease = crypto.randomUUID();
+  const receipt = state === 'accepted' ? 'fixture-provider-receipt' : null;
+  await db
+    .prepare(
+      "INSERT INTO notification_attempts(attempt_id,workspace_id,envelope_id,lease_token,kind,state,provider_receipt,created_at,updated_at,ack_state,ack_due_at) VALUES(?,?,?,?,'urgent',?,?,?,?,?,?)",
+    )
+    .bind(
+      id,
+      workspace,
+      envelope,
+      lease,
+      state,
+      receipt,
+      1,
+      1,
+      ackState,
+      ackState ? 1 : null,
+    )
+    .run();
+  return { id, body: { id: envelope, lease, state, receipt } };
+}
+
+it.each([
+  ['accepted', false, null],
+  ['retryable', true, 'pending'],
+  ['suppressed', false, 'pending'],
+  ['unknown', false, 'pending'],
+] as const)(
+  'reconciles a persisted %s outcome with reminders %s',
+  async (state, reminders, ackState) => {
+    const send = await configureReceiptRecovery(reminders);
+    const attempt = await recordRecoveryFixture(state, ackState);
+    const timedOut = await recordRecoveryFixture('unknown', null);
+    const operations: string[] = [];
+    const acknowledgements: unknown[] = [];
+    env.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        const operation = new URL(request.url).pathname.split('/').at(-1)!;
+        operations.push(operation);
+        if (operation === 'ack') acknowledgements.push(await request.json());
+        return operation === 'lease'
+          ? Response.json({ item: null })
+          : Response.json({ ok: true });
+      },
+    } as Fetcher;
+    await drainNotifications(env);
+    expect(acknowledgements).toEqual([attempt.body]);
+    expect(operations).toEqual(
+      reminders ? ['ack', 'prepare', 'lease'] : ['ack'],
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      await db
+        .prepare(
+          'SELECT state,ack_state,ack_due_at FROM notification_attempts WHERE attempt_id=?',
+        )
+        .bind(attempt.id)
+        .first(),
+    ).toEqual({
+      state: state === 'accepted' ? 'acknowledged' : state,
+      ack_state: 'acknowledged',
+      ack_due_at: null,
+    });
+    expect(
+      await db
+        .prepare(
+          'SELECT ack_state FROM notification_attempts WHERE attempt_id=?',
+        )
+        .bind(timedOut.id)
+        .first('ack_state'),
+    ).toBeNull();
+  },
+);
+
+it('recovers a newly accepted send after acknowledgement fails and sending is disabled', async () => {
+  const send = await configureReceiptRecovery(true);
+  send.mockResolvedValue({ messageId: 'fixture-provider-receipt' });
+  const id = crypto.randomUUID(),
+    lease = crypto.randomUUID();
+  const acknowledgements: unknown[] = [];
+  let reachable = false;
+  env.WORKSPACE_0 = {
+    fetch: async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/ack')) {
+        acknowledgements.push(await request.json());
+        return reachable
+          ? Response.json({ ok: true })
+          : new Response(null, { status: 503 });
+      }
+      if (path.endsWith('/lease'))
+        return Response.json({
+          item: {
+            id,
+            lease,
+            mail: {
+              kind: 'weekly',
+              count: 1,
+              at: Date.now(),
+              rows: [
+                {
+                  domain: 'sample.example',
+                  date: '2026-12-01',
+                  autoRenew: false,
+                  stale: false,
+                  imported: false,
+                  observedAt: Date.now(),
+                  price: null,
+                  account: 'Sample',
+                  failure: null,
+                },
+              ],
+            },
+          },
+        });
+      return Response.json({ ok: true });
+    },
+  } as Fetcher;
+  await expect(drainNotificationWorkspace(env, workspace)).rejects.toThrow(
+    'Portfolio notification service unavailable.',
+  );
+  const outcome = () =>
+    db
+      .prepare(
+        'SELECT state,ack_state,provider_receipt FROM notification_attempts WHERE envelope_id=?',
+      )
+      .bind(id)
+      .first();
+  expect(await outcome()).toEqual({
+    state: 'accepted',
+    ack_state: 'pending',
+    provider_receipt: 'fixture-provider-receipt',
+  });
+  expect(
+    await db
+      .prepare(
+        'SELECT last_weekly_at FROM notification_preferences WHERE workspace_id=?',
+      )
+      .bind(workspace)
+      .first('last_weekly_at'),
+  ).not.toBeNull();
+  reachable = true;
+  env.NOTIFICATION_MAIL_ENABLED = 'false';
+  await db
+    .prepare(
+      'UPDATE notification_attempts SET ack_due_at=0 WHERE envelope_id=?',
+    )
+    .bind(id)
+    .run();
+  await drainNotifications(env);
+  expect(await outcome()).toEqual({
+    state: 'acknowledged',
+    ack_state: 'acknowledged',
+    provider_receipt: 'fixture-provider-receipt',
+  });
+  const acknowledgement = {
+    id,
+    lease,
+    state: 'accepted',
+    receipt: 'fixture-provider-receipt',
+  };
+  expect(acknowledgements).toEqual([acknowledgement, acknowledgement]);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('settles a pending record already acknowledged by an older gateway', async () => {
+  const send = await configureReceiptRecovery(false);
+  const attempt = await recordRecoveryFixture('acknowledged', 'pending');
+  const fetch = vi.fn();
+  env.WORKSPACE_0 = { fetch } as unknown as Fetcher;
+  await drainNotifications(env);
+  expect(
+    await db
+      .prepare(
+        'SELECT state,ack_state,ack_due_at FROM notification_attempts WHERE attempt_id=?',
+      )
+      .bind(attempt.id)
+      .first(),
+  ).toEqual({
+    state: 'acknowledged',
+    ack_state: 'acknowledged',
+    ack_due_at: null,
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('backs off failed acknowledgement transport and settles other saved receipts', async () => {
+  const send = await configureReceiptRecovery(false);
+  const delayed = await recordRecoveryFixture('retryable', 'pending');
+  const rejected = await recordRecoveryFixture('failed', 'pending');
+  const accepted = await recordRecoveryFixture('accepted', 'pending');
+  const operations: unknown[] = [];
+  let reachable = false;
+  env.WORKSPACE_0 = {
+    fetch: async (request: Request) => {
+      expect(new URL(request.url).pathname.endsWith('/ack')).toBe(true);
+      const body = (await request.json()) as { id: string };
+      operations.push(body);
+      if (body.id === delayed.body.id && !reachable)
+        return new Response(null, { status: 503 });
+      return Response.json({ ok: body.id !== rejected.body.id });
+    },
+  } as Fetcher;
+  const read = (id: string) =>
+    db
+      .prepare(
+        'SELECT state,ack_state,ack_due_at FROM notification_attempts WHERE attempt_id=?',
+      )
+      .bind(id)
+      .first();
+  await expect(drainNotifications(env)).rejects.toThrow(
+    'Some portfolio notifications need attention.',
+  );
+  expect(operations).toHaveLength(3);
+  expect(await read(delayed.id)).toMatchObject({
+    state: 'retryable',
+    ack_state: 'pending',
+  });
+  expect(
+    await db
+      .prepare(
+        'SELECT ack_due_at FROM notification_attempts WHERE attempt_id=?',
+      )
+      .bind(delayed.id)
+      .first('ack_due_at'),
+  ).toBeGreaterThan(Date.now());
+  expect(await read(rejected.id)).toEqual({
+    state: 'failed',
+    ack_state: 'rejected',
+    ack_due_at: null,
+  });
+  expect(await read(accepted.id)).toEqual({
+    state: 'acknowledged',
+    ack_state: 'acknowledged',
+    ack_due_at: null,
+  });
+  await drainNotifications(env);
+  expect(operations).toHaveLength(3);
+  reachable = true;
+  await db
+    .prepare('UPDATE notification_attempts SET ack_due_at=0 WHERE attempt_id=?')
+    .bind(delayed.id)
+    .run();
+  await drainNotifications(env);
+  expect(operations.slice(3)).toEqual([delayed.body]);
+  expect(await read(delayed.id)).toEqual({
+    state: 'retryable',
+    ack_state: 'acknowledged',
+    ack_due_at: null,
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
 describe('hosted notification preferences and admission', () => {
   it('does not apply notification body limits to unrelated gateway uploads', async () => {
     const parent = new Hono<{ Bindings: HostedEnv }>();

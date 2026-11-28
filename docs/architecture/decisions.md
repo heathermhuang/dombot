@@ -1832,3 +1832,20 @@ write rolls back the acknowledgement. An exact receipt retry
 also repairs pending events left by older versions. Pre-send
 acknowledgements require a live lease while an exact retry of
 an already recorded outcome still returns its receipt status.
+
+## A150. Hosted notification acknowledgement recovery is independent of sending
+
+The control ledger stores the classified provider outcome and
+its acknowledgement status. Gateway migration `0030` adds
+the acknowledgement queue, and backfills legacy accepted,
+retryable and failed outcomes with known provider provenance.
+Legacy unknown and suppressed outcomes retain their original
+ambiguity. Rows from an older gateway during rollout remain
+eligible on the same provenance rule.
+
+A scheduled pass replays up to five exact outcomes for open
+workspaces. Opt-out and the mail gate govern sending and do
+not prevent acknowledgement recovery. Transport failures keep
+their receipt pending with a five-minute delay. Explicit tenant
+rejection is retained as a separate resolution. No recovery path
+opens a delivery claim or calls the provider.

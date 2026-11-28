@@ -155,6 +155,93 @@ export function notificationFailure(
     return 'failed';
   return 'unknown';
 }
+
+type NotificationOutcome = 'accepted' | ReturnType<typeof notificationFailure>;
+type NotificationReceipt = {
+  attempt_id: string;
+  workspace_id: string;
+  envelope_id: string;
+  lease_token: string;
+  state: NotificationOutcome;
+  provider_receipt: string | null;
+};
+const matchingNotificationReceipt = `attempt_id=? AND workspace_id=? AND envelope_id=? AND lease_token=?
+  AND state=? AND provider_receipt IS ? AND (ack_state='pending' OR ack_state IS NULL)`;
+
+async function acknowledgeNotificationReceipt(
+  env: HostedEnv,
+  receipt: NotificationReceipt,
+) {
+  const match = [
+    receipt.attempt_id,
+    receipt.workspace_id,
+    receipt.envelope_id,
+    receipt.lease_token,
+    receipt.state,
+    receipt.provider_receipt,
+  ];
+  let ok: boolean;
+  try {
+    const response = await notificationInternal(
+      env,
+      receipt.workspace_id,
+      'ack',
+      {
+        id: receipt.envelope_id,
+        lease: receipt.lease_token,
+        state: receipt.state,
+        receipt: receipt.provider_receipt,
+      },
+    );
+    ({ ok } = z.object({ ok: z.boolean() }).parse(await response.json()));
+  } catch (error) {
+    await env.CONTROL_DB.prepare(
+      `UPDATE notification_attempts SET ack_state='pending',ack_due_at=? WHERE ${matchingNotificationReceipt}`,
+    )
+      .bind(Date.now() + 300_000, ...match)
+      .run();
+    throw error;
+  }
+  await env.CONTROL_DB.prepare(
+    `UPDATE notification_attempts SET ack_state=?,ack_due_at=NULL,
+       state=CASE WHEN state='accepted' AND ?=1 THEN 'acknowledged' ELSE state END,
+       updated_at=CASE WHEN ?=1 THEN ? ELSE updated_at END
+     WHERE ${matchingNotificationReceipt}`,
+  )
+    .bind(
+      ok ? 'acknowledged' : 'rejected',
+      ok ? 1 : 0,
+      ok ? 1 : 0,
+      Date.now(),
+      ...match,
+    )
+    .run();
+}
+
+async function reconcileNotificationReceipts(env: HostedEnv, now: number) {
+  // Keep this recurring sweep on the due queue, including during a mixed-version rollout.
+  const pending = await env.CONTROL_DB.prepare(
+    `SELECT a.attempt_id,a.workspace_id,a.envelope_id,a.lease_token,a.state,a.provider_receipt
+     FROM notification_attempts a INDEXED BY notification_attempts_ack_due JOIN workspaces w ON w.id=a.workspace_id
+     WHERE w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
+       AND ((a.ack_state='pending' AND a.state IN ('accepted','retryable','failed','suppressed','unknown'))
+         OR (a.ack_state IS NULL AND a.state IN ('accepted','retryable','failed')))
+       AND COALESCE(a.ack_due_at,a.updated_at)<=?
+     ORDER BY COALESCE(a.ack_due_at,a.updated_at),a.attempt_id LIMIT 5`,
+  )
+    .bind(now)
+    .all<NotificationReceipt>();
+  let failed = false;
+  for (const receipt of pending.results) {
+    try {
+      await acknowledgeNotificationReceipt(env, receipt);
+    } catch {
+      failed = true;
+    }
+  }
+  return failed;
+}
+
 export async function drainNotificationWorkspace(
   env: HostedEnv,
   workspace: string,
@@ -184,31 +271,6 @@ export async function drainNotificationWorkspace(
     !(await recipientStatus(env, workspace, owner.email)).verified
   )
     return;
-  // Recover an accepted provider receipt by replaying only its acknowledgement.
-  const accepted = await env.CONTROL_DB.prepare(
-    "SELECT * FROM notification_attempts WHERE workspace_id=? AND state='accepted' ORDER BY created_at LIMIT 5",
-  )
-    .bind(workspace)
-    .all<{
-      attempt_id: string;
-      envelope_id: string;
-      lease_token: string;
-      provider_receipt: string;
-    }>();
-  for (const attempt of accepted.results) {
-    const ack = await notificationInternal(env, workspace, 'ack', {
-      id: attempt.envelope_id,
-      lease: attempt.lease_token,
-      state: 'accepted',
-      receipt: attempt.provider_receipt,
-    });
-    if (((await ack.json()) as { ok: boolean }).ok)
-      await env.CONTROL_DB.prepare(
-        "UPDATE notification_attempts SET state='acknowledged',updated_at=? WHERE attempt_id=? AND state='accepted'",
-      )
-        .bind(Date.now(), attempt.attempt_id)
-        .run();
-  }
   const weeklyInFlight = saved.weekly_envelope_id
     ? await env.CONTROL_DB.prepare(
         "SELECT 1 FROM notification_attempts WHERE workspace_id=? AND envelope_id=? AND state IN ('sending','unknown','accepted','acknowledged') LIMIT 1",
@@ -326,8 +388,7 @@ export async function drainNotificationWorkspace(
     unsubscribe,
     item.id,
   );
-  let state: 'accepted' | 'retryable' | 'unknown' | 'failed' | 'suppressed' =
-      'unknown',
+  let state: NotificationOutcome = 'unknown',
     receipt: string | null = null;
   try {
     const result = await env.EMAIL.send({
@@ -346,56 +407,59 @@ export async function drainNotificationWorkspace(
   } catch (error) {
     state = notificationFailure(error);
   }
-  await env.CONTROL_DB.prepare(
-    'UPDATE notification_attempts SET state=?,provider_receipt=?,updated_at=? WHERE attempt_id=?',
-  )
-    .bind(state, receipt, Date.now(), attemptId)
-    .run();
-  if (state === 'accepted' && item.mail.kind !== 'urgent')
-    await env.CONTROL_DB.prepare(
-      'UPDATE notification_preferences SET last_weekly_at=? WHERE workspace_id=?',
-    )
-      .bind(Date.now(), workspace)
-      .run();
-  const ack = await notificationInternal(env, workspace, 'ack', {
-    id: item.id,
-    lease: item.lease,
+  const recordedAt = Date.now();
+  await env.CONTROL_DB.batch([
+    env.CONTROL_DB.prepare(
+      "UPDATE notification_attempts SET state=?,provider_receipt=?,updated_at=?,ack_state='pending',ack_due_at=? WHERE attempt_id=?",
+    ).bind(state, receipt, recordedAt, recordedAt, attemptId),
+    ...(state === 'accepted' && item.mail.kind !== 'urgent'
+      ? [
+          env.CONTROL_DB.prepare(
+            'UPDATE notification_preferences SET last_weekly_at=? WHERE workspace_id=?',
+          ).bind(recordedAt, workspace),
+        ]
+      : []),
+  ]);
+  await acknowledgeNotificationReceipt(env, {
+    attempt_id: attemptId,
+    workspace_id: workspace,
+    envelope_id: item.id,
+    lease_token: item.lease,
     state,
-    receipt,
+    provider_receipt: receipt,
   });
-  if (state === 'accepted' && ((await ack.json()) as { ok: boolean }).ok)
-    await env.CONTROL_DB.prepare(
-      "UPDATE notification_attempts SET state='acknowledged' WHERE attempt_id=?",
-    )
-      .bind(attemptId)
-      .run();
   return state === 'retryable' ? { nextAt: Date.now() + 3600_000 } : undefined;
 }
 
 export async function drainNotifications(env: HostedEnv) {
-  if (
-    env.NOTIFICATION_POLICY_ENABLED !== 'true' ||
-    env.NOTIFICATION_MAIL_ENABLED !== 'true'
-  )
+  if (env.NOTIFICATION_POLICY_ENABLED !== 'true') return;
+  const now = Date.now();
+  await env.CONTROL_DB.batch([
+    env.CONTROL_DB.prepare(
+      "UPDATE notification_attempts SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?",
+    ).bind(now, now - 300_000),
+    // An older gateway can complete an accepted receipt during rollout.
+    env.CONTROL_DB.prepare(
+      "UPDATE notification_attempts SET ack_state='acknowledged',ack_due_at=NULL WHERE state='acknowledged' AND ack_state='pending'",
+    ),
+  ]);
+  let failed = await reconcileNotificationReceipts(env, now);
+  if (env.NOTIFICATION_MAIL_ENABLED !== 'true') {
+    if (failed) throw Error('Some portfolio notifications need attention.');
     return;
-  const now = Date.now(),
-    token = crypto.randomUUID();
-  await env.CONTROL_DB.prepare(
-    "UPDATE notification_attempts SET state='unknown',updated_at=? WHERE state='sending' AND updated_at<?",
-  )
-    .bind(now, now - 300_000)
-    .run();
+  }
+  const token = crypto.randomUUID();
+  const leaseAt = Date.now();
   const work = await env.CONTROL_DB.prepare(
     "UPDATE notification_preferences SET lease_token=?,lease_until=? WHERE workspace_id IN (SELECT workspace_id FROM notification_preferences WHERE next_check_at<=? AND lease_until<=? AND (json_extract(preferences,'$.renewalReminders')=1 OR json_extract(preferences,'$.weeklyOverview')=1) ORDER BY next_check_at,workspace_id LIMIT 10) AND lease_until<=? RETURNING workspace_id,preferences,revision,wake_generation",
   )
-    .bind(token, now + 120_000, now, now, now)
+    .bind(token, leaseAt + 120_000, leaseAt, leaseAt, leaseAt)
     .all<{
       workspace_id: string;
       preferences: string;
       revision: string;
       wake_generation: number;
     }>();
-  let failed = false;
   for (const row of work.results) {
     const prefs = notificationPreferencesSchema.parse(
       JSON.parse(row.preferences),
@@ -411,7 +475,7 @@ export async function drainNotifications(env: HostedEnv) {
       else {
         // A wake during tenant backoff can return no due item. Keep its known retry.
         const retry = await env.CONTROL_DB.prepare(
-          "SELECT MIN(updated_at+?) AS next_at FROM notification_attempts WHERE workspace_id=? AND state='retryable' AND updated_at>?",
+          "SELECT MIN(updated_at+?) AS next_at FROM notification_attempts WHERE workspace_id=? AND state='retryable' AND ack_state='acknowledged' AND updated_at>?",
         )
           .bind(3600_000, row.workspace_id, Date.now() - 3600_000)
           .first<{ next_at: number | null }>();

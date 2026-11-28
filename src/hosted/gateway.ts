@@ -2395,7 +2395,9 @@ export default {
           'DELETE FROM notification_unsubscribe WHERE expires_at<?',
         ).bind(Date.now()),
         env.CONTROL_DB.prepare(
-          "DELETE FROM notification_attempts WHERE updated_at<? AND state IN ('acknowledged','failed','suppressed')",
+          `DELETE FROM notification_attempts WHERE updated_at<?
+           AND state IN ('acknowledged','failed','suppressed')
+           AND (ack_state IN ('acknowledged','rejected') OR (ack_state IS NULL AND state IN ('acknowledged','suppressed')))`,
         ).bind(Date.now() - 30 * 86400_000),
       ]);
     if (env.NOTIFICATION_SECURITY_ENABLED === 'true')

@@ -2524,3 +2524,28 @@
   An accepted attempt stayed unreconciled after opt-out, and
   a stored retryable outcome was ignored with reminders
   enabled. Both fixtures made zero provider sends.
+
+## Hosted notification receipts recover with sending disabled
+
+- Control migration `0030` keeps provider outcomes and
+  acknowledgement progress separate. It queues legacy accepted,
+  retryable and failed outcomes. Old unknown and suppressed
+  records keep their original ambiguity.
+- The gateway processes up to five due receipts each cycle,
+  independently of reminder preferences and the mail gate.
+  A transport failure backs off while other receipts continue.
+  Exact tenant rejection stays in the ledger.
+- The local delivery fixture recorded one provider acceptance,
+  failed the tenant acknowledgement, then recovered after
+  disabling mail. Both acknowledgement requests carried the
+  same outcome. Recovery made no additional send.
+- The 28 focused tests passed. SQLite confirmed the due query
+  uses the partial index and checked the backfill against
+  all seven legacy ledger states. Architecture, typecheck,
+  lint, D1 lineage and seven Worker dry-runs passed.
+  The existing `.149` tenant engine verified unchanged.
+  The final hosted matrix passed 802 tests in 71 files with
+  one skip.
+- A separate local fixture changed preferences during the tenant
+  claim and still reached the provider stub. The work queue
+  records the remaining send admission check.

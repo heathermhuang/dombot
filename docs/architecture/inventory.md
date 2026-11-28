@@ -550,3 +550,8 @@ The portfolio notification store owns lease admission and its
 delivery event projection. It commits receipt and event state
 together, and repairs older projections when their exact receipt
 is replayed.
+
+The hosted notification ledger owns provider evidence and the
+pending acknowledgement queue. A separate scheduled pass
+reconciles exact attempts against tenants while the send path
+retains preference, recipient and budget checks.

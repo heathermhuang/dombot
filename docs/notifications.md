@@ -68,8 +68,11 @@ unknown attempts retain the evidence needed for reconciliation.
 Atomic leases, final claims, preference/recipient checks and weekly reservations
 prevent concurrent send duplication. Known-unsent quota deferral is not charged as
 a provider attempt. Actual transient provider attempts stop after five failures.
-Provider acceptance followed by an acknowledgement failure retries the ack only.
-Ambiguous sends stay unknown; they are not automatically resent.
+Apply control migration `0030_notification_acknowledgements.sql` before rolling
+out the gateway that reconciles notification outcomes. An acknowledgement
+failure queues the saved outcome for exact replay inside the tenant. This
+continues for an open workspace after opt-out or when sending is paused.
+Ambiguous sends stay unknown.
 
 Optional sending needs explicit daily/monthly allowance and shared-campaign
 headroom. Existing campaign IDs/counters, provider ceilings and authentication/
