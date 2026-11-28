@@ -615,3 +615,6 @@ D1 templates and concatenated SQL use the same reference analysis.
 The fixed QA retirement deletion tuple is recorded as possible
 writes to seven control tables. Schema-discovered table checks
 remain visible as computed sites.
+
+`src/shared/html-escape.ts` owns HTML text and quoted-attribute
+entity encoding for publication, hosted views, email and MCP.

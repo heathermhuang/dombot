@@ -26,7 +26,8 @@ import { Hono } from 'hono';
 import { Accounts, type SessionUser } from './accounts';
 import { Passkeys } from './passkeys';
 import { adminSnapshotSchema, type AdminSnapshot } from './admin-metrics';
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 

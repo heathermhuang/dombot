@@ -2,17 +2,7 @@ import { landingContent, landingHeader, landingStyles } from './landing';
 import { brandFontPath } from '../shared/brand-font';
 import { softwareCredit } from './attribution';
 import { accountStyles } from './account-styles';
-
-export const escapeHtml = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        c
-      ]!,
-  );
-
-const e = escapeHtml;
+import { escapeHtml as e } from '../shared/html-escape';
 
 export function page(
   title: string,

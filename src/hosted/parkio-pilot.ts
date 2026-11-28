@@ -29,7 +29,8 @@ import { bodyLimit } from 'hono/body-limit';
 import { isAdmin } from './admin';
 import type { SessionUser } from './accounts';
 import { Passkeys } from './passkeys';
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { parkioNativeContent } from './parkio-native-view';
 import {
   callPilotFunction,

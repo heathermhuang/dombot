@@ -3,7 +3,8 @@ import {
   CONNECTION_RESULT_CONTRACT,
 } from '../shared/connection-contract';
 import { registrars, type RegistrarName } from '@aoxborrow/registrar-client';
-import { escapeHtml as e, page } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { REGISTRAR_HELP } from '../shared/registrar-help';
 import { MARKET_CREDENTIAL_FIELDS } from '../shared/market-credentials';
 import type { MarketId } from '../shared/markets';

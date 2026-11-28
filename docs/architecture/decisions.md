@@ -2029,3 +2029,14 @@ possible references when the insertion is outside quoted text.
 The QA retirement allowlist is a literal tuple so its seven fixed
 write targets are visible. Tables discovered from schema metadata
 still require review at the computed site.
+
+## A165. HTML text and quoted attributes share one encoder
+
+The portable HTML encoder owns the five character-to-entity
+mappings. Hosted pages, publication and Sales renderers, email
+and MCP approval use it. Owner sites no longer import the
+portfolio renderer for encoding. Sales converts nullish and
+non-string inputs at its existing boundary.
+
+URL validation, inline JSON encoding and trusted markup assembly
+belong to their existing context owners.

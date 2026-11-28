@@ -2814,3 +2814,18 @@
   checks. Running the complete QA suite alone passed all 27 tests
   with the existing timeout. Typecheck, lint and the pinned engine
   verification passed.
+
+## Public, account, email and MCP renderers share HTML encoding
+
+- Migrated the five equivalent entity mappings to one portable
+  encoder. The owner-site renderer now uses the leaf directly.
+- Byte comparisons matched account, portfolio, owner-site, Sales
+  and email output for the same input with all five HTML delimiters,
+  an existing entity and Unicode. Sales coercion for null, undefined,
+  numbers and booleans matched the baseline.
+- Built and installed engine `.156`. Preserved unrelated dependency
+  metadata when the local npm version rewrote the lockfile. The
+  pinned engine archive and source boundary verified together.
+- Typecheck, lint, architecture validation, 58 focused tests,
+  four security regressions and four loopback relay checks passed.
+  The web, demo and six affected Worker bundles built locally.

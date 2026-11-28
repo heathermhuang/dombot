@@ -1,4 +1,5 @@
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { legalVersion } from './legal';
 export const withAuthScript = (html: string) =>
   html.replace(

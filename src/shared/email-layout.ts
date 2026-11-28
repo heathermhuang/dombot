@@ -1,12 +1,4 @@
-/** Shared, dependency-free email shell. Content is text, never caller-supplied HTML. */
-export const escapeEmail = (value: string) =>
-  value.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        c
-      ]!,
-  );
+import { escapeHtml as e } from './html-escape';
 
 interface EmailLink {
   label: string;
@@ -68,6 +60,7 @@ export function emailUrl(value: string): string {
   return url.href;
 }
 
+/** Shared, dependency-free email shell. Content is text, never caller-supplied HTML. */
 export function renderEmail(c: EmailContent) {
   if (!c.subject.trim() || /[\r\n]/.test(c.subject))
     throw new Error('Invalid email subject.');
@@ -127,7 +120,6 @@ export function renderEmail(c: EmailContent) {
   ]
     .filter((v) => v !== undefined)
     .join('\n');
-  const e = escapeEmail;
   const recordHtml = recordGroups
     .map((group) => {
       const statusClass = group.priority ? 'email-priority' : 'email-muted';

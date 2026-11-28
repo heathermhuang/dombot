@@ -1,6 +1,7 @@
 import { changelogEntries } from './changelog-entries';
 import type { ChangelogSnapshot } from './changelog-feed';
-import { escapeHtml as e, page } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 
 const historyDate = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric',

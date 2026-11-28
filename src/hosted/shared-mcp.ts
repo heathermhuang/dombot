@@ -9,7 +9,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { Accounts, type SessionUser } from './accounts';
 import { opaqueToken, tokenHash } from './crypto';
 import { Passkeys } from './passkeys';
-import { escapeHtml as e, page } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { mcpPolicyDenial } from './mcp-policy';
 import {

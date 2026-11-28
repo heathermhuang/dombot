@@ -19,7 +19,8 @@ import {
   dynadotDnsSetupScope,
   dynadotDnsSetupScopeSchema,
 } from '../shared/dynadot-dns-setup';
-import { page, escapeHtml as e } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 
 export async function landerInternal(
   env: HostedEnv,

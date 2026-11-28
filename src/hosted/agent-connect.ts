@@ -1,5 +1,6 @@
 import { encodeBase64 } from '../shared/base64.mjs';
-import { escapeHtml as e, page } from './views';
+import { escapeHtml as e } from '../shared/html-escape';
+import { page } from './views';
 
 export const agentConnectPath = '/connect-agent';
 export const agentOpenApiPath = '/api/agent/openapi.json';
