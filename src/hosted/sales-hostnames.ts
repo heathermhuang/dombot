@@ -32,6 +32,8 @@ export interface HostBinding {
   challenge_hash: string;
   provider_id: string | null;
   connection_key?: string | null;
+  connection_route_id?: string | null;
+  connection_intent?: string | null;
   plan: string;
   updated_at: number;
   control_expires_at: number;
@@ -107,12 +109,21 @@ export async function refreshSalesHostnames(
         continue;
       }
       if (row.status === 'detaching') {
-        await controller.detach(
-          row.workspace_id,
-          row.listing_id,
-          row.hostname,
-          row.epoch,
-        );
+        if (row.connection_key)
+          await controller.revokeBinding(
+            row.workspace_id,
+            row.listing_id,
+            row.hostname,
+            row.epoch,
+            row.connection_key,
+          );
+        else
+          await controller.detach(
+            row.workspace_id,
+            row.listing_id,
+            row.hostname,
+            row.epoch,
+          );
         continue;
       }
       const configured = await workspaceFor(env, row.workspace_id);
@@ -990,25 +1001,28 @@ export class SalesHostnames {
     if (!updated) throw new Error('Binding changed during page verification.');
     return { status: 'active', revision, epoch };
   }
-  async detach(
+  async revokeBinding(
     workspace: string,
     listing: string,
     hostname: string,
     epoch: number,
+    generation?: string,
   ) {
     await this.fence();
     const identity = [hostname, workspace, listing] as const;
+    const connection = generation !== undefined ? 'AND connection_key=?' : '';
+    const scope = generation !== undefined ? [generation] : [];
     const revoked =
       (await this.env.CONTROL_DB.prepare(
-        "UPDATE sales_hostnames SET status='detaching',epoch=epoch+1,challenge_hash='',control_expires_at=0,updated_at=?,next_check_at=0 WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') RETURNING epoch",
+        `UPDATE sales_hostnames SET status='detaching',epoch=epoch+1,challenge_hash='',control_expires_at=0,updated_at=?,next_check_at=0 WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') ${connection} RETURNING *`,
       )
-        .bind(Date.now(), ...identity, epoch)
-        .first<{ epoch: number }>()) ??
+        .bind(Date.now(), ...identity, epoch, ...scope)
+        .first<HostBinding>()) ??
       (await this.env.CONTROL_DB.prepare(
-        "SELECT epoch FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch IN (?,?) AND status IN ('detaching','detached')",
+        `SELECT * FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch IN (?,?) AND status IN ('detaching','detached') ${connection}`,
       )
-        .bind(...identity, epoch, epoch + 1)
-        .first<{ epoch: number }>());
+        .bind(...identity, epoch, epoch + 1, ...scope)
+        .first<HostBinding>());
     if (!revoked) throw new Error('Binding changed. Reload before detaching.');
     // Replaying the same disabled epoch reconciles a lost response and
     // detached rows written by the former controller.
@@ -1020,6 +1034,32 @@ export class SalesHostnames {
       revoked.epoch,
       false,
     );
+    return revoked;
+  }
+  async detach(
+    workspace: string,
+    listing: string,
+    hostname: string,
+    epoch: number,
+  ) {
+    const revoked = await this.revokeBinding(
+      workspace,
+      listing,
+      hostname,
+      epoch,
+    );
+    if (revoked.connection_key) {
+      if (
+        revoked.status === 'detached' &&
+        !revoked.provider_id &&
+        !revoked.connection_route_id &&
+        !revoked.connection_intent
+      )
+        return { status: 'detached', epoch: revoked.epoch };
+      throw Error(
+        'Routing is disabled. Restore the Lander connection to finish detaching.',
+      );
+    }
     const [confirmed] = await finishAcknowledgedSalesDetach(
       this.env.CONTROL_DB,
       workspace,

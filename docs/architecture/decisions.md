@@ -1652,3 +1652,19 @@ the same ID and hostname in its provider list. That read-only
 fallback is separate from destructive cleanup. Portfolio keeps
 the detaching row and its claim until the certificate handoff
 completes.
+
+## A138. Lander owns the claim until provider cleanup completes
+
+Tenant routing revocation and detach completion are distinct.
+Manual Sales revocation, Sales maintenance and a tenant deletion
+receipt keep the Lander state detaching while its retained
+provider resources need cleanup. The Lander restore checks the
+exact claim, connection generation and resource IDs before
+provider writes.
+
+Successful cleanup clears the retained resource IDs and releases
+the prior claim through the shared D1 completion transaction.
+Legacy detached rows with resource IDs can recover their earlier
+claim only when the registry still identifies the same Sales
+lineage. A later Portfolio or Sales owner keeps its claim and
+resources.

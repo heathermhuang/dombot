@@ -10,7 +10,10 @@ import { canonicalDomain } from '../shared/publication';
 import { type LanderHostingPlan } from '../shared/lander-connection';
 import {
   claimHostname,
+  finishAcknowledgedSalesDetach,
+  holdLanderCleanupClaim,
   rememberHostnameProvider,
+  requireLanderCleanupClaim,
   salesHostnameCreateIntentPath,
 } from './hostname-claims';
 import { workspaceSchema } from './workspaces';
@@ -131,7 +134,10 @@ export class LanderHosting {
     path: string,
     method = 'GET',
     body?: unknown,
-    releaseIntent?: () => Promise<unknown>,
+    operation?: {
+      releaseIntent?: () => Promise<unknown>;
+      authorize?: () => Promise<void>;
+    },
   ): Promise<{
     result: unknown;
     result_info?: { total_count: number };
@@ -141,8 +147,9 @@ export class LanderHosting {
     if (method !== 'GET') {
       try {
         await this.fence();
+        await operation?.authorize?.();
       } catch (error) {
-        await releaseIntent?.();
+        await operation?.releaseIntent?.();
         throw error;
       }
     }
@@ -155,7 +162,7 @@ export class LanderHosting {
     );
     if (method === 'POST' && path === '/custom_hostnames' && !r.ok) {
       if ((await readCloudflareCustomHostnameFailure(r)) === 'rejected')
-        await releaseIntent?.();
+        await operation?.releaseIntent?.();
       throw new HostingProviderReplyError(r.status);
     }
     if (method === 'POST' && path === '/workers/routes') {
@@ -502,12 +509,14 @@ export class LanderHosting {
                     settings: { min_tls_version: '1.2' },
                   },
                 },
-                () =>
-                  this.env.CONTROL_DB.prepare(
-                    "UPDATE sales_hostnames SET connection_intent=NULL WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-hostname' AND provider_id IS NULL",
-                  )
-                    .bind(hostname, epoch, generation)
-                    .run(),
+                {
+                  releaseIntent: () =>
+                    this.env.CONTROL_DB.prepare(
+                      "UPDATE sales_hostnames SET connection_intent=NULL WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-hostname' AND provider_id IS NULL",
+                    )
+                      .bind(hostname, epoch, generation)
+                      .run(),
+                },
               )
             ).result,
           );
@@ -606,12 +615,14 @@ export class LanderHosting {
                   pattern: hostname + '/*',
                   script: 'domains-sales-lander',
                 },
-                () =>
-                  this.env.CONTROL_DB.prepare(
-                    "UPDATE sales_hostnames SET connection_intent='prepared-hostname' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-route' AND connection_route_id IS NULL",
-                  )
-                    .bind(hostname, epoch, generation)
-                    .run(),
+                {
+                  releaseIntent: () =>
+                    this.env.CONTROL_DB.prepare(
+                      "UPDATE sales_hostnames SET connection_intent='prepared-hostname' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-route' AND connection_route_id IS NULL",
+                    )
+                      .bind(hostname, epoch, generation)
+                      .run(),
+                },
               )
             ).result,
           );
@@ -872,8 +883,41 @@ export class LanderHosting {
         )
       )
         throw Error('Restore hostname generation changed.');
-      await controller.detach(workspace, listing, host.hostname, row.epoch);
-      if (row.connection_route_id) {
+      const revoked = await controller.revokeBinding(
+        workspace,
+        listing,
+        host.hostname,
+        row.epoch,
+        generation,
+      );
+      const retained = {
+        hostname: host.hostname,
+        listing_id: listing,
+        epoch: revoked.epoch,
+        connection_key: generation,
+        provider_id: revoked.provider_id,
+        connection_route_id: revoked.connection_route_id ?? null,
+      };
+      if (
+        (!retained.provider_id &&
+          revoked.connection_intent === 'create-hostname') ||
+        (!retained.connection_route_id &&
+          revoked.connection_intent === 'create-route')
+      )
+        throw Error(
+          'An unknown provider creation must reconcile before cleanup.',
+        );
+      const hasResources =
+        retained.provider_id !== null || retained.connection_route_id !== null;
+      const db = this.env.CONTROL_DB;
+      if (hasResources) {
+        await this.fence();
+        await holdLanderCleanupClaim(db, workspace, retained);
+      }
+      const cleanup = {
+        authorize: () => requireLanderCleanupClaim(db, workspace, retained),
+      };
+      if (retained.connection_route_id) {
         const routes = z
             .array(
               z.object({
@@ -883,7 +927,7 @@ export class LanderHosting {
               }),
             )
             .parse((await this.zoneCall('/workers/routes')).result),
-          route = routes.find((r) => r.id === row.connection_route_id);
+          route = routes.find((r) => r.id === retained.connection_route_id);
         if (route) {
           if (
             route.pattern !== host.hostname + '/*' ||
@@ -893,26 +937,41 @@ export class LanderHosting {
           await this.zoneCall(
             '/workers/routes/' + encodeURIComponent(route.id),
             'DELETE',
+            undefined,
+            cleanup,
           );
         }
       }
-      if (row.provider_id) {
+      if (retained.provider_id) {
         const value = (
-          await this.zoneCall('/custom_hostnames/' + row.provider_id)
+          await this.zoneCall('/custom_hostnames/' + retained.provider_id)
         ).result;
         if (value !== null) {
           const provider = providerSchema.parse(value);
           if (
-            provider.id !== row.provider_id ||
+            provider.id !== retained.provider_id ||
             provider.hostname !== host.hostname ||
             ((this.env.LANDER_CUSTOM_METADATA_QUALIFIED === 'true' ||
               provider.custom_metadata?.domains_connection !== undefined) &&
               provider.custom_metadata?.domains_connection !== generation)
           )
             throw Error('Restore provider identity changed.');
-          await this.zoneCall('/custom_hostnames/' + row.provider_id, 'DELETE');
+          await this.zoneCall(
+            '/custom_hostnames/' + retained.provider_id,
+            'DELETE',
+            undefined,
+            cleanup,
+          );
         }
       }
+      await this.fence();
+      if (hasResources)
+        await requireLanderCleanupClaim(db, workspace, retained);
+      const [completed] = await finishAcknowledgedSalesDetach(db, workspace, {
+        kind: 'lander',
+        binding: retained,
+      });
+      if (!completed) throw Error('Lander cleanup ownership changed.');
     }
     return 'detached';
   }

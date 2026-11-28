@@ -142,24 +142,118 @@ export interface SalesHostnameDeletionBinding extends SalesHostnameEpoch {
 
 type SalesDetachAcknowledgement =
   | { kind: 'binding'; binding: SalesHostnameEpoch }
+  | { kind: 'lander'; binding: LanderCleanupBinding }
   | { kind: 'deletion'; bindings: SalesHostnameDeletionBinding[] };
 
+export interface LanderCleanupBinding extends SalesHostnameEpoch {
+  connection_key: string;
+  provider_id: string | null;
+  connection_route_id: string | null;
+}
+
+function priorSalesClaim(prefix: string, revokedEpoch: string) {
+  const claimEpoch = `CAST(substr(c.owner_key,length(${prefix})+1) AS INTEGER)`;
+  return `c.owner_key=${prefix}||${claimEpoch} AND ${claimEpoch} BETWEEN 1 AND ${revokedEpoch}-1`;
+}
+
 // Reuse the same exact binding selection for both writes in the D1 transaction.
-const acknowledgedSalesHostnames = `
+function acknowledgedSalesHostnames(lander: boolean) {
+  const connection = lander ? 'h.connection_key' : 'NULL';
+  const cleanupPending = lander
+    ? `h.connection_key IS NOT NULL AND (h.status!='detached' OR h.provider_id IS NOT NULL
+       OR h.connection_route_id IS NOT NULL OR h.connection_intent IS NOT NULL)`
+    : '0';
+  return `
   WITH targets AS (
     SELECT h.hostname,
       h.workspace_id||':'||h.listing_id||':' AS owner_prefix,
-      CASE WHEN ?3='deletion' AND h.status!='detached' THEN h.epoch+1 ELSE h.epoch END AS revoked_epoch
+      CASE WHEN ?3='deletion' AND h.status!='detached' THEN h.epoch+1 ELSE h.epoch END AS revoked_epoch,
+      (?3='deletion' AND ${cleanupPending}) AS awaiting_provider
     FROM sales_hostnames h JOIN json_each(?1) b
       ON h.hostname=json_extract(b.value,'$.hostname')
       AND h.listing_id=json_extract(b.value,'$.listing_id')
       AND h.epoch=json_extract(b.value,'$.epoch')
     WHERE h.workspace_id=?2 AND (
-      (?3='binding' AND h.status IN ('detaching','detached'))
+      (?3='binding' AND ${connection} IS NULL AND h.status IN ('detaching','detached'))
       OR (?3='deletion' AND h.status!='detaching' AND h.domain=json_extract(b.value,'$.domain'))
+      ${
+        lander
+          ? `OR (?3='lander' AND h.status IN ('detaching','detached')
+        AND h.connection_key=json_extract(b.value,'$.connection_key')
+        AND h.provider_id IS json_extract(b.value,'$.provider_id')
+        AND h.connection_route_id IS json_extract(b.value,'$.connection_route_id'))`
+          : ''
+      }
     )
   )
 `;
+}
+
+const exactLanderCleanupBinding = `h.hostname=?1 AND h.workspace_id=?2 AND h.listing_id=?3
+  AND h.epoch=?4 AND h.connection_key=?5 AND h.provider_id IS ?6 AND h.connection_route_id IS ?7`;
+const landerCleanupClaim = `c.hostname=h.hostname AND c.workspace_id=h.workspace_id AND c.kind='sales'
+  AND ${priorSalesClaim("(h.workspace_id||':'||h.listing_id||':')", 'h.epoch')}`;
+
+function landerCleanupArgs(workspace: string, row: LanderCleanupBinding) {
+  return [
+    row.hostname,
+    workspace,
+    row.listing_id,
+    row.epoch,
+    row.connection_key,
+    row.provider_id,
+    row.connection_route_id,
+  ];
+}
+
+/** Reacquire only the retained Sales lineage when an older detach released it. */
+export async function holdLanderCleanupClaim(
+  db: D1Database,
+  workspace: string,
+  row: LanderCleanupBinding,
+) {
+  const args = landerCleanupArgs(workspace, row);
+  const [, binding] = await db.batch([
+    db
+      .prepare(
+        `
+      UPDATE public_hostname_claims AS c SET held=1
+      WHERE EXISTS(SELECT 1 FROM sales_hostnames h WHERE ${exactLanderCleanupBinding}
+        AND h.status IN ('detaching','detached') AND ${landerCleanupClaim})
+    `,
+      )
+      .bind(...args),
+    db
+      .prepare(
+        `
+      UPDATE sales_hostnames AS h SET status='detaching'
+      WHERE ${exactLanderCleanupBinding} AND h.status IN ('detaching','detached')
+        AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE ${landerCleanupClaim} AND c.held=1)
+      RETURNING hostname
+    `,
+      )
+      .bind(...args),
+  ]);
+  if (!binding.results.length)
+    throw new HostnameClaimError('Lander cleanup ownership changed.');
+}
+
+export async function requireLanderCleanupClaim(
+  db: D1Database,
+  workspace: string,
+  row: LanderCleanupBinding,
+) {
+  const found = await db
+    .prepare(
+      `
+    SELECT 1 FROM sales_hostnames h WHERE ${exactLanderCleanupBinding} AND h.status='detaching'
+      AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE ${landerCleanupClaim} AND c.held=1)
+  `,
+    )
+    .bind(...landerCleanupArgs(workspace, row))
+    .first();
+  if (!found) throw new HostnameClaimError('Lander cleanup ownership changed.');
+}
 
 // A maximum-size deletion can include both root and www bindings.
 // Keep each encoded parameter below D1's string size limit.
@@ -173,9 +267,11 @@ export async function finishAcknowledgedSalesDetach(
 ) {
   const { kind } = acknowledgement;
   const bindings =
-    kind === 'binding' ? [acknowledgement.binding] : acknowledgement.bindings;
+    kind === 'deletion' ? acknowledgement.bindings : [acknowledgement.binding];
   if (!bindings.length) return [];
   const releaseClaims = await hostnameClaimsExist(db);
+  const lander = await hasSqliteTable(db, 'lander_workspaces');
+  const targets = acknowledgedSalesHostnames(lander);
   const now = Date.now();
   const statements: D1PreparedStatement[] = [];
   const detachIndexes: number[] = [];
@@ -193,11 +289,10 @@ export async function finishAcknowledgedSalesDetach(
         db
           .prepare(
             `
-        ${acknowledgedSalesHostnames}
+        ${targets}
         UPDATE public_hostname_claims AS c SET held=0,updated_at=?4 FROM targets t
         WHERE c.hostname=t.hostname AND c.kind='sales' AND c.workspace_id=?2 AND c.held=1
-          AND c.owner_key=t.owner_prefix||CAST(substr(c.owner_key,length(t.owner_prefix)+1) AS INTEGER)
-          AND CAST(substr(c.owner_key,length(t.owner_prefix)+1) AS INTEGER) BETWEEN 1 AND t.revoked_epoch-1
+          AND t.awaiting_provider=0 AND ${priorSalesClaim('t.owner_prefix', 't.revoked_epoch')}
       `,
           )
           .bind(...args),
@@ -207,11 +302,13 @@ export async function finishAcknowledgedSalesDetach(
       db
         .prepare(
           `
-      ${acknowledgedSalesHostnames}
+      ${targets}
       UPDATE sales_hostnames AS h SET
-        status='detached',epoch=t.revoked_epoch,challenge_hash='',control_expires_at=0,
+        status=CASE WHEN t.awaiting_provider THEN 'detaching' ELSE 'detached' END,
+        epoch=t.revoked_epoch,challenge_hash='',control_expires_at=0,
         updated_at=CASE WHEN h.status='detached' THEN h.updated_at ELSE ?4 END
-        ${kind === 'binding' ? ',next_check_at=0' : ''}
+        ${kind !== 'deletion' ? ',next_check_at=0' : ''}
+        ${kind === 'lander' && lander ? ',provider_id=NULL,connection_route_id=NULL,connection_intent=NULL' : ''}
       FROM targets t WHERE h.hostname=t.hostname RETURNING epoch
     `,
         )

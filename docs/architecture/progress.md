@@ -2267,3 +2267,23 @@
   ambiguous provider cleanup after its earlier tenant detach
   released the global claim. Retaining that ownership through
   provider cleanup is next.
+
+## Lander claim retention through provider cleanup
+
+- Tenant routing can be revoked while a Lander binding retains
+  its exact hostname claim. Manual Sales revocation, maintenance
+  and tenant deletion acknowledgements preserve that boundary.
+- Workerd fixtures cover ambiguous provider replies and clean
+  retries, ordinary and legacy cleanup, and a foreign claim.
+  Cleanup validates the retained claim before every provider
+  delete. The shared D1 completion clears the retained IDs and
+  releases the prior claim.
+- All 188 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 723 sources, 3,126 edges and
+  no cycles.
+- A separate route deletion probe returned a synthetic HTTP 206
+  success envelope while preserving the route. The provider
+  adapter accepted it under the existing route deletion rules.
+  Exact Worker route deletion evidence is the next boundary.

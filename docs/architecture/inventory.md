@@ -494,3 +494,7 @@ The Cloudflare custom hostname outcome reader confirms
 certificate deletion for Portfolio and Lander. Each provider
 adapter owns any exact follow-up read and its caller's cleanup
 state.
+
+Lander restore owns the provider cleanup handoff after tenant
+routing revocation. It retains the exact hostname claim until
+the shared detach completion transaction records the cleanup.

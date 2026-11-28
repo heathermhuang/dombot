@@ -14,7 +14,8 @@ import {
   LanderPreparationPending,
   LanderCertificatePlanChanged,
 } from './lander-hosting';
-import { SalesHostnames } from './sales-hostnames';
+import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
+import { finishAcknowledgedSalesDetach } from './hostname-claims';
 import { drainLanderConnections } from './lander-connections';
 import { PROOF_HEADER, verifyGatewayRequest } from '../shared/gateway-proof';
 let mf: Miniflare,
@@ -441,6 +442,118 @@ it('does not count a signed probe as ordinary public HTTPS; keeps independent ho
     ),
   ).toBe(true);
 });
+it.each([
+  'manual and scheduled revocation',
+  'tenant deletion receipt',
+] as const)(
+  'retains Lander claims through %s until provider cleanup',
+  async (path) => {
+    const configured = environment();
+    const port = new LanderHosting(configured, fetcher);
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    const apex = plans.find((plan) => plan.hostname === domain)!;
+    if (path === 'manual and scheduled revocation') {
+      await expect(
+        new SalesHostnames(configured, fetcher).detach(
+          workspace,
+          listing,
+          domain,
+          apex.epoch,
+        ),
+      ).rejects.toThrow('Restore the Lander connection');
+      await refreshSalesHostnames(configured, fetcher);
+    } else {
+      await finishAcknowledgedSalesDetach(db, workspace, {
+        kind: 'deletion',
+        bindings: [
+          { hostname: domain, domain, listing_id: listing, epoch: apex.epoch },
+        ],
+      });
+    }
+    const read = () =>
+      db
+        .prepare(
+          'SELECT h.status,h.epoch,h.provider_id,h.connection_route_id,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname WHERE h.hostname=?',
+        )
+        .bind(domain)
+        .first();
+    expect(await read()).toEqual({
+      status: 'detaching',
+      epoch: apex.epoch + 1,
+      provider_id: expect.any(String),
+      connection_route_id: expect.any(String),
+      held: 1,
+    });
+    expect(providers.size).toBe(2);
+    expect(routes).toHaveLength(2);
+    await expect(
+      port.finishRestore(workspace, listing, generation, plans),
+    ).resolves.toBe('detached');
+    expect(await read()).toEqual({
+      status: 'detached',
+      epoch: apex.epoch + 1,
+      provider_id: null,
+      connection_route_id: null,
+      held: 0,
+    });
+    expect(providers.size).toBe(0);
+    expect(routes).toHaveLength(0);
+  },
+);
+
+it.each(['released Sales claim', 'new Portfolio claim'] as const)(
+  'handles older detached Lander rows with a %s',
+  async (previous) => {
+    const configured = environment();
+    const claim = () =>
+      db
+        .prepare(
+          'SELECT kind,held FROM public_hostname_claims WHERE hostname=?',
+        )
+        .bind(domain)
+        .first();
+    let deletes = 0;
+    const port = new LanderHosting(configured, async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'DELETE') {
+        deletes++;
+        expect(await claim()).toEqual({ kind: 'sales', held: 1 });
+      }
+      return fetcher(request);
+    });
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    const foreign = previous === 'new Portfolio claim';
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE sales_hostnames SET status='detached',epoch=epoch+1 WHERE hostname=?",
+        )
+        .bind(domain),
+      db
+        .prepare(
+          'UPDATE public_hostname_claims SET kind=?,held=? WHERE hostname=?',
+        )
+        .bind(foreign ? 'portfolio' : 'sales', foreign ? 1 : 0, domain),
+    ]);
+    if (foreign) {
+      await expect(
+        port.finishRestore(workspace, listing, generation, plans),
+      ).rejects.toThrow('cleanup ownership changed');
+      expect(await claim()).toEqual({ kind: 'portfolio', held: 1 });
+      expect(deletes).toBe(0);
+      expect(providers.size).toBe(2);
+    } else {
+      await expect(
+        port.finishRestore(workspace, listing, generation, [plans[0]]),
+      ).resolves.toBe('detached');
+      expect(await claim()).toEqual({ kind: 'sales', held: 0 });
+      expect(deletes).toBe(2);
+      expect(providers.size).toBe(1);
+    }
+  },
+);
+
 it('cleans only its exact retained resources after cutback, with idempotent cleanup', async () => {
   const port = new LanderHosting(environment(), fetcher),
     plans = await port.prepare(workspace, listing, domain, generation);
@@ -920,7 +1033,22 @@ it.each([
           .bind(domain)
           .first('provider_id'),
       ).toBe(retainedId);
+      expect(
+        await db
+          .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+          .bind(domain)
+          .first(),
+      ).toEqual({ held: 1 });
+      retainedId = '';
+      await expect(restore()).resolves.toBe('detached');
     }
+    expect(
+      await db
+        .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+        .bind(domain)
+        .first(),
+    ).toEqual({ held: 0 });
+    expect(providers.size).toBe(0);
   },
 );
 
