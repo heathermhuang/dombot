@@ -156,9 +156,9 @@ export class SalesStore {
     ];
   }
 
-  async atomic(statements: D1PreparedStatement[]): Promise<void> {
+  async atomic(statements: D1PreparedStatement[]) {
     try {
-      await this.db.batch(statements);
+      return await this.db.batch(statements);
     } catch (e) {
       if (
         e instanceof Error &&
@@ -254,7 +254,11 @@ export class SalesStore {
       cursor: results.length > size ? page.at(-1)!.id : null,
     };
   }
-  async save(input: SaleDraft, expected: string | null): Promise<string> {
+  async save(
+    input: SaleDraft,
+    expected: string | null,
+    guards: D1PreparedStatement[] = [],
+  ): Promise<string> {
     const draft = saleDraftSchema.parse({ ...input, version: 2 }),
       revision = crypto.randomUUID(),
       hash = await this.hash('domain', draft.domain);
@@ -289,7 +293,10 @@ export class SalesStore {
             Date.now(),
             ...(await this.indexFields(draft)),
           );
-    if (!(await statement.first())) throw conflict();
+    const saved = guards.length
+      ? (await this.atomic([...guards, statement])).at(-1)?.results[0]
+      : await statement.first();
+    if (!saved) throw conflict();
     return revision;
   }
   async destinations(): Promise<SaleDestination[]> {
@@ -843,9 +850,10 @@ export class SalesStore {
               this.db
                 .prepare(
                   `INSERT OR IGNORE INTO lander_listing_retirements(job_id,ordinal,generation,listing_id,domain_hash)
-             SELECT i.job_id,i.ordinal,i.generation,i.listing_id,i.domain_hash
-             FROM lander_items i JOIN sale_drafts d ON d.id=i.listing_id AND d.domain_hash=i.domain_hash
-             WHERE d.id IN (SELECT value FROM json_each(?)) AND i.digest IS NOT NULL AND i.state!='restored'`,
+             SELECT i.job_id,i.ordinal,i.generation,d.id,i.domain_hash
+             FROM lander_items i JOIN sale_drafts d ON d.domain_hash=i.domain_hash
+               AND (i.listing_id IS NULL OR d.id=i.listing_id)
+             WHERE d.id IN (SELECT value FROM json_each(?)) AND i.state!='restored'`,
                 )
                 .bind(encoded),
             ]

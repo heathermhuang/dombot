@@ -233,6 +233,130 @@ async function tick(state = 'tls-ready') {
   return work;
 }
 
+it.each(['removed listing', 'reused listing ID', 'wrong domain'] as const)(
+  'retires preparing hosted authority after a %s while preserving cleanup',
+  async (mode) => {
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    const forward = (await jobs.work())!;
+    expect(forward.state).toBe('preparing');
+    expect(await jobs.isWorkCurrent(forward)).toBe(true);
+    if (mode === 'wrong domain') {
+      await db
+        .prepare(
+          "UPDATE sale_drafts SET domain_hash='unrelated-domain' WHERE id=?",
+        )
+        .bind(forward.listing)
+        .run();
+    } else {
+      await store.removeNames([domain]);
+      expect(
+        await db
+          .prepare(
+            'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+          )
+          .bind(id)
+          .first(),
+      ).toEqual({ listing_id: forward.listing });
+      if (mode === 'reused listing ID') {
+        const replacement = emptySale(domain, 'fixture-recreated');
+        replacement.id = forward.listing;
+        await store.save(replacement, null);
+      }
+    }
+    expect(await jobs.isWorkCurrent(forward)).toBe(false);
+    await jobs.step(forward, hosts(), undefined, forward.authority);
+    expect(await jobs.work()).toBeNull();
+    expect((await jobs.get(id)).items[0]).toMatchObject({
+      state: 'held',
+      reason: expect.stringContaining('Sales listing was removed'),
+    });
+    expect(await jobs.due()).toBeNull();
+    await jobs.restore(id);
+    const cleanup = (await jobs.work())!;
+    expect(cleanup.state).toBe('cleanup');
+    expect(await jobs.isWorkCurrent(cleanup)).toBe(true);
+    await jobs.step(cleanup, undefined, 'detached', cleanup.authority);
+    expect((await jobs.get(id)).items[0].state).toBe('restored');
+    expect(writes).toBe(0);
+  },
+);
+
+it.each(['before discovery', 'during discovery'] as const)(
+  'prevents an unbound Lander item from recreating a listing removed %s',
+  async (when) => {
+    const original = emptySale(domain, 'fixture-original');
+    await store.save(original, null);
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    if (when === 'before discovery') await store.removeNames([domain]);
+    const open = store.open.bind(store);
+    let opens = 0;
+    const discovery = vi
+      .spyOn(store, 'open')
+      .mockImplementation(async (sealed, schema) => {
+        const payload = await open(sealed, schema);
+        if (when === 'during discovery' && ++opens === 2)
+          await store.removeNames([domain]);
+        return payload;
+      });
+    try {
+      expect(await jobs.work()).toBeNull();
+    } finally {
+      discovery.mockRestore();
+    }
+    expect(await jobs.work()).toBeNull();
+    expect(
+      await db.prepare('SELECT count(*) n FROM sale_drafts').first('n'),
+    ).toBe(0);
+    expect(
+      await db
+        .prepare(
+          'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+        )
+        .bind(id)
+        .first(),
+    ).toEqual({ listing_id: original.id });
+    expect((await jobs.get(id)).items[0].state).toBe('held');
+    expect((await jobs.restore(id)).items[0].state).toBe('restored');
+    expect(writes).toBe(0);
+  },
+);
+
+it('checks the exact listing again after validating a running work token', async () => {
+  const { id, review } = await prepared();
+  await jobs.approve(id, review.digest!);
+  const forward = (await jobs.work())!;
+  const hash = store.hash.bind(store);
+  let removed = false;
+  const hashing = vi
+    .spyOn(store, 'hash')
+    .mockImplementation(async (purpose, value) => {
+      if (!removed && purpose === 'lander-work') {
+        removed = true;
+        await store.removeNames([domain]);
+      }
+      return hash(purpose, value);
+    });
+  try {
+    expect(await jobs.isWorkCurrent(forward)).toBe(false);
+    expect(removed).toBe(true);
+  } finally {
+    hashing.mockRestore();
+  }
+  expect(await jobs.work()).toBeNull();
+  expect((await jobs.get(id)).items[0].state).toBe('held');
+  await jobs.restore(id);
+  const restore = (await jobs.work())!;
+  expect(restore.state).toBe('restore');
+  expect(await jobs.isWorkCurrent(restore)).toBe(true);
+  expect(writes).toBe(0);
+});
+
 it.each([
   'acknowledged deletion',
   'unrecorded deletion',

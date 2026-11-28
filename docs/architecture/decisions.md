@@ -1698,3 +1698,17 @@ keeps its own listing and publication checks.
 
 Current tenant D1 owns the receipt. It follows the exact live
 job and is classified with Lander infrastructure for maintenance.
+
+## A141. Lander forward hosting requires the current Sales listing
+
+The scheduler, hosted authority reader and lease claim use the
+same listing predicate. Bound forward work needs the original
+listing and domain. A retirement receipt stops forward work
+even when another listing reuses the old ID. The scheduler
+holds a stale item when it reaches the due queue.
+
+Deleting an existing listing also retires unbound frozen work
+for its exact domain. Discovery creates any missing draft inside
+the current item and listing guard. This prevents a suspended
+discovery request from recreating the removed draft. Restore
+continues through the retained recovery state.

@@ -2330,3 +2330,24 @@
 - A separate preparing-job probe deleted its Sales listing
   and still obtained the old hosted work authority. The
   forward hosting handoff is next.
+
+## Forward Lander hosting authority after listing removal
+
+- The tenant uses the same listing predicate at scheduling,
+  hosted token validation and lease claim. Missing, mismatched
+  and retired listings cannot admit forward work. The scheduler
+  moves stale due items to a retained hold.
+- Exact listing deletion also records retirement for the
+  domain's unbound frozen work. Discovery creates a draft
+  transactionally against its current item and retirement state.
+  Workerd fixtures cover deletion before discovery, deletion
+  during discovery, listing ID reuse and deletion during
+  token validation. Retained cleanup remains available.
+- The full Node 22 matrix passed 4,084 tests in 347 files with
+  two skips. Architecture, lint, typecheck, D1 lineage,
+  security, Relay, engine `.141` provenance, all seven Worker
+  dry-runs, Demo and site passed. All four Web assets match
+  `.140`. The graph has 723 sources, 3,128 edges and no cycles.
+- A separate reviewed-manifest probe accepted an old approval
+  after deletion, then held the queued item before forward
+  work. Approval-time listing authority is next.

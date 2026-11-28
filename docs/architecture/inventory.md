@@ -506,3 +506,8 @@ only the exact stored route or its absence from the zone list.
 The Sales delete transaction owns Lander listing retirement
 receipts. The retained job combines the receipt with its exact
 DNS authority and submitted record evidence for restore.
+
+The Lander job controller applies one forward listing predicate
+at scheduling, hosted authority validation and lease claim.
+Sales retirement also covers unbound frozen work for the exact
+domain, and discovery draft creation checks that same authority.
