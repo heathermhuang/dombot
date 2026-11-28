@@ -21,95 +21,26 @@ import { commitNamespaceChangesIf } from '../storage/namespace';
 import {
   isSavedAccount,
   listAccounts,
-  registrarRouteWriteCheck,
   prepareRegistrarProxyRemoval,
   saveAccountCredentials,
 } from './accounts';
 import { getStoredCredentials } from './credentials';
-import { managedProxyFor, managedProxyInfo } from './managed-proxy';
+import { managedProxyInfo } from './managed-proxy';
 import {
   getProxyProfile,
   listProxyProfiles,
-  missingProxyProfile,
   prepareProxyProfileRemoval,
   prepareProxyReferenceRemoval,
   proxyProfilesLoaded,
-  proxyProfileWriteCheck,
   withProxyProfileChange,
   writeProxyProfile,
 } from './proxy-profiles';
-
-export { getProxyProfile, listProxyProfiles } from './proxy-profiles';
 
 /** Each proxy URL and the username and password inside it, for scrubbing
  *  diagnostics (see stored-secrets.ts). Empty until storage is hydrated. */
 export function proxySecretValues(): string[] {
   if (!proxyProfilesLoaded()) return [];
   return listProxyProfiles().flatMap((profile) => proxySecrets(profile.url));
-}
-
-/** The route for an account, or null for a direct connection. An account that
- * points at a missing profile fails loudly: it must never quietly go direct
- * from an address the registrar hasn't whitelisted. */
-export function accountProxyRoute(account: {
-  proxyId?: string | null;
-  registrar?: RegistrarAccount['registrar'];
-}): ProxyRoute | null {
-  if (!account.proxyId)
-    return account.registrar ? managedProxyFor(account.registrar) : null;
-  const profile = getProxyProfile(account.proxyId);
-  if (!profile) throw missingProxyProfile();
-  return { url: profile.url, ip: profile.egressIp };
-}
-
-type ProxyRouteSelection = Parameters<typeof accountProxyRoute>[0];
-
-/** Capture the physical proxy and its projected storage dependency. */
-export function proxyRouteSnapshot(
-  account: ProxyRouteSelection,
-  managedOnly = false,
-) {
-  const profileId = managedOnly ? null : (account.proxyId ?? null);
-  const managed = () =>
-    account.registrar ? managedProxyFor(account.registrar) : null;
-  const proxy = managedOnly ? managed() : accountProxyRoute(account);
-  const checks =
-    profileId && proxy
-      ? [
-          proxyProfileWriteCheck(
-            profileId,
-            (profile) =>
-              profile.url === proxy.url && profile.egressIp === proxy.ip,
-          ),
-        ]
-      : [];
-  return {
-    proxy,
-    checks,
-    identity: [
-      profileId ? 'profile' : proxy ? 'managed' : 'direct',
-      profileId,
-      proxy?.url ?? null,
-      proxy?.ip ?? null,
-    ],
-    isHostCurrent: () => {
-      if (profileId) return true;
-      const current = managed();
-      return current?.url === proxy?.url && current?.ip === proxy?.ip;
-    },
-  };
-}
-
-/** Include the registrar's durable proxy assignment alongside the physical route. */
-export function registrarRouteSnapshot(
-  account: RegistrarAccount,
-  managedOnly = false,
-) {
-  const route = proxyRouteSnapshot(account, managedOnly);
-  return {
-    ...route,
-    checks: [registrarRouteWriteCheck(account, !managedOnly), ...route.checks],
-  };
 }
 
 /** How the proxy reaches market accounts, set by their service (which

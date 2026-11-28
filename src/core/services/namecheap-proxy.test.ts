@@ -6,9 +6,9 @@ import {
   type NamecheapProxyFetch,
 } from './namecheap-proxy';
 import { configureProxyTransport } from './proxy-transport';
+import { getProxyProfile } from './proxy-profiles';
 import {
   saveProxyProfile,
-  getProxyProfile,
   migrateLegacyProxies,
   removeProxyProfile,
 } from './proxies';

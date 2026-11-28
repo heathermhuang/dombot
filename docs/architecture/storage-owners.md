@@ -28,10 +28,10 @@ namespaces, including two with both flags.
 | `hosted-legacy-events`           | [core/storage/legacy-records.ts](../../src/core/storage/legacy-records.ts#L4)              | —     | —     |
 | `hosted-legacy-folders`          | [core/storage/legacy-records.ts](../../src/core/storage/legacy-records.ts#L5)              | —     | —     |
 | `imported-domains`               | [core/services/imported-domains.ts](../../src/core/services/imported-domains.ts#L30)       | —     | —     |
-| `market-accounts`                | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L58)       | —     | —     |
-| `market-credentials`             | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L59)       | —     | —     |
+| `market-accounts`                | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L60)       | —     | —     |
+| `market-credentials`             | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L61)       | —     | —     |
 | `market-domain-stats`            | [core/services/markets/traffic.ts](../../src/core/services/markets/traffic.ts#L51)         | —     | —     |
-| `market-last-sync`               | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L60)       | —     | —     |
+| `market-last-sync`               | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L62)       | —     | —     |
 | `market-listings`                | [core/services/markets/sync.ts](../../src/core/services/markets/sync.ts#L52)               | Yes   | —     |
 | `market-sales`                   | [core/services/markets/sync.ts](../../src/core/services/markets/sync.ts#L55)               | —     | —     |
 | `market-search-snapshots`        | [core/services/markets/traffic.ts](../../src/core/services/markets/traffic.ts#L52)         | —     | —     |
@@ -42,18 +42,18 @@ namespaces, including two with both flags.
 | `rdap-authorities`               | [core/services/rdap-authority.ts](../../src/core/services/rdap-authority.ts#L3)            | Yes   | —     |
 | `rdap-creation-retries`          | [core/services/registry-creation.ts](../../src/core/services/registry-creation.ts#L9)      | Yes   | —     |
 | `rdap-lookups`                   | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L15) | Yes   | —     |
-| `registrar-accounts`             | [core/services/accounts.ts](../../src/core/services/accounts.ts#L40)                       | —     | —     |
-| `registrar-credentials`          | [core/services/credentials.ts](../../src/core/services/credentials.ts#L28)                 | —     | —     |
+| `registrar-accounts`             | [core/services/accounts.ts](../../src/core/services/accounts.ts#L43)                       | —     | —     |
+| `registrar-credentials`          | [core/services/credentials.ts](../../src/core/services/credentials.ts#L32)                 | —     | —     |
 | `registrar-details`              | [core/services/cache.ts](../../src/core/services/cache.ts#L34)                             | Yes   | —     |
 | `registrar-domains`              | [core/services/cache.ts](../../src/core/services/cache.ts#L33)                             | Yes   | —     |
 | `registrar-last-sync`            | [core/services/domain-history.ts](../../src/core/services/domain-history.ts#L75)           | —     | —     |
 | `registrar-portal-quotes`        | [core/services/pricing.ts](../../src/core/services/pricing.ts#L113)                        | Yes   | Yes   |
-| `registrar-proxies`              | [core/services/proxy-profiles.ts](../../src/core/services/proxy-profiles.ts#L9)                         | —     | —     |
+| `registrar-proxies`              | [core/services/proxy-profiles.ts](../../src/core/services/proxy-profiles.ts#L12)                         | —     | —     |
 | `registrar-tld-rates`            | [core/services/pricing.ts](../../src/core/services/pricing.ts#L139)                        | Yes   | —     |
 | `registrars`                     | [core/services/registrar-state.ts](../../src/core/services/registrar-state.ts#L10)         | —     | —     |
 | `registry-creation-dates`        | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L18) | Yes   | —     |
 | `renewal-decisions`              | [core/services/renewal-decisions.ts](../../src/core/services/renewal-decisions.ts#L12)     | —     | —     |
-| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L296)                  | Yes   | Yes   |
+| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L343)                  | Yes   | Yes   |
 | `settings`                       | [core/services/settings.ts](../../src/core/services/settings.ts#L28)                       | —     | —     |
 | `sync-monitor`                   | [core/services/sync-diagnostics.ts](../../src/core/services/sync-diagnostics.ts#L13)       | —     | Yes   |
 

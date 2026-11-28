@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { accountById } from './accounts';
 import { getStoredCredentials } from './credentials';
 import { isRegistrarEnabled } from './registrar-state';
-import { accountProxyRoute } from './proxies';
+import { accountProxyRoute } from './proxy-profiles';
 import { sendThroughProxy } from './proxy-transport';
 import { createDynadotFetch } from './dynadot-transport';
 import { resolveNameservers } from '../dns';

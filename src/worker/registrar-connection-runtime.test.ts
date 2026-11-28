@@ -23,24 +23,58 @@ beforeAll(async () => {
     external: ['cloudflare:sockets'],
     plugins: [
       {
-        name: 'fixture-account-hydration-barrier',
+        name: 'fixture-registrar-runtime',
         setup(builder) {
           builder.onLoad({ filter: /src\/worker\/index\.ts$/ }, ({ path }) => {
             const source = readFileSync(path, 'utf8');
             const entry =
               "const name = c.req.param('method') as ApiMethodName;";
-            if (!source.includes(entry))
-              throw new Error('Expected authenticated API dispatch');
+            const proxy = 'createWorkerProxyFetch(scheduler),';
+            if (!source.includes(entry) || !source.includes(proxy))
+              throw new Error(
+                'Expected authenticated API dispatch and proxy transport',
+              );
             return {
-              contents: source.replace(
-                entry,
-                entry +
-                  " if (c.req.header('X-Registrar-Fixture-Wait')) await fetch('https://publication.fixture/wait');",
-              ),
+              contents: source
+                .replace(
+                  entry,
+                  entry +
+                    " if (c.req.header('X-Registrar-Fixture-Wait')) await fetch('https://publication.fixture/wait');",
+                )
+                .replace(
+                  proxy,
+                  `(route, url, init) => {
+                  const headers = new Headers(init.headers);
+                  headers.set('X-Registrar-Fixture-Egress', route.ip);
+                  return fetch(url, {...init, headers});
+                },`,
+                ),
               loader: 'ts',
               resolveDir: 'src/worker',
             };
           });
+          builder.onLoad(
+            { filter: /src\/worker\/storage\/d1-doc-store\.ts$/ },
+            ({ path }) => {
+              const source = readFileSync(path, 'utf8');
+              const admission =
+                'const check = () => this.versionAdmission(expected);';
+              if (!source.includes(admission))
+                throw new Error('Expected conditional D1 admission');
+              return {
+                contents: source.replace(
+                  admission,
+                  admission +
+                    `
+                if (scoped && projected?.some(({ns}) => ns === 'registrar-proxies'))
+                  await fetch('https://publication.fixture/candidate-batch');
+              `,
+                ),
+                loader: 'ts',
+                resolveDir: 'src/worker/storage',
+              };
+            },
+          );
         },
       },
     ],
@@ -64,12 +98,14 @@ async function withFixture<T>(
     ): Promise<Response>;
     rows(): Promise<D1Result<{ ns: string; key: string }>>;
     validations(): number;
+    proxyEgresses: string[];
   }) => Promise<T>,
   validate: (count: number) => Promise<void> = async () => {},
   pauseMutation: (count: number) => Promise<void> = async () => {},
   beforeFollowup: (
     read:
       | 'inventory'
+      | 'candidate batch'
       | 'ownership'
       | 'quote'
       | 'shopper rate'
@@ -84,6 +120,7 @@ async function withFixture<T>(
       | 'market write',
   ) => Promise<boolean | void> = async () => {},
 ): Promise<T> {
+  const proxyEgresses: string[] = [];
   let validations = 0;
   let mutations = 0;
   const runtime = new Miniflare(
@@ -105,6 +142,10 @@ async function withFixture<T>(
         outboundService: async (request: Request) => {
           const url = new URL(request.url);
           if (url.origin === 'https://publication.fixture') {
+            if (url.pathname === '/candidate-batch') {
+              await beforeFollowup('candidate batch');
+              return new Response(null);
+            }
             await pauseMutation(++mutations);
             return new Response(null);
           }
@@ -138,6 +179,8 @@ async function withFixture<T>(
             });
           }
           if (url.origin === 'https://api.name.com') {
+            const egress = request.headers.get('X-Registrar-Fixture-Egress');
+            if (egress) proxyEgresses.push(egress);
             if (
               url.pathname === '/core/v1/domains/fixture.ai' &&
               request.method === 'PATCH'
@@ -364,6 +407,7 @@ async function withFixture<T>(
       connect,
       rows,
       validations: () => validations,
+      proxyEgresses,
       api: (name, method, args, pause) =>
         call(name, '/api/' + method, { args }, cookie, pause),
     });
@@ -3734,6 +3778,111 @@ it.each(['assignment', 'removal'] as const)(
       },
       undefined,
       async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each([
+  ['proxy URL', 'inventory'],
+  ['proxy egress', 'inventory'],
+  ['display label', 'inventory'],
+  ['proxy URL', 'candidate batch'],
+  ['display label', 'candidate batch'],
+] as const)(
+  'qualifies candidate publication after another Worker changes the %s at %s',
+  async (change, stage) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    await withFixture(
+      async ({ api, db, rows, proxyEgresses }) => {
+        const initial = {
+          url: 'https://proxy:fixture@1.1.1.1:8080/',
+          egressIp: '1.0.0.1',
+        };
+        const profile = await api('one', 'saveProxySettings', [initial]);
+        expect(profile.status, await profile.text()).toBe(200);
+        const connect = () =>
+          api('one', 'connectRegistrarAccount', [
+            'namecom',
+            { username: 'fixture', apiToken: 'synthetic' },
+            'Proxy candidate',
+            true,
+          ]);
+        const candidate = connect();
+        const namespace = 'registrar-proxies';
+        const id = 'default';
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            candidate.then(() => {
+              throw new Error(
+                'Expected candidate validation or publication to pause.',
+              );
+            }),
+          ]);
+          if (change === 'display label') {
+            const existing = (await store.get(namespace, id)) as object;
+            await store.put(namespace, id, {
+              ...existing,
+              label: 'Renamed proxy',
+            });
+          } else {
+            const next =
+              change === 'proxy URL'
+                ? {
+                    ...initial,
+                    url: 'https://replacement:fixture@8.8.8.8:8080/',
+                  }
+                : { ...initial, egressIp: '8.8.4.4' };
+            const response = await api('two', 'saveProxySettings', [next]);
+            expect(response.status, await response.text()).toBe(200);
+          }
+          release.resolve();
+          const response = await candidate;
+          if (change === 'display label') {
+            expect(response.status).toBe(200);
+            expect(await response.json()).toMatchObject({
+              result: { success: true, account: { proxyId: id } },
+            });
+          } else {
+            expect(response.ok).toBe(false);
+            expect(await response.text()).toMatch(
+              /connection route changed during validation/,
+            );
+            expect((await rows()).results).toEqual([]);
+            const fresh = await connect();
+            expect(fresh.status).toBe(200);
+            expect(await fresh.json()).toMatchObject({
+              result: { success: true, account: { proxyId: id } },
+            });
+          }
+          expect((await rows()).results).toHaveLength(2);
+          expect(proxyEgresses).toEqual(
+            change === 'display label'
+              ? [initial.egressIp]
+              : [
+                  initial.egressIp,
+                  change === 'proxy egress' ? '8.8.4.4' : initial.egressIp,
+                ],
+          );
+        } finally {
+          release.resolve();
+          await Promise.allSettled([candidate]);
+        }
+      },
+      undefined,
+      undefined,
+      async (kind) => {
+        if (kind !== stage || ++calls !== 1) return;
         entered.resolve();
         await release.promise;
       },

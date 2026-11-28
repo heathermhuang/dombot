@@ -9,11 +9,12 @@ import {
   commitNamespaceChangesIf,
   commitNamespacePuts,
   captureNamespaceCondition,
+  matchPersistedDocuments,
   Namespace,
   supportsNamespaceBatches,
   type NamespaceChange,
 } from '../storage/namespace';
-import type { DocWriteCheck } from '../storage/doc-store';
+import type { DocChange, DocWriteCheck } from '../storage/doc-store';
 import {
   commitRegistrarCredentialsWithAccount,
   getStoredCredentials,
@@ -28,9 +29,11 @@ import {
 } from '../../shared/account-label';
 
 import {
+  missingProxyProfile,
   prepareProxyReferenceRemoval,
   proxyProfileWriteCheck,
-  requireProxyProfile,
+  proxyRouteSnapshot,
+  type ProxyRouteSnapshot,
   withProxyProfileChange,
 } from './proxy-profiles';
 
@@ -61,7 +64,7 @@ export function accountById(id: string): RegistrarAccount {
 }
 
 /** Check connection metadata without tying it to the account's display label. */
-export function registrarRouteWriteCheck(
+function registrarRouteWriteCheck(
   account: RegistrarAccount,
   matchProxy: boolean,
 ): DocWriteCheck {
@@ -79,6 +82,18 @@ export function registrarRouteWriteCheck(
       (!matchProxy || (row.proxyId ?? null) === proxyId)
     );
   });
+}
+
+/** Include the registrar's durable proxy assignment alongside the physical route. */
+export function registrarRouteSnapshot(
+  account: RegistrarAccount,
+  managedOnly = false,
+) {
+  const route = proxyRouteSnapshot(account, managedOnly);
+  return {
+    ...route,
+    checks: [registrarRouteWriteCheck(account, !managedOnly), ...route.checks],
+  };
 }
 
 function unknownAccount(id: string): Error {
@@ -139,16 +154,38 @@ function cleanLabel(label: string): string {
   return value;
 }
 
+function accountRoutePublication(
+  proxyId: string | null | undefined,
+  route: ProxyRouteSnapshot | undefined,
+) {
+  const checks =
+    route?.checks ?? (proxyId ? [proxyProfileWriteCheck(proxyId)] : []);
+  const changed = () =>
+    new Error('The connection route changed during validation. Try again.');
+  return {
+    checks,
+    changed,
+    requireCurrent: async () => {
+      if (route && !route.isHostCurrent()) throw changed();
+      if (checks.length && !(await matchPersistedDocuments(checks))) {
+        throw route ? changed() : missingProxyProfile();
+      }
+    },
+  };
+}
+
 export async function createAccount(
   registrar: RegistrarName,
   label: string,
   credentials?: RegistrarCredentials,
-  proxyId?: string,
+  selection?: string | ProxyRouteSnapshot,
   /** A fixed id, for seeded data (the demo); a new account gets a random one. */
   id: string = crypto.randomUUID(),
 ): Promise<RegistrarAccount> {
   if (!Object.hasOwn(registrars, registrar))
     throw new Error('Unknown registrar.');
+  const route = typeof selection === 'object' ? selection : undefined;
+  const proxyId = typeof selection === 'string' ? selection : route?.profileId;
   const account: RegistrarAccount = {
     id,
     registrar,
@@ -157,35 +194,51 @@ export async function createAccount(
   };
   return withProxyProfileChange(proxyId, async () => {
     assertUniqueAccountLabel(registrar, account.label);
-    if (proxyId) await requireProxyProfile(proxyId);
-    const pending =
-      proxyId && captureNamespaceCondition(proxyProfileWriteCheck(proxyId));
-    const condition = pending ? await pending : undefined;
-    const stale = () =>
-      new Error('The proxy changed while saving the account. Try again.');
-    if (condition === null) throw stale();
+    const routePublication = accountRoutePublication(proxyId, route);
+    await routePublication.requireCurrent();
+    // Anchor the write to the candidate row. Proxy checks project the physical
+    // route so a profile label change can be retried with the same validation.
+    const pending = routePublication.checks.length
+      ? captureNamespaceCondition(store.writeCheck(id, () => true))
+      : undefined;
+    const condition = await pending;
+    if (condition === null) throw routePublication.changed();
+    const commit = condition
+      ? async (changes: readonly DocChange[]) => {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (
+              await condition.commit(
+                changes,
+                undefined,
+                routePublication.checks,
+              )
+            )
+              return true;
+            if (!(await condition.isCurrent(routePublication.checks)))
+              return false;
+          }
+          return false;
+        }
+      : undefined;
     if (
       credentials &&
       (await commitRegistrarCredentialsWithAccount(
         credentials,
         store.prepareSet(account.id, account),
-        condition,
+        commit,
       ))
     )
       return account;
 
-    if (!credentials && supportsNamespaceBatches()) {
+    if (!credentials && (commit || supportsNamespaceBatches())) {
       const publication = [store.prepareSet(account.id, account)];
-      if (condition) {
-        if (!(await commitNamespaceChangesIf(publication, condition.commit)))
-          throw stale();
-      } else {
-        await commitNamespacePuts(publication);
-      }
+      if (!commit) await commitNamespacePuts(publication);
+      else if (!(await commitNamespaceChangesIf(publication, commit)))
+        throw routePublication.changed();
       return account;
     }
 
-    if (condition) throw stale();
+    if (commit) throw routePublication.changed();
 
     // Persist secrets first. A failed test/save never exposes an empty account.
     if (credentials) await setStoredCredentials(account.id, credentials);
@@ -253,7 +306,7 @@ async function commitAccountChange(
   id: string,
   prepare: (account: StoredAccount) => readonly NamespaceChange[],
   checks: readonly DocWriteCheck[] = [],
-  proxyId?: string | null,
+  route?: ReturnType<typeof accountRoutePublication>,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
     let account: StoredAccount | undefined;
@@ -274,14 +327,13 @@ async function commitAccountChange(
     if (!pending) return false;
     const condition = await pending;
     if (!condition || !account) throw unknownAccount(id);
-    const proxy = proxyId ? [proxyProfileWriteCheck(proxyId)] : undefined;
+    await route?.requireCurrent();
     if (
       await commitNamespaceChangesIf(prepare(account), (changes) =>
-        condition.commit(changes, undefined, proxy),
+        condition.commit(changes, undefined, route?.checks),
       )
     )
       return true;
-    if (proxyId) await requireProxyProfile(proxyId);
   }
   throw new Error('Registrar account changed while saving. Try again.');
 }
@@ -294,10 +346,11 @@ export async function saveAccountCredentials(
   invalidate?: (
     previousCredentials: RegistrarCredentials,
   ) => readonly NamespaceChange[],
+  route?: ProxyRouteSnapshot,
 ): Promise<void> {
-  await withProxyProfileChange(proxyId, async () => {
-    if (proxyId) await requireProxyProfile(proxyId);
-    await withRegistrarCredentialChange(
+  const publication = accountRoutePublication(proxyId, route);
+  await withProxyProfileChange(route?.profileId ?? proxyId, () =>
+    withRegistrarCredentialChange(
       id,
       credentials,
       async (credentialsChange) => {
@@ -326,10 +379,11 @@ export async function saveAccountCredentials(
               return changes;
             },
             checks,
-            proxyId,
+            publication,
           )
         )
           return;
+        await publication.requireCurrent();
         const account = accountById(id);
         const cacheChanges = invalidate?.(getStoredCredentials(id)) ?? [];
         await credentialsChange.write();
@@ -341,8 +395,8 @@ export async function saveAccountCredentials(
           });
         await Promise.all(cacheChanges.map((change) => change.write()));
       },
-    );
-  });
+    ),
+  );
 }
 
 /** Accounts whose changes sync records (see `trackedSince`). */

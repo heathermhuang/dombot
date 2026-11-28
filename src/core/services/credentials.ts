@@ -1,6 +1,10 @@
 import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
 import { CREDENTIALS_NAMESPACE } from '../storage/names';
-import type { DocWriteCheck, DocWriteCondition } from '../storage/doc-store';
+import type {
+  DocChange,
+  DocWriteCheck,
+  DocWriteCondition,
+} from '../storage/doc-store';
 import {
   commitNamespaceChangesIf,
   commitNamespacePuts,
@@ -135,15 +139,14 @@ function normalizedCredentials(
 export async function commitRegistrarCredentialsWithAccount(
   credentials: RegistrarCredentials,
   account: NamespacePut,
-  condition?: DocWriteCondition,
+  commit?: (changes: readonly DocChange[]) => Promise<boolean>,
 ): Promise<boolean> {
-  if (!supportsNamespaceBatches()) return false;
+  if (!commit && !supportsNamespaceBatches()) return false;
   return withRegistrarCredentialChange(
     account.document.key,
     credentials,
     async (change) => {
-      if (condition)
-        return commitNamespaceChangesIf([change, account], condition.commit);
+      if (commit) return commitNamespaceChangesIf([change, account], commit);
       const { document } = change;
       if ('delete' in document) return false;
       await commitNamespacePuts([{ ...change, document }, account]);

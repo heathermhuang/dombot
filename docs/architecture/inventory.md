@@ -370,3 +370,8 @@ check. The registrar and market account namespaces supply reference
 detachments with their original field shapes. Worker removal checks
 both collections and releases the profile in the same D1 transaction.
 Desktop serializes writes for the affected profile.
+
+The profile owner resolves and snapshots the physical proxy. The
+registrar account owner adds persisted assignment authority for
+operations retaining an existing route. Candidate and Optional
+settings validation use the same route snapshot at publication.

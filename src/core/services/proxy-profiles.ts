@@ -1,9 +1,12 @@
+import type { RegistrarName } from '@aoxborrow/registrar-client';
 import {
   DEFAULT_PROXY_ID,
   PROXIES_NAMESPACE,
   type ProxyProfile,
+  type ProxyRoute,
 } from '../../shared/proxy';
-import { matchPersistedDocuments, Namespace } from '../storage/namespace';
+import { Namespace } from '../storage/namespace';
+import { managedProxyFor } from './managed-proxy';
 import { serialByKey } from './serial-by-key';
 
 const profiles = new Namespace<ProxyProfile>(PROXIES_NAMESPACE);
@@ -41,10 +44,60 @@ export function proxyProfileWriteCheck(
   );
 }
 
-export async function requireProxyProfile(id: string): Promise<void> {
-  if (!(await matchPersistedDocuments([proxyProfileWriteCheck(id)])))
-    throw missingProxyProfile();
+/** The route for an account, or null for a direct connection. An account that
+ * points at a missing profile fails loudly: it must never quietly go direct
+ * from an address the registrar hasn't whitelisted. */
+export function accountProxyRoute(account: {
+  proxyId?: string | null;
+  registrar?: RegistrarName;
+}): ProxyRoute | null {
+  if (!account.proxyId)
+    return account.registrar ? managedProxyFor(account.registrar) : null;
+  const profile = getProxyProfile(account.proxyId);
+  if (!profile) throw missingProxyProfile();
+  return { url: profile.url, ip: profile.egressIp };
 }
+
+type ProxyRouteSelection = Parameters<typeof accountProxyRoute>[0];
+
+/** Capture the physical proxy and its projected storage dependency. */
+export function proxyRouteSnapshot(
+  account: ProxyRouteSelection,
+  managedOnly = false,
+) {
+  const profileId = managedOnly ? null : (account.proxyId ?? null);
+  const managed = () =>
+    account.registrar ? managedProxyFor(account.registrar) : null;
+  const proxy = managedOnly ? managed() : accountProxyRoute(account);
+  const checks =
+    profileId && proxy
+      ? [
+          proxyProfileWriteCheck(
+            profileId,
+            (profile) =>
+              profile.url === proxy.url && profile.egressIp === proxy.ip,
+          ),
+        ]
+      : [];
+  return {
+    proxy,
+    profileId,
+    checks,
+    identity: [
+      profileId ? 'profile' : proxy ? 'managed' : 'direct',
+      profileId,
+      proxy?.url ?? null,
+      proxy?.ip ?? null,
+    ],
+    isHostCurrent: () => {
+      if (profileId) return true;
+      const current = managed();
+      return current?.url === proxy?.url && current?.ip === proxy?.ip;
+    },
+  };
+}
+
+export type ProxyRouteSnapshot = ReturnType<typeof proxyRouteSnapshot>;
 
 export function withProxyProfileChange<T>(
   id: string | null | undefined,

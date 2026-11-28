@@ -50,6 +50,7 @@ import {
   saveAccountCredentials,
   isSavedAccount,
   listAccounts,
+  registrarRouteSnapshot,
   retireAccountConnection,
 } from './accounts';
 import { domainKey } from '../../shared/account-key';
@@ -102,8 +103,8 @@ import { recordsPrivacyConsent } from '../../shared/domain-ops';
 import {
   accountProxyRoute,
   getProxyProfile,
-  registrarRouteSnapshot,
-} from './proxies';
+  proxyRouteSnapshot,
+} from './proxy-profiles';
 import { sha256Hex } from '../../shared/sha256';
 import { managedProxyFor } from './managed-proxy';
 import {
@@ -2522,7 +2523,11 @@ export async function connectRegistrarAccount(
   const provider = getRegistrarCatalog().find((r) => r.name === name);
   if (!provider) throw new Error('Unknown registrar.');
   const clean: RegistrarCredentials = {};
-  const proxy = useProxy ? requireProxy() : managedProxyFor(name);
+  const route = proxyRouteSnapshot({
+    registrar: name,
+    proxyId: useProxy ? requireDefaultProxyId() : null,
+  });
+  const { proxy } = route;
   // Through the proxy, its outgoing address is the Client IP Namecheap sees, so
   // a proxy-only account needs no direct one. It is supplied when the client is
   // built, never stored as if it were the user's own address.
@@ -2595,7 +2600,7 @@ export async function connectRegistrarAccount(
       name,
       label?.trim() || nextAccountLabel(name),
       clean,
-      useProxy ? DEFAULT_PROXY_ID : undefined,
+      route,
     );
   };
   const account = await publishConnection(name, () =>
@@ -2618,11 +2623,10 @@ function assertOptionalComplete(
 }
 
 /** The configured proxy, for an account that is about to start using it. */
-function requireProxy(): ProxyRoute {
-  const profile = getProxyProfile();
-  if (!profile)
+function requireDefaultProxyId(): string {
+  if (!getProxyProfile())
     throw new Error('Set up the fixed IP proxy in Settings → Proxy first.');
-  return { url: profile.url, ip: profile.egressIp };
+  return DEFAULT_PROXY_ID;
 }
 
 /** The saved credential values for a registrar (for pre-filling the form). */
@@ -2654,19 +2658,28 @@ export async function saveRegistrarCredentials(
       .filter(([, v]) => typeof v === 'string' && v.trim())
       .map(([k, v]) => [k, (v as string).trim()]),
   );
-  const proxy = useProxy
-    ? account.proxyId
-      ? accountProxyRoute(account)
-      : requireProxy()
-    : useProxy === false
-      ? null
-      : accountProxyRoute(account);
+  const proxyId =
+    useProxy === undefined
+      ? undefined
+      : useProxy
+        ? (account.proxyId ?? requireDefaultProxyId())
+        : null;
+  const route =
+    proxyId === undefined
+      ? registrarRouteSnapshot(account)
+      : proxyRouteSnapshot({ registrar: name, proxyId });
   assertOptionalComplete(configFieldsFor(name), creds);
   // New or changed Optional settings are tried before they're kept, over the
   // route the account will use.
   const stored = getStoredCredentials(account.id);
   const optional = OPTIONAL_CONFIG_FIELDS[name] ?? [];
-  if (optional.some((f) => (creds[f.name] ?? '') !== (stored[f.name] ?? ''))) {
+  const validating =
+    optional.some((field) => creds[field.name]) &&
+    optional.some(
+      (field) => (creds[field.name] ?? '') !== (stored[field.name] ?? ''),
+    );
+  if (validating) {
+    const { proxy } = route;
     const secrets: Record<string, string | undefined> = { ...stored, ...creds };
     proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
     const failure = await checkOptionalSettings(
@@ -2687,11 +2700,7 @@ export async function saveRegistrarCredentials(
   await saveAccountCredentials(
     account.id,
     clean,
-    useProxy === undefined
-      ? undefined
-      : useProxy
-        ? (account.proxyId ?? DEFAULT_PROXY_ID)
-        : null,
+    proxyId,
     (previous) => {
       const sameNamecheapAccount =
         name === 'namecheap' &&
@@ -2710,6 +2719,7 @@ export async function saveRegistrarCredentials(
       }
       return changes;
     },
+    validating ? route : undefined,
   );
 }
 

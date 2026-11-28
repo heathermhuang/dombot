@@ -1239,3 +1239,19 @@ the collection-version representation. The desktop serializes assigning
 and removing the same profile and persists the detaches before deletion.
 The persisted profile, registrar account, and market account formats
 are unchanged. [D1 batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) [SQLite changes](https://www.sqlite.org/lang_corefunc.html#changes)
+
+## A112. Registrar candidate publication uses the validated route
+
+The proxy profile owner supplies one snapshot for the selected physical
+route. The registrar account owner adds the saved assignment when the
+operation preserves it. New account validation and GoDaddy Optional
+settings validation carry that snapshot into publication. A new
+account has no saved assignment to compare. An explicit selection
+supplies the assignment that will be written.
+
+D1 projects the physical route into the credential and account batch
+using the profile ID, URL and egress, so a profile label change remains
+publishable. Self-hosted publication retains the collection check for
+duplicate credentials and account names. The desktop checks the
+snapshot inside the same profile and credential queues used by other
+writers. Managed and direct routing use the host-side snapshot check.

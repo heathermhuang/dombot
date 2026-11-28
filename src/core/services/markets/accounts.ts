@@ -19,18 +19,20 @@ import {
   Namespace,
   type NamespaceChange,
 } from '../../storage/namespace';
-import { accountById, isSavedAccount, listAccounts } from '../accounts';
+import {
+  accountById,
+  isSavedAccount,
+  listAccounts,
+  registrarRouteSnapshot,
+} from '../accounts';
 import {
   getStoredCredentials,
   registrarConnectionWriteCheck,
 } from '../credentials';
-import {
-  proxyRouteSnapshot,
-  registrarRouteSnapshot,
-  setMarketProxyUsers,
-} from '../proxies';
+import { setMarketProxyUsers } from '../proxies';
 import {
   prepareProxyReferenceRemoval,
+  proxyRouteSnapshot,
   withProxyProfileChange,
 } from '../proxy-profiles';
 import { pinnedProxyFetch } from '../proxy-transport';

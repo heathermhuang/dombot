@@ -1697,3 +1697,34 @@
   Worker dry-runs passed. All four Web assets match `.123`. Both D1
   migration streams have an empty diff. The graph has 714 source files,
   3,084 import edges and no runtime or type-inclusive cycles.
+
+## Registrar candidate publication through the validated route
+
+- The baseline Namecheap probe published a candidate using a replaced
+  fixed-IP profile with the same ID. Candidate creation now carries the
+  validation snapshot through name and credential deduplication. The
+  conditional batch includes its route projection.
+- GoDaddy Optional settings saves bind the validated route and, when
+  retained, the account's current proxy selection. The route-resolving
+  code now has one owner and the account service supplies the saved
+  assignment guard.
+- Two authenticated Workers exercised profile URL, egress and label
+  changes during validation. Separate cases changed the profile after
+  D1 had prepared the conditional batch. Physical changes rejected the
+  publication, label edits stayed publishable and storage retries did
+  not repeat provider validation. Managed-route and GoDaddy Optional
+  settings fixtures passed as well.
+- A synthetic Dynadot Lander DNS read still accepted its reply after
+  the stored credential row was replaced. Native Lander DNS admission
+  is the next scope.
+- The Node 22 matrix covered 76 files and 1,493 tests. The first run
+  passed 1,481, skipped one and had 11 failures confined to the Lander
+  job suite, including timeouts and state assertions. The unchanged
+  branch passed all 33 Lander job tests in isolation with the original
+  timeouts. Two representative tests also passed at the prior commit.
+  The combined coverage records 1,492 passes and one default skip.
+- Engine `.125` provenance, architecture, lint, typecheck, D1 lineage,
+  security, Relay, Demo, site and seven Worker dry-runs passed. All four
+  Web assets match `.124`. Both D1 migration streams have an empty
+  diff. The graph has 714 source files, 3,084 import edges and no
+  runtime or type-inclusive cycles.

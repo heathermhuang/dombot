@@ -25,10 +25,9 @@ import { exportBundle, importBundle } from '../storage/bundle';
 import { getStoredCredentials, setStoredCredentials } from './credentials';
 import { listAccounts } from './accounts';
 import { configureManagedProxy } from './managed-proxy';
+import { getProxyProfile, listProxyProfiles } from './proxy-profiles';
 import {
-  getProxyProfile,
   getProxySettings,
-  listProxyProfiles,
   migrateLegacyProxies,
   removeProxyProfile,
   saveProxyProfile,
@@ -616,6 +615,44 @@ describe('host-managed registrar defaults', () => {
       expect(getProxyProfile()).toMatchObject(custom);
     },
   );
+
+  it('withholds a candidate verified over a superseded managed route', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    transport.mockImplementation(async (sent) => {
+      expect(sent).toEqual(proxy);
+      entered.resolve();
+      await release.promise;
+      return new Response(xml);
+    });
+    const connect = connectRegistrarAccount(
+      'namecheap',
+      credentials,
+      'Candidate',
+    );
+    try {
+      await Promise.race([
+        entered.promise,
+        connect.then(() => {
+          throw new Error('Expected the candidate validation to pause.');
+        }),
+      ]);
+      configureManagedProxy(
+        'https://replacement:fixture@1.1.1.1:8080/',
+        '1.0.0.1',
+      );
+      release.resolve();
+      await expect(connect).rejects.toThrow(
+        /connection route changed during validation/,
+      );
+      expect(await getStore().list('registrar-accounts')).toEqual({});
+      expect(await getStore().list('registrar-credentials')).toEqual({});
+      expect(transport).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([connect]);
+    }
+  });
 
   it('can verify and publish candidate credentials while the default account is disabled', async () => {
     await getStore().put('registrars', 'disabled', ['namecheap']);

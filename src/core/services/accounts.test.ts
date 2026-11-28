@@ -29,6 +29,8 @@ import {
 } from './registrars';
 import { writeEntry, readEntry } from './cache';
 import { configureConsentIp } from './consent-ip';
+import { saveProxyProfile } from './proxies';
+import { configureProxyTransport } from './proxy-transport';
 import { setRegistrarEnabled } from './registrar-state';
 import { setManualPrice } from './pricing';
 import { createFolder, assignFolder, getFolders } from './folders';
@@ -1177,6 +1179,65 @@ describe('GoDaddy Optional settings', () => {
     ).rejects.toThrow(/Customer Number is required/);
     expect(getStoredCredentials(account.id)).toEqual({ apiToken: 'pat' });
   });
+
+  it.each(['physical proxy', 'saved assignment'] as const)(
+    'keeps saved GoDaddy settings when validation outlives a change to %s',
+    async (change) => {
+      const original = { apiToken: 'fixture-pat' };
+      const proxy = {
+        url: 'https://proxy:fixture@1.1.1.1:8080/',
+        egressIp: '1.0.0.1',
+      };
+      await saveProxyProfile(proxy);
+      await saveRegistrarCredentials('godaddy', original, 'godaddy', true);
+      createRegistrar('godaddy', OPTIONAL);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<string>();
+      const provider = fakes.providers.get(OPTIONAL.apiKey)!;
+      Object.assign(provider, {
+        http: { config: { baseUrl: 'https://api.godaddy.com' } },
+      });
+      const lookup = provider.resolveCustomerId;
+      lookup.mockImplementationOnce(() => {
+        entered.resolve();
+        return release.promise;
+      });
+
+      configureProxyTransport(async () => {
+        throw new Error(
+          'The synthetic GoDaddy lookup should own its response.',
+        );
+      });
+      const save = saveRegistrarCredentials(
+        'godaddy',
+        { ...original, ...OPTIONAL },
+        'godaddy',
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          save.then(() => {
+            throw new Error('Expected the Optional settings lookup to pause.');
+          }),
+        ]);
+        if (change === 'physical proxy')
+          await saveProxyProfile({ ...proxy, egressIp: '8.8.4.4' });
+        else
+          await saveRegistrarCredentials('godaddy', original, 'godaddy', false);
+
+        release.resolve('customer-uuid');
+        await expect(save).rejects.toThrow(
+          /connection route changed during validation/,
+        );
+        expect(getStoredCredentials('godaddy')).toEqual(original);
+        expect(lookup).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve('customer-uuid');
+        await Promise.allSettled([save]);
+        configureProxyTransport();
+      }
+    },
+  );
 
   it('tries new or changed Optional settings before keeping them', async () => {
     const failure =
