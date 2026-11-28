@@ -392,15 +392,44 @@ function cleanLabel(label: string | undefined, market: MarketId): string {
   return value;
 }
 
-/** The adapter for an account, from its stored credentials. */
-export function marketAdapter(id: string): AnyMarketAdapter {
-  const account = marketAccount(id);
-  return buildAdapter(
-    account.market,
-    id,
-    credentialsOf(account),
-    contextOf(account),
-  );
+export const MARKET_CONNECTION_CHANGED =
+  'The market account or its connection changed.';
+
+export class MarketConnectionChangedError extends Error {
+  constructor() {
+    super(MARKET_CONNECTION_CHANGED);
+  }
+}
+
+/** Accept a live market read only while the original connection stays current. */
+export async function readOnMarketConnection<T>(
+  accountId: string,
+  read: (adapter: AnyMarketAdapter) => Promise<T>,
+): Promise<T> {
+  const observation = await captureMarketObservation(marketAccount(accountId));
+  if (!observation || !(await observation.isCurrent()))
+    throw new MarketConnectionChangedError();
+  let result: T;
+  try {
+    result = await read(observation.adapter());
+  } catch (error) {
+    if (!(await observation.isCurrent()))
+      throw new MarketConnectionChangedError();
+    throw error;
+  }
+  if (!(await observation.isCurrent()))
+    throw new MarketConnectionChangedError();
+  return result;
+}
+
+export function getMarketListingDefaults(accountId: string) {
+  return readOnMarketConnection(accountId, async (adapter) => {
+    if (!adapter.getListingDefaults)
+      throw new Error(
+        `Listing defaults are not supported for ${adapter.market}.`,
+      );
+    return adapter.getListingDefaults();
+  });
 }
 
 /** A registrar account this market account may use: the right kind, and free. */

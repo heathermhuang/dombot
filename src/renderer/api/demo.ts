@@ -33,7 +33,10 @@ import {
   putEvents,
 } from '../../core/services/domain-events';
 import { marketListings, syncMarkets } from '../../core/services/markets/sync';
-import { marketAdapter } from '../../core/services/markets/accounts';
+import {
+  captureMarketObservation,
+  marketAccount,
+} from '../../core/services/markets/accounts';
 import { syncDomainTraffic } from '../../core/services/markets/traffic';
 import { localDay } from '../../shared/domain-events';
 import {
@@ -539,11 +542,18 @@ export async function createDemoApi(
   // A real sync fetches per-name traffic a slice at a time; the demo has it
   // all from the start.
   for (const accountId of new Set(marketListings().map((l) => l.accountId))) {
-    await syncDomainTraffic(
-      marketAdapter(accountId),
-      marketListings().filter((l) => l.accountId === accountId),
-      Infinity,
+    const observation = await captureMarketObservation(
+      marketAccount(accountId),
     );
+    if (observation) {
+      await syncDomainTraffic(
+        observation.adapter(),
+        marketListings().filter((l) => l.accountId === accountId),
+        Infinity,
+        Date.now(),
+        observation,
+      );
+    }
   }
   recordSampleSales();
   recordSampleRenewalPrice();

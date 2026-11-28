@@ -19,6 +19,8 @@ import {
   captureMarketObservation,
   marketAccount,
   type MarketObservation,
+  MarketConnectionChangedError,
+  MARKET_CONNECTION_CHANGED,
 } from './accounts';
 import { errorSummary } from '../error-summary';
 import { marketInfo, type AnyMarketAdapter } from './registry';
@@ -65,14 +67,6 @@ interface MarketWriteConnection {
   adapter: AnyMarketAdapter;
   observation: MarketObservation;
   beforeSend?: () => Promise<boolean>;
-}
-
-const CONNECTION_CHANGED = 'The market account or its connection changed.';
-
-export class MarketConnectionChangedError extends Error {
-  constructor() {
-    super(CONNECTION_CHANGED);
-  }
 }
 
 export class MarketWriteNotSentError extends Error {
@@ -162,7 +156,7 @@ async function inBatches<T extends string | { name: string }>(
           failedMarketWrite(
             toAscii(typeof item === 'string' ? item : item.name),
             'NOT_SENT',
-            CONNECTION_CHANGED,
+            MARKET_CONNECTION_CHANGED,
           ),
         );
       }
@@ -581,8 +575,10 @@ export async function requestMarketVerification(
         continue;
       }
       if (!(await canContinue(observation))) {
-        held = CONNECTION_CHANGED;
-        out.push(failedMarketWrite(name, 'NOT_SENT', CONNECTION_CHANGED));
+        held = MARKET_CONNECTION_CHANGED;
+        out.push(
+          failedMarketWrite(name, 'NOT_SENT', MARKET_CONNECTION_CHANGED),
+        );
         continue;
       }
       const result = await verifyWithConnection(accountId, name, connection);
@@ -689,6 +685,14 @@ export async function sendSaleMessage(
     throw new Error('No such sale. Run market sync first.');
   }
   await adapter.sendSaleMessage(saleId, message);
+}
+
+/** Submit a grading batch on the captured connection and return its receipt. */
+export async function submitMarketGrading(accountId: string, names: string[]) {
+  const { adapter } = await beginMarketWrite(accountId);
+  if (!adapter.submitForGrading)
+    throw new Error(`Grading is not supported for ${adapter.market}.`);
+  return adapter.submitForGrading(names.map(toAscii));
 }
 
 /** The account a name is listed in, for single-name writes without one. */

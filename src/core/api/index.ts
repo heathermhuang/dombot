@@ -119,7 +119,7 @@ import {
   connectMarketAccount,
   linkMarketAccount,
   getMarketCredentials,
-  marketAdapter,
+  getMarketListingDefaults,
   marketAccountViews,
   removeMarketAccount,
   renameMarketAccount,
@@ -629,15 +629,12 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     ]),
     async (id, saleId, message) => sendSaleMessage(id, saleId, message),
   ),
-  getMarketListingDefaults: method(z.tuple([s.marketAccountId]), async (id) => {
-    const adapter = marketAdapter(id);
-    if (!adapter.getListingDefaults) {
-      throw new Error(
-        `Listing defaults are not supported for ${adapter.market}.`,
-      );
-    }
-    return { ...(await adapter.getListingDefaults()) };
-  }),
+  getMarketListingDefaults: method(
+    z.tuple([s.marketAccountId]),
+    async (id) => ({
+      ...(await getMarketListingDefaults(id)),
+    }),
+  ),
   setMarketListingDefaults: method(
     z.tuple([s.marketAccountId, s.marketListingDefaults]),
     async (id, settings) => setMarketListingDefaults(id, settings),

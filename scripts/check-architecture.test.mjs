@@ -166,3 +166,45 @@ it(
     }),
   15_000,
 );
+
+it(
+  'keeps API and MCP handlers on the connection-aware provider boundary',
+  async () =>
+    architectureFixture(async (write, check) => {
+      await write(
+        'src/core/services/registrars.ts',
+        'export const getRegistrarClient = 1; export const syncRegistrar = 2;',
+      );
+      await write(
+        'src/core/services/markets/registry.ts',
+        'export const buildAdapter = 1; export const marketCatalog = 2;',
+      );
+      await write(
+        'src/core/api/settings.ts',
+        "import { marketCatalog } from '../services/markets/registry'; export { marketCatalog };",
+      );
+      await write(
+        'src/core/mcp/inventory.ts',
+        "import { syncRegistrar } from '../services/registrars'; export { syncRegistrar };",
+      );
+      expect(check().status).toBe(0);
+
+      await write(
+        'src/core/api/settings.ts',
+        "import { buildAdapter as create } from '../services/markets/registry'; export { create };",
+      );
+      await write(
+        'src/core/mcp/inventory.ts',
+        "export const client = () => import('../services/registrars');",
+      );
+      const result = check();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        'src/core/api/settings.ts:1 must use connection-aware provider services instead of raw access through src/core/services/markets/registry.ts',
+      );
+      expect(result.stderr).toContain(
+        'src/core/mcp/inventory.ts:1 must use connection-aware provider services instead of raw access through src/core/services/registrars.ts',
+      );
+    }),
+  15_000,
+);

@@ -27,6 +27,10 @@ const hostedCloudflareTransports = new Set([
   'src/hosted/cloudflare-zone-transport.ts',
   'src/hosted/provisioning-transport.ts',
 ]);
+const guardedProviderExports = new Map([
+  ['src/core/services/registrars.ts', new Set(['getRegistrarClient'])],
+  ['src/core/services/markets/registry.ts', new Set(['buildAdapter'])],
+]);
 const options = readCompilerOptions(root);
 const cache = ts.createModuleResolutionCache(root, (file) => file, options);
 
@@ -42,7 +46,8 @@ function scanSource(file) {
   const violations = [];
   const checkCloudflareEndpoint =
     file.startsWith('src/hosted/') && !hostedCloudflareTransports.has(file);
-  function add(specifier, typeOnly) {
+  const providerBoundary = /^src\/core\/(?:api|mcp)\//.test(file);
+  function add(specifier, typeOnly, namedValues) {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     if (!/^(?:\.{1,2}\/|@\/)/.test(specifier.text)) return;
     const module = ts.resolveModuleName(
@@ -61,6 +66,16 @@ function scanSource(file) {
     const line =
       source.getLineAndCharacterOfPosition(specifier.getStart(source)).line + 1;
     edges.push({ file, target, line, typeOnly });
+    const guarded =
+      providerBoundary && !typeOnly && guardedProviderExports.get(target);
+    if (
+      guarded &&
+      (!namedValues || namedValues.some((name) => guarded.has(name)))
+    ) {
+      violations.push(
+        `${file}:${line} must use connection-aware provider services instead of raw access through ${target}`,
+      );
+    }
   }
   function visit(node) {
     if (
@@ -86,6 +101,13 @@ function scanSource(file) {
       add(
         node.moduleSpecifier,
         Boolean(clause?.isTypeOnly || node.isTypeOnly || namedTypesOnly),
+        !clause?.name &&
+          bindings &&
+          (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
+          ? names
+              .filter((name) => !name.isTypeOnly)
+              .map((name) => (name.propertyName ?? name.name).text)
+          : undefined,
       );
     } else if (
       ts.isImportTypeNode(node) &&

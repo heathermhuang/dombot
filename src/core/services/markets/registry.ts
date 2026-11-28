@@ -73,6 +73,7 @@ export type AnyMarketAdapter = MarketAdapter &
   Partial<SedoActions>;
 
 interface MarketEntry<Id extends MarketId> {
+  appraisal?: true;
   info: MarketInfo & { id: Id };
   /** The API's address; a proxied call may go nowhere else. */
   apiBase: string;
@@ -121,6 +122,7 @@ const MARKETS: { [Id in MarketId]: MarketEntry<Id> } = {
   },
   // Checked live, reads and writes (docs/atom-api.md).
   atom: {
+    appraisal: true,
     info: {
       id: 'atom',
       name: 'Atom',
@@ -215,6 +217,10 @@ export function marketInfo(market: MarketId): MarketInfo {
   const entry = MARKETS[market];
   if (!entry) throw new Error(`Domains.Domains doesn't support ${market} yet.`);
   return entry.info;
+}
+
+export function marketOffersAppraisal(market: MarketId): boolean {
+  return MARKETS[market]?.appraisal === true;
 }
 
 /** Builds adapters in place of the real ones (the demo's in-memory markets). */

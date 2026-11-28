@@ -25,7 +25,7 @@ import {
   renameMarketAccount,
   linkMarketAccount,
   marketAccountViews,
-  marketAdapter,
+  readOnMarketConnection,
   removeMarketAccount,
   saveMarketCredentials,
 } from './accounts';
@@ -252,7 +252,7 @@ describe('a market on a registrar’s key', () => {
     expect(getMarketCredentials('mkt')).toEqual({});
     // Rotating the key on the registrar account reaches the market at once.
     await setStoredCredentials(reg.id, { apiKey: 'k3', apiSecret: 's3' });
-    marketAdapter('mkt');
+    await readOnMarketConnection('mkt', (adapter) => adapter.test());
     expect(built.at(-1)?.credentials).toEqual({
       apiKey: 'k3',
       apiSecret: 's3',

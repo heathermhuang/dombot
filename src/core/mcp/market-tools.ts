@@ -29,9 +29,13 @@ import {
   getMarketSyncState,
   marketAccount,
   marketAccountViews,
-  marketAdapter,
+  readOnMarketConnection,
+  getMarketListingDefaults,
 } from '../services/markets/accounts';
-import { marketInfo } from '../services/markets/registry';
+import {
+  marketInfo,
+  marketOffersAppraisal,
+} from '../services/markets/registry';
 import {
   advanceMarketBulk,
   cancelMarketBulk,
@@ -45,6 +49,7 @@ import {
   sendSaleMessage,
   setMarketDiscount,
   setMarketListingDefaults,
+  submitMarketGrading,
   setSaleAuthCode,
   requestMarketVerification,
   writeMarketListings,
@@ -484,8 +489,8 @@ export function registerMarketTools(
         }
         const accounts = [];
         for (const accountId of ids) {
-          const adapter = marketAdapter(accountId);
-          if (adapter.capabilities.domainStats === 'snapshot') {
+          const info = marketInfo(marketAccount(accountId).market);
+          if (info.capabilities.domainStats === 'snapshot') {
             const kept = storedTraffic(accountId, name);
             const since = new Date(Date.now() - ((days ?? 30) - 1) * 86_400_000)
               .toISOString()
@@ -506,12 +511,16 @@ export function registerMarketTools(
             });
             continue;
           }
-          if (!adapter.domainStats) {
-            throw new Error(
-              `Per-domain stats are not supported for ${adapter.market}.`,
-            );
-          }
-          const rows = await adapter.domainStats(name, days ?? 30);
+          const rows = await readOnMarketConnection(
+            accountId,
+            async (adapter) => {
+              if (!adapter.domainStats)
+                throw new Error(
+                  `Per-domain stats are not supported for ${adapter.market}.`,
+                );
+              return adapter.domainStats(name, days ?? 30);
+            },
+          );
           accounts.push({
             accountId,
             days: rows,
@@ -537,15 +546,8 @@ export function registerMarketTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.getListingDefaults) {
-          throw new Error(
-            `Listing defaults are not supported for ${adapter.market}.`,
-          );
-        }
-        return jsonToolResult(await adapter.getListingDefaults());
-      },
+      async ({ accountId: id }) =>
+        jsonToolResult(await getMarketListingDefaults(id)),
     );
 
   if (allow('market_categories_get'))
@@ -560,25 +562,29 @@ export function registerMarketTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id }) => {
-        const adapter = marketAdapter(id);
-        if (adapter.primaryCategories) {
-          const categories = await adapter.primaryCategories();
-          return jsonToolResult({
-            categories: categories.map((c) => ({ ...c, parentId: null })),
-            languages: [],
-          });
-        }
-        if (!adapter.categories || !adapter.languages) {
-          throw new Error(
-            `Categories are not supported for ${adapter.market}.`,
-          );
-        }
-        return jsonToolResult({
-          categories: await adapter.categories(),
-          languages: await adapter.languages(),
-        });
-      },
+      async ({ accountId: id }) =>
+        jsonToolResult(
+          await readOnMarketConnection(id, async (adapter) => {
+            if (adapter.primaryCategories) {
+              const categories = await adapter.primaryCategories();
+              return {
+                categories: categories.map((category) => ({
+                  ...category,
+                  parentId: null,
+                })),
+                languages: [],
+              };
+            }
+            if (!adapter.categories || !adapter.languages)
+              throw new Error(
+                `Categories are not supported for ${adapter.market}.`,
+              );
+            return {
+              categories: await adapter.categories(),
+              languages: await adapter.languages(),
+            };
+          }),
+        ),
     );
 
   if (allow('market_payments_get'))
@@ -597,18 +603,22 @@ export function registerMarketTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id, month }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.capabilities.parkingEarnings || !adapter.parkingPayments) {
-          throw new Error(
-            `Parking payments are not supported for ${adapter.market}.`,
-          );
-        }
-        return jsonToolResult({
-          accountId: id,
-          payments: await adapter.parkingPayments(month),
-        });
-      },
+      async ({ accountId: id, month }) =>
+        jsonToolResult(
+          await readOnMarketConnection(id, async (adapter) => {
+            if (
+              !adapter.capabilities.parkingEarnings ||
+              !adapter.parkingPayments
+            )
+              throw new Error(
+                `Parking payments are not supported for ${adapter.market}.`,
+              );
+            return {
+              accountId: id,
+              payments: await adapter.parkingPayments(month),
+            };
+          }),
+        ),
     );
 
   if (allow('market_traffic'))
@@ -845,7 +855,7 @@ const DIRECT_NAMES = 10;
 /** Whether a write this big to this account should run as a market job. */
 function asJob(accountId: string, count: number): boolean {
   return (
-    marketAdapter(accountId).capabilities.writeBatch === 1 &&
+    marketInfo(marketAccount(accountId).market).capabilities.writeBatch === 1 &&
     count > DIRECT_NAMES
   );
 }
@@ -1106,15 +1116,8 @@ export function registerMarketWriteTools(
           'Send names to the market’s AI grading (Atom: brand fit and Premium fit), up to 20,000, 100 a call. Results come later: read them with market_grading_get. The names don’t have to be listed. Markets without grading say so.',
         inputSchema: { accountId: requiredAccount, domains: names },
       },
-      async ({ accountId: id, domains }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.submitForGrading) {
-          throw new Error(`Grading is not supported for ${adapter.market}.`);
-        }
-        return jsonToolResult(
-          await adapter.submitForGrading(domains.map(toAscii)),
-        );
-      },
+      async ({ accountId: id, domains }) =>
+        jsonToolResult(await submitMarketGrading(id, domains)),
     );
 
   if (allow('market_grading_get'))
@@ -1131,15 +1134,16 @@ export function registerMarketWriteTools(
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId: id, page, brandFitOnly }) => {
-        const adapter = marketAdapter(id);
-        if (!adapter.gradingResults) {
-          throw new Error(`Grading is not supported for ${adapter.market}.`);
-        }
-        return jsonToolResult(
-          await adapter.gradingResults({ page, brandFitOnly }),
-        );
-      },
+      async ({ accountId: id, page, brandFitOnly }) =>
+        jsonToolResult(
+          await readOnMarketConnection(id, async (adapter) => {
+            if (!adapter.gradingResults)
+              throw new Error(
+                `Grading is not supported for ${adapter.market}.`,
+              );
+            return adapter.gradingResults({ page, brandFitOnly });
+          }),
+        ),
     );
 
   if (allow('domain_appraisal_get'))
@@ -1156,8 +1160,8 @@ export function registerMarketWriteTools(
         const ids = id
           ? [marketAccount(id).id]
           : activeMarketAccounts()
-              .map((a) => a.id)
-              .filter((a) => marketAdapter(a).appraisal);
+              .filter((account) => marketOffersAppraisal(account.market))
+              .map((account) => account.id);
         if (ids.length !== 1) {
           throw new Error(
             ids.length
@@ -1165,14 +1169,16 @@ export function registerMarketWriteTools(
               : 'No connected market account can appraise names.',
           );
         }
-        const adapter = marketAdapter(ids[0]);
-        if (!adapter.appraisal) {
-          throw new Error(`Appraisal is not supported for ${adapter.market}.`);
-        }
-        return jsonToolResult({
-          accountId: ids[0],
-          ...(await adapter.appraisal(domain)),
-        });
+        const accountId = ids[0];
+        return jsonToolResult(
+          await readOnMarketConnection(accountId, async (adapter) => {
+            if (!adapter.appraisal)
+              throw new Error(
+                `Appraisal is not supported for ${adapter.market}.`,
+              );
+            return { accountId, ...(await adapter.appraisal(domain)) };
+          }),
+        );
       },
     );
 

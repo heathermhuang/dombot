@@ -24,6 +24,7 @@ vi.mock('../events', () => ({
   broadcastPortfolioChanged: () => broadcastPortfolioChanged(),
 }));
 vi.mock('./markets/accounts', () => ({
+  MarketConnectionChangedError: class extends Error {},
   getMarketConnectionVersion: async (id: string) => 'version-for-' + id,
   marketAccount: (id: string) => {
     if (id === 'missing') throw new Error('No such market account.');
@@ -38,7 +39,6 @@ const writeMarketListings = vi.fn();
 const pushAskingPrices = vi.fn();
 const deleteMarketListings = vi.fn();
 vi.mock('./markets/writes', () => ({
-  MarketConnectionChangedError: class extends Error {},
   MarketWriteNotSentError: class extends Error {},
   writeMarketListings: (...a: unknown[]) => writeMarketListings(...a),
   pushAskingPrices: (...a: unknown[]) => pushAskingPrices(...a),

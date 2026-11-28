@@ -35,11 +35,14 @@ import {
   DomainEventSource,
   type DomainEvent,
 } from '../../shared/domain-events';
-import { getMarketConnectionVersion, marketAccount } from './markets/accounts';
+import {
+  getMarketConnectionVersion,
+  marketAccount,
+  MarketConnectionChangedError,
+} from './markets/accounts';
 import { marketInfo } from './markets/registry';
 import {
   deleteMarketListings,
-  MarketConnectionChangedError,
   MarketWriteNotSentError,
   listVerifiedListings,
   pushAskingPrices,

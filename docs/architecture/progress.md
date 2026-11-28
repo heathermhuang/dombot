@@ -1652,3 +1652,24 @@
   All four Web assets match `.121`. Both D1 migration streams have an
   empty diff. The graph has 713 sources, 3,076 import edges and no
   runtime or type-inclusive cycles.
+
+## Durable admission for direct market reads
+
+- The native Afternic fixtures exercise both the Core API and MCP through
+  a synthetic proxy. A reply from a superseded route is rejected and
+  a fresh request returns the settings from the replacement route.
+- Live market results use the captured connection. Stored statistics
+  and queue planning read capabilities from the catalog. Grading
+  submission retains the write receipt and its existing result shape.
+- The architecture check admits catalog and service imports and rejects
+  raw provider access through an alias or dynamic import in a handler.
+- A separate two-Worker probe paused a hydrated proxy removal while
+  another Worker assigned an account to the profile. Removal returned
+  success, deleted the profile and left the durable account pointing
+  to it. Proxy retirement and assignment are next.
+- Final Node 22 verification passed 1,388 tests across 71 files with
+  one default skip. Engine `.123` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.122`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,076
+  import edges and no runtime or type-inclusive cycles.

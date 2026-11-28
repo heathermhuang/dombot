@@ -37,7 +37,11 @@ vi.mock('../services/markets/registry', async () => {
   };
   return {
     isMarketId: (v: unknown) => v === 'afternic',
-    marketInfo: () => info,
+    marketInfo: () => ({
+      ...info,
+      capabilities: { ...info.capabilities, writeBatch: fake.writeBatch },
+    }),
+    marketOffersAppraisal: () => false,
     buildAdapter: (_m: string, accountId: string) => ({
       market: 'afternic',
       accountId,

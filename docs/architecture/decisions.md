@@ -1208,3 +1208,15 @@ credential-only jobs cannot prove that route and remain unsent.
 Confirmed replies still return if a cache projection loses admission.
 An interrupted transport send remains a local admission error, so it
 bypasses provider network retry classification.
+
+## A110. Direct market reads accept results through the captured connection
+
+Core API and MCP listing defaults use one live reader. Statistics,
+categories, payments, grading results and appraisals use the same
+connection check before requests and before accepting results. Stored
+statistics and queue planning use the capability catalog. Grading
+submission uses the mutation path and keeps its provider receipt.
+
+The architecture checker prevents direct raw registrar and market
+factory imports at the Core API and MCP boundaries. Named metadata
+and connection-aware service imports remain supported.

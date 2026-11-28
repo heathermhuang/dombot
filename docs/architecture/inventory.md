@@ -359,3 +359,8 @@ Market observations and candidate account publication use the shared
 proxy snapshot. The connection owner supplies the adapter for market
 sync and writes, an opaque version for queued work, and projected
 route checks for dependent cache updates.
+
+Direct live market reads share the observation owner. The capability
+catalog supplies snapshot versus live statistics, direct write batch
+size and appraisal availability without instantiating an adapter.
+The Core API and MCP architecture check enforces the import boundary.
