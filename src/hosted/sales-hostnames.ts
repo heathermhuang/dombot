@@ -4,6 +4,8 @@ import {
   canWriteSalesHostname,
   finishAcknowledgedSalesDetach,
   rememberHostnameProvider,
+  salesHostnameCreateIntentKey,
+  salesHostnameCreateIntentPath,
 } from './hostname-claims';
 import { managedHosts, operatorHosts } from '../shared/sales-managed-control';
 import { z } from 'zod';
@@ -225,7 +227,7 @@ export class SalesHostnames {
     readonly fetcher: typeof fetch = (...args) => fetch(...args),
     readonly fence: () => Promise<void> = async () => {},
   ) {}
-  private async requireCurrentBinding(row: HostBinding) {
+  private async requireCurrentBinding(row: HostBinding, createIntent?: string) {
     await this.fence();
     const { hostname, workspace_id, listing_id, epoch } = row;
     if (
@@ -234,6 +236,7 @@ export class SalesHostnames {
         hostname,
         workspace_id,
         `${workspace_id}:${listing_id}:${epoch}`,
+        createIntent,
       ))
     )
       throw Error('Hostname claim changed. Prepare a fresh plan.');
@@ -247,7 +250,10 @@ export class SalesHostnames {
     return rows.results.map((row) => {
       const r: Partial<HostBinding> = { ...row };
       delete r.challenge_hash;
-      return { ...r, plan: JSON.parse(row.plan) };
+      const plan = JSON.parse(row.plan);
+      if (plan && typeof plan === 'object')
+        delete plan[salesHostnameCreateIntentKey];
+      return { ...r, plan };
     });
   }
   async plan(
@@ -465,24 +471,29 @@ export class SalesHostnames {
     path: string,
     mutation?: {
       row: HostBinding;
-      method: 'POST' | 'PATCH';
       body: unknown;
-      allowUnknownOutcome?: true;
-      clearUnsentIntent?: () => Promise<unknown>;
-    },
+      clearUnsentIntent: () => Promise<unknown>;
+    } & (
+      | { method: 'POST'; createIntent: string }
+      | { method: 'PATCH'; allowUnknownOutcome: true }
+    ),
   ): Promise<unknown> {
-    if (mutation) {
-      try {
-        await this.requireCurrentBinding(mutation.row);
-      } catch (error) {
-        await mutation.clearUnsentIntent?.();
-        throw error;
-      }
+    let config: ReturnType<typeof salesHostingProvider>;
+    try {
+      config = salesHostingProvider(this.env);
+      if (mutation)
+        await this.requireCurrentBinding(
+          mutation.row,
+          mutation.method === 'POST' ? mutation.createIntent : undefined,
+        );
+    } catch (error) {
+      await mutation?.clearUnsentIntent();
+      throw error;
     }
     try {
       const r = await sendCloudflareZoneRequest(
         this.fetcher,
-        salesHostingProvider(this.env),
+        config,
         `/custom_hostnames${path}`,
         mutation?.method ?? 'GET',
         { body: mutation?.body },
@@ -499,8 +510,64 @@ export class SalesHostnames {
         );
       return result.result;
     } catch (error) {
-      if (!mutation?.allowUnknownOutcome) throw error;
+      if (mutation?.method !== 'PATCH' || !mutation.allowUnknownOutcome)
+        throw error;
     }
+  }
+  private async createProviderHostname(row: HostBinding) {
+    const db = this.env.CONTROL_DB;
+    const identity = [
+      row.hostname,
+      row.workspace_id,
+      row.listing_id,
+      row.epoch,
+    ] as const;
+    const intent = crypto.randomUUID();
+    const manualBinding = (await hasSqliteTable(db, 'lander_workspaces'))
+      ? 'AND connection_key IS NULL'
+      : '';
+    const armed = await db
+      .prepare(
+        `
+      UPDATE sales_hostnames SET plan=json_set(plan,'${salesHostnameCreateIntentPath}',?)
+      WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=?
+      AND status NOT IN ('detaching','detached') AND provider_id IS NULL
+      AND json_type(plan,'${salesHostnameCreateIntentPath}') IS NULL ${manualBinding}
+      RETURNING hostname
+    `,
+      )
+      .bind(intent, ...identity)
+      .first();
+    if (!armed) {
+      await this.requireCurrentBinding(row);
+      throw Error(
+        'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.',
+      );
+    }
+    return this.provider('', {
+      row,
+      method: 'POST',
+      createIntent: intent,
+      body: {
+        hostname: row.hostname,
+        ssl: {
+          method: 'txt',
+          type: 'dv',
+          settings: { min_tls_version: '1.2' },
+        },
+      },
+      clearUnsentIntent: () =>
+        db
+          .prepare(
+            `
+        UPDATE sales_hostnames SET plan=json_remove(plan,'${salesHostnameCreateIntentPath}')
+        WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=?
+        AND json_extract(plan,'${salesHostnameCreateIntentPath}')=?
+      `,
+          )
+          .bind(...identity, intent)
+          .run(),
+    });
   }
   async activate(
     workspace: string,
@@ -611,32 +678,35 @@ export class SalesHostnames {
     } else if (r.provider_id)
       provider = providerSchema.parse(await this.provider(`/${r.provider_id}`));
     else {
-      // Reconcile any earlier ambiguous creation before issuing another request.
+      // Continue readback after a possible earlier send, even if discovery is empty.
       const candidates = z
         .array(providerSchema)
         .parse(
           await this.provider(`?hostname=${encodeURIComponent(hostname)}`),
         );
-      provider = candidates.find((v) => v.hostname === hostname);
-      if (!provider) {
-        provider = providerSchema.parse(
-          await this.provider('', {
-            row: r,
-            method: 'POST',
-            body: {
-              hostname,
-              ssl: {
-                method: 'txt',
-                type: 'dv',
-                settings: { min_tls_version: '1.2' },
-              },
-            },
-          }),
-        );
-      }
+      const exact = candidates.filter(
+        (candidate) => candidate.hostname === hostname,
+      );
+      if (exact.length > 1)
+        throw Error('Provider hostname identity needs reconciliation.');
+      provider =
+        exact[0] ?? providerSchema.parse(await this.createProviderHostname(r));
     }
     if (provider.hostname !== hostname)
       throw new Error('Provider hostname mismatch.');
+    if (!managed && !policy) {
+      if (r.provider_id && r.provider_id !== provider.id)
+        throw Error('Provider hostname identity changed.');
+      if (
+        !r.provider_id &&
+        !(await this.env.CONTROL_DB.prepare(
+          "UPDATE sales_hostnames SET provider_id=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') AND (provider_id IS NULL OR provider_id=?) RETURNING hostname",
+        )
+          .bind(provider.id, hostname, workspace, listing, epoch, provider.id)
+          .first())
+      )
+        throw Error('Binding changed during provider reconciliation.');
+    }
     await rememberHostnameProvider(
       this.env.CONTROL_DB,
       hostname,

@@ -12,12 +12,16 @@ const openHostingWorkspace = `w.enabled=1
 const currentSalesHostname = `SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1
   AND s.workspace_id=?2 AND s.status NOT IN ('detaching','detached')
   AND s.workspace_id||':'||s.listing_id||':'||s.epoch=?3`;
+export const salesHostnameCreateIntentKey = 'hostnameCreateIntent';
+export const salesHostnameCreateIntentPath =
+  '$.' + salesHostnameCreateIntentKey;
 
 export async function canWriteSalesHostname(
   db: D1Database,
   hostname: string,
   workspace: string,
   ownerKey: string,
+  createIntent?: string,
 ): Promise<boolean> {
   const claims = await hostnameClaimsExist(db);
   if (!claims && (await hasSqliteTable(db, 'portfolio_hostnames')))
@@ -25,14 +29,22 @@ export async function canWriteSalesHostname(
   const heldClaim = claims
     ? "AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE c.hostname=?1 AND c.workspace_id=?2 AND c.owner_key=?3 AND c.kind='sales' AND c.held=1)"
     : '';
+  const intent = createIntent
+    ? `AND json_extract(s.plan,'${salesHostnameCreateIntentPath}')=?4`
+    : '';
   return !!(await db
     .prepare(
       `
     SELECT 1 FROM workspaces w WHERE w.id=?2 AND ${openHostingWorkspace}
-    AND EXISTS(${currentSalesHostname}) ${heldClaim}
+    AND EXISTS(${currentSalesHostname} ${intent}) ${heldClaim}
   `,
     )
-    .bind(hostname, workspace, ownerKey)
+    .bind(
+      hostname,
+      workspace,
+      ownerKey,
+      ...(createIntent ? [createIntent] : []),
+    )
     .first());
 }
 

@@ -2104,3 +2104,23 @@
 - A separate synthetic probe let both activations of the same
   live generation complete empty discovery. Both sent a create.
   A retained creation intent is the next boundary.
+
+## One Sales hostname create per binding epoch
+
+- Concurrent activations that both saw an empty provider lookup
+  now share one durable creation slot. The winning caller must
+  still hold its exact intent and binding at dispatch. A Lander
+  binding retains its separate qualified preparation ownership.
+- Rejected dispatch clears the exact unsent intent. A lost create
+  response keeps its marker during empty discovery, and a later
+  matching readback stores the provider ID before activation
+  continues. Owner plan exports keep the marker private.
+- All 129 tests in the six affected hosted suites passed on the
+  final source. Architecture, lint, typecheck, D1 lineage,
+  security, Relay, engine `.139` provenance and the gateway and
+  Lander Worker dry-runs passed. The graph has 721 sources,
+  3,119 import edges and no cycles.
+- A separate probe retained an unresolved create within the
+  original epoch, then replaced the plan. The new epoch sent a
+  second create while the first result was still unavailable.
+  Retaining unresolved evidence across that replacement is next.

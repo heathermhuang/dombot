@@ -457,3 +457,8 @@ Sales provider writes and tenant enablement use the same
 current Sales registry and workspace rule as claim acquisition.
 The dispatch check also requires the held claim when the claim
 table is present. The Sales controller owns that handoff.
+
+The Sales hostname controller owns a private creation intent
+in the existing control plan. It retains the result boundary
+through provider readback, while Lander owns its qualified
+preparation intent for bindings assigned to a Lander connection.

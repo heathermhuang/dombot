@@ -1533,3 +1533,20 @@ existing work and workspace checks. A rejected certificate
 attempt clears its exact unsent marker. Once a request may have
 reached the provider, the existing readback and reconciliation
 rules apply.
+
+## A130. Sales hostname creation consumes one retained intent per binding epoch
+
+The ordinary Sales controller records a unique creation intent in
+the current control plan after empty provider discovery. Only the
+caller that acquired that intent can dispatch the create. Dispatch
+revalidates the intent alongside the binding epoch and claim.
+The current gate clears only a matching intent when it can prove
+the request never left the controller.
+
+An uncertain create retains the intent while subsequent attempts
+read the provider. A single matching hostname can reconcile the
+binding, and the controller records its provider ID before later
+verification. Concurrent callers can continue through readback as
+soon as the provider is visible. The intent stays private to the
+control plan. Lander keeps its own exact preparation intent, and
+the two creation paths exclude each other for the same binding.

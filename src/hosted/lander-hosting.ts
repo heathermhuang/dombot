@@ -8,7 +8,11 @@ import {
 import { certificateInstructions } from './portfolio-domain-provider';
 import { canonicalDomain } from '../shared/publication';
 import { type LanderHostingPlan } from '../shared/lander-connection';
-import { claimHostname, rememberHostnameProvider } from './hostname-claims';
+import {
+  claimHostname,
+  rememberHostnameProvider,
+  salesHostnameCreateIntentPath,
+} from './hostname-claims';
 import { workspaceSchema } from './workspaces';
 import { salesHostingProvider } from './sales-hosting-provider';
 import {
@@ -363,7 +367,7 @@ export class LanderHosting {
           domain,
         );
         row = await this.env.CONTROL_DB.prepare(
-          "UPDATE sales_hostnames SET connection_key=?,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status='pending-proof' RETURNING *",
+          `UPDATE sales_hostnames SET connection_key=?,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status='pending-proof' AND json_type(plan,'${salesHostnameCreateIntentPath}') IS NULL RETURNING *`,
         )
           .bind(generation, hostname, workspace, listing, plan.epoch)
           .first<ConnectionHost>();
