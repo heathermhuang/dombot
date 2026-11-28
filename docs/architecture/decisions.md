@@ -2071,3 +2071,10 @@ replacement deletes retain literal tuples with their existing
 feature gates. The lineage scanner inspects mapped SQL when all
 branches of the source type are arrays or tuples. It continues
 to report those prepares as computed for review.
+
+## A169. D1 lineage follows the one-argument prepare contract
+
+Both Worker binding definitions declare one SQL argument.
+Calls with multiple explicit arguments use a different prepare
+contract. The scanner retains spread arguments whose final
+argument count or SQL text remains unknown.

@@ -2866,3 +2866,12 @@
   reported 4,165 passes, two skips and two 5-second Workerd timeouts.
   Both affected files passed all 83 tests in a serial run with the
   existing timeout and test code.
+
+## The D1 inventory follows the binding's one-argument contract
+
+- Removed five independently reviewed non-SQL prepare calls from
+  the computed inventory. All table and migration data matched the
+  previous report, and 69 computed sites remain visible.
+- The fixture exercises a two-argument business operation and a
+  spread SQL tuple. All seven lineage and architecture tests passed.
+  The architecture and `.157` engine checks passed.

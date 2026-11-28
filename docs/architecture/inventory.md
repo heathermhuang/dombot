@@ -627,6 +627,11 @@ Sales backup and restore expose their finite probes and cleanup
 targets in D1 lineage. The restore column map owns the common table
 type for serialized export rows and restore inserts.
 
+D1's one-argument contract also excludes multi-argument preparation
+of hosted Lander operations, Dynadot DNS, notification preferences
+and publications. Spread calls retain a computed-site entry when
+their SQL text cannot be resolved.
+
 ## Design token owners
 
 | Surface | Authority | Scope |

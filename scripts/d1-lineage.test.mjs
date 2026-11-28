@@ -155,6 +155,12 @@ it(
           'const tuple = [{ id: "sample" }] as const;',
           'store.prepare(tuple);',
           'export const publish = (items: readonly { id: string }[]) => store.prepare(items);',
+          'declare const connection: { prepare(workspace: string, listing: string): void };',
+          'declare const workspace: string;',
+          'connection.prepare(workspace, "sample");',
+          'declare const db: { prepare(sql: string): void };',
+          'declare const sql: readonly [string];',
+          'db.prepare(...sql);',
         ].join('\n'),
       );
       await write(
@@ -248,6 +254,7 @@ it(
         'src/worker/concatenated.ts:3',
         'src/worker/fixture.ts:4',
         'src/worker/fixture.ts:5',
+        'src/worker/publish-prepare.ts:11',
         'src/worker/sql-quoting.ts:11',
         'src/worker/sql-quoting.ts:12',
         'src/worker/suffix.ts:2',

@@ -300,7 +300,9 @@ function scanReferences(knownNames) {
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === 'prepare' &&
-        node.arguments[0]
+        node.arguments[0] &&
+        node.arguments.filter((argument) => !ts.isSpreadElement(argument))
+          .length <= 1
       ) {
         const parts = [...sqlParts(node.arguments[0], checker)];
         const sql = sqlText(parts);
@@ -308,7 +310,10 @@ function scanReferences(knownNames) {
         if (!sql?.complete) {
           const argumentType = checker.getTypeAtLocation(node.arguments[0]);
           // D1 accepts SQL text; publish preparation also uses this method name.
-          if (!isArrayOrTuple(argumentType, checker)) {
+          if (
+            ts.isSpreadElement(node.arguments[0]) ||
+            !isArrayOrTuple(argumentType, checker)
+          ) {
             for (const [table, access] of possibleTableReferences(
               parts,
               checker,
