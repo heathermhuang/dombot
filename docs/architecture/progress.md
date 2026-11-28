@@ -2370,3 +2370,27 @@
   and edited the draft. Its old manifest still received both
   approval and hosted authority before the DNS step held it.
   Exact revision checks earlier in that handoff are next.
+
+## Lander approval and hosting use the reviewed Sales revisions
+
+- Migration `0016_lander_reviewed_listings.sql` indexes the
+  revisions in each sealed plan against its item generation
+  and digest. Ready state and certificate-plan replacement
+  write the lookup transactionally. Existing ready and
+  running items recover it from the authenticated plan.
+- Approval rechecks every ready item in its queue transaction.
+  Scheduling, authority validation and step claims recheck
+  the same draft and publication versions. Restore remains
+  available when terms change or the lookup table is absent.
+- The 106 targeted tests passed, including edits and
+  republication around approval, stale hosted authority,
+  withdrawal, existing plan recovery and migration readiness.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.143` provenance, seven Worker dry-runs, Demo and
+  site passed. All four Web assets match `.142`. The graph has
+  723 sources, 3,128 edges and no cycles.
+- The full local Node 22 matrix passed 4,099 tests in 347
+  files with two skips. A separate pause fixture preserved
+  both reviewed revisions and still received hosted authority
+  before the DNS step held. Public availability at that handoff
+  remains the next candidate.

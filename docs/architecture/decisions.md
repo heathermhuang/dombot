@@ -1722,3 +1722,22 @@ listing leaves the reviewed manifest unqueued. The comparison
 applies at commit, including when a deletion races approval.
 Preexisting held items stay outside the queue, and retries of
 an already accepted manifest retain their existing result.
+
+## A143. Lander forward authority follows the reviewed Sales revisions
+
+The sealed item plan owns the reviewed terms. D1 indexes its
+listing, draft revision, publication revision and optional
+private publication review against the item generation and
+plan digest. The same transaction records the ready state and
+its lookup, including when certificate rotation requires a
+revised plan. Existing jobs can recover missing lookups from
+their authenticated plan and exact item checkpoint.
+
+Approval checks every ready item's exact revisions inside the
+queue transaction. Scheduling, hosted authority validation
+and lease acquisition use the same revision predicate for
+forward work. A private target can proceed while its original
+Sales review is unconsumed. Once a page is published, its
+revision must match the reviewed target. Restore keeps its
+own listing and DNS authority, and DNS dispatch still checks
+the current publication and operational revision.

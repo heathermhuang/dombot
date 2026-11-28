@@ -864,6 +864,162 @@ describe('durable exact lander manifests and recovery', () => {
     expect(writes).toBe(0);
   });
 
+  it.each([
+    ['draft edit', 'before approval'],
+    ['draft edit', 'during approval'],
+    ['draft edit', 'after approval'],
+    ['draft edit', 'during authority validation'],
+    ['replacement publication', 'before approval'],
+    ['replacement publication', 'after approval'],
+    ['withdrawal', 'after approval'],
+  ] as const)(
+    'binds hosted authority to the reviewed versions after a %s %s',
+    async (change, phase) => {
+      const draft = emptySale(domain, 'none');
+      draft.priceSource = null;
+      const revision = await store.save(draft, null);
+      const publish = async () => {
+        const review = await store.prepare(
+          [{ id: draft.id, revision }],
+          observation,
+        );
+        await store.publish(review.id, observation);
+      };
+      await publish();
+      const { id, review } = await prepared();
+      const changeListing = async () => {
+        if (change === 'draft edit')
+          await store.save(
+            { ...draft, description: 'Edited after Lander review' },
+            revision,
+          );
+        else if (change === 'replacement publication') {
+          await publish();
+          const current = await store.get(draft.id);
+          expect(current.revision).toBe(revision);
+          expect(current.published?.revision).not.toBe(
+            review.items[0].publication?.revision,
+          );
+        } else {
+          await store.unpublish(draft.id, revision);
+        }
+      };
+      const approve = () => jobs.approve(id, review.digest!);
+      if (
+        phase === 'after approval' ||
+        phase === 'during authority validation'
+      ) {
+        await approve();
+        const work = (await jobs.work())!;
+        expect(await jobs.isWorkCurrent(work)).toBe(true);
+        if (phase === 'during authority validation') {
+          const hash = store.hash.bind(store);
+          vi.spyOn(store, 'hash').mockImplementationOnce(
+            async (purpose, value) => {
+              const authority = await hash(purpose, value);
+              await changeListing();
+              return authority;
+            },
+          );
+        } else {
+          await changeListing();
+        }
+        expect(await jobs.isWorkCurrent(work)).toBe(false);
+        await jobs.step(work, hosts(), 'tls-ready', work.authority);
+        expect(await jobs.work()).toBeNull();
+        expect((await jobs.get(id)).items[0]).toMatchObject({
+          state: 'held',
+          reason: expect.stringContaining('listing or public terms changed'),
+        });
+        await jobs.restore(id);
+        const recovery = (await jobs.work())!;
+        expect(recovery.state).toBe('restore');
+        expect(await jobs.isWorkCurrent(recovery)).toBe(true);
+        await jobs.step(recovery, undefined, 'detached', recovery.authority);
+        expect((await tick('detached'))?.state).toBe('restored-dns');
+        expect((await jobs.get(id)).items[0].state).toBe('restored');
+      } else {
+        if (phase === 'before approval') await changeListing();
+        else {
+          const atomic = store.atomic.bind(store);
+          vi.spyOn(store, 'atomic').mockImplementationOnce(
+            async (statements) => {
+              await changeListing();
+              return atomic(statements);
+            },
+          );
+        }
+        await expect(approve()).rejects.toMatchObject({
+          code: 'REVISION_CHANGED',
+        });
+        expect((await jobs.get(id)).items[0].state).toBe('ready');
+        expect((await jobs.get(id)).state).toBe('awaiting-review');
+      }
+      expect(writes).toBe(0);
+    },
+  );
+
+  it('recovers the reviewed versions of existing ready and running items from their sealed plans', async () => {
+    const { id, work, review } = await prepared();
+    const dropLookup = () =>
+      db
+        .prepare('DELETE FROM lander_reviewed_listings WHERE job_id=?')
+        .bind(id)
+        .run();
+    const lookup = () =>
+      db
+        .prepare(
+          'SELECT listing_id,draft_revision,publication_revision FROM lander_reviewed_listings WHERE job_id=?',
+        )
+        .bind(id)
+        .first();
+    const expected = {
+      listing_id: work.listing,
+      draft_revision: (await store.get(work.listing)).revision,
+      publication_revision: review.items[0].publication?.revision,
+    };
+    expect(await lookup()).toEqual(expected);
+    await dropLookup();
+    await jobs.approve(id, review.digest!);
+    expect(await lookup()).toEqual(expected);
+    await dropLookup();
+    const recovered = (await jobs.work())!;
+    expect(await jobs.isWorkCurrent(recovered)).toBe(true);
+    expect(await lookup()).toEqual(expected);
+    await jobs.step(recovered, undefined, 'tls-ready', recovered.authority);
+    expect(writes).toBe(1);
+  });
+
+  it('pauses approval and forward work until the migration while admitting restore', async () => {
+    const { id, review } = await prepared();
+    const move = (from: string, to: string) =>
+      db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+    await move('lander_reviewed_listings', 'reviewed_listings_fixture');
+    try {
+      await expect(jobs.approve(id, review.digest!)).rejects.toMatchObject({
+        code: 'SCHEMA_UNAVAILABLE',
+      });
+    } finally {
+      await move('reviewed_listings_fixture', 'lander_reviewed_listings');
+    }
+    await jobs.approve(id, review.digest!);
+    const forward = (await jobs.work())!;
+    await move('lander_reviewed_listings', 'reviewed_listings_fixture');
+    try {
+      expect(await jobs.due()).toBeNull();
+      expect(await jobs.work()).toBeNull();
+      expect(await jobs.isWorkCurrent(forward)).toBe(false);
+      expect((await jobs.get(id)).items[0].state).toBe('queued');
+      await jobs.restore(id);
+      expect(await jobs.due()).toBe(0);
+      const recovery = (await jobs.work())!;
+      expect(recovery.state).toBe('restore');
+      expect(await jobs.isWorkCurrent(recovery)).toBe(true);
+    } finally {
+      await move('reviewed_listings_fixture', 'lander_reviewed_listings');
+    }
+  });
+
   it('requires the exact combined digest, keeps neutral publication private before approval and survives controller recreation', async () => {
     const { id, work, review } = await prepared();
     expect((await store.get(work.listing)).published).toBeNull();
@@ -1477,12 +1633,12 @@ describe('durable exact lander manifests and recovery', () => {
   });
   it('holds a publication race without DNS writes', async () => {
     const { id, review, work } = await prepared();
+    await jobs.approve(id, review.digest!);
     const saved = await store.get(work.listing);
     await store.save(
       { ...saved.draft, description: 'new private terms' },
       saved.revision,
     );
-    await jobs.approve(id, review.digest!);
     await tick();
     expect(writes).toBe(0);
     expect((await jobs.get(id)).items[0].state).toBe('held');

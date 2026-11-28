@@ -53,6 +53,7 @@ const infrastructure = new Set([
   'lander_items',
   'lander_domain_locks',
   'lander_listing_retirements',
+  'lander_reviewed_listings',
   'lander_recovery_archive',
   // Gateway notification dispatch owns these records; they must not wake registrar polling.
   'notification_outbox',

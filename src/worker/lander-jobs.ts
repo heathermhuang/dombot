@@ -17,6 +17,7 @@ import {
   type LanderJobView,
   type LanderSelection,
   type DnsSnapshot,
+  type LanderPlan,
 } from '../shared/lander-connection';
 import {
   type landerItemRefSchema,
@@ -81,7 +82,9 @@ const scheduledWork =
 const availableWork = `${scheduledWork} AND i.due_at<=${SQLITE_NOW_MS} AND i.lease_until<=${SQLITE_NOW_MS}`;
 const workCheckpoint = `job_id=? AND ordinal=? AND generation=? AND state=? AND sealed=? AND listing_id IS ? AND due_at=? AND due_at<=${SQLITE_NOW_MS} AND lease_until<=${SQLITE_NOW_MS} AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)`;
 const listingRetirementsTable = 'lander_listing_retirements';
+const reviewedListingsTable = 'lander_reviewed_listings';
 type ItemAlias = 'i' | 'lander_items';
+type WorkSchema = { retirementReceipts: boolean; reviewedListings: boolean };
 
 function matchingListing(item: ItemAlias) {
   return `EXISTS(SELECT 1 FROM sale_drafts d WHERE d.id=${item}.listing_id AND d.domain_hash=${item}.domain_hash)`;
@@ -92,13 +95,33 @@ function recordedRetirement(item: ItemAlias) {
     AND (${item}.listing_id IS NULL OR retired.listing_id=${item}.listing_id)
     AND retired.domain_hash=${item}.domain_hash)`;
 }
-function currentWorkListing(item: ItemAlias, receiptsEnabled: boolean) {
-  const liveListing = `(${item}.listing_id IS NULL OR ${matchingListing(item)})${receiptsEnabled ? ' AND NOT ' + recordedRetirement(item) : ''}`;
-  return `((${liveListing})
-    OR EXISTS(SELECT 1 FROM lander_jobs recovery WHERE recovery.id=${item}.job_id AND recovery.state='restoring'))`;
+function hasCurrentListing(item: ItemAlias, schema: WorkSchema) {
+  return `((${item}.listing_id IS NULL OR ${matchingListing(item)})
+    ${schema.retirementReceipts ? 'AND NOT ' + recordedRetirement(item) : ''})`;
+}
+function reviewedCheckpoint(item: ItemAlias) {
+  return `a.job_id=${item}.job_id AND a.ordinal=${item}.ordinal AND a.generation=${item}.generation
+    AND a.item_digest=${item}.digest AND a.listing_id=${item}.listing_id`;
+}
+function hasReviewedListing(item: ItemAlias, schema: WorkSchema) {
+  if (!schema.reviewedListings) return '0';
+  return `EXISTS(SELECT 1 FROM ${reviewedListingsTable} a
+    JOIN sale_drafts d ON d.id=a.listing_id AND d.domain_hash=${item}.domain_hash
+    LEFT JOIN published_sales p ON p.id=d.id
+    WHERE ${reviewedCheckpoint(item)} AND d.revision=a.draft_revision
+    AND (p.revision=a.publication_revision OR (p.id IS NULL AND EXISTS(
+      SELECT 1 FROM sales_reviews sr WHERE sr.id=a.publication_review_id AND sr.consumed_at IS NULL
+    ))))`;
+}
+function currentWorkListing(item: ItemAlias, schema: WorkSchema) {
+  return `EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=${item}.job_id
+    AND (j.state='restoring' OR (${hasCurrentListing(item, schema)}
+      AND (j.state='preparing' OR (j.state='running' AND ${hasReviewedListing(item, schema)})))))`;
 }
 const retiredWorkReason =
   'The Sales listing was removed. Restore the retained connection before continuing.';
+const changedListingReason =
+  'The listing or public terms changed. Review a fresh connection.';
 
 function workCheckpointValues(item: WorkItem) {
   return [
@@ -332,22 +355,72 @@ export class LanderJobs {
       cursor: rows.results.length > 100 ? rows.results[99].ordinal : null,
     };
   }
+  private async workSchema(): Promise<WorkSchema> {
+    const [retirementReceipts, reviewedListings] = await Promise.all([
+      hasSqliteTable(this.store.db, listingRetirementsTable),
+      hasSqliteTable(this.store.db, reviewedListingsTable),
+    ]);
+    return { retirementReceipts, reviewedListings };
+  }
+
+  private recordReviewedListing(
+    item: Pick<Item, 'job_id' | 'ordinal' | 'generation'>,
+    plan: LanderPlan,
+    sealed: string,
+    digest: string,
+  ) {
+    return this.store.db
+      .prepare(
+        `INSERT INTO ${reviewedListingsTable}
+         (job_id,ordinal,generation,item_digest,listing_id,draft_revision,publication_revision,publication_review_id)
+         SELECT job_id,ordinal,generation,digest,listing_id,?,?,?
+         FROM lander_items WHERE job_id=? AND ordinal=? AND generation=? AND listing_id=? AND sealed=? AND digest=?
+         ON CONFLICT(job_id,ordinal) DO UPDATE SET generation=excluded.generation,
+         item_digest=excluded.item_digest,listing_id=excluded.listing_id,draft_revision=excluded.draft_revision,
+         publication_revision=excluded.publication_revision,publication_review_id=excluded.publication_review_id`,
+      )
+      .bind(
+        plan.revision,
+        plan.publication.revision,
+        plan.publicationReview,
+        item.job_id,
+        item.ordinal,
+        item.generation,
+        plan.listing,
+        sealed,
+        digest,
+      );
+  }
+
+  private async recoverReviewedListing(
+    item: Item,
+    payload: z.infer<typeof payloadSchema>,
+  ) {
+    const plan = payload.plan;
+    if (
+      !plan ||
+      plan.domain !== payload.domain ||
+      plan.listing !== item.listing_id ||
+      item.digest !==
+        (await this.store.hash('lander-item', canonicalJson(plan)))
+    )
+      return null;
+    return this.recordReviewedListing(item, plan, item.sealed, item.digest);
+  }
+
   private async claimItem(
     ref: ItemRef,
     phase: 'discovery' | 'step',
+    schema: WorkSchema,
     authorized?: WorkItem,
   ): Promise<ClaimedItem | null> {
-    const receiptsEnabled = await hasSqliteTable(
-      this.store.db,
-      listingRetirementsTable,
-    );
     const selection =
       phase === 'discovery'
         ? `state='preparing' AND ${preparingJob}`
         : "state NOT IN ('held','ready','live','cancelled','restored','conflict') AND EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=job_id AND j.state IN ('preparing','running','restoring'))";
     return this.store.db
       .prepare(
-        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND ${selection} AND ${currentWorkListing('lander_items', receiptsEnabled)}${authorized ? ` AND ${workCheckpoint}` : ''} RETURNING *`,
+        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND ${selection} AND ${currentWorkListing('lander_items', schema)}${authorized ? ` AND ${workCheckpoint}` : ''} RETURNING *`,
       )
       .bind(
         crypto.randomUUID(),
@@ -369,17 +442,13 @@ export class LanderJobs {
       .run();
   }
 
-  private async prepareItem(ref: ItemRef) {
-    const item = await this.claimItem(ref, 'discovery');
+  private async prepareItem(ref: ItemRef, schema: WorkSchema) {
+    const item = await this.claimItem(ref, 'discovery', schema);
     if (!item) return null;
     const itemArgs = [item.job_id, item.ordinal, item.generation, item.lease];
     try {
-      const receiptsEnabled = await hasSqliteTable(
-        this.store.db,
-        listingRetirementsTable,
-      );
       const checkpoint = `${ownsItem} AND state='preparing' AND ${preparingJob}
-        AND ${currentWorkListing('lander_items', receiptsEnabled)}`;
+        AND ${hasCurrentListing('lander_items', schema)}`;
       const p = await this.store.open(item.sealed, payloadSchema);
       let sealed = item.sealed;
       let listing = item.listing_id;
@@ -478,11 +547,11 @@ export class LanderJobs {
   private async authorizedWork(
     ref: ItemRef,
     authority: string,
-    receiptsEnabled: boolean,
+    schema: WorkSchema,
   ) {
     const item = await this.store.db
       .prepare(
-        `SELECT i.*,j.state AS job_state ${availableWork} AND i.job_id=? AND i.ordinal=? AND i.generation=? AND ${currentWorkListing('i', receiptsEnabled)}`,
+        `SELECT i.*,j.state AS job_state ${availableWork} AND i.job_id=? AND i.ordinal=? AND i.generation=? AND ${currentWorkListing('i', schema)}`,
       )
       .bind(ref.job, ref.ordinal, ref.generation)
       .first<WorkItem>();
@@ -494,55 +563,74 @@ export class LanderJobs {
     return item;
   }
 
-  private currentWork(item: WorkItem, receiptsEnabled: boolean) {
+  private currentWork(item: WorkItem, schema: WorkSchema) {
     return this.store.db
       .prepare(
-        `SELECT 1 FROM lander_items WHERE ${workCheckpoint} AND ${currentWorkListing('lander_items', receiptsEnabled)}`,
+        `SELECT 1 FROM lander_items WHERE ${workCheckpoint} AND ${currentWorkListing('lander_items', schema)}`,
       )
       .bind(...workCheckpointValues(item))
       .first();
   }
 
   async isWorkCurrent(ref: z.infer<typeof landerWorkAuthoritySchema>) {
-    const receiptsEnabled = await hasSqliteTable(
-      this.store.db,
-      listingRetirementsTable,
-    );
-    const item = await this.authorizedWork(ref, ref.authority, receiptsEnabled);
-    return (
-      item !== null && (await this.currentWork(item, receiptsEnabled)) !== null
-    );
+    const schema = await this.workSchema();
+    const item = await this.authorizedWork(ref, ref.authority, schema);
+    return item !== null && (await this.currentWork(item, schema)) !== null;
   }
 
   async work() {
-    const receiptsEnabled = await hasSqliteTable(
-      this.store.db,
-      listingRetirementsTable,
-    );
+    const schema = await this.workSchema();
+    const indexed = schema.reviewedListings
+      ? `EXISTS(SELECT 1 FROM ${reviewedListingsTable} a WHERE ${reviewedCheckpoint('i')})`
+      : '0';
     const r = await this.store.db
       .prepare(
-        `SELECT i.*,j.state AS job_state,${currentWorkListing('i', receiptsEnabled)} AS listing_current
-         ${availableWork} ORDER BY i.due_at,j.created_at,i.ordinal LIMIT 1`,
+        `SELECT i.*,j.state AS job_state,${hasCurrentListing('i', schema)} AS listing_exists,
+         ${currentWorkListing('i', schema)} AS listing_current,${indexed} AS reviewed_indexed
+         ${availableWork} ${schema.reviewedListings ? '' : "AND j.state!='running'"}
+         ORDER BY i.due_at,j.created_at,i.ordinal LIMIT 1`,
       )
-      .first<WorkItem & { listing_current: number }>();
+      .first<
+        WorkItem & {
+          listing_exists: number;
+          listing_current: number;
+          reviewed_indexed: number;
+        }
+      >();
     if (!r) return null;
-    if (!r.listing_current) {
+    let payload: z.infer<typeof payloadSchema> | undefined;
+    let current = r.listing_current !== 0;
+    if (
+      !current &&
+      r.job_state === 'running' &&
+      r.listing_exists &&
+      !r.reviewed_indexed
+    ) {
+      payload = await this.store.open(r.sealed, payloadSchema);
+      const recovered = await this.recoverReviewedListing(r, payload);
+      await recovered?.run();
+      current = (await this.currentWork(r, schema)) !== null;
+    }
+    if (!current) {
       const held = await this.store.db
         .prepare(
           `UPDATE lander_items SET state='held',reason=? WHERE ${workCheckpoint}
-         AND NOT ${currentWorkListing('lander_items', receiptsEnabled)}`,
+         AND NOT ${currentWorkListing('lander_items', schema)}`,
         )
-        .bind(retiredWorkReason, ...workCheckpointValues(r))
+        .bind(
+          r.listing_exists ? changedListingReason : retiredWorkReason,
+          ...workCheckpointValues(r),
+        )
         .run();
       if (held.meta.changes === 1) await this.finalize(r.job_id);
       return null;
     }
-    let p = await this.store.open(r.sealed, payloadSchema);
+    let p = payload ?? (await this.store.open(r.sealed, payloadSchema));
     let listing = r.listing_id;
     let sealed = r.sealed;
     const ref = { job: r.job_id, ordinal: r.ordinal, generation: r.generation };
     if (r.job_state === 'preparing' && (!listing || !p.snapshot)) {
-      const prepared = await this.prepareItem(ref);
+      const prepared = await this.prepareItem(ref, schema);
       if (!prepared) return null;
       ({ listing, payload: p, sealed } = prepared);
     }
@@ -563,7 +651,7 @@ export class LanderJobs {
       return null;
     }
     const authority = await this.workAuthority(item);
-    if (!(await this.currentWork(item, receiptsEnabled))) return null;
+    if (!(await this.currentWork(item, schema))) return null;
     return {
       ...ref,
       authority,
@@ -654,17 +742,44 @@ export class LanderJobs {
         'This confirmation expired. Prepare a fresh selection.',
         409,
       );
-    // Each internal batch is signed into the parent digest at freeze time and
-    // revalidated immediately before it can write.
-    const receiptsEnabled = await hasSqliteTable(
-      this.store.db,
-      listingRetirementsTable,
-    );
+    const schema = await this.workSchema();
+    if (!schema.reviewedListings)
+      throw new SalesError(
+        'SCHEMA_UNAVAILABLE',
+        'Apply the Lander database migration before approving a connection.',
+        503,
+      );
+    // Existing jobs may predate the lookup table. Recover only missing entries
+    // from their sealed plans, and still check current Sales state in the write.
+    let after = -1;
+    for (;;) {
+      const { results } = await this.store.db
+        .prepare(
+          `SELECT i.* FROM lander_items i WHERE i.job_id=? AND i.state='ready' AND i.ordinal>?
+           AND NOT EXISTS(SELECT 1 FROM ${reviewedListingsTable} a WHERE ${reviewedCheckpoint('i')})
+           ORDER BY i.ordinal LIMIT 50`,
+        )
+        .bind(id, after)
+        .all<Item>();
+      if (!results.length) break;
+      const records = (
+        await Promise.all(
+          results.map(async (item) =>
+            this.recoverReviewedListing(
+              item,
+              await this.store.open(item.sealed, payloadSchema),
+            ),
+          ),
+        )
+      ).filter((record) => record !== null);
+      if (records.length) await this.store.atomic(records);
+      after = results[results.length - 1].ordinal;
+    }
     await this.store.atomic([
       ...this.store.guard(
         `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND digest=? AND state='awaiting-review' AND expires_at>${SQLITE_NOW_MS})
          AND NOT EXISTS(SELECT 1 FROM lander_items i WHERE i.job_id=? AND i.state='ready'
-           AND (i.listing_id IS NULL OR NOT ${currentWorkListing('i', receiptsEnabled)}))`,
+           AND (NOT ${hasCurrentListing('i', schema)} OR NOT ${hasReviewedListing('i', schema)}))`,
         [id, digest, id],
       ),
       this.store.db
@@ -736,15 +851,12 @@ export class LanderJobs {
     hostingState?: string,
     authority?: string,
   ) {
+    const schema = await this.workSchema();
     const authorized = authority
-      ? await this.authorizedWork(
-          ref,
-          authority,
-          await hasSqliteTable(this.store.db, listingRetirementsTable),
-        )
+      ? await this.authorizedWork(ref, authority, schema)
       : undefined;
     if (authorized === null) return;
-    const r = await this.claimItem(ref, 'step', authorized);
+    const r = await this.claimItem(ref, 'step', schema, authorized);
     if (!r) return;
     const lease = r.lease;
     const p = await this.store.open(r.sealed, payloadSchema),
@@ -764,20 +876,20 @@ export class LanderJobs {
       due = 0,
       digest: string | null = null,
     ) => {
-      await this.store.db
+      const sealed = await this.store.seal(p);
+      const update = this.store.db
         .prepare(
           `UPDATE lander_items SET state=?,sealed=?,reason=?,due_at=?,digest=COALESCE(?,digest),lease=NULL,lease_until=0 WHERE ${ownsItem} AND ${samePhase}`,
         )
-        .bind(
-          state,
-          await this.store.seal(p),
-          reason,
-          due,
-          digest,
-          ...itemArgs,
-          j.state,
-        )
-        .run();
+        .bind(state, sealed, reason, due, digest, ...itemArgs, j.state);
+      if (digest && p.plan && schema.reviewedListings) {
+        await this.store.atomic([
+          update,
+          this.recordReviewedListing(r, p.plan, sealed, digest),
+        ]);
+      } else {
+        await update.run();
+      }
     };
     const staleGeneration = () =>
       new SalesError(
@@ -1046,15 +1158,12 @@ export class LanderJobs {
         )
           throw new SalesError(
             'PUBLICATION_CHANGED',
-            'The listing or public terms changed. Review a fresh connection.',
+            changedListingReason,
             409,
           );
         const approvedPublication: { operationalRevision?: string } = {};
         const publicationChanged = () =>
-          new LanderDnsError(
-            'DNS_PUBLICATION',
-            'The listing or public terms changed. Review a fresh connection.',
-          );
+          new LanderDnsError('DNS_PUBLICATION', changedListingReason);
         const forwardGuard = Object.assign(
           new D1ReadGuard(
             this.store.db,
@@ -1139,6 +1248,7 @@ export class LanderJobs {
             'lander-item',
             canonicalJson(revisedPlan),
           );
+          const sealed = await this.store.seal({ ...p, plan: revisedPlan });
           await fence();
           await this.store.atomic([
             ...this.store.guard(
@@ -1150,7 +1260,7 @@ export class LanderJobs {
                 "UPDATE lander_items SET state='ready',sealed=?,digest=?,reason=?,due_at=0,lease=NULL,lease_until=0 WHERE job_id=? AND ordinal=? AND generation=? AND lease=?",
               )
               .bind(
-                await this.store.seal({ ...p, plan: revisedPlan }),
+                sealed,
                 digest,
                 'Certificate validation changed. Review the updated DNS records before continuing.',
                 r.job_id,
@@ -1158,6 +1268,7 @@ export class LanderJobs {
                 r.generation,
                 lease,
               ),
+            this.recordReviewedListing(r, revisedPlan, sealed, digest),
             this.store.db
               .prepare(
                 "UPDATE lander_jobs SET state='preparing',digest=NULL,updated_at=? WHERE id=? AND state='running'",
@@ -1384,9 +1495,14 @@ export class LanderJobs {
     }
   }
   async due() {
+    const reviewedListings = await hasSqliteTable(
+      this.store.db,
+      reviewedListingsTable,
+    );
     const r = await this.store.db
       .prepare(
-        `SELECT min(max(i.due_at,i.lease_until)) AS due ${scheduledWork}`,
+        `SELECT min(max(i.due_at,i.lease_until)) AS due ${scheduledWork}
+         ${reviewedListings ? '' : "AND j.state!='running'"}`,
       )
       .first<{ due: number | null }>();
     return r?.due ?? null;

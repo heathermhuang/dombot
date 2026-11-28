@@ -49,7 +49,7 @@ it('reminder choices and mail ledgers do not restart registrar polling for an em
   const result = await readMaintenanceState(env);
   expect(result.state).toBe('empty');
 });
-it('keeps an account with Lander recovery receipts out of registrar maintenance', async () => {
+it('keeps an account with Lander review and recovery records out of registrar maintenance', async () => {
   sqlite.exec(`
     INSERT INTO lander_jobs(id,selection_hash,state,total,expires_at,created_at,updated_at)
       VALUES('job','selection','finished',1,0,0,0);
@@ -57,6 +57,8 @@ it('keeps an account with Lander recovery receipts out of registrar maintenance'
       VALUES('job',0,'domain','listing','held','fixture','digest','generation');
     INSERT INTO lander_listing_retirements(job_id,ordinal,generation,listing_id,domain_hash)
       VALUES('job',0,'generation','listing','domain');
+    INSERT INTO lander_reviewed_listings(job_id,ordinal,generation,item_digest,listing_id,draft_revision,publication_revision)
+      VALUES('job',0,'generation','digest','listing','draft','publication');
   `);
   expect(await readMaintenanceState(env)).toMatchObject({
     state: 'empty',

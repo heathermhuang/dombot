@@ -515,3 +515,8 @@ domain, and discovery draft creation checks that same authority.
 Lander manifest approval uses the same listing authority for
 ready items inside the queue transaction. Held items retain
 their review state.
+
+The sealed Lander item plan owns the reviewed Sales revisions.
+The tenant's derived D1 lookup binds those values to the plan
+digest and item generation. Approval and forward hosted work
+check the same indexed revisions against current Sales state.
