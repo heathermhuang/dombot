@@ -623,6 +623,10 @@ The D1 lineage computed-site inventory omits known array and tuple
 arguments to `prepare`, including the Sales publication store's
 review preparation method.
 
+Sales backup and restore expose their finite probes and cleanup
+targets in D1 lineage. The restore column map owns the common table
+type for serialized export rows and restore inserts.
+
 ## Design token owners
 
 | Surface | Authority | Scope |

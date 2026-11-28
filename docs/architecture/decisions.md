@@ -2062,3 +2062,12 @@ a `prepare` method, whose first argument is an array of review
 items. The scanner uses the TypeScript argument type to omit
 known arrays and tuples from the unresolved SQL inventory.
 Unknown or otherwise opaque arguments still require review.
+
+## A168. Sales backup and restore expose their bounded table sets
+
+The existing restore column map supplies the table type used by
+the export reader and restore insert writer. Data probes and
+replacement deletes retain literal tuples with their existing
+feature gates. The lineage scanner inspects mapped SQL when all
+branches of the source type are arrays or tuples. It continues
+to report those prepares as computed for review.

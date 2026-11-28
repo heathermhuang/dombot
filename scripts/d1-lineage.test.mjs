@@ -40,6 +40,14 @@ it(
     expect(
       tenant.find(({ name }) => name === 'sales_outbox').possibleReaders,
     ).toContain('src/worker/maintenance.ts');
+    for (const table of ['published_sales', 'sales_job_items', 'sales_tokens'])
+      expect(
+        tenant.find(({ name }) => name === table).possibleReaders,
+      ).toContain('src/worker/sales-backup.ts');
+    for (const table of ['lander_domain_locks', 'sales_reviews', 'sales_jobs'])
+      expect(
+        tenant.find(({ name }) => name === table).possibleWriters,
+      ).toContain('src/worker/sales-restore-batch.ts');
 
     const generation = tenant.find(
       ({ name }) => name === 'publication_dependencies',

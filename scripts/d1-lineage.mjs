@@ -176,6 +176,13 @@ function* tableReferences(sql, wholeStatement = false) {
   }
 }
 
+function isArrayOrTuple(type, checker) {
+  const alternatives = type.isUnion() ? type.types : [type];
+  return alternatives.every(
+    (member) => checker.isArrayType(member) || checker.isTupleType(member),
+  );
+}
+
 function mappedSqlBody(expression, checker) {
   if (
     !ts.isCallExpression(expression) ||
@@ -194,7 +201,7 @@ function mappedSqlBody(expression, checker) {
   )
     return;
   const source = checker.getTypeAtLocation(mapped.expression.expression);
-  if (!checker.isArrayType(source) && !checker.isTupleType(source)) return;
+  if (!isArrayOrTuple(source, checker)) return;
   const callback = ts.skipOuterExpressions(mapped.arguments[0]);
   if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback))
     return;
@@ -301,10 +308,7 @@ function scanReferences(knownNames) {
         if (!sql?.complete) {
           const argumentType = checker.getTypeAtLocation(node.arguments[0]);
           // D1 accepts SQL text; publish preparation also uses this method name.
-          if (
-            !checker.isArrayType(argumentType) &&
-            !checker.isTupleType(argumentType)
-          ) {
+          if (!isArrayOrTuple(argumentType, checker)) {
             for (const [table, access] of possibleTableReferences(
               parts,
               checker,

@@ -2829,6 +2829,8 @@
 - Typecheck, lint, architecture validation, 58 focused tests,
   four security regressions and four loopback relay checks passed.
   The web, demo and six affected Worker bundles built locally.
+- The full `.156` suite passed 4,167 tests across 348 files, with
+  two opt-in skips. The `.155` baseline passed 4,166 across 347 files.
 
 ## Design token ownership follows the published surface scopes
 
@@ -2848,3 +2850,19 @@
 - Fixtures cover a literal array, a readonly array variable and
   a tuple. All seven lineage and architecture tests passed. The
   architecture check and engine `.156` verification passed.
+
+## Sales backup and restore expose finite D1 targets
+
+- The Sales export reader and restore insert writer share the
+  column map's table type. Fixed probe and cleanup arrays retain
+  their literal element types through feature-gated branches.
+- All seven lineage and architecture tests passed. The repository
+  report adds 21 possible reads and 10 possible writes. It retains
+  74 computed sites, with only source line numbers moving.
+- Transpiled JavaScript for both Sales runtime files is byte-identical
+  under the same settings. The `.157` engine package and pin verify.
+- Typecheck, lint, four security regressions, four relay checks and
+  all three affected Worker dry runs passed. The full `.157` run
+  reported 4,165 passes, two skips and two 5-second Workerd timeouts.
+  Both affected files passed all 83 tests in a serial run with the
+  existing timeout and test code.

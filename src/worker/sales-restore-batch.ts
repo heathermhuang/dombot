@@ -50,12 +50,12 @@ const INSERT_COLUMNS = {
   sales_journey_daily: ['day', 'listing_id', 'event', 'count'],
 } as const;
 
-type InsertTable = keyof typeof INSERT_COLUMNS;
+export type SalesBackupTable = keyof typeof INSERT_COLUMNS;
 type SqlValue = string | number | null;
 type BoundRow<Columns extends readonly string[]> = {
   [Index in keyof Columns]: SqlValue;
 };
-export type SalesRestoreRow<Table extends InsertTable> = BoundRow<
+export type SalesRestoreRow<Table extends SalesBackupTable> = BoundRow<
   (typeof INSERT_COLUMNS)[Table]
 >;
 
@@ -85,7 +85,7 @@ export class SalesRestoreBatch {
     );
   }
 
-  addRows<Table extends InsertTable>(
+  addRows<Table extends SalesBackupTable>(
     table: Table,
     rows: readonly SalesRestoreRow<Table>[],
   ): void {
@@ -99,33 +99,39 @@ export class SalesRestoreBatch {
     // Every payload and row is validated and resealed before the one atomic replacement.
     await this.db.batch([
       ...(connectionsReady
-        ? ['lander_domain_locks', 'lander_jobs', 'lander_recovery_archive'].map(
-            (table) => this.db.prepare(`DELETE FROM ${table}`),
-          )
+        ? (
+            [
+              'lander_domain_locks',
+              'lander_jobs',
+              'lander_recovery_archive',
+            ] as const
+          ).map((table) => this.db.prepare(`DELETE FROM ${table}`))
         : []),
-      ...[
-        'sales_events',
-        ...(journeyTables
-          ? ['sales_journey_daily', 'sales_journey_receipts']
-          : []),
-        'sales_leads',
-        'sales_reviews',
-        'sales_shop_reviews',
-        'sales_jobs',
-        'sales_shop',
-        'sales_host_bindings',
-        'sale_drafts',
-        'sale_destinations',
-        'sales_abuse',
-        'sales_suppression',
-      ].map((table) => this.db.prepare(`DELETE FROM ${table}`)),
+      ...(
+        [
+          'sales_events',
+          ...(journeyTables
+            ? (['sales_journey_daily', 'sales_journey_receipts'] as const)
+            : []),
+          'sales_leads',
+          'sales_reviews',
+          'sales_shop_reviews',
+          'sales_jobs',
+          'sales_shop',
+          'sales_host_bindings',
+          'sale_drafts',
+          'sale_destinations',
+          'sales_abuse',
+          'sales_suppression',
+        ] as const
+      ).map((table) => this.db.prepare(`DELETE FROM ${table}`)),
       ...this.writes,
     ]);
   }
 }
 
 /** Bound UTF-8 JSON payloads before handing them to D1. */
-function rowInserts<Table extends InsertTable>(
+function rowInserts<Table extends SalesBackupTable>(
   db: D1Database,
   table: Table,
   rows: readonly SalesRestoreRow<Table>[],

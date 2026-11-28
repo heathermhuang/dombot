@@ -1,4 +1,8 @@
-import { SalesRestoreBatch, type SalesRestoreRow } from './sales-restore-batch';
+import {
+  SalesRestoreBatch,
+  type SalesBackupTable,
+  type SalesRestoreRow,
+} from './sales-restore-batch';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import { journeyRowSchema } from '../shared/sales-journey';
 import { journeyReady } from './sales-journey';
@@ -153,7 +157,7 @@ export async function hasSalesData(db: D1Database): Promise<boolean> {
   // These identifiers are fixed schema names, never caller-controlled input.
   const tables = [
     ...((await landerTables(db))
-      ? ['lander_jobs', 'lander_recovery_archive']
+      ? (['lander_jobs', 'lander_recovery_archive'] as const)
       : []),
     'sale_drafts',
     'sale_destinations',
@@ -173,9 +177,9 @@ export async function hasSalesData(db: D1Database): Promise<boolean> {
     'sales_abuse',
     'sales_suppression',
     ...((await journeyReady(db))
-      ? ['sales_journey_daily', 'sales_journey_receipts']
+      ? (['sales_journey_daily', 'sales_journey_receipts'] as const)
       : []),
-  ];
+  ] as const;
   const row = await db
     .prepare(
       `SELECT ${tables.map((table) => `EXISTS(SELECT 1 FROM ${table})`).join(' OR ')} AS present`,
@@ -186,7 +190,7 @@ export async function hasSalesData(db: D1Database): Promise<boolean> {
 export async function exportSales(
   store: SalesStore,
 ): Promise<z.infer<typeof salesBackupSchema>> {
-  const read = async (table: string) =>
+  const read = async (table: SalesBackupTable) =>
     (
       await store.db
         .prepare(`SELECT * FROM ${table} LIMIT 100001`)
