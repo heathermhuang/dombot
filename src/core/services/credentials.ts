@@ -4,6 +4,7 @@ import {
   commitNamespacePuts,
   Namespace,
   supportsNamespaceBatches,
+  type NamespaceChange,
   type NamespaceDeleteScope,
   type NamespacePut,
 } from '../storage/namespace';
@@ -61,13 +62,16 @@ export async function commitRegistrarCredentialsWithAccount(
   account: NamespacePut,
 ): Promise<boolean> {
   if (!supportsNamespaceBatches()) return false;
-  const clean = normalizedCredentials(credentials);
-  if (!clean) return false;
-  const id = account.document.key;
-  await saveInOrder(id, () =>
-    commitNamespacePuts([store.prepareSet(id, clean), account]),
+  return withRegistrarCredentialChange(
+    account.document.key,
+    credentials,
+    async (change) => {
+      const { document } = change;
+      if ('delete' in document) return false;
+      await commitNamespacePuts([{ ...change, document }, account]);
+      return true;
+    },
   );
-  return true;
 }
 
 /**
@@ -80,22 +84,43 @@ export async function setStoredCredentials(
   creds: RegistrarCredentials,
   deleteScope?: NamespaceDeleteScope,
 ): Promise<void> {
+  await withRegistrarCredentialChange(
+    name,
+    creds,
+    (change) => change.write(),
+    deleteScope,
+  );
+}
+
+/** Normalize and serialize credential changes, including coordinated account writes. */
+export async function withRegistrarCredentialChange<Result>(
+  name: string,
+  creds: RegistrarCredentials,
+  publish: (change: NamespaceChange) => Promise<Result>,
+  deleteScope?: NamespaceDeleteScope,
+): Promise<Result> {
   const next = normalizedCredentials(creds);
   return saveInOrder(name, async () => {
     const previous = store.get(name);
-    try {
-      if (next) await store.set(name, next);
-      else await store.delete(name, deleteScope);
-    } catch (err) {
-      // A failed encrypted write must not leave unsaved credentials usable in
-      // memory. Do not undo a newer concurrent save or another account's edit.
-      if (store.get(name) === next) {
-        const all = store.all();
-        if (previous) all[name] = previous;
-        else delete all[name];
-        store.replace(all);
-      }
-      throw err;
-    }
+    const change = next
+      ? store.prepareSet(name, next)
+      : store.prepareDelete(name, deleteScope);
+    return publish({
+      ...change,
+      async write() {
+        try {
+          await change.write();
+        } catch (err) {
+          // A failed local write cannot leave unsaved credentials usable.
+          if (store.get(name) === next) {
+            const all = store.all();
+            if (previous) all[name] = previous;
+            else delete all[name];
+            store.replace(all);
+          }
+          throw err;
+        }
+      },
+    });
   });
 }

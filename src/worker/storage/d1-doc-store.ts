@@ -140,34 +140,52 @@ export class D1DocStore implements DocStore {
     key: string,
     matches: (value: unknown) => Promise<boolean>,
   ): Promise<DocWriteCondition | null> {
-    const original = await this.readRow(ns, key);
-    if (!original || !(await matches(JSON.parse(original.value)))) return null;
+    const original = (await this.readRow(ns, key))?.value ?? null;
+    if (!(await matches(original === null ? null : JSON.parse(original))))
+      return null;
     const isCurrent = async () =>
-      (await this.readRow(ns, key))?.value === original.value;
-    const commit: DocWriteCondition['commit'] = async (puts) => {
+      ((await this.readRow(ns, key))?.value ?? null) === original;
+    const commit: DocWriteCondition['commit'] = async (changes) => {
       if (this.guardedScope || this.collectionScope)
         throw new Error('Conditional publication requires an unguarded store.');
-      if (puts.some((put) => put.ns === ns && put.key === key))
-        throw new Error('A conditional batch cannot change its own condition.');
-      if (!puts.length) return isCurrent();
-      const statement = this.db.prepare(UPSERT_IF_CURRENT);
-      const now = Date.now();
-      // Every statement sees the same dependency version in the D1 transaction.
-      const results = await this.db.batch(
-        puts.map((put) =>
-          statement.bind(
-            put.ns,
-            put.key,
-            JSON.stringify(put.value),
-            now,
-            ns,
-            key,
-            original.value,
-          ),
-        ),
+      if (!changes.length) return isCurrent();
+      const selectsCondition = (change: D1DocumentKey) =>
+        change.ns === ns && change.key === key;
+      const dependencyChanges = changes.filter(selectsCondition);
+      if (dependencyChanges.length > 1)
+        throw new Error(
+          'A conditional batch can change its condition row only once.',
+        );
+      // Keep the precondition stable until the final change in the transaction.
+      const ordered = [
+        ...changes.filter((change) => !selectsCondition(change)),
+        ...dependencyChanges,
+      ];
+      const admission = this.db
+        .prepare(
+          'SELECT 1 WHERE (SELECT value FROM docs WHERE ns = ?1 AND key = ?2) IS ?3',
+        )
+        .bind(ns, key, original);
+      const upsert = this.db.prepare(UPSERT_IF_CURRENT);
+      const remove = this.db.prepare(
+        'DELETE FROM docs WHERE ns = ?1 AND key = ?2 AND (SELECT value FROM docs WHERE ns = ?3 AND key = ?4) IS ?5',
       );
-      // Publication triggers may also change rows. Only count the returned key.
-      return results[0].results.length > 0;
+      const now = Date.now();
+      const statements = ordered.map((change) =>
+        'delete' in change
+          ? remove.bind(change.ns, change.key, ns, key, original)
+          : upsert.bind(
+              change.ns,
+              change.key,
+              JSON.stringify(change.value),
+              now,
+              ns,
+              key,
+              original,
+            ),
+      );
+      const [result] = await this.db.batch([admission, ...statements]);
+      return result.results.length > 0;
     };
     return { isCurrent, commit };
   }

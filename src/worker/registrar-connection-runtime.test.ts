@@ -938,3 +938,165 @@ it.each(['remove', 'unconfigured sync'] as const)(
   },
   20_000,
 );
+
+it.each(['remove', 'rename'] as const)(
+  'rechecks a credential save hydrated before concurrent %s',
+  async (mutation) => {
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        await store.put('registrar-accounts', 'namecom', {
+          id: 'namecom',
+          registrar: 'namecom',
+          label: 'Before',
+          proxyId: 'default',
+        });
+        const replacement = {
+          username: 'fixture',
+          apiToken: 'synthetic-rotated',
+        };
+        const save = api(
+          'one',
+          'saveRegistrarCredentials',
+          ['namecom', replacement, 'namecom', false],
+          true,
+        );
+        try {
+          await Promise.race([
+            ready.promise,
+            save.then(() => {
+              throw Error('Expected the hydrated credential update');
+            }),
+          ]);
+          const changed =
+            mutation === 'remove'
+              ? await api('two', 'removeRegistrarAccount', ['namecom'])
+              : await api('two', 'renameRegistrarAccount', [
+                  'namecom',
+                  'After',
+                ]);
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+          release.resolve();
+          const completed = await save;
+          if (mutation === 'remove') {
+            expect(completed.status).toBe(500);
+            expect((await completed.json<{ error: string }>()).error).toMatch(
+              /Unknown account/,
+            );
+            expect(
+              await store.get('registrar-accounts', 'namecom'),
+            ).toMatchObject({ removed: true });
+            expect(
+              await store.get('registrar-credentials', 'namecom'),
+            ).toBeNull();
+            const repeated = await api('two', 'removeRegistrarAccount', [
+              'namecom',
+            ]);
+            expect(repeated.status).toBe(200);
+            await repeated.body?.cancel();
+          } else {
+            expect(completed.status).toBe(200);
+            await completed.body?.cancel();
+            expect(await store.get('registrar-accounts', 'namecom')).toEqual({
+              id: 'namecom',
+              registrar: 'namecom',
+              label: 'After',
+            });
+            expect(await store.get('registrar-credentials', 'namecom')).toEqual(
+              replacement,
+            );
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([save]);
+        }
+      },
+      undefined,
+      async () => {
+        ready.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20000,
+);
+
+it('rolls back incomplete revocation and retries cleanup after retirement', async () => {
+  await withFixture(async ({ db, api }) => {
+    const blank = await api('one', 'saveRegistrarCredentials', [
+      'namecom',
+      {},
+      'namecom',
+    ]);
+    expect(blank.status).toBe(200);
+    await blank.body?.cancel();
+    const creds = { username: 'fixture', apiToken: 'synthetic' };
+    const setup = await api('one', 'saveRegistrarCredentials', [
+      'namecom',
+      creds,
+      'namecom',
+    ]);
+    expect(setup.status).toBe(200);
+    await setup.body?.cancel();
+    const { store } = await openTenantDocuments(
+      db,
+      new Uint8Array(32).fill(10),
+    );
+    const detailKey = 'namecom:fixture.ai';
+    await store.put('registrar-details', detailKey, { data: {}, fetchedAt: 1 });
+    await db.exec(
+      "CREATE TRIGGER reject_retirement BEFORE INSERT ON docs WHEN NEW.ns = 'registrar-accounts' AND NEW.key = 'namecom' BEGIN SELECT RAISE(ABORT, 'synthetic retirement fault'); END",
+    );
+    try {
+      const failed = await api('two', 'removeRegistrarAccount', ['namecom']);
+      expect(failed.status).toBe(500);
+      expect((await failed.json<{ error: string }>()).error).toContain(
+        'synthetic retirement fault',
+      );
+      expect(await store.get('registrar-credentials', 'namecom')).toEqual(
+        creds,
+      );
+      expect(await store.get('registrar-accounts', 'namecom')).toBeNull();
+    } finally {
+      await db.exec('DROP TRIGGER reject_retirement');
+    }
+    await db.exec(
+      "CREATE TRIGGER reject_cleanup BEFORE DELETE ON docs WHEN OLD.ns = 'registrar-details' AND OLD.key = 'namecom:fixture.ai' BEGIN SELECT RAISE(ABORT, 'synthetic cleanup fault'); END",
+    );
+    try {
+      const failed = await api('two', 'removeRegistrarAccount', ['namecom']);
+      expect(failed.status).toBe(500);
+      expect((await failed.json<{ error: string }>()).error).toContain(
+        'synthetic cleanup fault',
+      );
+      expect(await store.get('registrar-credentials', 'namecom')).toBeNull();
+      expect(await store.get('registrar-accounts', 'namecom')).toMatchObject({
+        removed: true,
+      });
+      expect(await store.get('registrar-details', detailKey)).not.toBeNull();
+    } finally {
+      await db.exec('DROP TRIGGER reject_cleanup');
+    }
+    const removed = await api('two', 'removeRegistrarAccount', ['namecom']);
+    expect(removed.status).toBe(200);
+    await removed.body?.cancel();
+    expect(await store.get('registrar-credentials', 'namecom')).toBeNull();
+    expect(await store.get('registrar-details', detailKey)).toBeNull();
+    expect(await store.get('registrar-accounts', 'namecom')).toMatchObject({
+      removed: true,
+    });
+  });
+}, 20_000);

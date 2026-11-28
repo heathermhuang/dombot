@@ -1,6 +1,8 @@
 import { storageLogKey } from './names';
 import {
   MemoryDocStore,
+  type DocChange,
+  type DocDelete,
   type DocPut,
   type DocStore,
   type DocWriteCondition,
@@ -88,12 +90,14 @@ export interface NamespaceOptions {
   local?: boolean;
 }
 
-export interface NamespacePut {
-  document: DocPut;
+export interface NamespaceChange<Document extends DocChange = DocChange> {
+  document: Document;
   stage(): (committed: boolean) => void;
   /** Uses ordinary optimistic namespace publication on single-writer hosts. */
   write(): Promise<void>;
 }
+
+export type NamespacePut = NamespaceChange<DocPut>;
 
 /** Durable selection is required for a lifecycle change spanning Worker snapshots. */
 export type NamespaceDeleteScope = 'hydrated' | 'durable';
@@ -110,22 +114,22 @@ export async function commitNamespacePuts(
   const putBatch = store.putBatch?.bind(store);
   if (!putBatch)
     throw new Error('The document store does not support atomic batches.');
-  await commitNamespacePutsIf(puts, async (documents) => {
+  await commitNamespaceChangesIf(puts, async (documents) => {
     await putBatch(documents);
     return true;
   });
 }
 
-export async function commitNamespacePutsIf(
-  puts: readonly NamespacePut[],
-  commit: DocWriteCondition['commit'],
+export async function commitNamespaceChangesIf<Document extends DocChange>(
+  changes: readonly NamespaceChange<Document>[],
+  commit: (documents: readonly Document[]) => Promise<boolean>,
 ): Promise<boolean> {
-  if (!puts.length) return true;
-  const publications = puts.map((put) => put.stage());
+  if (!changes.length) return true;
+  const publications = changes.map((change) => change.stage());
   let committed = false;
   await enqueue('document batch', async () => {
     try {
-      committed = await commit(puts.map((put) => put.document));
+      committed = await commit(changes.map((change) => change.document));
     } finally {
       for (const publish of publications) publish(committed);
     }
@@ -221,6 +225,21 @@ export class Namespace<T> {
         const finish = this.stagePublication(key);
         return (committed) =>
           finish(committed ? (data) => data.set(key, value) : undefined);
+      },
+    };
+  }
+
+  prepareDelete(
+    key: string,
+    scope?: NamespaceDeleteScope,
+  ): NamespaceChange<DocDelete> {
+    return {
+      document: { ns: this.name, key, delete: true },
+      write: () => this.delete(key, scope),
+      stage: () => {
+        const finish = this.stagePublication(key);
+        return (committed) =>
+          finish(committed ? (data) => data.delete(key) : undefined);
       },
     };
   }

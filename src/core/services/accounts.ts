@@ -6,14 +6,17 @@ import {
 import type { RegistrarAccount } from '../../shared/ipc';
 import { REGISTRAR_ACCOUNTS_NAMESPACE } from '../storage/names';
 import {
+  commitNamespaceChangesIf,
   commitNamespacePuts,
   Namespace,
   supportsNamespaceBatches,
+  type NamespaceChange,
 } from '../storage/namespace';
 import {
   commitRegistrarCredentialsWithAccount,
   getStoredCredentials,
   setStoredCredentials,
+  withRegistrarCredentialChange,
 } from './credentials';
 import {
   accountDisplayLabel,
@@ -23,15 +26,17 @@ import {
 
 // Default IDs deliberately equal legacy storage keys: no credential rewrite or
 // loss of cached domains, folders, manual prices, or disabled state on upgrade.
-const store = new Namespace<RegistrarAccount & { removed?: boolean }>(
-  REGISTRAR_ACCOUNTS_NAMESPACE,
-);
+type StoredAccount = RegistrarAccount & { removed?: boolean };
+const store = new Namespace<StoredAccount>(REGISTRAR_ACCOUNTS_NAMESPACE);
+
+function defaultAccount(registrar: RegistrarName): RegistrarAccount {
+  return { id: registrar, registrar, label: 'Default' };
+}
 
 export function listAccounts(): RegistrarAccount[] {
   const saved = store.all();
   const defaults = (Object.keys(registrars) as RegistrarName[]).map(
-    (registrar) =>
-      saved[registrar] ?? { id: registrar, registrar, label: 'Default' },
+    (registrar) => saved[registrar] ?? defaultAccount(registrar),
   );
   return [
     ...defaults,
@@ -41,9 +46,12 @@ export function listAccounts(): RegistrarAccount[] {
 
 export function accountById(id: string): RegistrarAccount {
   const account = listAccounts().find((a) => a.id === id);
-  if (!account)
-    throw new Error(`Unknown account "${id}". Choose an account in Settings.`);
+  if (!account) throw unknownAccount(id);
   return account;
+}
+
+function unknownAccount(id: string): Error {
+  return new Error(`Unknown account "${id}". Choose an account in Settings.`);
 }
 
 /** An account the user actually has, as opposed to the placeholder every
@@ -173,9 +181,81 @@ export async function setAccountProxy(
   id: string,
   proxyId: string | null,
 ): Promise<void> {
-  const { proxyId: current, ...account } = accountById(id);
-  if ((current ?? null) === proxyId) return;
-  await store.set(id, proxyId ? { ...account, proxyId } : account);
+  const account = accountById(id);
+  await store.update(id, (current) => {
+    if (current?.removed) throw unknownAccount(id);
+    const latest = current ?? account;
+    const updated = withAccountProxy(latest, proxyId);
+    return updated === latest ? undefined : updated;
+  });
+}
+
+function withAccountProxy(
+  account: RegistrarAccount,
+  proxyId: string | null | undefined,
+) {
+  if (proxyId === undefined || (account.proxyId ?? null) === proxyId)
+    return account;
+  const updated = { ...account };
+  if (proxyId === null) delete updated.proxyId;
+  else updated.proxyId = proxyId;
+  return updated;
+}
+
+/** Re-evaluate metadata after a conflicting write, without repeating provider checks. */
+async function commitAccountChange(
+  id: string,
+  prepare: (account: StoredAccount) => readonly NamespaceChange[],
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let account: StoredAccount | undefined;
+    const pending = store.captureWriteCondition(id, (value) => {
+      if (value === null && Object.hasOwn(registrars, id)) {
+        account = defaultAccount(id as RegistrarName);
+      } else if (
+        value &&
+        typeof value === 'object' &&
+        'id' in value &&
+        value.id === id
+      ) {
+        account = value as StoredAccount;
+      }
+      return account !== undefined;
+    });
+    if (!pending) return false;
+    const condition = await pending;
+    if (!condition || !account) throw unknownAccount(id);
+    if (await commitNamespaceChangesIf(prepare(account), condition.commit))
+      return true;
+  }
+  throw new Error('Registrar account changed while saving. Try again.');
+}
+
+/** Publish credentials and a requested proxy selection while the account is active. */
+export async function saveAccountCredentials(
+  id: string,
+  credentials: RegistrarCredentials,
+  proxyId?: string | null,
+): Promise<void> {
+  await withRegistrarCredentialChange(
+    id,
+    credentials,
+    async (credentialsChange) => {
+      if (
+        await commitAccountChange(id, (account) => {
+          if (account.removed) throw unknownAccount(id);
+          const updated = withAccountProxy(account, proxyId);
+          return updated === account
+            ? [credentialsChange]
+            : [credentialsChange, store.prepareSet(id, updated)];
+        })
+      )
+        return;
+      accountById(id);
+      await credentialsChange.write();
+      if (proxyId !== undefined) await setAccountProxy(id, proxyId);
+    },
+  );
 }
 
 /** Accounts whose changes sync records (see `trackedSince`). */
@@ -207,11 +287,28 @@ export function markAccountsTracked(ids: string[], now: number): void {
   }
 }
 
-export async function removeAccountRecord(id: string): Promise<void> {
-  const account = accountById(id);
-  // Tombstones prevent default IDs (and old queued work) from being reused.
-  await store.update(id, (current) =>
-    current?.removed ? undefined : { ...(current ?? account), removed: true },
+/** Revocation and the tombstone share a commit. Retrying resumes cache cleanup. */
+export async function retireAccountConnection(id: string): Promise<void> {
+  await withRegistrarCredentialChange(
+    id,
+    {},
+    async (credentialsChange) => {
+      if (
+        await commitAccountChange(id, (account) =>
+          account.removed
+            ? [credentialsChange]
+            : [
+                credentialsChange,
+                store.prepareSet(id, { ...account, removed: true }),
+              ],
+        )
+      )
+        return;
+      const account: StoredAccount = store.get(id) ?? accountById(id);
+      await credentialsChange.write();
+      await store.set(id, { ...account, removed: true });
+    },
+    'durable',
   );
 }
 

@@ -1108,3 +1108,26 @@
   passed. The four packaged Web asset hashes match `.90`. Both D1
   migration streams have an empty diff. The graph has 713 sources,
   3,071 import edges and zero cycles including types.
+
+## Registrar credentials and retirement transaction
+
+- Promoted the stale credential-save probe to the shared-D1 suite. The
+  old removal case returned 200. The rename control passed. The new test
+  verifies that credential and proxy changes retain the latest label.
+  A save that arrives after retirement is rejected. The existing
+  retirement case covers credentials and inventory that committed first.
+- The account service now holds the checked account version, credentials
+  and proxy changes together. Retirement commits the tombstone with
+  credential revocation. Injected D1 failures verify rollback before
+  retirement and recovery when cache deletion fails after retirement.
+  Legacy proxy migration uses the same credential publication path.
+- A synthetic direct Name.com detail lookup was paused at the provider
+  while the other Worker retired the account. It returned 200 and
+  recreated cached detail after retirement, with credentials still
+  absent. The backlog tracks explicit detail and its fallback paths.
+- Final local verification passed 513 Node 22 tests across 31 files,
+  with one default skip. Engine `.92` provenance, lint, typecheck,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. Both migration streams have an empty diff. All four packaged
+  Web hashes match `.91`. The graph reports 713 sources, 3,071 import
+  edges and zero cycles including types.

@@ -18,8 +18,13 @@ import { proxyRequestTimeout, sendThroughProxy } from './proxy-transport';
 import { redactSecrets } from '@aoxborrow/registrar-client';
 
 import { Namespace } from '../storage/namespace';
-import { isSavedAccount, listAccounts, setAccountProxy } from './accounts';
-import { getStoredCredentials, setStoredCredentials } from './credentials';
+import {
+  isSavedAccount,
+  listAccounts,
+  setAccountProxy,
+  saveAccountCredentials,
+} from './accounts';
+import { getStoredCredentials } from './credentials';
 import { managedProxyFor, managedProxyInfo } from './managed-proxy';
 
 // The fixed IP proxy, configured once and switched on per account. Stored like
@@ -132,6 +137,7 @@ export async function migrateLegacyProxies(): Promise<number> {
         `[proxy] dropped an invalid stored proxy from account ${account.id}`,
       );
     }
+    let proxyId: string | undefined;
     if (route) {
       const match = listProxyProfiles().find(
         (p) => p.url === route.url && p.egressIp === route.ip,
@@ -154,12 +160,12 @@ export async function migrateLegacyProxies(): Promise<number> {
             `[proxy] account ${account.id} used a second proxy; kept as profile ${id}`,
           );
       }
-      await setAccountProxy(account.id, id);
+      proxyId = id;
       // A proxy-only account had the proxy's address written in as its Client
       // IP. That was never a direct IP, so don't keep it as one.
       if (rest.clientIp === route.ip) delete rest.clientIp;
     }
-    await setStoredCredentials(account.id, rest);
+    await saveAccountCredentials(account.id, rest, proxyId);
     migrated++;
   }
   return migrated;

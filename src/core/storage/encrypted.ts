@@ -69,7 +69,14 @@ export class EncryptedDocStore implements DocStore {
         return (
           condition && {
             isCurrent: () => condition.isCurrent(),
-            commit: async (puts) => condition.commit(await this.sealPuts(puts)),
+            commit: async (changes) =>
+              condition.commit(
+                await Promise.all(
+                  changes.map((change) =>
+                    'delete' in change ? change : this.sealPut(change),
+                  ),
+                ),
+              ),
           }
         );
       };
@@ -98,13 +105,11 @@ export class EncryptedDocStore implements DocStore {
   deletePrefix?: DocStore['deletePrefix'];
 
   private sealPuts(puts: readonly DocPut[]): Promise<DocPut[]> {
-    return Promise.all(
-      puts.map(async ({ ns, key, value }) => ({
-        ns,
-        key,
-        value: this.sealed(ns) ? await this.seal(value) : value,
-      })),
-    );
+    return Promise.all(puts.map((put) => this.sealPut(put)));
+  }
+
+  private async sealPut({ ns, key, value }: DocPut): Promise<DocPut> {
+    return { ns, key, value: this.sealed(ns) ? await this.seal(value) : value };
   }
 
   private sealed(ns: string): boolean {

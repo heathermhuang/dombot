@@ -13,13 +13,21 @@ export interface DocPut {
   value: unknown;
 }
 
+export interface DocDelete {
+  ns: string;
+  key: string;
+  delete: true;
+}
+
+export type DocChange = DocPut | DocDelete;
+
 /** Return undefined to retain the latest value. Implementations may retry this function. */
 export type DocUpdate = (current: unknown | null) => Promise<unknown>;
 
 /** A captured document version that can admit a dependent write. */
 export interface DocWriteCondition {
   isCurrent(): Promise<boolean>;
-  commit(puts: readonly DocPut[]): Promise<boolean>;
+  commit(changes: readonly DocChange[]): Promise<boolean>;
 }
 
 export interface DocStore {

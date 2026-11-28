@@ -44,10 +44,10 @@ import {
   assertUniqueAccountLabel,
   createAccount,
   nextAccountLabel,
-  setAccountProxy,
+  saveAccountCredentials,
   isSavedAccount,
   listAccounts,
-  removeAccountRecord,
+  retireAccountConnection,
 } from './accounts';
 import { domainKey } from '../../shared/account-key';
 import { connectFailureMessage } from '../../shared/registrar-help';
@@ -65,7 +65,6 @@ import { serialByKey } from './serial-by-key';
 import {
   captureRegistrarCredentialCondition,
   getStoredCredentials,
-  setStoredCredentials,
 } from './credentials';
 import { createProxiedRegistrar, proxyFailureMessage } from './proxy-transport';
 import {
@@ -79,7 +78,7 @@ import {
 } from './dynadot-transport';
 import {
   commitNamespacePuts,
-  commitNamespacePutsIf,
+  commitNamespaceChangesIf,
   flushWrites,
   hydrateStores,
   Namespace,
@@ -1233,7 +1232,7 @@ async function performInventorySync(
   if (condition) {
     const puts = [prepareCachePut('portfolio', accountId, entry)];
     if (job) puts.push(renewalJobs.prepareSet(accountId, job));
-    if (!(await commitNamespacePutsIf(puts, condition.commit)))
+    if (!(await commitNamespaceChangesIf(puts, condition.commit)))
       return 'discarded';
   } else {
     writeEntry('portfolio', accountId, entry);
@@ -1319,7 +1318,7 @@ async function performInventorySync(
     if (condition) {
       for (let i = 0; i < detailPuts.length; i += 50) {
         if (
-          !(await commitNamespacePutsIf(
+          !(await commitNamespaceChangesIf(
             detailPuts.slice(i, i + 50),
             condition.commit,
           ))
@@ -1458,7 +1457,7 @@ function inventoryFollowup(
       const change = prepare();
       if (!change) return;
       if (!condition) void change.write();
-      else if (!(await commitNamespacePutsIf([change], condition.commit)))
+      else if (!(await commitNamespaceChangesIf([change], condition.commit)))
         discarded = true;
     },
   };
@@ -1945,14 +1944,12 @@ export async function setRegistrarEnabledCached(
 }
 
 export async function removeRegistrarAccount(accountId: string): Promise<void> {
-  accountById(accountId);
+  await retireAccountConnection(accountId);
+  invalidateAccount(accountId);
   // A market account on this account's key (Dynadot's) goes with it.
   await removeMarketAccountsOf(accountId);
-  invalidateAccount(accountId);
-  await setStoredCredentials(accountId, {}, 'durable');
   await clearDynadotPricingCapabilities(accountId, 'durable');
   await clearRegistrarData(accountId, 'durable');
-  await removeAccountRecord(accountId);
 }
 
 /** Drop rebuildable observations for this registrar connection. */
@@ -2450,14 +2447,17 @@ export async function saveRegistrarCredentials(
   const clean = { ...creds };
   delete clean.proxyUrl;
   delete clean.proxyIp;
-  await setStoredCredentials(account.id, clean);
+  await saveAccountCredentials(
+    account.id,
+    clean,
+    useProxy === undefined
+      ? undefined
+      : useProxy
+        ? (account.proxyId ?? DEFAULT_PROXY_ID)
+        : null,
+  );
   if (name === 'dynadot' && previous.apiKey?.trim() !== clean.apiKey?.trim())
     await clearDynadotPricingCapabilities(account.id);
-  if (useProxy !== undefined)
-    await setAccountProxy(
-      account.id,
-      useProxy ? (account.proxyId ?? DEFAULT_PROXY_ID) : null,
-    );
   if (!sameNamecheapAccount) await clearRegistrarData(account.id);
 }
 

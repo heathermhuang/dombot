@@ -243,3 +243,8 @@ namespace boundary. The account, credential, inventory, and pricing
 services own their respective keys. Retirement removes cached inventory,
 detail, prices and queued work selected from durable state. It retains
 confirmed history and user-entered prices.
+
+The account service owns admission for credential and proxy changes,
+including migration of legacy proxy settings. D1 commits credential
+revocation with the retirement record. The cleanup entry point can resume
+after that record is durable.

@@ -893,3 +893,14 @@ their respective partitions. Cache refresh and credential replacement
 use hydrated selection. The account service merges the retirement marker
 into the latest record after cleanup, preserving its tracking date. Domain
 history and manual overrides keep their existing owners.
+
+## A86. Credential publication and retirement use the same account version
+
+The account service admits credential and proxy changes from the current
+durable account row. It retries metadata conflicts without repeating
+provider checks. Retirement revokes credentials and records the tombstone
+in one D1 transaction. The conditional document batch checks the original
+row and mutates it last when it is part of the write. An implicit default
+can use an absent account row as its condition. Namespace memory publishes
+the staged changes after commit. Cache and linked-market cleanup follow
+retirement and can be retried. Earlier history remains available.
