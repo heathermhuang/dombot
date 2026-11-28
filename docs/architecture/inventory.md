@@ -545,3 +545,8 @@ verification token and outbox entry.
 The Sales inquiry store owns the outbox lease window,
 send claim and acknowledgement. D1 time governs leasing,
 retry scheduling and the shared unknown-outcome sweep.
+
+The portfolio notification store owns lease admission and its
+delivery event projection. It commits receipt and event state
+together, and repairs older projections when their exact receipt
+is replayed.

@@ -2505,3 +2505,22 @@
   send claim and an accepted outbox acknowledgement whose
   event remained pending after retry. The work queue records
   those two boundaries and the existing recovery contract.
+
+## Portfolio notification claims and events follow durable delivery state
+
+- D1 time governs lease creation, expiry and send admission.
+  Rejected content changes require the same live lease as a
+  claim. Unclaimed work can be leased again. A claimed attempt
+  can still be reconciled by its late provider receipt.
+- The acknowledgement batch persists both outbox outcome and
+  associated events. A fault in event storage rolls both back.
+  An exact recorded receipt repairs historical pending events.
+- The notification store, hosted preferences and publication
+  backup suites passed 26 tests. Architecture, typecheck, lint,
+  D1 lineage, engine `.149` verification and all seven
+  Worker dry-runs passed. The four packaged Web assets match
+  `.148`. This change adds no migration.
+- Hosted fixtures reproduced two remaining recovery gaps.
+  An accepted attempt stayed unreconciled after opt-out, and
+  a stored retryable outcome was ignored with reminders
+  enabled. Both fixtures made zero provider sends.

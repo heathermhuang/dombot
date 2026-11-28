@@ -1817,3 +1817,18 @@ before it records the claim and inserts the grant together.
 Leasing and maintenance share the same expiry statement.
 An expired lease goes to the existing unknown state and
 remains outside the automatic retry queue.
+
+## A149. Portfolio notification claims and receipts follow durable state
+
+The tenant notification store uses SQLite time to issue and
+check delivery leases. A claim or stale-content suppression
+requires the matching live lease. Expiry permits a new lease
+for unclaimed work and preserves claimed work as unknown.
+Previously claimed attempts retain their late receipt path.
+
+One D1 batch records an acknowledgement and updates the
+associated events from its persisted state. A failed event
+write rolls back the acknowledgement. An exact receipt retry
+also repairs pending events left by older versions. Pre-send
+acknowledgements require a live lease while an exact retry of
+an already recorded outcome still returns its receipt status.
