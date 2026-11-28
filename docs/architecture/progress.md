@@ -1990,3 +1990,24 @@
   Worker dry-runs passed. All four Web assets match `.136`, both
   migration streams are unchanged, and the graph has 718 sources,
   3,108 import edges and no runtime or type-inclusive cycles.
+
+## Tenant work authority at the hosted Lander boundary
+
+- Work hints carry an opaque proof of the exact tenant checkpoint.
+  A signed D1 authority read checks it before hosted preparation,
+  verification or cleanup and at guarded writes. The tenant
+  matches that checkpoint when it claims a step with the result.
+- Regression fixtures cover cancelled work, a changed schedule,
+  an active competing lease, and an older tenant without the new
+  proof. They verify that denial after a hostname, route or
+  certificate intent leaves the unsent intent retryable.
+- A separate local detach probe returned a synthetic 503 at the
+  tenant binding handoff. The recovery retry removed the provider
+  resources and reported completion while the tenant revocation
+  remained unacknowledged and the exact hostname claim stayed held.
+- The full Node 22 CI unit command passed 3,981 tests in 347
+  files, with two skips. Engine `.138` provenance, architecture,
+  lint, typecheck, D1 lineage, security, Relay, Demo, site and all
+  seven Worker dry-runs passed. All four Web assets match `.137`
+  and both migration streams are unchanged. The graph has 719
+  sources, 3,113 import edges and no runtime or type-inclusive cycles.

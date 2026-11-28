@@ -18,11 +18,16 @@ import {
   type DnsSnapshot,
 } from '../shared/lander-connection';
 import {
+  type landerItemRefSchema,
+  type landerWorkAuthoritySchema,
+} from '../shared/lander-work';
+import {
   LanderDnsError,
   isDnsAdmissionError,
   expiredDnsLease,
 } from '../core/services/lander-dns-connection';
 import { D1ReadGuard } from './storage/d1-doc-store';
+import { timingSafeEqualStrings } from './keys';
 import {
   discoverLanderZone,
   landerDnsProvider,
@@ -64,15 +69,29 @@ interface Item {
   due_at: number;
   reason: string | null;
 }
-interface ItemRef {
-  job: string;
-  ordinal: number;
-  generation: string;
-}
+type ItemRef = z.infer<typeof landerItemRefSchema>;
+type WorkItem = Item & { job_state: string };
 type ClaimedItem = Item & { lease: string };
 const ownsItem = `job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>${SQLITE_NOW_MS}`;
 const preparingJob =
   "EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=lander_items.job_id AND j.state='preparing')";
+const scheduledWork =
+  "FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id WHERE ((j.state='preparing' AND i.state='preparing') OR (j.state IN ('running','restoring') AND i.state NOT IN ('held','live','cancelled','restored','conflict')))";
+const availableWork = `SELECT i.*,j.state AS job_state ${scheduledWork} AND i.due_at<=${SQLITE_NOW_MS} AND i.lease_until<=${SQLITE_NOW_MS}`;
+const workCheckpoint = `job_id=? AND ordinal=? AND generation=? AND state=? AND sealed=? AND listing_id=? AND due_at=? AND due_at<=${SQLITE_NOW_MS} AND lease_until<=${SQLITE_NOW_MS} AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)`;
+
+function workCheckpointValues(item: WorkItem) {
+  return [
+    item.job_id,
+    item.ordinal,
+    item.generation,
+    item.state,
+    item.sealed,
+    item.listing_id,
+    item.due_at,
+    item.job_state,
+  ];
+}
 
 interface Job {
   id: string;
@@ -296,6 +315,7 @@ export class LanderJobs {
   private async claimItem(
     ref: ItemRef,
     phase: 'discovery' | 'step',
+    authorized?: WorkItem,
   ): Promise<ClaimedItem | null> {
     const selection =
       phase === 'discovery'
@@ -303,9 +323,16 @@ export class LanderJobs {
         : "state NOT IN ('held','ready','live','cancelled','restored','conflict') AND EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=job_id AND j.state IN ('preparing','running','restoring'))";
     return this.store.db
       .prepare(
-        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND ${selection} RETURNING *`,
+        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND ${selection}${authorized ? ` AND ${workCheckpoint}` : ''} RETURNING *`,
       )
-      .bind(crypto.randomUUID(), 120000, ref.job, ref.ordinal, ref.generation)
+      .bind(
+        crypto.randomUUID(),
+        120000,
+        ref.job,
+        ref.ordinal,
+        ref.generation,
+        ...(authorized ? workCheckpointValues(authorized) : []),
+      )
       .first<ClaimedItem>();
   }
 
@@ -396,12 +423,46 @@ export class LanderJobs {
     }
   }
 
+  private workAuthority(item: WorkItem) {
+    return this.store.hash(
+      'lander-work',
+      canonicalJson(workCheckpointValues(item)),
+    );
+  }
+
+  private async authorizedWork(ref: ItemRef, authority: string) {
+    const item = await this.store.db
+      .prepare(
+        `${availableWork} AND i.job_id=? AND i.ordinal=? AND i.generation=?`,
+      )
+      .bind(ref.job, ref.ordinal, ref.generation)
+      .first<WorkItem>();
+    if (
+      !item?.listing_id ||
+      !(await timingSafeEqualStrings(await this.workAuthority(item), authority))
+    )
+      return null;
+    return item;
+  }
+
+  private currentWork(item: WorkItem) {
+    return this.store.db
+      .prepare(`SELECT 1 FROM lander_items WHERE ${workCheckpoint}`)
+      .bind(...workCheckpointValues(item))
+      .first();
+  }
+
+  async isWorkCurrent(ref: z.infer<typeof landerWorkAuthoritySchema>) {
+    const item = await this.authorizedWork(ref, ref.authority);
+    return item !== null && (await this.currentWork(item)) !== null;
+  }
+
   async work() {
     const r = await this.store.db
       .prepare(
-        `SELECT i.*,j.state AS job_state FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id WHERE ((j.state='preparing' AND i.state='preparing') OR (j.state IN ('running','restoring') AND i.state NOT IN ('held','live','cancelled','restored','conflict'))) AND i.due_at<=${SQLITE_NOW_MS} AND i.lease_until<=${SQLITE_NOW_MS} ORDER BY i.due_at,j.created_at,i.ordinal LIMIT 1`,
+        `${availableWork} ORDER BY i.due_at,j.created_at,i.ordinal LIMIT 1`,
       )
-      .first<Item & { job_state: string }>();
+      .first<WorkItem>();
     if (!r) return null;
     let p = await this.store.open(r.sealed, payloadSchema);
     let listing = r.listing_id;
@@ -413,39 +474,26 @@ export class LanderJobs {
       ({ listing, payload: p, sealed } = prepared);
     }
     if (!listing) return null;
-    const checkpoint = `job_id=? AND ordinal=? AND generation=? AND state=? AND sealed=? AND listing_id=? AND due_at<=${SQLITE_NOW_MS} AND lease_until<=${SQLITE_NOW_MS} AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)`;
-    const checkpointArgs = [
-      r.job_id,
-      r.ordinal,
-      r.generation,
-      r.state,
-      sealed,
-      listing,
-      r.job_state,
-    ];
+    const item = { ...r, sealed, listing_id: listing };
     const snapshot = p.plan?.snapshot ?? p.snapshot;
     if (r.job_state !== 'restoring' && snapshot && !this.dnsAllowed(snapshot)) {
       const held = await this.store.db
         .prepare(
-          `UPDATE lander_items SET state='held',reason=? WHERE ${checkpoint}`,
+          `UPDATE lander_items SET state='held',reason=? WHERE ${workCheckpoint}`,
         )
         .bind(
           'This DNS provider is not qualified for automatic connections on this portfolio.',
-          ...checkpointArgs,
+          ...workCheckpointValues(item),
         )
         .run();
       if (held.meta.changes === 1) await this.finalize(r.job_id);
       return null;
     }
-    const current = await this.store.db
-      .prepare(`SELECT 1 FROM lander_items WHERE ${checkpoint}`)
-      .bind(...checkpointArgs)
-      .first();
-    if (!current) return null;
+    const authority = await this.workAuthority(item);
+    if (!(await this.currentWork(item))) return null;
     return {
-      job: r.job_id,
-      ordinal: r.ordinal,
-      generation: r.generation,
+      ...ref,
+      authority,
       domain: p.domain,
       listing,
       state: r.state,
@@ -603,8 +651,17 @@ export class LanderJobs {
     await this.finalize(id);
     return this.get(id);
   }
-  async step(ref: ItemRef, hosts?: LanderHostingPlan[], hostingState?: string) {
-    const r = await this.claimItem(ref, 'step');
+  async step(
+    ref: ItemRef,
+    hosts?: LanderHostingPlan[],
+    hostingState?: string,
+    authority?: string,
+  ) {
+    const authorized = authority
+      ? await this.authorizedWork(ref, authority)
+      : undefined;
+    if (authorized === null) return;
+    const r = await this.claimItem(ref, 'step', authorized);
     if (!r) return;
     const lease = r.lease;
     const p = await this.store.open(r.sealed, payloadSchema),
@@ -1170,7 +1227,7 @@ export class LanderJobs {
   async due() {
     const r = await this.store.db
       .prepare(
-        "SELECT min(max(i.due_at,i.lease_until)) AS due FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id WHERE (j.state='preparing' AND i.state='preparing') OR (j.state IN ('running','restoring') AND i.state NOT IN ('held','live','cancelled','restored','conflict'))",
+        `SELECT min(max(i.due_at,i.lease_until)) AS due ${scheduledWork}`,
       )
       .first<{ due: number | null }>();
     return r?.due ?? null;

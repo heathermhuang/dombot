@@ -27,6 +27,7 @@ let mf: Miniflare,
 const workspace = '11111111-1111-4111-8111-111111111111',
   listing = '22222222-2222-4222-8222-222222222222',
   generation = '33333333-3333-4333-8333-333333333333',
+  authority = 'a'.repeat(43),
   secret = 'fixture-secret'.repeat(4),
   edgeSecret = 'fixture-edge-secret'.repeat(4),
   domain = 'fixture.example',
@@ -391,6 +392,10 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
     fetch: async (request: Request) => {
       const proof = await verifyGatewayRequest(secret, workspace, request);
       expect(proof?.sales?.purpose).toBe('sales-connections');
+      if (request.url.endsWith('/work-authority')) {
+        expect(await request.json()).toMatchObject({ generation, authority });
+        return Response.json({ current: true });
+      }
       if (request.url.endsWith('/work')) {
         workReads++;
         return Response.json({
@@ -398,6 +403,7 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
             job: crypto.randomUUID(),
             ordinal: 0,
             generation,
+            authority,
             domain,
             listing,
             state: 'preparing',
@@ -407,6 +413,7 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
         });
       }
       steps++;
+      expect(await request.json()).toMatchObject({ generation, authority });
       return Response.json({ ok: true });
     },
   } as Fetcher;
@@ -434,6 +441,94 @@ it('advances bounded scheduled slices with no browser and skips closed accounts'
   await drainLanderConnections(env);
   expect(steps).toBe(4);
 });
+
+it.each([
+  'legacy tenant',
+  'before preparation',
+  'before hostname plan',
+  'after hostname intent',
+  'after route intent',
+] as const)(
+  'stops hosting when tenant work is unconfirmed %s',
+  async (stopAt) => {
+    const env = environment();
+    const prepare = vi.spyOn(LanderHosting.prototype, 'prepare');
+    let steps = 0;
+    vi.stubGlobal('fetch', fetcher);
+    env.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        expect(
+          (await verifyGatewayRequest(secret, workspace, request))?.sales
+            ?.purpose,
+        ).toBe('sales-connections');
+        if (request.url.endsWith('/work')) {
+          return Response.json({
+            work: {
+              job: generation,
+              ordinal: 0,
+              generation,
+              ...(stopAt === 'legacy tenant' ? {} : { authority }),
+              domain,
+              listing,
+              state: 'preparing',
+              hosts: null,
+              publication: null,
+            },
+          });
+        }
+        if (request.url.endsWith('/work-authority')) {
+          expect(await request.json()).toEqual({
+            job: generation,
+            ordinal: 0,
+            generation,
+            authority,
+          });
+          const row = await db
+            .prepare('SELECT connection_intent FROM sales_hostnames')
+            .first<{ connection_intent: string | null }>();
+          const current =
+            stopAt === 'before preparation'
+              ? false
+              : stopAt === 'before hostname plan'
+                ? prepare.mock.calls.length === 0
+                : stopAt === 'after hostname intent'
+                  ? row?.connection_intent !== 'create-hostname'
+                  : row?.connection_intent !== 'create-route';
+          return Response.json({ current });
+        }
+        steps++;
+        return Response.json({ ok: true });
+      },
+    } as Fetcher;
+    try {
+      await db
+        .prepare(
+          'INSERT INTO lander_workspaces(workspace_id,due_at) VALUES(?,0)',
+        )
+        .bind(workspace)
+        .run();
+      await drainLanderConnections(env);
+      const entered = !['legacy tenant', 'before preparation'].includes(stopAt);
+      expect(prepare).toHaveBeenCalledTimes(entered ? 1 : 0);
+      expect(steps).toBe(0);
+      expect(creates).toBe(stopAt === 'after route intent' ? 1 : 0);
+      expect(routes).toHaveLength(0);
+      expect(
+        await db
+          .prepare('SELECT connection_intent FROM sales_hostnames')
+          .first(),
+      ).toEqual(
+        stopAt === 'after hostname intent'
+          ? { connection_intent: null }
+          : stopAt === 'after route intent'
+            ? { connection_intent: 'prepared-hostname' }
+            : null,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 it('cleans a retained generation after the refresher advances it for lost TXT control', async () => {
   const port = new LanderHosting(environment(), fetcher),
     plans = await port.prepare(workspace, listing, domain, generation);
@@ -752,6 +847,8 @@ it('leaves preparation pending instead of stepping an incomplete certificate pla
     steps = 0;
   env.WORKSPACE_0 = {
     fetch: async (request: Request) => {
+      if (request.url.endsWith('/work-authority'))
+        return Response.json({ current: true });
       if (request.url.endsWith('/work')) {
         reads++;
         return Response.json({
@@ -759,6 +856,7 @@ it('leaves preparation pending instead of stepping an incomplete certificate pla
             job: listing,
             ordinal: 0,
             generation,
+            authority,
             domain,
             listing,
             state: 'preparing',
@@ -892,6 +990,25 @@ it('requests one fenced certificate recheck before web routing changes, and repo
       revision,
     ),
   ).rejects.toThrow('generation cancelled');
+  expect(patches).toBe(0);
+  let checks = 0;
+  const cancelledAfterClaim = new LanderHosting(
+    environment(),
+    transport,
+    async () => {
+      if (++checks === 2) throw Error('generation cancelled after claim');
+    },
+  );
+  await expect(
+    cancelledAfterClaim.verify(
+      workspace,
+      listing,
+      domain,
+      generation,
+      updatedPlans,
+      revision,
+    ),
+  ).rejects.toThrow('generation cancelled after claim');
   expect(patches).toBe(0);
   await Promise.all([
     port.verify(workspace, listing, domain, generation, updatedPlans, revision),

@@ -113,9 +113,21 @@ export class LanderHosting {
       );
     canonicalDomain(this.env.LANDER_QUALIFIED_CNAME_TARGET);
   }
-  async zoneCall(path: string, method = 'GET', body?: unknown) {
+  async zoneCall(
+    path: string,
+    method = 'GET',
+    body?: unknown,
+    clearUnsentIntent?: () => Promise<unknown>,
+  ) {
     const provider = salesHostingProvider(this.env);
-    if (method !== 'GET') await this.fence();
+    if (method !== 'GET') {
+      try {
+        await this.fence();
+      } catch (error) {
+        await clearUnsentIntent?.();
+        throw error;
+      }
+    }
     const r = await sendCloudflareZoneRequest(
       this.fetcher,
       provider,
@@ -324,7 +336,7 @@ export class LanderHosting {
   ): Promise<LanderHostingPlan[]> {
     this.qualified(workspace, domain);
     const correlated = this.env.LANDER_CUSTOM_METADATA_QUALIFIED === 'true';
-    const controller = new SalesHostnames(this.env, this.fetcher),
+    const controller = new SalesHostnames(this.env, this.fetcher, this.fence),
       plans: LanderHostingPlan[] = [];
     for (const hostname of [domain, `www.${domain}`]) {
       let row = await this.env.CONTROL_DB.prepare(
@@ -337,7 +349,6 @@ export class LanderHosting {
           'An existing hostname setup is preserved. Review or detach it before a new connection.',
         );
       if (!row || row.connection_key !== generation) {
-        await this.fence();
         const plan = await controller.plan(
           workspace,
           listing,
@@ -358,6 +369,7 @@ export class LanderHosting {
       )
         throw Error('Hostname generation changed.');
       const claim = `${workspace}:${listing}:${row.epoch}`;
+      await this.fence();
       await claimHostname(
         this.env.CONTROL_DB,
         hostname,
@@ -413,6 +425,8 @@ export class LanderHosting {
             throw Error(
               'Qualified hostname capacity is unavailable. No paid entitlement was added.',
             );
+          await this.fence();
+          const epoch = row.epoch;
           const admitted = await this.env.CONTROL_DB.prepare(
             "UPDATE sales_hostnames SET connection_intent='create-hostname' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent IS NULL RETURNING hostname",
           )
@@ -422,17 +436,27 @@ export class LanderHosting {
             throw Error('Hostname creation is already in progress.');
           provider = providerSchema.parse(
             (
-              await this.zoneCall('/custom_hostnames', 'POST', {
-                hostname,
-                ...(correlated
-                  ? { custom_metadata: { domains_connection: generation } }
-                  : {}),
-                ssl: {
-                  method: 'txt',
-                  type: 'dv',
-                  settings: { min_tls_version: '1.2' },
+              await this.zoneCall(
+                '/custom_hostnames',
+                'POST',
+                {
+                  hostname,
+                  ...(correlated
+                    ? { custom_metadata: { domains_connection: generation } }
+                    : {}),
+                  ssl: {
+                    method: 'txt',
+                    type: 'dv',
+                    settings: { min_tls_version: '1.2' },
+                  },
                 },
-              })
+                () =>
+                  this.env.CONTROL_DB.prepare(
+                    "UPDATE sales_hostnames SET connection_intent=NULL WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-hostname' AND provider_id IS NULL",
+                  )
+                    .bind(hostname, epoch, generation)
+                    .run(),
+              )
             ).result,
           );
           justCreated = true;
@@ -507,6 +531,8 @@ export class LanderHosting {
           .parse((await this.zoneCall('/workers/routes')).result);
         if (routes.some((r) => r.pattern === hostname + '/*'))
           throw Error('An existing edge route needs ownership reconciliation.');
+        await this.fence();
+        const epoch = row.epoch;
         const admitted = await this.env.CONTROL_DB.prepare(
           "UPDATE sales_hostnames SET connection_intent='create-route' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent!='create-route' RETURNING hostname",
         )
@@ -521,10 +547,20 @@ export class LanderHosting {
           })
           .parse(
             (
-              await this.zoneCall('/workers/routes', 'POST', {
-                pattern: hostname + '/*',
-                script: 'domains-sales-lander',
-              })
+              await this.zoneCall(
+                '/workers/routes',
+                'POST',
+                {
+                  pattern: hostname + '/*',
+                  script: 'domains-sales-lander',
+                },
+                () =>
+                  this.env.CONTROL_DB.prepare(
+                    "UPDATE sales_hostnames SET connection_intent='prepared-hostname' WHERE hostname=? AND epoch=? AND connection_key=? AND connection_intent='create-route' AND connection_route_id IS NULL",
+                  )
+                    .bind(hostname, epoch, generation)
+                    .run(),
+              )
             ).result,
           );
         routeId = route.id;
@@ -570,6 +606,7 @@ export class LanderHosting {
     revision: string,
   ) {
     this.qualified(workspace, domain);
+    const controller = new SalesHostnames(this.env, this.fetcher, this.fence);
     let ready = true,
       certificates = true;
     for (const host of hosts) {
@@ -604,10 +641,10 @@ export class LanderHosting {
         throw new LanderCertificatePlanChanged(
           'Certificate validation changed; review the updated DNS records.',
         );
-      const certificateValidation = await new SalesHostnames(
-        this.env,
-        this.fetcher,
-      ).recheckCertificate(row, provider, this.fence);
+      const certificateValidation = await controller.recheckCertificate(
+        row,
+        provider,
+      );
       await this.env.CONTROL_DB.prepare(
         'UPDATE sales_hostnames SET connection_receipt=? WHERE hostname=? AND epoch=? AND connection_key=?',
       )
@@ -655,8 +692,7 @@ export class LanderHosting {
           continue;
         }
       }
-      await this.fence();
-      const result = await new SalesHostnames(this.env, this.fetcher).activate(
+      const result = await controller.activate(
         workspace,
         listing,
         host.hostname,
@@ -785,9 +821,8 @@ export class LanderHosting {
         )
       )
         throw Error('Restore hostname generation changed.');
-      await this.fence();
       if (row.status !== 'detached')
-        await new SalesHostnames(this.env, this.fetcher).detach(
+        await new SalesHostnames(this.env, this.fetcher, this.fence).detach(
           workspace,
           listing,
           host.hostname,

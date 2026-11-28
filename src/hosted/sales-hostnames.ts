@@ -178,6 +178,7 @@ async function bindingWrite(
   listing: string,
   epoch: number,
   enabled: boolean,
+  fence?: () => Promise<void>,
 ) {
   const configured = await workspaceFor(env, workspace);
   if (!configured) throw new Error('Workspace not configured');
@@ -201,6 +202,7 @@ async function bindingWrite(
       },
     ),
   );
+  await fence?.();
   if (!(await workspaceService(env, configured.binding).fetch(r)).ok)
     throw new Error('Tenant binding update failed');
 }
@@ -208,6 +210,7 @@ export class SalesHostnames {
   constructor(
     readonly env: HostedEnv,
     readonly fetcher: typeof fetch = (...args) => fetch(...args),
+    readonly fence: () => Promise<void> = async () => {},
   ) {}
   async list(workspace: string, listing: string) {
     const rows = await this.env.CONTROL_DB.prepare(
@@ -319,6 +322,7 @@ export class SalesHostnames {
     ))
       ? ',connection_key=NULL,connection_route_id=NULL,connection_intent=NULL,connection_receipt=NULL'
       : '';
+    await this.fence();
     const row = await this.env.CONTROL_DB.prepare(
       `INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at) VALUES(?,?,?,?,?,'pending-proof',?,?,?) ON CONFLICT(hostname) DO UPDATE SET workspace_id=excluded.workspace_id,listing_id=excluded.listing_id,domain=excluded.domain,epoch=excluded.epoch,status=excluded.status,challenge_hash=excluded.challenge_hash,provider_id=NULL,plan=excluded.plan,updated_at=excluded.updated_at,control_expires_at=0,observed_revision=NULL${resetConnection} WHERE sales_hostnames.epoch=? RETURNING hostname`,
     )
@@ -346,7 +350,6 @@ export class SalesHostnames {
       status: string;
       ssl: { status: string };
     },
-    fence: () => Promise<void> = async () => {},
   ) {
     const {
       hostname,
@@ -402,16 +405,26 @@ export class SalesHostnames {
     ).length;
     const progress = { required: records.length, visible };
     if (visible !== records.length) return progress;
-    await fence();
+    await this.fence();
     // Claim before sending, so concurrent callers and ambiguous responses
     // cannot replay a refresh. A new hostname epoch has a separate budget.
+    const attempt = Date.now();
     const claimed = await this.env.CONTROL_DB.prepare(
       "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status!='detached' AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
     )
-      .bind(Date.now(), hostname, workspace, listing, epoch)
+      .bind(attempt, hostname, workspace, listing, epoch)
       .first();
     if (!claimed) return { ...progress, recheck: 'already-attempted' };
-    await fence();
+    try {
+      await this.fence();
+    } catch (error) {
+      await this.env.CONTROL_DB.prepare(
+        "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND json_extract(plan,'$.dcvRecheckAt')=?",
+      )
+        .bind(hostname, workspace, listing, epoch, attempt)
+        .run();
+      throw error;
+    }
     const ssl = {
       method: dcv.data.method,
       type: dcv.data.type,
@@ -505,6 +518,7 @@ export class SalesHostnames {
         )
       ) {
         if (r.status === 'active') {
+          await this.fence();
           const lost = await this.env.CONTROL_DB.prepare(
             "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? RETURNING epoch",
           )
@@ -523,6 +537,7 @@ export class SalesHostnames {
         throw new Error('The domain-control TXT proof is not visible yet.');
       }
     }
+    await this.fence();
     await claimHostname(
       this.env.CONTROL_DB,
       hostname,
@@ -555,9 +570,10 @@ export class SalesHostnames {
         .parse(
           await this.provider(`?hostname=${encodeURIComponent(hostname)}`),
         );
-      provider =
-        candidates.find((v) => v.hostname === hostname) ??
-        providerSchema.parse(
+      provider = candidates.find((v) => v.hostname === hostname);
+      if (!provider) {
+        await this.fence();
+        provider = providerSchema.parse(
           await this.provider('', {
             hostname,
             ssl: {
@@ -567,6 +583,7 @@ export class SalesHostnames {
             },
           }),
         );
+      }
     }
     if (provider.hostname !== hostname)
       throw new Error('Provider hostname mismatch.');
@@ -587,6 +604,7 @@ export class SalesHostnames {
       : r.status === 'active' && r.control_expires_at > Date.now()
         ? 'active'
         : 'checking-page';
+    await this.fence();
     if (
       !(await this.env.CONTROL_DB.prepare(
         'UPDATE sales_hostnames SET provider_id=?,provider_status=?,ssl_status=?,status=?,updated_at=?,control_expires_at=? WHERE hostname=? AND workspace_id=? AND epoch=? RETURNING hostname',
@@ -615,7 +633,15 @@ export class SalesHostnames {
         providerStatus: provider.status,
         sslStatus: provider.ssl.status,
       };
-    await bindingWrite(this.env, workspace, hostname, listing, epoch, true);
+    await bindingWrite(
+      this.env,
+      workspace,
+      hostname,
+      listing,
+      epoch,
+      true,
+      this.fence,
+    );
     // The edge allows checking-page only for a signed controller probe, handled by the registry status below.
     const probe = new Request(`https://${hostname}/`, {
       redirect: 'manual',
@@ -637,6 +663,7 @@ export class SalesHostnames {
     );
     const served = await this.fetcher(probe);
     const observed = served.headers.get('X-Domains-Sales-Revision');
+    await this.fence();
     if (!served.ok || observed !== revision) {
       await this.env.CONTROL_DB.prepare(
         "UPDATE sales_hostnames SET status='checking-page',control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=?",
@@ -670,6 +697,7 @@ export class SalesHostnames {
     hostname: string,
     epoch: number,
   ) {
+    await this.fence();
     const r = await this.env.CONTROL_DB.prepare(
       "UPDATE sales_hostnames SET status='detached',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? RETURNING epoch",
     )

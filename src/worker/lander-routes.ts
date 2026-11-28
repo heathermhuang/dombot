@@ -7,6 +7,10 @@ import {
   landerSelectionSchema,
   landerManifestDigestSchema,
 } from '../shared/lander-connection';
+import {
+  landerItemRefSchema,
+  landerWorkAuthoritySchema,
+} from '../shared/lander-work';
 import { SalesStore } from './sales-store';
 import { LanderJobs } from './lander-jobs';
 import { createVerifiedSaleObserver } from './sales-observation';
@@ -44,6 +48,31 @@ export function createLanderRoutes(
     await next();
   });
   app.use('*', bodyLimit({ maxSize: 750000 }));
+  const controller = async (env: Env) => {
+    const fixture = dynadotDnsSetupScope(
+      env.DYNDNS_SETUP_FIXTURE,
+      env.DOMBOT_WORKSPACE_ID ?? '',
+    );
+    return new LanderJobs(
+      await SalesStore.from(env),
+      createVerifiedSaleObserver(env),
+      fetch,
+      z
+        .array(z.enum(['cloudflare', 'dynadot']))
+        .max(2)
+        .parse(JSON.parse(env.DOMBOT_LANDER_DNS_PROVIDERS ?? '["cloudflare"]')),
+      fixture?.qualifyConnection === true
+        ? { domain: fixture.domain, accountId: fixture.accountId }
+        : undefined,
+    );
+  };
+  // Authority reads only the tenant D1 checkpoint.
+  app.post('/work-authority', async (c) => {
+    const ref = landerWorkAuthoritySchema.parse(await c.req.json());
+    return c.json({
+      current: await (await controller(c.env)).isWorkCurrent(ref),
+    });
+  });
   app.use('*', stateful);
   app.get('/dns-setup/inspection', async (c) =>
     c.json(await new DynadotDnsSetup(c.env).inspect()),
@@ -68,24 +97,6 @@ export function createLanderRoutes(
       ),
     );
   });
-  const controller = async (env: Env) => {
-    const fixture = dynadotDnsSetupScope(
-      env.DYNDNS_SETUP_FIXTURE,
-      env.DOMBOT_WORKSPACE_ID ?? '',
-    );
-    return new LanderJobs(
-      await SalesStore.from(env),
-      createVerifiedSaleObserver(env),
-      fetch,
-      z
-        .array(z.enum(['cloudflare', 'dynadot']))
-        .max(2)
-        .parse(JSON.parse(env.DOMBOT_LANDER_DNS_PROVIDERS ?? '["cloudflare"]')),
-      fixture?.qualifyConnection === true
-        ? { domain: fixture.domain, accountId: fixture.accountId }
-        : undefined,
-    );
-  };
   app.get('/work', async (c) =>
     c.json({ work: await (await controller(c.env)).work() }),
   );
@@ -93,17 +104,17 @@ export function createLanderRoutes(
     c.json({ due: await (await controller(c.env)).due() }),
   );
   app.post('/step', async (c) => {
-    const v = z
-      .object({
-        job: z.string().uuid(),
-        ordinal: z.number().int().nonnegative(),
-        generation: z.string().uuid(),
+    const v = landerItemRefSchema
+      .extend({
+        authority: landerManifestDigestSchema.optional(),
         hosts: z.array(hostingPlanSchema).length(2).optional(),
         hostingState: z.string().max(300).optional(),
       })
       .strict()
       .parse(await c.req.json());
-    await (await controller(c.env)).step(v, v.hosts, v.hostingState);
+    await (
+      await controller(c.env)
+    ).step(v, v.hosts, v.hostingState, v.authority);
     const item = await c.env.DB.prepare(
       'SELECT state FROM lander_items WHERE job_id=? AND ordinal=? AND generation=?',
     )

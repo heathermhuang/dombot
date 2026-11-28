@@ -1559,6 +1559,100 @@ describe('durable exact lander manifests and recovery', () => {
     expect(await response.json()).toMatchObject({ id, state: 'running' });
     expect(writes).toBe(0);
   });
+  it('authorizes only the exact current tenant work and discards a stale hosted result', async () => {
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    await jobs.work();
+    const secret = 'fixture-gateway-secret'.repeat(3),
+      workspace = '11111111-1111-4111-8111-111111111111';
+    const app = new Hono<{ Bindings: Env }>();
+    const hydratePortfolio = vi.fn<Parameters<typeof createLanderRoutes>[0]>(
+      async (_c, next) => {
+        await next();
+      },
+    );
+    app.route('/sales-internal/lander', createLanderRoutes(hydratePortfolio));
+    const workerEnv = {
+      DB: db,
+      DOMBOT_SECRET: btoa(String.fromCharCode(...new Uint8Array(32).fill(8))),
+      DOMBOT_WORKSPACE_ID: workspace,
+      DOMBOT_GATEWAY_SECRET: secret,
+      DOMBOT_SALES_V1: 'true',
+    } as Env;
+    const request = async (path: string, body?: unknown) => {
+      const req = new Request(
+        'https://fixture.example/sales-internal/lander/' + path,
+        body === undefined
+          ? undefined
+          : {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            },
+      );
+      req.headers.set(
+        'X-DomBot-Gateway-Proof',
+        await signGatewayRequest(secret, workspace, null, req, {
+          purpose: 'sales-connections',
+          recipientVerified: false,
+        }),
+      );
+      const response = await app.fetch(req, workerEnv);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const {
+      work: { job, ordinal, generation, authority },
+    } = await request('work');
+    const ref = { job, ordinal, generation, authority };
+    expect(job).toBe(id);
+    hydratePortfolio.mockClear();
+    expect(await request('work-authority', ref)).toEqual({ current: true });
+    expect(
+      await request('work-authority', { ...ref, authority: 'b'.repeat(43) }),
+    ).toEqual({ current: false });
+    expect(hydratePortfolio).not.toHaveBeenCalled();
+    await db
+      .prepare('UPDATE lander_items SET lease_until=? WHERE job_id=?')
+      .bind(Date.now() + 120000, id)
+      .run();
+    expect(await request('work-authority', ref)).toEqual({ current: false });
+    await db
+      .prepare('UPDATE lander_items SET lease_until=0,due_at=1 WHERE job_id=?')
+      .bind(id)
+      .run();
+    expect(await request('work-authority', ref)).toEqual({ current: false });
+    expect(await request('step', { ...ref, hosts: hosts() })).toMatchObject({
+      state: 'preparing',
+    });
+    const current = {
+      ...ref,
+      authority: (await request('work')).work.authority,
+    };
+    expect(current.authority).not.toBe(authority);
+    expect(await request('work-authority', current)).toEqual({ current: true });
+    await jobs.cancel(id);
+    expect(await request('work-authority', current)).toEqual({
+      current: false,
+    });
+    await jobs.restore(id);
+    const { work: cleanup } = await request('work');
+    expect(cleanup.state).toBe('cleanup');
+    expect(
+      await request('step', { ...current, hostingState: 'detached' }),
+    ).toMatchObject({ state: 'cleanup' });
+    expect(
+      await request('step', {
+        ...ref,
+        authority: cleanup.authority,
+        hostingState: 'detached',
+      }),
+    ).toMatchObject({ state: 'restored' });
+    expect(writes).toBe(0);
+  });
+
   it('never accepts owner/public or cross-tenant proof on internal DNS routes', async () => {
     const secret = 'fixture-gateway-secret'.repeat(3),
       workspace = '11111111-1111-4111-8111-111111111111';
@@ -1574,7 +1668,8 @@ describe('durable exact lander manifests and recovery', () => {
       ['sales-connections', '22222222-2222-4222-8222-222222222222'],
     ] as const) {
       const request = new Request(
-        'https://fixture.example/sales-internal/lander/work',
+        'https://fixture.example/sales-internal/lander/work-authority',
+        { method: 'POST' },
       );
       request.headers.set(
         'X-DomBot-Gateway-Proof',

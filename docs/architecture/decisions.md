@@ -1437,3 +1437,25 @@ result into the checkpoint of its successor.
 The work response is a hint using the existing step reference. It
 checks the observed phase, sealed checkpoint, schedule and available
 lease after opening or preparing the evidence.
+
+## A125. Tenant work authority follows the hosted Lander operation
+
+The tenant signs the available item checkpoint using its own key.
+The checkpoint covers the job and item phases, listing, generation,
+sealed payload and schedule. The gateway sends the opaque proof over
+the existing signed controller service binding. The read checks the
+exact checkpoint in D1 and does not hydrate portfolio documents.
+The tenant also matches the checkpoint when claiming the next step
+to consume the hosting result.
+
+The scheduler checks both tenant authority and the workspace lease
+at entry and before guarded hosting changes. Cloudflare and the two
+databases commit independently. If admission closes before a call
+starts, the controller clears its exact unsent intent. Calls already
+sent use the existing readback and reconciliation paths.
+
+An older tenant can still return work for native DNS steps. The
+updated gateway waits for a tenant that supplies authority before
+performing hosted changes. An older gateway can use the unchanged
+step request during a rolling release. Update the gateway first
+when the release requires the stronger hosting handoff immediately.

@@ -429,3 +429,10 @@ state, manifest digest and encrypted plan together.
 The Lander worker owns discovery checkpoints through the same item
 lease as execution. The work reader verifies that the observed
 checkpoint is still available before returning its reference.
+
+The tenant Lander checkpoint owns hosted work authority. The
+gateway checks that authority and its own workspace lease before
+hosting operations, and the tenant consumes hosted results only
+through an exact checkpoint claim. The shared private wire schema
+is imported by the gateway and tenant. Browser code uses the
+existing review and connection models.
