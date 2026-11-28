@@ -610,3 +610,8 @@ The shared bounded chunk consumer enforces byte limits for
 immutable provisioning artifacts. The provisioning artifact
 reader owns the deadline and service-binding cancellation for
 both setup and recovery.
+
+D1 templates and concatenated SQL use the same reference analysis.
+The fixed QA retirement deletion tuple is recorded as possible
+writes to seven control tables. Schema-discovered table checks
+remain visible as computed sites.

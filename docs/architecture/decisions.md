@@ -2016,3 +2016,16 @@ shares the Park.io size limit as a call argument. Sharing its
 Worker implementation would require building or serializing code
 across the browser boundary. Its self-contained read remains part
 of the browser transport.
+
+## A164. Finite D1 table slots use one SQL composition model
+
+Literal SQL and possible references share the same sequence of
+static strings and unknown expressions. The sequence comes from
+templates, concatenation and const aliases. The scanner resolves
+finite string types only where the surrounding SQL establishes a
+complete table operand. Composed array fragments contribute
+possible references when the insertion is outside quoted text.
+
+The QA retirement allowlist is a literal tuple so its seven fixed
+write targets are visible. Tables discovered from schema metadata
+still require review at the computed site.

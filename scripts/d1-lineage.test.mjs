@@ -63,6 +63,18 @@ it(
       expect(
         control.find(({ name }) => name === ledger).possibleReaders,
       ).toContain('src/hosted/email-campaign.ts');
+    for (const table of [
+      'admin_snapshots',
+      'sync_monitor_checks',
+      'sync_monitor_events',
+      'sync_monitor_accounts',
+      'sync_monitor_alerts',
+      'renewal_pricing_checks',
+      'sales_dispatch_checkpoints',
+    ])
+      expect(
+        control.find(({ name }) => name === table).possibleWriters,
+      ).toContain('src/hosted/production-import-qa-control.ts');
   },
   lineageTestTimeoutMs,
 );
@@ -145,6 +157,23 @@ it(
         ].join('\n'),
       );
       await write(
+        'src/worker/concatenated.ts',
+        [
+          'declare const db: { prepare(sql: string): void };',
+          "const tables = ['fixture', 'audit_fixture'] as const;",
+          `for (const table of tables) db.prepare('DE' + \`LETE FROM "\${table}\` + '" WHERE id=?');`,
+          'export {};',
+        ].join('\n'),
+      );
+      await write(
+        'src/worker/concatenated-data.ts',
+        [
+          'declare const db: { prepare(sql: string): void };',
+          "export const extended = (table: 'fixture', suffix: string) => db.prepare('UPDATE ' + table + suffix + ' SET id=0');",
+          'export const literal = (table: \'fixture\') => db.prepare("SELECT \'UPDATE " + table + " SET id=0\'");',
+        ].join('\n'),
+      );
+      await write(
         'src/hosted/quota.ts',
         [
           'declare const db: { prepare(sql: string): void };',
@@ -163,6 +192,7 @@ it(
           "const unused = (ledger: 'fixture') => `(SELECT id FROM ${ledger})`;",
           "declare const buckets: readonly { ledger: 'fixture' }[];",
           "db.prepare(`SELECT 1 WHERE ${buckets.map(async ({ ledger }) => `(SELECT id FROM ${ledger})`).join(' AND ')}`);",
+          "db.prepare(`SELECT '${buckets.map(({ ledger }) => `(SELECT id FROM ${ledger})`).join(' AND ')}'`);",
           'export {};',
         ].join('\n'),
       );
@@ -174,11 +204,12 @@ it(
       ]);
       expect(report.databases.migrations.tables[0].writers).toEqual([]);
       expect(report.databases.migrations.tables[0].possibleWriters).toEqual([
+        'src/worker/concatenated.ts',
         'src/worker/fixture.ts',
       ]);
       expect(
         report.databases['hosted/migrations'].tables[0].possibleWriters,
-      ).toEqual(['src/worker/fixture.ts']);
+      ).toEqual(['src/worker/concatenated.ts', 'src/worker/fixture.ts']);
       expect(report.databases.migrations.tables[0].possibleReaders).toEqual([
         'src/hosted/quota.ts',
         'src/worker/sql-quoting.ts',
@@ -192,7 +223,11 @@ it(
       expect(report.computedPrepareSites).toEqual([
         'src/hosted/opaque-quota.ts:3',
         'src/hosted/opaque-quota.ts:6',
+        'src/hosted/opaque-quota.ts:7',
         'src/hosted/quota.ts:4',
+        'src/worker/concatenated-data.ts:2',
+        'src/worker/concatenated-data.ts:3',
+        'src/worker/concatenated.ts:3',
         'src/worker/fixture.ts:4',
         'src/worker/fixture.ts:5',
         'src/worker/sql-quoting.ts:11',

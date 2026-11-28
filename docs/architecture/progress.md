@@ -2798,3 +2798,19 @@
 - Reviewed the isolated Park.io CDP reader. The caller supplies the
   shared export limit, and the browser owns the authenticated fetch
   and strict decoding. The browser realm boundary is recorded.
+
+## Concatenated SQL exposes the fixed QA retirement writes
+
+- Unified SQL decomposition for literal and bounded-reference
+  analysis. Tests cover mixed template and concatenated fragments,
+  quoted operands, adjacent computed suffixes and fragments inside
+  quoted data.
+- The real report adds exactly seven possible writes for QA
+  retirement. Other table references and all 78 computed sites
+  match the previous report. The typed tuple and widened lookup set
+  compile to identical QA runtime JavaScript.
+- The lineage, architecture and native alarm suites passed. One
+  Worker QA test exceeded the 5-second limit during concurrent
+  checks. Running the complete QA suite alone passed all 27 tests
+  with the existing timeout. Typecheck, lint and the pinned engine
+  verification passed.

@@ -57,40 +57,48 @@ function readSchema(directory) {
   return { migrations, tables, triggers };
 }
 
-function sqlText(node, checker, resolving = new Set()) {
+function* sqlParts(node, checker, resolving = new Set()) {
   const expression = ts.skipOuterExpressions(node);
-  if (ts.isStringLiteralLike(expression))
-    return { text: expression.text, complete: true };
+  if (ts.isStringLiteralLike(expression)) {
+    yield expression.text;
+    return;
+  }
   if (ts.isTemplateExpression(expression)) {
-    let text = expression.head.text;
-    let complete = true;
+    yield expression.head.text;
     for (const span of expression.templateSpans) {
-      const part = sqlText(span.expression, checker, resolving);
-      text += (part?.text ?? ' ? ') + span.literal.text;
-      complete &&= part?.complete === true;
+      yield* sqlParts(span.expression, checker, resolving);
+      yield span.literal.text;
     }
-    return { text, complete };
+    return;
   }
   if (
     ts.isBinaryExpression(expression) &&
     expression.operatorToken.kind === ts.SyntaxKind.PlusToken
   ) {
-    const left = sqlText(expression.left, checker, resolving);
-    const right = sqlText(expression.right, checker, resolving);
-    if (left || right)
-      return {
-        text: (left?.text ?? ' ? ') + (right?.text ?? ' ? '),
-        complete: left?.complete === true && right?.complete === true,
-      };
+    yield* sqlParts(expression.left, checker, resolving);
+    yield* sqlParts(expression.right, checker, resolving);
+    return;
   }
   if (ts.isIdentifier(expression)) {
     const initializer = constInitializer(checker, expression);
-    if (!initializer || resolving.has(initializer)) return undefined;
-    resolving.add(initializer);
-    const result = sqlText(initializer, checker, resolving);
-    resolving.delete(initializer);
-    return result;
+    if (initializer && !resolving.has(initializer)) {
+      resolving.add(initializer);
+      yield* sqlParts(initializer, checker, resolving);
+      resolving.delete(initializer);
+      return;
+    }
   }
+  yield expression;
+}
+
+function sqlText(parts) {
+  if (!parts.some((part) => typeof part === 'string')) return;
+  return {
+    text: parts
+      .map((part) => (typeof part === 'string' ? part : ' ? '))
+      .join(''),
+    complete: parts.every((part) => typeof part === 'string'),
+  };
 }
 
 function sourceFiles() {
@@ -203,51 +211,41 @@ function mappedSqlBody(expression, checker) {
     return statements[0].expression;
 }
 
-/** Follow finite SQL template slots and the fragments composed into a prepare. */
-function* possibleTableReferences(node, checker, resolving = new Set()) {
-  const template = ts.skipOuterExpressions(node);
-  if (ts.isIdentifier(template)) {
-    const initializer = constInitializer(checker, template);
-    if (initializer && !resolving.has(initializer)) {
-      resolving.add(initializer);
-      yield* possibleTableReferences(initializer, checker, resolving);
-      resolving.delete(initializer);
-    }
-    return;
-  }
-  if (
-    ts.isBinaryExpression(template) &&
-    template.operatorToken.kind === ts.SyntaxKind.PlusToken
-  ) {
-    yield* possibleTableReferences(template.left, checker, resolving);
-    yield* possibleTableReferences(template.right, checker, resolving);
-    return;
-  }
-  if (!ts.isTemplateExpression(template)) {
-    const body = mappedSqlBody(template, checker);
-    if (body) {
-      yield* tableReferences(sqlText(body, checker)?.text ?? '');
-      yield* possibleTableReferences(body, checker, resolving);
-    }
-    return;
-  }
+/** Follow finite table slots and array fragments in their surrounding SQL. */
+function* possibleTableReferences(parts, checker, visitedBodies = new Set()) {
+  const slots = parts.filter((part) => part !== '');
   const marker = 'd1_audit_table_slot';
-  let prefix = template.head.text;
-  for (const span of template.templateSpans) {
-    yield* possibleTableReferences(span.expression, checker, resolving);
-    const part = sqlText(span.expression, checker);
-    const nextCharacter = span.literal.text[0];
+  let prefix = '';
+  for (let index = 0; index < slots.length; index++) {
+    const part = slots[index];
+    if (typeof part === 'string') {
+      prefix += part;
+      continue;
+    }
+    const body = mappedSqlBody(part, checker);
+    if (
+      body &&
+      !visitedBodies.has(body) &&
+      (prefix + marker).match(sqlToken)?.at(-1) === marker
+    ) {
+      visitedBodies.add(body);
+      const fragment = [...sqlParts(body, checker)];
+      yield* tableReferences(sqlText(fragment)?.text ?? '');
+      yield* possibleTableReferences(fragment, checker, visitedBodies);
+    }
+    const next = slots[index + 1];
+    const nextCharacter = typeof next === 'string' ? next[0] : undefined;
     const completeIdentifier = nextCharacter
       ? /\s/.test(nextCharacter) || '\'"`](),;'.includes(nextCharacter)
-      : span === template.templateSpans.at(-1);
-    if (!part?.complete && completeIdentifier) {
+      : next === undefined;
+    if (completeIdentifier) {
       const closingQuote =
         nextCharacter && '\'"`]'.includes(nextCharacter) ? nextCharacter : '';
       const position = [...tableReferences(prefix + marker + closingQuote)].at(
         -1,
       );
       if (position?.[0] === marker) {
-        const type = checker.getTypeAtLocation(span.expression);
+        const type = checker.getTypeAtLocation(part);
         const constraint = checker.getBaseConstraintOfType(type) ?? type;
         const members = constraint.isUnion() ? constraint.types : [constraint];
         if (members.every((member) => member.isStringLiteral())) {
@@ -256,7 +254,7 @@ function* possibleTableReferences(node, checker, resolving = new Set()) {
         }
       }
     }
-    prefix += (part?.text ?? ' ? ') + span.literal.text;
+    prefix += ' ? ';
   }
 }
 
@@ -297,13 +295,11 @@ function scanReferences(knownNames) {
         node.expression.name.text === 'prepare' &&
         node.arguments[0]
       ) {
-        const sql = sqlText(node.arguments[0], checker);
+        const parts = [...sqlParts(node.arguments[0], checker)];
+        const sql = sqlText(parts);
         record(sql?.text);
         if (!sql?.complete) {
-          for (const [table, access] of possibleTableReferences(
-            node.arguments[0],
-            checker,
-          ))
+          for (const [table, access] of possibleTableReferences(parts, checker))
             references
               .get(table)
               ?.[access === 'read' ? 'possibleRead' : 'possibleWrite'].add(
@@ -319,7 +315,7 @@ function scanReferences(knownNames) {
         ts.isTemplateExpression(node) ||
         ts.isBinaryExpression(node)
       ) {
-        record(sqlText(node, checker)?.text);
+        record(sqlText([...sqlParts(node, checker)])?.text);
       }
       ts.forEachChild(node, visit);
     }

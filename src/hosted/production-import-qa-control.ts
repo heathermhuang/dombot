@@ -53,8 +53,8 @@ const referenceTables = [
   'sync_monitor_alerts',
   'renewal_pricing_checks',
   'sales_dispatch_checkpoints',
-];
-const allowedReferences = new Set([
+] as const;
+const allowedReferences = new Set<string>([
   'users',
   'sessions',
   'pending_workspaces',
