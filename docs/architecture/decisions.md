@@ -1398,3 +1398,19 @@ before starting route reservation.
 A consumed ordinary Sales review still returns its existing receipt.
 The Lander publication path continues to use the active approved job
 and the pinned review without renewing manual expiry.
+
+## A122. Carry parent publication authority to route reservation
+
+A compound Sales publication carries the exact parent review and its
+dependency generation to the route handoff. The writer checks those
+alongside the child review, listing, destination and verified control
+in one D1 read transaction. The parent commit reuses its predicates.
+An existing child receipt still needs current parent authority before
+any route repair requested by the compound publication. Only the
+change-set writer can commit its prepared child statements with the
+parent transaction.
+
+Lander uses the same reservation check with its active approval. Its
+permission to use the matched review after manual expiry stays
+specific to that job. Ordinary Sales continues to use the deadline
+of its own review.

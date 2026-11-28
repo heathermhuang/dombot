@@ -1,4 +1,5 @@
 import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import type { D1ReadGuard } from './storage/d1-doc-store';
 import type { MarketPublicOffer } from '../shared/market-public-offer';
 import {
   saleRouteReservation,
@@ -57,10 +58,13 @@ export interface LanderPublicationApproval {
   listingId: string;
   draftRevision: string;
   publicationRevision: string;
-  isCurrent(): Promise<boolean>;
+  read: D1ReadGuard;
   guard(): D1PreparedStatement[];
 }
-type SalePublicationJob = string | LanderPublicationApproval;
+type SalePublicationContext =
+  | { kind: 'job'; jobId: string }
+  | { kind: 'lander'; approval: LanderPublicationApproval }
+  | { kind: 'change-set'; parent: D1ReadGuard };
 
 export class SalesStore {
   constructor(
@@ -481,17 +485,27 @@ export class SalesStore {
   async preparePublication(
     id: string,
     observe: SaleObserver,
-    job?: SalePublicationJob,
+    context?: SalePublicationContext,
   ): Promise<{
     statements: D1PreparedStatement[];
     receipt: { id: string; revision: string; domain: string }[];
   }> {
-    const jobId = typeof job === 'string' ? job : undefined;
-    const approval = typeof job === 'object' ? job : undefined;
+    const jobId = context?.kind === 'job' ? context.jobId : undefined;
+    const approval = context?.kind === 'lander' ? context.approval : undefined;
+    const parent = context?.kind === 'change-set' ? context.parent : undefined;
+    const authority = approval?.read ?? parent;
     const requireApproval = async () => {
-      if (approval && !(await approval.isCurrent()))
+      if (
+        approval &&
+        (approval.read.db !== this.db || !(await approval.read.isCurrent()))
+      )
         throw conflict('The Lander approval changed. No page was published.');
     };
+    const mayReserve = async (listingCheck: D1PreparedStatement) =>
+      authority
+        ? authority.db === this.db &&
+          (await authority.isCurrent([listingCheck]))
+        : Boolean(await listingCheck.first());
     const row = await this.db
       .prepare('SELECT sealed,receipt,expires_at FROM sales_reviews WHERE id=?')
       .bind(id)
@@ -518,12 +532,29 @@ export class SalesStore {
       // receipt must never move a locator back from a newer publication.
       for (const item of receipt) {
         const current = await this.get(item.id);
-        if (current.published?.revision === item.revision)
-          await this.reserveRoute?.({
+        if (
+          current.published?.revision === item.revision &&
+          this.reserveRoute
+        ) {
+          if (
+            parent &&
+            !(await mayReserve(
+              this.db
+                .prepare(
+                  'SELECT 1 FROM published_sales WHERE id=? AND revision=?',
+                )
+                .bind(item.id, item.revision),
+            ))
+          )
+            throw conflict(
+              'The publication review or dependency changed. Review again.',
+            );
+          await this.reserveRoute({
             domain: item.domain,
             listing: item.id,
             revision: item.revision,
           });
+        }
       }
       return { statements: [], receipt };
     }
@@ -621,14 +652,26 @@ export class SalesStore {
       );
       if (JSON.stringify(current) !== JSON.stringify(item.after))
         throw conflict();
+      const listingQuery = `SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=? AND ?>${SQLITE_NOW_MS}`;
+      const listingArgs = [
+        item.id,
+        item.revision,
+        item.operationalRevision,
+        o.controlExpiresAt,
+      ];
+      const destinationQuery =
+        'SELECT 1 FROM sale_destinations WHERE id=? AND revision=?';
+      const destinationArgs = destination
+        ? [destination.id, destination.revision]
+        : [];
       if (this.reserveRoute) {
-        await requireApproval();
-        if (
-          !(await this.db
-            .prepare(`${activeReview} AND ?>${SQLITE_NOW_MS}`)
-            .bind(...reviewArgs, o.controlExpiresAt)
-            .first())
-        )
+        const listingCheck = this.db
+          .prepare(
+            `${activeReview} AND EXISTS(${listingQuery})` +
+              (destination ? ` AND EXISTS(${destinationQuery})` : ''),
+          )
+          .bind(...reviewArgs, ...listingArgs, ...destinationArgs);
+        if (!(await mayReserve(listingCheck)))
           throw conflict(
             'The review or verified domain control expired or changed. Review the latest changes.',
           );
@@ -638,23 +681,10 @@ export class SalesStore {
           revision: item.after.revision,
         });
       }
-      statements.push(
-        ...this.guard(
-          `EXISTS(SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=?) AND ?>${SQLITE_NOW_MS}`,
-          [
-            item.id,
-            item.revision,
-            item.operationalRevision,
-            o.controlExpiresAt,
-          ],
-        ),
-      );
+      statements.push(...this.guard(`EXISTS(${listingQuery})`, listingArgs));
       if (destination)
         statements.push(
-          ...this.guard(
-            'EXISTS(SELECT 1 FROM sale_destinations WHERE id=? AND revision=?)',
-            [destination.id, destination.revision],
-          ),
+          ...this.guard(`EXISTS(${destinationQuery})`, destinationArgs),
         );
       statements.push(
         this.db
@@ -739,9 +769,9 @@ export class SalesStore {
   async publish(
     id: string,
     observe: SaleObserver,
-    job?: SalePublicationJob,
+    context?: Exclude<SalePublicationContext, { kind: 'change-set' }>,
   ): Promise<{ id: string; revision: string; domain: string }[]> {
-    const prepared = await this.preparePublication(id, observe, job);
+    const prepared = await this.preparePublication(id, observe, context);
     if (prepared.statements.length) await this.atomic(prepared.statements);
     return prepared.receipt;
   }

@@ -1925,3 +1925,26 @@
   assets match `.133`. Both migration streams are unchanged, and the
   graph has 718 sources, 3,106 import edges and no runtime or
   type-inclusive cycles.
+
+## Parent approval at the Sales route handoff
+
+- The local compound fixture expired the parent before child route
+  reservation. The new guard stopped the reservation and both tenant
+  publications. A second fixture changed a dependency inside the
+  grouped read and was denied. A current parent reached the route
+  handler once and committed.
+- An ordinary sale with a changed draft cannot reserve its old
+  revision. The Lander wait-before-commit fixture still verifies
+  cancellation or lease expiry after a valid reservation.
+- A separate local D1 probe let a Lander confirmation expire before
+  approval SQL ran. The old check still moved the job to running.
+  Evaluating its deadline in the transaction is next.
+- The Node 22 matrix covered 93 files with 1,767 passes and one
+  default skip. Restoring the existing public manifest reader
+  resolved both initial failures. The affected publication suites
+  then passed all 49 tests across four files. Engine `.135`
+  provenance, architecture, lint, typecheck, D1 lineage, security,
+  Relay, Demo, site and seven Worker dry-runs passed. All four Web
+  assets match `.134`. Both migration streams are unchanged. The
+  graph has 718 sources, 3,108 import edges and no runtime or
+  type-inclusive cycles.

@@ -20,7 +20,7 @@ import { LanderCloudflare } from '../core/services/lander-cloudflare';
 import { LanderDynadot } from '../core/services/lander-dynadot';
 import { SalesStore } from './sales-store';
 import { LanderJobs } from './lander-jobs';
-import { openTenantDocuments } from './storage/d1-doc-store';
+import { D1ReadGuard, openTenantDocuments } from './storage/d1-doc-store';
 import { emptySale } from '../shared/hosted-sales';
 import type {
   NativeDnsRecord,
@@ -570,7 +570,11 @@ describe('durable exact lander manifests and recovery', () => {
         get(target, property) {
           if (property === 'batch')
             return async (statements: D1PreparedStatement[]) => {
-              if (action !== 'restore during observation' && ++batches === 1)
+              if (
+                action !== 'restore during observation' &&
+                statements.length > 2 &&
+                ++batches === 1
+              )
                 await stop();
               return target.batch(statements);
             };
@@ -683,11 +687,14 @@ describe('durable exact lander manifests and recovery', () => {
     const guard = vi.fn(() => []);
     await expect(
       store.publish(row!.review_id, observation, {
-        listingId: work.listing,
-        draftRevision: listing.revision,
-        publicationRevision: crypto.randomUUID(),
-        isCurrent: async () => true,
-        guard,
+        kind: 'lander',
+        approval: {
+          listingId: work.listing,
+          draftRevision: listing.revision,
+          publicationRevision: crypto.randomUUID(),
+          read: new D1ReadGuard(db, () => db.prepare('SELECT 1')),
+          guard,
+        },
       }),
     ).rejects.toThrow(/review does not match Lander approval/i);
     expect(guard).not.toHaveBeenCalled();

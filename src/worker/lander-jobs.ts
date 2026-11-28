@@ -1019,12 +1019,15 @@ export class LanderJobs {
             leaseIsLive,
           );
           await this.store.publish(plan.publicationReview, this.observe, {
-            listingId: plan.listing,
-            draftRevision: plan.revision,
-            publicationRevision: plan.publication.revision,
-            isCurrent: () => approval.isCurrent(),
-            guard: () =>
-              this.store.guard(`EXISTS(${approvalQuery})`, approvalArgs),
+            kind: 'lander',
+            approval: {
+              listingId: plan.listing,
+              draftRevision: plan.revision,
+              publicationRevision: plan.publication.revision,
+              read: approval,
+              guard: () =>
+                this.store.guard(`EXISTS(${approvalQuery})`, approvalArgs),
+            },
           });
           saved = await this.store.get(plan.listing);
         }

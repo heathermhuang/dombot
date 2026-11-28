@@ -547,6 +547,42 @@ describe('sales transaction and privacy boundary', () => {
     },
     12000,
   );
+  it('does not reserve an ordinary Sales route if its draft changes during preparation', async () => {
+    const draft = emptySale('fixture.example', sourcePriceFingerprint(price));
+    const revision = await store.save(draft, null);
+    const review = await store.prepare(
+      [{ id: draft.id, revision }],
+      observation,
+    );
+    const reserve = vi.fn(async () => {});
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writer = new SalesStore(db, store.cipher, store.root, reserve);
+    const committing = writer.publish(review.id, async () => {
+      entered.resolve();
+      await release.promise;
+      return observation();
+    });
+    try {
+      await Promise.race([
+        entered.promise,
+        committing.then(() => {
+          throw new Error('Expected the Sales observation to pause.');
+        }),
+      ]);
+      await store.save(
+        { ...draft, description: 'A newer private draft' },
+        revision,
+      );
+      release.resolve();
+      await expect(committing).rejects.toMatchObject({ status: 409 });
+      expect(reserve).not.toHaveBeenCalled();
+      expect((await store.get(draft.id)).published).toBeNull();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([committing]);
+    }
+  });
   it('pause and expired control suppress public reads immediately', async () => {
     const p = await live(),
       saved = await store.get(p.id);
