@@ -54,6 +54,7 @@ import {
   getDomainFeatures,
   patchCachedDomain,
   prepareDomainControlConnection,
+  type DomainControlAdmission,
   type DomainControlConnection,
   renewDomainCached,
   setAutoRenewCached,
@@ -73,10 +74,7 @@ export interface ApplyOptions {
   /** Abort in-flight requests (bulk cancel). */
   signal?: AbortSignal;
   /** The persisted authority required by a claimed bulk target. */
-  admission?: {
-    credentialVersion: string;
-    ownsClaim(): Promise<boolean>;
-  };
+  admission?: DomainControlAdmission;
   /**
    * Skip the per-op `portfolioChanged` broadcast. The bulk runner sets this and
    * broadcasts once at the end; the inline and MCP paths leave it off so an
@@ -148,33 +146,11 @@ export async function applyDomainOp(
     // of unknown outcome took effect, and what a setting was before.
     const before = cachedDomain(target);
     const known = knownSettings(before, account.id, target.domainName);
-    const { admission } = opts;
-    const requireClaim =
-      admission &&
-      (async () => {
-        if (!(await admission.ownsClaim()))
-          throw new AbortError(
-            'The bulk job no longer owns this target. No operation was sent.',
-          );
-      });
-    await requireClaim?.();
     const connection = await prepareDomainControlConnection(
       target.registrar,
       account.id,
+      opts.admission,
     );
-    if (admission) {
-      const changed = () =>
-        new Error(
-          'The queued registrar connection changed. No operation was sent.',
-        );
-      if ((await connection.version()) !== admission.credentialVersion)
-        throw changed();
-      connection.authorize = async () => {
-        await requireClaim?.();
-        if (!(await connection.isCurrent())) throw changed();
-      };
-      await connection.authorize();
-    }
     const seen: Seen = { known, connection };
     let result: DomainOpResult;
     try {
@@ -515,7 +491,6 @@ async function dispatch(
   seen: Seen,
 ): Promise<DomainOpResult> {
   const { connection } = seen;
-  const { client } = connection;
   // A provider `OperationResult` → ours. Soft failures (`success: false`) keep
   // the provider's message; successes fall back to a generic summary when the
   // provider's message is empty.
@@ -620,6 +595,7 @@ async function dispatch(
     }
     case 'urlForwarding': {
       if (op.skipIfExisting) {
+        const client = await connection.forDispatch();
         const current = await client.getDomainForwarding(domainName, request);
         if (current.length > 0) {
           return done(
@@ -634,13 +610,14 @@ async function dispatch(
         ...f,
         url: expandTemplate(f.url, domainName),
       }));
-      await connection.authorize?.();
+      const client = await connection.forDispatch();
       return fromResult(
         await client.setDomainForwarding(domainName, forwards, request),
       );
     }
     case 'emailForwarding': {
       if (op.skipIfExisting) {
+        const client = await connection.forDispatch();
         const current = await client.getEmailForwarding(domainName, request);
         if (current.length > 0) {
           return done(
@@ -653,7 +630,7 @@ async function dispatch(
         ...f,
         forwardTo: expandTemplate(f.forwardTo, domainName),
       }));
-      await connection.authorize?.();
+      const client = await connection.forDispatch();
       return fromResult(
         await client.setEmailForwarding(domainName, forwards, request),
       );
@@ -661,15 +638,19 @@ async function dispatch(
     case 'authCode': {
       // The RegistrarClient facade doesn't re-expose this extended method;
       // reach through to the provider (as the MCP tool always has).
+      const client = await connection.forDispatch();
       const authCode = await client.provider.getAuthCode(domainName, request);
       return done('ok', opSummary(op), { data: { authCode } });
     }
-    case 'approveTransfer':
+    case 'approveTransfer': {
+      const client = await connection.forDispatch();
       // Extended, like the auth code: reach through to the provider.
       return fromResult(
         await client.provider.approveTransferOut(domainName, request),
       );
+    }
     case 'txtRecords': {
+      const client = await connection.forDispatch();
       // A record in the registrar's zone does nothing while the name's DNS
       // is elsewhere (another DNS host, or a market's nameservers).
       const nameservers = await client
@@ -685,7 +666,8 @@ async function dispatch(
         );
       }
       // Registrars replace the whole record set: read, add, write back.
-      const records = await client.getDnsRecords(domainName, request);
+      const dnsClient = await connection.forDispatch();
+      const records = await dnsClient.getDnsRecords(domainName, request);
       const missing = [...new Set(op.values)].filter(
         (v) => !records.some((r) => isRootTxt(r, domainName, v)),
       );
@@ -712,8 +694,8 @@ async function dispatch(
         after: next.map(dnsRecordLine),
       };
       // Say what was added, not the registrar's "records updated".
-      await connection.authorize?.();
-      const r = await client.setDnsRecords(domainName, next, request);
+      const writeClient = await connection.forDispatch();
+      const r = await writeClient.setDnsRecords(domainName, next, request);
       const there = op.values.length - missing.length;
       const added = `Added ${missing.length === 1 ? 'a TXT record' : `${missing.length} TXT records`}${there ? ` (${there} already there)` : ''}`;
       return fromResult(r.success ? { ...r, message: added } : r);

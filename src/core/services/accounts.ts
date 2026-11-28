@@ -295,24 +295,29 @@ export function trackedAccountIds(): Set<string> {
 }
 
 /** Starts tracking changes for accounts that just synced for the first time. */
-export function markAccountsTracked(ids: string[], now: number): void {
-  for (const id of ids) {
-    // An implicit legacy account can adopt its first durable account record.
-    const legacy =
-      !store.has(id) && Object.hasOwn(registrars, id)
-        ? listAccounts().find((account) => account.id === id)
-        : undefined;
-    void store.update(id, (current) => {
-      const account = current ?? legacy;
-      if (
-        !account ||
-        ('removed' in account && account.removed) ||
-        typeof account.trackedSince === 'number'
-      )
-        return;
-      return { ...account, trackedSince: now };
-    });
-  }
+export async function markAccountsTracked(
+  ids: string[],
+  now: number,
+): Promise<void> {
+  await Promise.all(
+    ids.map((id) => {
+      // An implicit legacy account can adopt its first durable account record.
+      const legacy =
+        !store.has(id) && Object.hasOwn(registrars, id)
+          ? listAccounts().find((account) => account.id === id)
+          : undefined;
+      return store.update(id, (current) => {
+        const account = current ?? legacy;
+        if (
+          !account ||
+          ('removed' in account && account.removed) ||
+          typeof account.trackedSince === 'number'
+        )
+          return;
+        return { ...account, trackedSince: now };
+      });
+    }),
+  );
 }
 
 /** Revocation and the tombstone share a commit. Retrying resumes cache cleanup. */

@@ -137,19 +137,19 @@ describe('imported domains', () => {
     ]);
   });
 
-  it('takes a name that left an account back without a new review', () => {
-    recordSync(holding(['a.com']));
-    recordSync(holding([]));
+  it('takes a name that left an account back without a new review', async () => {
+    await recordSync(holding(['a.com']));
+    await recordSync(holding([]));
     expect(open().map((e) => e.type)).toEqual(['removed']);
     addImportedDomains([{ domainName: 'a.com' }], { source: 'import' });
     expect(open()).toEqual([]);
     expect(ownershipByDomain(listEvents()).get('a.com')?.removal).toBeNull();
   });
 
-  it('hands a name to the account that reports it, with no new arrival', () => {
-    recordSync(holding(['b.com']));
+  it('hands a name to the account that reports it, with no new arrival', async () => {
+    await recordSync(holding(['b.com']));
     addImportedDomains([{ domainName: 'a.com' }], { source: 'user' });
-    const events = recordSync(holding(['a.com', 'b.com']));
+    const events = await recordSync(holding(['a.com', 'b.com']));
     expect(events.map((e) => [e.type, e.domain, e.fromAccountId])).toEqual([
       ['moved', 'a.com', null],
     ]);
@@ -157,9 +157,9 @@ describe('imported domains', () => {
     expect(ownershipByDomain(listEvents()).get('a.com')?.removal).toBeNull();
   });
 
-  it("hands over on an account's first sync too", () => {
+  it("hands over on an account's first sync too", async () => {
     addImportedDomains([{ domainName: 'a.com' }], { source: 'user' });
-    const events = recordSync(holding(['a.com']));
+    const events = await recordSync(holding(['a.com']));
     expect(events.map((e) => [e.type, e.toAccountId])).toEqual([
       ['moved', acct()],
     ]);

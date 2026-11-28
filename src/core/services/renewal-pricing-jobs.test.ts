@@ -431,7 +431,7 @@ describe('hosted renewal pricing', () => {
 
   it('drops work for a disabled account without contacting the provider', async () => {
     await getPortfolio(true);
-    setRegistrarEnabled('dynadot', false);
+    await setRegistrarEnabled('dynadot', false);
     expect(await stepRenewalPricing()).toEqual({ remaining: 0, failed: 0 });
     expect(pricing).not.toHaveBeenCalled();
   });

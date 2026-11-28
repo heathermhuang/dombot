@@ -1033,3 +1033,25 @@ closes interrupted registrar jobs.
 The public job snapshot omits version metadata. An older pending target
 without a binding receives an unsent failure. An interrupted in-flight
 target retains the existing unknown-outcome handling.
+
+## A98. Registrar control checks committed enablement before dispatch
+
+The registrar state owner keeps the disabled-account list. A toggle
+merges just one account into the latest stored value. A confirmation
+awaits persistence. The same persisted shape supports existing settings
+and backups. Request-local account and portfolio reads reuse the same
+membership rule.
+
+Provider dispatch uses the captured registrar control client only after
+verifying credential authority, optional job ownership, and persisted
+enablement for that account. A read-then-write operation checks again at
+the mutation. Readback after an uncertain response also checks current
+authority. Direct API and queued domain controls use the same dispatch
+boundary.
+
+Single-writer namespace merges now read the persisted value inside the
+shared queue and publish the outcome only after a successful write.
+The same staged publication rule applies on concurrent-writer stores.
+Inventory history serializes comparisons and waits for first-sync tracking
+markers to commit before the next observation. Direct optimistic writes
+keep their existing behavior.

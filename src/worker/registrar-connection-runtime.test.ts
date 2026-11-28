@@ -2607,6 +2607,144 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
   20_000,
 );
 
+it('merges concurrent enable and disable updates from two Workers', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await withFixture(
+    async ({ db, api }) => {
+      const { store } = await openTenantDocuments(
+        db,
+        new Uint8Array(32).fill(10),
+      );
+      await store.put('registrars', 'disabled', ['gandi', 'porkbun']);
+      const attempts = [
+        api('one', 'setRegistrarEnabled', ['namecom', false, 'namecom'], true),
+        api('two', 'setRegistrarEnabled', ['gandi', true, 'gandi'], true),
+      ];
+      try {
+        await Promise.race([
+          entered.promise,
+          ...attempts.map((attempt) =>
+            attempt.then(() => {
+              throw Error('Expected both hydrated writes');
+            }),
+          ),
+        ]);
+        release.resolve();
+        const responses = await Promise.all(attempts);
+        expect(responses.map((response) => response.status)).toEqual([
+          200, 200,
+        ]);
+        await Promise.all(responses.map((response) => response.body?.cancel()));
+        const disabled = (await store.get(
+          'registrars',
+          'disabled',
+        )) as string[];
+        expect(disabled.sort()).toEqual(['namecom', 'porkbun']);
+      } finally {
+        release.resolve();
+        await Promise.allSettled(attempts);
+      }
+    },
+    undefined,
+    async (count) => {
+      if (count === 2) entered.resolve();
+      await release.promise;
+    },
+  );
+}, 20_000);
+
+it.each(['queued', 'direct'] as const)(
+  'blocks a hydrated %s registrar write after another Worker durably disables the account',
+  async (path) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let writes = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const inventory = await api('one', 'syncRegistrar', [
+          'namecom',
+          'namecom',
+        ]);
+        expect(inventory.status).toBe(200);
+        await inventory.body?.cancel();
+        const target = {
+          registrar: 'namecom',
+          accountId: 'namecom',
+          domainName: 'fixture.ai',
+        };
+        const operation = { kind: 'autoRenew', enabled: true };
+        let request: Promise<Response>;
+        if (path === 'queued') {
+          const start = await api('one', 'startBulk', [[target], operation]);
+          expect(start.status).toBe(200);
+          const { result: job } = await start.json<{
+            result: { id: string };
+          }>();
+          request = api('one', 'stepBulk', [job.id], true);
+        } else {
+          request = api('one', 'applyDomainOp', [target, operation], true);
+        }
+        try {
+          await Promise.race([
+            entered.promise,
+            request.then(() => {
+              throw Error('Expected the operation to wait after hydration');
+            }),
+          ]);
+          const disabled = await api('two', 'setRegistrarEnabled', [
+            'namecom',
+            false,
+            'namecom',
+          ]);
+          expect(disabled.status).toBe(200);
+          await disabled.body?.cancel();
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          expect(await store.get('registrars', 'disabled')).toEqual([
+            'namecom',
+          ]);
+          release.resolve();
+          const response = await request;
+          expect(response.status).toBe(200);
+          const { result } = await response.json<{ result: unknown }>();
+          expect(writes).toBe(0);
+          const failure = {
+            status: 'failed',
+            message: expect.stringMatching(/disabled.*No operation was sent/i),
+          };
+          if (path === 'queued')
+            expect(result).toMatchObject({
+              job: { status: 'done', results: [failure] },
+            });
+          else expect(result).toMatchObject(failure);
+        } finally {
+          release.resolve();
+          await Promise.allSettled([request]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      async (read) => {
+        if (read === 'domain control') writes++;
+      },
+    );
+  },
+  20_000,
+);
+
 it('claims a queued registrar target once across concurrent Workers', async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

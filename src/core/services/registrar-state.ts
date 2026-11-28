@@ -1,31 +1,45 @@
 import { Namespace } from '../storage/namespace';
 
-// Per-registrar enable/disable state, persisted (`registrars` namespace)
-// separately from credentials. A registrar is enabled by default (the moment its credentials are added); the
-// user can disable it in Settings to stop future syncs and drop its cached data
-// without clearing the credentials. We store only the DISABLED set — absence
-// means enabled — so a fresh install and every newly-configured registrar are on
-// by default with no migration.
-
+// Absence means enabled. The persisted list keeps existing settings and
+// backups compatible while individual changes merge by account identity.
 const store = new Namespace<string[]>('registrars');
+const DISABLED_KEY = 'disabled';
 
-function load(): Set<string> {
-  return new Set(store.get('disabled') ?? []);
+function isEnabled(disabled: unknown, accountId: string): boolean {
+  return (
+    disabled === null ||
+    (Array.isArray(disabled) && !disabled.includes(accountId))
+  );
 }
 
-function persist(set: Set<string>): void {
-  void store.set('disabled', [...set]);
+/** Request-local projection for account resolution and portfolio reads. */
+export function isRegistrarEnabled(accountId: string): boolean {
+  return isEnabled(store.get(DISABLED_KEY) ?? null, accountId);
 }
 
-/** Whether a registrar is enabled (the default). Disabled registrars don't sync. */
-export function isRegistrarEnabled(name: string): boolean {
-  return !load().has(name);
+/** Check committed enablement before an external registrar operation. */
+export async function isRegistrarEnabledForDispatch(
+  accountId: string,
+): Promise<boolean> {
+  const checked = store.captureWriteCondition(DISABLED_KEY, (disabled) =>
+    isEnabled(disabled, accountId),
+  );
+  if (checked) return (await checked) !== null;
+  return isEnabled(
+    (await store.readPersistedKey(DISABLED_KEY)) ?? null,
+    accountId,
+  );
 }
 
-/** Enable or disable a registrar; enabling simply removes it from the disabled set. */
-export function setRegistrarEnabled(name: string, enabled: boolean): void {
-  const set = new Set(load());
-  if (enabled) set.delete(name);
-  else set.add(name);
-  persist(set);
+/** Change only this account, preserving concurrent changes to other accounts. */
+export function setRegistrarEnabled(
+  accountId: string,
+  enabled: boolean,
+): Promise<void> {
+  return store.update(DISABLED_KEY, (current) => {
+    const disabled = new Set(current);
+    if (enabled) disabled.delete(accountId);
+    else disabled.add(accountId);
+    return [...disabled];
+  });
 }

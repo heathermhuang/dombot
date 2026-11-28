@@ -101,11 +101,11 @@ describe('folders', () => {
 describe('registrar-state', () => {
   it('stores only the disabled set', async () => {
     expect(isRegistrarEnabled('gandi')).toBe(true);
-    setRegistrarEnabled('gandi', false);
+    await setRegistrarEnabled('gandi', false);
     expect(isRegistrarEnabled('gandi')).toBe(false);
     await flushWrites();
     expect(await store.get('registrars', 'disabled')).toEqual(['gandi']);
-    setRegistrarEnabled('gandi', true);
+    await setRegistrarEnabled('gandi', true);
     await flushWrites();
     expect(await store.get('registrars', 'disabled')).toEqual([]);
   });

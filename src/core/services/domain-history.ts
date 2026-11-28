@@ -23,6 +23,7 @@ import { setManualPrice } from './pricing';
 import { deleteListPrices } from './list-prices';
 import { removeImportedDomains, takeOverImported } from './imported-domains';
 import { Namespace } from '../storage/namespace';
+import { serialByKey } from './serial-by-key';
 
 // Ownership history on top of the event log: what sync saw
 // (docs/storage-model.md, "Owned and Archive"). Purchases and sales are in
@@ -73,13 +74,22 @@ interface Awaiting {
 const AWAIT_MS = 90 * 86_400_000;
 export const LAST_SYNC_NAMESPACE = 'registrar-last-sync';
 const lastSync = new Namespace<LastSync>(LAST_SYNC_NAMESPACE);
+const recordInOrder = serialByKey();
 
 /**
  * Record what a sync changed, given every active account's names now
  * (`synced` marks the accounts this sync pulled). The first sync of an
  * account is a starting point.
  */
-export function recordSync(after: AccountHoldings[]): DomainEvent[] {
+export function recordSync(after: AccountHoldings[]): Promise<DomainEvent[]> {
+  // Moves compare every account. A later sync needs the previous tracking
+  // markers even when the two refreshes were for different registrars.
+  return recordInOrder('inventory', () => recordSyncChanges(after));
+}
+
+async function recordSyncChanges(
+  after: AccountHoldings[],
+): Promise<DomainEvent[]> {
   const now = Date.now();
   const before: AccountHoldings[] = after.map((h) => {
     // Guard against a hand-edited or imported record that isn't a list.
@@ -124,7 +134,6 @@ export function recordSync(after: AccountHoldings[]): DomainEvent[] {
   ];
   putEvents(events);
   deleteDomainEvents(diff.retracted);
-  markAccountsTracked(newlyTracked, now);
   void lastSync.setMany(
     after
       .filter((h) => h.synced)
@@ -158,6 +167,7 @@ export function recordSync(after: AccountHoldings[]): DomainEvent[] {
     stale.set(l.accountId, { ...record, awaiting });
   }
   if (stale.size > 0) void lastSync.setMany([...stale]);
+  await markAccountsTracked(newlyTracked, now);
   return events;
 }
 

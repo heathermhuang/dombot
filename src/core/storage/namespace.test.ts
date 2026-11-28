@@ -151,4 +151,27 @@ describe('Namespace over a DocStore', () => {
     await hydrateStores();
     expect(ns.get('a')).toBeUndefined();
   });
+
+  it('does not carry a failed merge into the next single-writer merge', async () => {
+    const ns = new Namespace<string[]>('t-committed-merge');
+    await hydrateStores();
+    await ns.set('members', ['original']);
+    vi.spyOn(store, 'put').mockRejectedValueOnce(new Error('disk full'));
+    const failed = ns.update('members', (current) => [
+      ...(current ?? []),
+      'failed',
+    ]);
+    const saved = ns.update('members', (current) => [
+      ...(current ?? []),
+      'saved',
+    ]);
+    await expect(failed).rejects.toThrow('disk full');
+    await saved;
+    await expect(flushWrites()).rejects.toThrow('disk full');
+    expect(await store.get('t-committed-merge', 'members')).toEqual([
+      'original',
+      'saved',
+    ]);
+    expect(ns.get('members')).toEqual(['original', 'saved']);
+  });
 });

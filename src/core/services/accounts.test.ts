@@ -231,7 +231,7 @@ describe('multi-account storage, routing and portable migration', () => {
     });
     expect(getPortfolioPricing()['dynadot:legacy.com'].renewal).toBe(17);
     expect(getFolders().assignments['legacy.com']).toBe(folder.id);
-    setRegistrarEnabled('dynadot', false);
+    await setRegistrarEnabled('dynadot', false);
     await flushWrites();
     await hydrateStores();
     expect(

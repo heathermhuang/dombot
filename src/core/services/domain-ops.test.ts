@@ -38,7 +38,8 @@ const getCachedDomainDetail = vi.fn<() => Record<string, unknown> | null>(
 );
 const getDomainDetail = vi.fn();
 const patchCachedDomain = vi.fn();
-const isConnectionCurrent = vi.fn(async () => true);
+const forDispatch =
+  vi.fn<(name: string) => Promise<ReturnType<typeof getRegistrarClient>>>();
 const getRegistrarClient = vi.fn((name: string) => {
   void name;
   return {
@@ -52,6 +53,15 @@ const getRegistrarClient = vi.fn((name: string) => {
     setDnsRecords,
   };
 });
+
+const prepareDomainControlConnection = vi.fn(
+  async (...[name, accountId]: [string, string, unknown]) => ({
+    accountId,
+    client: getRegistrarClient(name),
+    isCurrent: async () => true,
+    forDispatch: () => forDispatch(name),
+  }),
+);
 
 vi.mock('./registrars', () => ({
   resolveDomainAccount: (registrar: string, _domain: string, id?: string) => ({
@@ -71,12 +81,8 @@ vi.mock('./registrars', () => ({
   getCachedDomainDetail: () => getCachedDomainDetail(),
   getDomainDetail: (...a: unknown[]) => getDomainDetail(...a),
   patchCachedDomain: (...a: unknown[]) => patchCachedDomain(...a),
-  prepareDomainControlConnection: async (name: string, accountId: string) => ({
-    accountId,
-    client: getRegistrarClient(name),
-    version: async () => 'fixture-version',
-    isCurrent: isConnectionCurrent,
-  }),
+  prepareDomainControlConnection: (...args: [string, string, unknown]) =>
+    prepareDomainControlConnection(...args),
 }));
 
 const broadcastPortfolioChanged = vi.fn();
@@ -124,6 +130,9 @@ const fail = (message = ''): OperationResult => ({ success: false, message });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  forDispatch
+    .mockReset()
+    .mockImplementation(async (name) => getRegistrarClient(name));
   getDomainFeatures.mockReturnValue(ALL_FEATURES);
   // Re-establish the client shape after clearAllMocks reset the factory.
   getRegistrarClient.mockReturnValue({
@@ -200,44 +209,39 @@ describe('applyDomainOp — happy paths and patches', () => {
     expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
   });
 
-  it('rechecks the bulk claim after preparing a registrar connection', async () => {
-    const beforeSend = vi
-      .fn()
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
+  it('passes queued credential and claim authority to registrar control', async () => {
+    const admission = {
+      credentialVersion: 'fixture-version',
+      ownsClaim: async () => true,
+    };
+    setAutoRenewCached.mockResolvedValue(ok());
     const result = await applyDomainOp(
       target,
       { kind: 'autoRenew', enabled: true },
-      {
-        admission: {
-          credentialVersion: 'fixture-version',
-          ownsClaim: beforeSend,
-        },
-      },
+      { admission },
     );
-    expect(result).toMatchObject({
-      status: 'cancelled',
-      message: expect.stringContaining('No operation was sent'),
-    });
-    expect(setAutoRenewCached).not.toHaveBeenCalled();
+    expect(result.status).toBe('ok');
+    expect(prepareDomainControlConnection).toHaveBeenCalledWith(
+      'dynadot',
+      'dynadot',
+      admission,
+    );
   });
 
-  it('stops a bulk DNS write when the credential changes during readback', async () => {
+  it('rechecks dispatch authority between DNS preflight and mutation', async () => {
     getNameservers.mockResolvedValue(['ns1.dyna-ns.net', 'ns2.dyna-ns.net']);
     getDnsRecords.mockResolvedValue([]);
-    isConnectionCurrent
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
-    const result = await applyDomainOp(
-      target,
-      { kind: 'txtRecords', values: ['fixture-verification'] },
-      {
-        admission: {
-          credentialVersion: 'fixture-version',
-          ownsClaim: async () => true,
-        },
-      },
-    );
+    const client = getRegistrarClient('dynadot');
+    forDispatch
+      .mockResolvedValueOnce(client)
+      .mockResolvedValueOnce(client)
+      .mockRejectedValueOnce(
+        new Error('The registrar account is disabled. No operation was sent.'),
+      );
+    const result = await applyDomainOp(target, {
+      kind: 'txtRecords',
+      values: ['fixture-verification'],
+    });
     expect(result).toMatchObject({
       status: 'failed',
       message: expect.stringContaining('No operation was sent'),

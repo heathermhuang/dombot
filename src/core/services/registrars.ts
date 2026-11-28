@@ -24,6 +24,7 @@ import { API_TIMEOUT_MS } from '../api-timeout';
 import { importedRows } from '../../shared/imported-domains';
 import { getImportedDomains } from './imported-domains';
 import {
+  AbortError,
   NotImplementedError,
   RateLimitError,
   RegistrarError,
@@ -106,7 +107,11 @@ import {
 } from '../../shared/proxy';
 import { resolveNameservers } from '../dns';
 import { isRateLimitMessage } from '../../shared/rate-limit';
-import { isRegistrarEnabled, setRegistrarEnabled } from './registrar-state';
+import {
+  isRegistrarEnabled,
+  isRegistrarEnabledForDispatch,
+  setRegistrarEnabled,
+} from './registrar-state';
 import {
   prepareCachePut,
   prepareRegistrarAccountCacheRemoval,
@@ -1885,7 +1890,7 @@ async function syncAccounts(
   );
   try {
     // Compared with what the last sync saw (registrar-last-sync), not the cache.
-    recordSync(after);
+    await recordSync(after);
   } catch (err) {
     console.error('[domain-history] recording the sync failed', err);
   }
@@ -1941,8 +1946,8 @@ export async function setRegistrarEnabledCached(
   accountId?: string,
 ): Promise<Portfolio> {
   const account = resolveAccount(name, accountId);
+  await setRegistrarEnabled(account.id, enabled);
   invalidateAccount(account.id);
-  setRegistrarEnabled(account.id, enabled);
   if (enabled && isConfigured(name, account.id)) await syncAccounts([account]);
   return assemblePortfolio();
 }
@@ -2752,32 +2757,55 @@ export function getMergedPortfolio(): {
   };
 }
 
+export interface DomainControlAdmission {
+  credentialVersion: string;
+  ownsClaim(): Promise<boolean>;
+}
+
 export interface DomainControlConnection {
   accountId: string;
   client: RegistrarClient;
   condition?: DocWriteCondition;
   isCurrent(): Promise<boolean>;
-  version(): Promise<string | null>;
-  authorize?: () => Promise<void>;
+  forDispatch(): Promise<RegistrarClient>;
 }
 
-/** Keep the client and credential version together through all requests for an operation. */
+/** Keep one client through dispatch and readback, with authorization at each send. */
 export async function prepareDomainControlConnection(
   registrar: RegistrarName,
   accountId: string,
+  admission?: DomainControlAdmission,
 ): Promise<DomainControlConnection> {
   const client = getRegistrarClient(registrar, accountId);
   const authority = await captureRegistrarConnection(accountId);
-  if (!authority)
-    throw new Error(
+  const changed = () =>
+    new Error(
       'The registrar connection changed. No operation was sent. Refresh the portfolio.',
     );
+  if (
+    !authority ||
+    (admission && (await authority.version()) !== admission.credentialVersion)
+  )
+    throw changed();
   return {
-    ...authority,
     accountId,
+    condition: authority.condition,
     client,
     isCurrent: async () =>
-      (await authority.isCurrent()) && isRegistrarEnabled(accountId),
+      (await authority.isCurrent()) &&
+      (await isRegistrarEnabledForDispatch(accountId)),
+    async forDispatch() {
+      if (admission && !(await admission.ownsClaim()))
+        throw new AbortError(
+          'The bulk job no longer owns this target. No operation was sent.',
+        );
+      if (!(await authority.isCurrent())) throw changed();
+      if (!(await isRegistrarEnabledForDispatch(accountId)))
+        throw new Error(
+          'The registrar account is disabled or its status could not be verified. No operation was sent.',
+        );
+      return client;
+    },
   };
 }
 
@@ -2844,11 +2872,8 @@ export async function setAutoRenewCached(
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const result = await connection.client.setAutoRenew(
-    domainName,
-    enabled,
-    opts,
-  );
+  const client = await connection.forDispatch();
+  const result = await client.setAutoRenew(domainName, enabled, opts);
   if (result.success)
     await patchCachedDomain(connection, domainName, { autoRenew: enabled });
   return result;
@@ -2866,7 +2891,7 @@ export async function setLockCached(
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = connection.client;
+  const client = await connection.forDispatch();
   const result = await (locked
     ? client.lockDomain(domainName, opts)
     : client.unlockDomain(domainName, opts));
@@ -2899,13 +2924,9 @@ export async function setPrivacyCached(
         message: `Couldn’t find your public IP address, which ${registrars[name].displayName} records when contact details go public. Check your connection and try again.`,
       };
     }
-    await connection.authorize?.();
   }
-  const result = await connection.client.setPrivacy(
-    domainName,
-    enabled,
-    request,
-  );
+  const client = await connection.forDispatch();
+  const result = await client.setPrivacy(domainName, enabled, request);
   if (result.success)
     await patchCachedDomain(connection, domainName, { privacy: enabled });
   return result;
@@ -2923,11 +2944,8 @@ export async function setNameserversCached(
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const result = await connection.client.updateNameservers(
-    domainName,
-    nameservers,
-    opts,
-  );
+  const client = await connection.forDispatch();
+  const result = await client.updateNameservers(domainName, nameservers, opts);
   if (result.success && !result.pending)
     await patchCachedDomain(connection, domainName, { nameservers });
   return result;
@@ -2949,7 +2967,7 @@ export async function resetNameserversCached(
 ): Promise<{ result: OperationResult; nameservers: string[] | null }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = connection.client;
+  const client = await connection.forDispatch();
   const result = await client.resetNameservers(domainName, opts);
   if (!result.success || result.pending) return { result, nameservers: null };
   let nameservers: string[] | null = null;
@@ -2988,7 +3006,8 @@ export async function renewDomainCached(
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const result = await connection.client.renewDomain(domainName, years, opts);
+  const client = await connection.forDispatch();
+  const result = await client.renewDomain(domainName, years, opts);
   const patch: Partial<Domain> = {};
   if (result.success) {
     try {

@@ -162,6 +162,7 @@ vi.mock('./credentials', async (importOriginal) => ({
 const enabled: Record<string, boolean> = {};
 vi.mock('./registrar-state', () => ({
   isRegistrarEnabled: (name: string) => enabled[name] ?? true,
+  isRegistrarEnabledForDispatch: async (name: string) => enabled[name] ?? true,
   setRegistrarEnabled: (name: string, v: boolean) => {
     enabled[name] = v;
   },

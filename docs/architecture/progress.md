@@ -1379,3 +1379,27 @@
   All four Web assets match `.105` and both D1 migration streams have an
   empty diff. The graph has 713 source files, 3,079 import edges and zero
   runtime or type-inclusive cycles.
+
+## Durable registrar control enablement
+
+- A synchronized pair of Workers overwrote one account's change while
+  enabling a different account. The same fixture now preserves both
+  changes. Hydrated direct and queued domain controls both stop before
+  a provider request when another Worker has disabled the account.
+- A single-writer fixture reproduced a failed merge leaking into the
+  next successful write. Namespace merges now share the ordered
+  publication rule and the regression verifies memory and disk after
+  an injected failure. Inventory history used to depend on an optimistic
+  first-sync tracking marker. It now serializes observations and waits
+  for that marker. An overlapping-sync test verifies both the starting
+  baseline and the next inventory change.
+- The next authenticated probe paused a Name.com inventory refresh
+  after hydration. Another Worker committed the disabled state. The
+  resumed refresh still sent one provider request and published its
+  holdings. Inventory and scheduled quote admission remain next.
+- Final Node 22 verification passed 1,071 tests across 54 files with
+  one default skip. Engine `.109` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.106`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,080
+  import edges and no runtime or type-inclusive cycles.

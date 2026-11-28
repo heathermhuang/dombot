@@ -321,7 +321,7 @@ describe('inventory recovery', () => {
         restriction: { ...restriction, state: 'open', probes: 0 },
       },
     });
-    setRegistrarEnabled('dynadot', false);
+    await setRegistrarEnabled('dynadot', false);
     await syncAll(86400000);
     expect(list).not.toHaveBeenCalled();
   });

@@ -21,9 +21,9 @@ import { sanitizeBundleDiagnostics } from './sanitize-diagnostics';
 // copy, rewritten wholesale on each change) while the persistence underneath
 // can be a JSON file, a D1 table, or a test double.
 //
-// Writes update memory immediately and are persisted through one serialized
-// queue, so a burst of changes lands in order and a failed write can't
-// interleave with a later one. `set`/`delete`/`clear` return the write's
+// Direct writes update memory immediately. Merges publish after persistence.
+// Both use the same serialized queue, so a burst of changes lands in order
+// and a failed write can't interleave with a later one. `set`/`delete`/`clear` return the write's
 // promise: callers that must surface a failure (saving credentials) await it;
 // the rest fire-and-forget, and the failure is logged. A host that must not
 // answer before data is durable (a Worker request) awaits `flushWrites()`.
@@ -318,7 +318,7 @@ export class Namespace<T> {
     };
   }
 
-  /** Merge with the latest document on hosts with concurrent-writer support. */
+  /** Merge with the latest persisted document and publish the saved value. */
   async update(
     key: string,
     transform: (value: T | undefined) => T | undefined,
@@ -349,12 +349,6 @@ export class Namespace<T> {
     reportFailure: boolean,
   ): Promise<{ value: T | undefined } | null> {
     const update = store.update?.bind(store);
-    if (!condition && !update) {
-      const current = this.get(key);
-      const next = transform(current);
-      if (next !== undefined) await this.scheduleSet(key, next, reportFailure);
-      return { value: next === undefined ? current : next };
-    }
     const finish = this.stagePublication(key);
     return enqueue(
       `${storageLogKey(this.name, key)} update`,
@@ -363,9 +357,15 @@ export class Namespace<T> {
         try {
           const apply = async (current: unknown) =>
             transform((current ?? undefined) as T | undefined);
-          saved = condition
-            ? await condition.update(this.name, key, apply)
-            : { value: await update!(this.name, key, apply) };
+          if (condition) saved = await condition.update(this.name, key, apply);
+          else if (update)
+            saved = { value: await update(this.name, key, apply) };
+          else {
+            const current = await store.get(this.name, key);
+            const next = await apply(current);
+            if (next !== undefined) await store.put(this.name, key, next);
+            saved = { value: next === undefined ? current : next };
+          }
           return (
             saved && { value: (saved.value ?? undefined) as T | undefined }
           );
