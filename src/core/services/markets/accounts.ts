@@ -36,6 +36,7 @@ import {
   withProxyProfileChange,
 } from '../proxy-profiles';
 import { pinnedProxyFetch } from '../proxy-transport';
+import { withRequestAdmission } from '../request-admission';
 import { DEFAULT_PROXY_ID } from '../../../shared/proxy';
 import { serialByKey } from '../serial-by-key';
 import { sha256Hex } from '../../../shared/sha256';
@@ -160,7 +161,7 @@ function contextOf(
   const limiterKey =
     registrarAccountId ?? registrarOnSameKey(account.market, own) ?? undefined;
   const proxied = Boolean(route.proxy);
-  const proxyFetch = route.proxy
+  const fetcher = route.proxy
     ? pinnedProxyFetch(
         route.proxy,
         () => marketApiOrigin(account.market),
@@ -168,19 +169,18 @@ function contextOf(
       )
     : undefined;
   let stopped = false;
-  const fetcher: typeof fetch | undefined = admit
-    ? async (input, init) => {
-        if (stopped || !(await admit())) {
-          stopped = true;
-          throw new MarketRequestInterruptedError();
-        }
-        init?.signal?.throwIfAborted();
-        return proxyFetch
-          ? proxyFetch(input, init)
-          : globalThis.fetch(input, init);
-      }
-    : proxyFetch;
-  return { registrarAccountId, limiterKey, proxied, fetch: fetcher };
+  const scoped = admit
+    ? withRequestAdmission(
+        fetcher ?? ((input, init) => globalThis.fetch(input, init)),
+        async () => {
+          if (stopped || !(await admit())) {
+            stopped = true;
+            throw new MarketRequestInterruptedError();
+          }
+        },
+      )
+    : fetcher;
+  return { registrarAccountId, limiterKey, proxied, fetch: scoped };
 }
 
 export function marketAccountViews(): MarketAccountView[] {

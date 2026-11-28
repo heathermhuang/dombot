@@ -21,6 +21,7 @@ import { connect } from 'cloudflare:sockets';
 import { Client } from 'tunnelfetch';
 import {
   MAX_PROXY_RESPONSE_BYTES,
+  proxyFetchAtDispatch,
   type ProxyFetch,
 } from '../core/services/proxy-transport';
 import {
@@ -46,15 +47,18 @@ export function workerProxyPolicy(settings: ProxySchedulerSettings) {
 export function createWorkerProxyFetch(
   settings: ProxySchedulerSettings,
 ): ProxyFetch {
-  return async (proxy, url, init) => {
+  return proxyFetchAtDispatch(async (proxy, url, init, admit) => {
     const { url: target, route } = describeDynadotRequest(url, init.method);
     const dynadot = target.hostname === 'api.dynadot.com';
     const purpose = route.endpoint === 'account' ? 'other' : route.endpoint;
     if (
       !(dynadot && (settings.tenant || settings.service)) &&
       !scheduledProxy(settings, proxy)
-    )
+    ) {
+      await admit?.();
+      init.signal?.throwIfAborted();
       return workerProxyFetch(proxy, url, init);
+    }
     const relayUrl = managedProxy(settings, proxy)
       ? settings.relayUrl
       : undefined;
@@ -100,16 +104,30 @@ export function createWorkerProxyFetch(
         },
       );
     let response: Response | undefined;
-    let failure: unknown;
+    let failure: { error: unknown } | undefined;
+    let attempted = false;
     let outcome: DynadotOutcome = 'uncertain';
     let report: ProxyQueueReply | undefined;
-    try {
+    const requireNotAborted = () => {
       if (init.signal?.aborted)
         throw Object.assign(
           new Error('Queued request cancelled before sending'),
           { code: 'PROXY_QUEUE_CANCELLED' },
         );
+    };
+    try {
+      requireNotAborted();
+      await admit?.();
+      requireNotAborted();
+      if (!release.hasNetworkWindow())
+        throw Object.assign(
+          new Error('The queued lease has insufficient time to send'),
+          {
+            code: 'PROXY_QUEUE_UNAVAILABLE',
+          },
+        );
       const selected = relayUrl ? { ...proxy, url: relayUrl } : proxy;
+      attempted = true;
       response = await workerProxyFetch(selected, url, {
         ...init,
         signal: AbortSignal.any([
@@ -135,21 +153,22 @@ export function createWorkerProxyFetch(
           outcome = 'inventory_success';
       }
     } catch (error) {
-      failure = error;
+      failure = { error };
     } finally {
       // A failed release never opens another connection: the durable lease
       // remains held until its conservative expiry and cooldown.
-      report = await release(retryAfterMs, dynadot ? outcome : undefined).catch(
-        () => undefined,
-      );
+      report = await release(
+        retryAfterMs,
+        dynadot && attempted ? outcome : undefined,
+      ).catch(() => undefined);
     }
     if (failure) {
-      if (dynadot && report?.circuit)
+      if (attempted && dynadot && report?.circuit)
         throw new RateLimitError(
           'Dynadot recovery probe outcome uncertain. ' +
             encodeDynadotUncertainRecovery(report.circuit, 'empty'),
         );
-      throw failure;
+      throw failure.error;
     }
     if (!response) throw new Error('Missing proxy response');
     setDynadotCircuitHeader(
@@ -157,7 +176,7 @@ export function createWorkerProxyFetch(
       dynadot ? report?.circuit : undefined,
     );
     return response;
-  };
+  });
 }
 
 export const workerProxyFetch: ProxyFetch = async (proxy, url, init) => {

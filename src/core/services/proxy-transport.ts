@@ -9,6 +9,7 @@ import {
 import { parseProxy, type ProxyRoute } from '../../shared/proxy';
 import { API_TIMEOUT_MS } from '../api-timeout';
 import { createRegistrationAwareRegistrar } from './namecom-registration';
+import { scopedRequestFetch, type RequestAdmission } from './request-admission';
 
 // Routing a registrar account through the fixed IP proxy.
 //
@@ -23,11 +24,31 @@ export const MAX_PROXY_RESPONSE_BYTES = 2 * 1024 * 1024;
  * uses https-proxy-agent; the Worker uses tunnelfetch over cloudflare:sockets.
  * A failure before the tunnel carries the request should reject with a
  * `ProxyStageError` (or any error whose `code` starts with `PROXY_`). */
-export type ProxyFetch = (
+export type ProxyFetch = ((
   proxy: ProxyRoute,
   url: string,
   init: RequestInit,
-) => Promise<Response>;
+) => Promise<Response>) & {
+  /** Run admission after host-owned waits, immediately before transport. */
+  withAdmission?: (
+    proxy: ProxyRoute,
+    url: string,
+    init: RequestInit,
+    admit: RequestAdmission,
+  ) => Promise<Response>;
+};
+
+export function proxyFetchAtDispatch(
+  dispatch: (
+    proxy: ProxyRoute,
+    url: string,
+    init: RequestInit,
+    admit?: RequestAdmission,
+  ) => Promise<Response>,
+): ProxyFetch {
+  const fetch: ProxyFetch = (proxy, url, init) => dispatch(proxy, url, init);
+  return Object.assign(fetch, { withAdmission: dispatch });
+}
 
 // A host supplies a transport, never a shared open socket.
 let transport: ProxyFetch | undefined;
@@ -166,14 +187,33 @@ export async function sendThroughProxy(
   proxy: ProxyRoute,
   url: string,
   init: RequestInit,
+  admit?: RequestAdmission,
 ): Promise<Response> {
   const send = transport;
   // Never fall back to a direct request from an address nobody whitelisted.
   if (!send)
     throw markNotSent(new Error('The fixed IP proxy is not available here.'));
+  let admissionRejected = false;
+  const checked =
+    admit &&
+    (async () => {
+      try {
+        await admit();
+      } catch (error) {
+        admissionRejected = true;
+        throw error;
+      }
+    });
   try {
+    if (checked && send.withAdmission)
+      return await send.withAdmission(proxy, url, init, checked);
+    if (checked) {
+      await checked();
+      init.signal?.throwIfAborted();
+    }
     return await send(proxy, url, init);
   } catch (error) {
+    if (admissionRejected) throw error;
     // The caller's own cancellation or timeout: let the library see it as such.
     if (error instanceof Error && error.name === 'AbortError') throw error;
     const code = codeOf(error);
@@ -204,8 +244,8 @@ export function pinnedProxyFetch(
   proxy: ProxyRoute,
   origin: () => string,
   displayName: string,
-): typeof globalThis.fetch {
-  return (input, init) => {
+) {
+  return scopedRequestFetch((input, init, admit) => {
     const target = new URL(
       typeof input === 'string'
         ? input
@@ -226,12 +266,13 @@ export function pinnedProxyFetch(
     const headers = new Headers(init?.headers);
     // The desktop tunnel doesn't decompress.
     headers.set('Accept-Encoding', 'identity');
-    return sendThroughProxy(proxy, target.href, {
-      ...init,
-      headers,
-      redirect: 'manual',
-    });
-  };
+    return sendThroughProxy(
+      proxy,
+      target.href,
+      { ...init, headers, redirect: 'manual' },
+      admit,
+    );
+  });
 }
 
 /**
@@ -243,7 +284,9 @@ export function createProxiedRegistrar(
   credentials: RegistrarCredentials,
   route: ProxyRoute,
   /** Wraps the proxied fetch: a Dynadot key's shared pacing. */
-  pace?: ((fetch: typeof globalThis.fetch) => typeof globalThis.fetch) | null,
+  pace?:
+    | ((fetch: ReturnType<typeof pinnedProxyFetch>) => typeof globalThis.fetch)
+    | null,
 ): Registrar {
   const proxy = parseProxy({ url: route.url, egressIp: route.ip });
   if (!proxy) throw new Error('Configure the proxy URL and outgoing IP.');

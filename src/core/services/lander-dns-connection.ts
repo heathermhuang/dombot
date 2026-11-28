@@ -4,6 +4,7 @@ import { getStoredCredentials } from './credentials';
 import { captureRoutedRegistrarAuthority } from './registrar-authority';
 import { isRegistrarEnabled } from './registrar-state';
 import { sendThroughProxy } from './proxy-transport';
+import { withRequestAdmission } from './request-admission';
 
 export class LanderDnsError extends Error {
   constructor(
@@ -66,21 +67,23 @@ export function landerDnsConnection(
     capture,
     requireCurrent,
     send: async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (fence && (init?.method ?? 'GET') !== 'GET') {
-        try {
-          await fence();
-        } catch {
-          throw new LanderDnsError(
-            'DNS_LEASE',
-            'The connection lease is no longer valid. No DNS request was sent.',
-          );
+      const { proxy } = await capture();
+      const admit = async () => {
+        if (fence && (init?.method ?? 'GET') !== 'GET') {
+          try {
+            await fence();
+          } catch {
+            throw new LanderDnsError(
+              'DNS_LEASE',
+              'The connection lease is no longer valid. No DNS request was sent.',
+            );
+          }
         }
-      }
-      const { proxy } = await requireCurrent();
-      init?.signal?.throwIfAborted();
+        await requireCurrent();
+      };
       return proxy
-        ? sendThroughProxy(proxy, String(input), init ?? {})
-        : fetcher(input, init);
+        ? sendThroughProxy(proxy, String(input), init ?? {}, admit)
+        : withRequestAdmission(fetcher, admit)(input, init);
     },
   };
 }

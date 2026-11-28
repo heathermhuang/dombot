@@ -381,3 +381,8 @@ credential, route and enabled-account admission, with one captured
 connection per provider instance. Cloudflare retains native record
 operations and Dynadot retains paced, signed requests. The job stores
 intent and separately records observed progress.
+
+Request admission follows the selected connection through origin pinning,
+Dynadot pacing and asynchronous transport preparation. The Worker host
+owns the final check inside the lease, and desktop owns it after body
+preparation. Local rejections preserve their caller-specific types.

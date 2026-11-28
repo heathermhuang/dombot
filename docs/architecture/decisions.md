@@ -1277,3 +1277,20 @@ The Worker proxy scheduler has its own asynchronous lease after native
 admission. A separate fixture verified that this boundary still needs
 to carry admission to the tunnel. DNS mutation shapes, recovery records
 and account identity on approved plans retain their existing contracts.
+
+## A114. Carry connection admission to the transport that sends
+
+Native DNS, saved registrar and saved market operations supply their
+existing request checks to the transport. The scoped fetch preserves
+that callback through provider pacing and origin pinning. The callback
+travels in a closure and never in request metadata or scheduler
+commands. Ordinary injected fetchers still check immediately before
+their call.
+
+Worker proxy transport checks after acquiring the lease and confirms
+that the grant still covers the full tunnel budget. A rejected
+operation releases the fenced grant and preserves the local error.
+Vendor outcome reporting applies to attempts handed to the tunnel.
+Body and socket cleanup still precede release after a send. Desktop
+checks after framing the request body and before opening the connection.
+The scheduler command and cooldown contracts are retained.

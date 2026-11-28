@@ -1,10 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClientOptions } from 'tunnelfetch';
-import { MAX_PROXY_RESPONSE_BYTES } from '../core/services/proxy-transport';
-import { advanceProxyQueue, emptyProxyQueue } from '../shared/proxy-scheduler';
+import {
+  configureProxyTransport,
+  MAX_PROXY_RESPONSE_BYTES,
+} from '../core/services/proxy-transport';
+import {
+  advanceProxyQueue,
+  emptyProxyQueue,
+  type ProxyQueueCommand,
+} from '../shared/proxy-scheduler';
 import { createDynadotFetch } from '../core/services/dynadot-transport';
 import { readDynadotRateLimit } from '../shared/dynadot-rate-limit';
 import { createRegistrar } from '@aoxborrow/registrar-client';
+
+import { createAccount } from '../core/services/accounts';
+import { LanderCloudflare } from '../core/services/lander-cloudflare';
+import { getMarketListingDefaults } from '../core/services/markets/accounts';
+import { saveProxyProfile } from '../core/services/proxies';
+import { testRegistrarAccount } from '../core/services/registrars';
+import { MemoryDocStore } from '../core/storage/doc-store';
+import { configureStore, hydrateStores } from '../core/storage/namespace';
 
 const mock = vi.hoisted(() => ({
   options: [] as ClientOptions[],
@@ -667,4 +682,238 @@ it('uses the approved alternate queue without substituting managed relay credent
   expect(calls[1].route).toBe('alternate');
   expect(mock.options[0].proxy).toBe(alternate.url);
   expect(JSON.stringify(calls)).not.toMatch(/customer|secret|dynadot.com/);
+});
+
+describe('admission through a shared proxy lease', () => {
+  function scheduler(waitForLease?: () => Promise<void>) {
+    const commands: ProxyQueueCommand[] = [];
+    const service = {
+      async fetch(_url: RequestInfo | URL, init?: RequestInit) {
+        const command = JSON.parse(String(init?.body)) as ProxyQueueCommand;
+        commands.push(command);
+        if (command.action === 'acquire') {
+          await waitForLease?.();
+          return Response.json({
+            status: 'granted',
+            token: crypto.randomUUID(),
+            expiresAt: Date.now() + 60_000,
+          });
+        }
+        return Response.json({
+          status: 'released',
+          circuit: {
+            state: 'open',
+            reason: 'failed_request_ip',
+            scope: 'global',
+            probes: 0,
+            notBefore: Date.now() + 30_000,
+          },
+        });
+      },
+    };
+    return {
+      transport: createWorkerProxyFetch({
+        ip: proxy.ip,
+        tenant: crypto.randomUUID(),
+        service,
+      }),
+      commands,
+    };
+  }
+
+  it.each(['native DNS', 'saved registrar', 'saved market'] as const)(
+    'releases the fenced lease without opening a tunnel when %s changes during acquisition',
+    async (kind) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const cloudflare = {
+        apiToken: 'synthetic-before',
+        accountId: 'b'.repeat(32),
+      };
+      const dynadot = {
+        apiKey: 'synthetic-before',
+        apiSecret: 'fixture-secret',
+      };
+      if (kind === 'native DNS')
+        await createAccount(
+          'cloudflare',
+          'Synthetic',
+          cloudflare,
+          'default',
+          'cloudflare',
+        );
+      if (kind === 'saved registrar')
+        await createAccount(
+          'dynadot',
+          'Synthetic',
+          dynadot,
+          'default',
+          'dynadot',
+        );
+      if (kind === 'saved market') {
+        await store.put('market-accounts', 'fixture', {
+          id: 'fixture',
+          market: 'afternic',
+          label: 'Synthetic',
+          proxyId: 'default',
+          createdAt: 1,
+          enabled: true,
+        });
+        await store.put('market-credentials', 'fixture', {
+          apiKey: 'fixture-key',
+          apiSecret: 'fixture-secret',
+        });
+        await hydrateStores();
+      }
+
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { transport, commands } = scheduler(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      configureProxyTransport(transport);
+      // A handed-off request would only reach this in-process fixture.
+      mock.fetch.mockResolvedValue(
+        Response.json({ success: true, result: [] }),
+      );
+      const pending =
+        kind === 'native DNS'
+          ? new LanderCloudflare('cloudflare').call('/zones/fixture', 'POST')
+          : kind === 'saved registrar'
+            ? testRegistrarAccount('dynadot', 'dynadot')
+            : getMarketListingDefaults('fixture');
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected to wait for proxy acquisition.');
+          }),
+        ]);
+        if (kind === 'native DNS')
+          await store.put('registrar-credentials', 'cloudflare', {
+            ...cloudflare,
+            apiToken: 'synthetic-after',
+          });
+        else if (kind === 'saved registrar')
+          await store.put('registrar-credentials', 'dynadot', {
+            ...dynadot,
+            apiKey: 'synthetic-after',
+          });
+        else
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        release.resolve();
+        if (kind === 'native DNS') {
+          await expect(pending).rejects.toMatchObject({
+            code: 'DNS_CONNECTION',
+            uncertain: false,
+          });
+        } else {
+          await expect(pending).rejects.toThrow(/connection changed/i);
+        }
+        expect(mock.fetch).not.toHaveBeenCalled();
+        expect(mock.options).toHaveLength(0);
+        expect(commands.map((command) => command.action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+        expect(commands[1].token).toBeTruthy();
+        expect(commands[1]).not.toHaveProperty('outcome');
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it('keeps an admitted write receipt and releases the lease after credentials rotate in flight', async () => {
+    const store = new MemoryDocStore();
+    configureStore(store);
+    await hydrateStores();
+    await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+    const credentials = {
+      apiToken: 'synthetic-before',
+      accountId: 'b'.repeat(32),
+    };
+    await createAccount(
+      'cloudflare',
+      'Synthetic',
+      credentials,
+      'default',
+      'cloudflare',
+    );
+
+    const sent = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<Response>();
+    const { transport, commands } = scheduler();
+    configureProxyTransport(transport);
+    mock.fetch.mockImplementation(() => {
+      sent.resolve();
+      return respond.promise;
+    });
+    const pending = new LanderCloudflare('cloudflare').call(
+      '/zones/fixture',
+      'POST',
+    );
+    try {
+      await Promise.race([
+        sent.promise,
+        pending.then(() => {
+          throw new Error('Expected the admitted tunnel send to pause.');
+        }),
+      ]);
+      expect(commands.map(({ action }) => action)).toEqual(['acquire']);
+      await store.put('registrar-credentials', 'cloudflare', {
+        ...credentials,
+        apiToken: 'synthetic-after',
+      });
+      respond.resolve(
+        Response.json({ success: true, result: { id: 'synthetic-receipt' } }),
+      );
+      await expect(pending).resolves.toMatchObject({
+        result: { id: 'synthetic-receipt' },
+      });
+      expect(mock.fetch).toHaveBeenCalledOnce();
+      expect(mock.close).toHaveBeenCalledOnce();
+      expect(commands.map(({ action }) => action)).toEqual([
+        'acquire',
+        'release',
+      ]);
+    } finally {
+      respond.resolve(Response.json({ success: true, result: [] }));
+      await Promise.allSettled([pending]);
+      configureProxyTransport();
+    }
+  });
+
+  it('releases a lease that no longer covers the full tunnel budget after admission', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const { transport, commands } = scheduler();
+    try {
+      await expect(
+        transport.withAdmission!(
+          proxy,
+          'https://api.namecheap.com/xml.response',
+          {},
+          async () => {
+            now += 30_000;
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'PROXY_QUEUE_UNAVAILABLE' });
+      expect(mock.options).toHaveLength(0);
+      expect(commands.map((command) => command.action)).toEqual([
+        'acquire',
+        'release',
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });

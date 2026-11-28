@@ -22,16 +22,16 @@ namespaces, including two with both flags.
 | `domain-list-prices`             | [core/services/list-prices.ts](../../src/core/services/list-prices.ts#L17)                 | —     | —     |
 | `domain-notes`                   | [core/services/domain-events.ts](../../src/core/services/domain-events.ts#L28)             | —     | —     |
 | `domain-prices`                  | [core/services/pricing.ts](../../src/core/services/pricing.ts#L104)                        | —     | —     |
-| `dynadot-pricing-capabilities`   | [core/services/dynadot-transport.ts](../../src/core/services/dynadot-transport.ts#L21)     | —     | Yes   |
+| `dynadot-pricing-capabilities`   | [core/services/dynadot-transport.ts](../../src/core/services/dynadot-transport.ts#L42)     | —     | Yes   |
 | `exchange-rates`                 | [core/services/exchange-rates.ts](../../src/core/services/exchange-rates.ts#L29)           | Yes   | —     |
 | `folders`                        | [core/services/folders.ts](../../src/core/services/folders.ts#L21)                         | —     | —     |
 | `hosted-legacy-events`           | [core/storage/legacy-records.ts](../../src/core/storage/legacy-records.ts#L4)              | —     | —     |
 | `hosted-legacy-folders`          | [core/storage/legacy-records.ts](../../src/core/storage/legacy-records.ts#L5)              | —     | —     |
 | `imported-domains`               | [core/services/imported-domains.ts](../../src/core/services/imported-domains.ts#L30)       | —     | —     |
-| `market-accounts`                | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L60)       | —     | —     |
-| `market-credentials`             | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L61)       | —     | —     |
+| `market-accounts`                | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L61)       | —     | —     |
+| `market-credentials`             | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L62)       | —     | —     |
 | `market-domain-stats`            | [core/services/markets/traffic.ts](../../src/core/services/markets/traffic.ts#L51)         | —     | —     |
-| `market-last-sync`               | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L62)       | —     | —     |
+| `market-last-sync`               | [core/services/markets/accounts.ts](../../src/core/services/markets/accounts.ts#L63)       | —     | —     |
 | `market-listings`                | [core/services/markets/sync.ts](../../src/core/services/markets/sync.ts#L52)               | Yes   | —     |
 | `market-sales`                   | [core/services/markets/sync.ts](../../src/core/services/markets/sync.ts#L55)               | —     | —     |
 | `market-search-snapshots`        | [core/services/markets/traffic.ts](../../src/core/services/markets/traffic.ts#L52)         | —     | —     |
@@ -53,7 +53,7 @@ namespaces, including two with both flags.
 | `registrars`                     | [core/services/registrar-state.ts](../../src/core/services/registrar-state.ts#L5)         | —     | —     |
 | `registry-creation-dates`        | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L18) | Yes   | —     |
 | `renewal-decisions`              | [core/services/renewal-decisions.ts](../../src/core/services/renewal-decisions.ts#L12)     | —     | —     |
-| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L340)                  | Yes   | Yes   |
+| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L344)                  | Yes   | Yes   |
 | `settings`                       | [core/services/settings.ts](../../src/core/services/settings.ts#L28)                       | —     | —     |
 | `sync-monitor`                   | [core/services/sync-diagnostics.ts](../../src/core/services/sync-diagnostics.ts#L13)       | —     | Yes   |
 

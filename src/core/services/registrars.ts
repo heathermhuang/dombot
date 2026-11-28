@@ -70,6 +70,11 @@ import { getStoredCredentials } from './credentials';
 import { captureRoutedRegistrarAuthority } from './registrar-authority';
 import { createProxiedRegistrar, proxyFailureMessage } from './proxy-transport';
 import {
+  withRequestAdmission,
+  type AdmissionAwareFetch,
+  type FetchScope,
+} from './request-admission';
+import {
   createRegistrationAwareRegistrar,
   NamecomRegistrationCheck,
 } from './namecom-registration';
@@ -313,12 +318,11 @@ function qualifiedDomainDates<T extends Partial<Domain>>(
 }
 
 // Cache one client per account so we don't rebuild it on every call.
-type RegistrarFetchScope = (admit: () => Promise<void>) => typeof fetch;
 type RegistrarRouteSnapshot = ReturnType<typeof registrarRouteSnapshot>;
 interface RegistrarClientBinding {
   route: RegistrarRouteSnapshot;
   client: RegistrarClient;
-  scopedFetch?: RegistrarFetchScope;
+  scopedFetch?: FetchScope;
 }
 interface ConnectedRegistrarClient extends RegistrarClientBinding {
   fingerprint: string;
@@ -631,10 +635,10 @@ function buildProvider(
   credentials: RegistrarCredentials,
   accountId: string,
   proxy: ProxyRoute | null,
-): { provider: Registrar; scopedFetch?: RegistrarFetchScope } {
+): { provider: Registrar; scopedFetch?: FetchScope } {
   if (factory) return { provider: factory(name, credentials, accountId) };
-  let scopedFetch: RegistrarFetchScope | undefined;
-  const wrapFetch = (send: typeof globalThis.fetch) => {
+  let scopedFetch: FetchScope | undefined;
+  const wrapFetch = (send: AdmissionAwareFetch) => {
     if (name === 'dynadot') {
       const paced = createDynadotFetch(
         send,
@@ -648,11 +652,7 @@ function buildProvider(
       scopedFetch = paced.withAdmission;
       return paced;
     }
-    scopedFetch = (admit) => async (input, init) => {
-      await admit();
-      init?.signal?.throwIfAborted();
-      return send(input, init);
-    };
+    scopedFetch = (admit) => withRequestAdmission(send, admit);
     return send;
   };
   const directFetch = proxy
@@ -3014,7 +3014,7 @@ export interface DomainControlConnection {
   condition?: DocWriteCondition;
   isCurrent(): Promise<boolean>;
   forDispatch(): Promise<RegistrarClient>;
-  scopedFetch?: RegistrarFetchScope;
+  scopedFetch?: FetchScope;
 }
 
 /** Keep one client through dispatch and readback, with authorization at each send. */

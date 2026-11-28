@@ -1,3 +1,9 @@
+import {
+  scopedRequestFetch,
+  withRequestAdmission,
+  type AdmissionAwareFetch,
+  type RequestAdmission,
+} from './request-admission';
 import { sha256 } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import { tldOf } from '../../shared/tlds';
@@ -155,7 +161,7 @@ async function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
  * Linked registrar and market clients use the account limiter for both
  * admission and cooldown. Standalone transports own a private lane. */
 export function createDynadotFetch(
-  send: typeof globalThis.fetch,
+  send: AdmissionAwareFetch,
   pricingContext?: DynadotPricingContext,
   limiter?: RateLimiter,
 ) {
@@ -165,7 +171,7 @@ export function createDynadotFetch(
   const dispatch = (
     input: RequestInfo | URL,
     init?: RequestInit,
-    admit?: () => Promise<void>,
+    admit?: RequestAdmission,
   ): Promise<Response> => {
     const run = async (): Promise<Response> => {
       const signal = init?.signal;
@@ -196,10 +202,13 @@ export function createDynadotFetch(
           },
         });
       await pause(nextAt - Date.now(), signal);
-      if (admit) await admit();
       signal?.throwIfAborted();
-      nextAt = Date.now() + SPACING_MS;
-      const response = await send(input, init);
+      const scoped = withRequestAdmission(send, async () => {
+        if (admit) await admit();
+        signal?.throwIfAborted();
+        nextAt = Date.now() + SPACING_MS;
+      });
+      const response = await scoped(input, init);
       const headers = new Headers(response.headers);
       if (response.status === 429) {
         const { seconds } = dynadotRetryAfter(headers.get('Retry-After'));
@@ -340,10 +349,5 @@ export function createDynadotFetch(
     void result.then(clear, clear);
     return result;
   };
-  const fetch: typeof globalThis.fetch = (input, init) => dispatch(input, init);
-  return Object.assign(fetch, {
-    withAdmission(admit: () => Promise<void>): typeof globalThis.fetch {
-      return (input, init) => dispatch(input, init, admit);
-    },
-  });
+  return scopedRequestFetch(dispatch);
 }

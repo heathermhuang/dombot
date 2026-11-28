@@ -1751,3 +1751,24 @@
   The four Web assets match `.125`, both migration streams are unchanged
   and the graph has 716 sources, 3,087 edges and no runtime or
   type-inclusive cycles.
+
+## Request admission after the proxy lease
+
+- The baseline synthetic Cloudflare DNS write reached the tunnel with
+  its old token after the account changed during lease acquisition.
+  Native DNS, saved registrar and saved market fixtures now reject
+  at that boundary and release the lease without constructing a tunnel.
+- Tests cover an expired dispatch budget, a confirmed write received
+  after credential rotation and the desktop streamed-body boundary.
+  Shared Dynadot pacing, cooldown and fenced release stay in their
+  existing owners.
+- A separate Namecheap candidate fixture replaced the selected proxy
+  while acquisition waited. The candidate still sent validation over
+  that proxy before publication correctly rejected it. Admission during
+  candidate validation is the next batch.
+- Final serial Node 22 verification passed 1,563 tests across 81 files
+  with one default skip. Engine `.127` provenance, architecture, lint,
+  typecheck, D1 lineage, security, Relay, Demo, site and seven Worker
+  dry-runs passed. All four Web assets match `.126`, both migration
+  streams are unchanged and the graph has 717 sources, 3,092 edges
+  and no runtime or type-inclusive cycles.
