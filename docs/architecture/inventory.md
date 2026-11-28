@@ -601,3 +601,7 @@ and protects the non-resetting campaign keys.
 The D1 lineage analyzer traces finite table reads in the shared
 quota guard's composed fragments and attributes them to the
 prepared statement owner.
+
+The lineage scanner uses SQLite token boundaries for statements,
+fragments and trigger bodies. SQL examples inside literals and
+comments do not create table references.

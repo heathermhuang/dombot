@@ -106,15 +106,66 @@ function sourceFiles() {
     );
 }
 
-const keywords =
-  /\b(delete\s+from|insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|from|join)\s+["`[]?([a-z_][a-z0-9_]*)/gi;
+const sqlToken =
+  /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|`(?:``|[^`])*(?:`|$)|\[[^\]]*(?:\]|$)|[\w$]+|\S/g;
+const statementStart =
+  /^\s*(?:SELECT\b|WITH\b|INSERT\b|REPLACE\b|UPDATE\b|DELETE\b|--|\/\*)/i;
 
-function* tableReferences(sql) {
-  for (const [, verb, table] of sql.matchAll(keywords))
-    yield [
-      table.toLowerCase(),
-      /^(?:FROM|JOIN)$/i.test(verb) ? 'read' : 'write',
-    ];
+function sqlTableName(token) {
+  if (!token) return;
+  if (/^[a-z_][\w$]*$/i.test(token)) return token.toLowerCase();
+  const quote = token[0];
+  const close = quote === '[' ? ']' : quote;
+  if ('\'"`['.includes(quote) && token.length > 1 && token.endsWith(close)) {
+    const name = token.slice(1, -1);
+    return (
+      quote === '[' ? name : name.replaceAll(quote + quote, quote)
+    ).toLowerCase();
+  }
+}
+
+function* tableReferences(sql, wholeStatement = false) {
+  const tokens = (sql.match(sqlToken) ?? []).filter(
+    (token) => !token.startsWith('--') && !token.startsWith('/*'),
+  );
+  if (
+    wholeStatement &&
+    !/^(?:SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE)$/i.test(tokens[0] ?? '')
+  )
+    return;
+
+  for (let index = 0; index < tokens.length; index++) {
+    const verb = tokens[index].toUpperCase();
+    let target = index + 1;
+    let access = 'write';
+    switch (verb) {
+      case 'FROM':
+      case 'JOIN':
+        access = 'read';
+        break;
+      case 'DELETE':
+        if (tokens[target]?.toUpperCase() !== 'FROM') continue;
+        target++;
+        break;
+      case 'INSERT':
+      case 'UPDATE':
+      case 'REPLACE':
+        if (verb !== 'REPLACE' && tokens[target]?.toUpperCase() === 'OR')
+          target += 2;
+        if (verb !== 'UPDATE') {
+          if (tokens[target]?.toUpperCase() !== 'INTO') continue;
+          target++;
+        }
+        break;
+      default:
+        continue;
+    }
+    const table = sqlTableName(tokens[target]);
+    if (table) {
+      yield [table, access];
+      index = target;
+    }
+  }
 }
 
 function mappedSqlBody(expression, checker) {
@@ -187,10 +238,14 @@ function* possibleTableReferences(node, checker, resolving = new Set()) {
     const part = sqlText(span.expression, checker);
     const nextCharacter = span.literal.text[0];
     const completeIdentifier = nextCharacter
-      ? /\s/.test(nextCharacter) || '"`](),;'.includes(nextCharacter)
+      ? /\s/.test(nextCharacter) || '\'"`](),;'.includes(nextCharacter)
       : span === template.templateSpans.at(-1);
     if (!part?.complete && completeIdentifier) {
-      const position = [...tableReferences(prefix + marker)].at(-1);
+      const closingQuote =
+        nextCharacter && '\'"`]'.includes(nextCharacter) ? nextCharacter : '';
+      const position = [...tableReferences(prefix + marker + closingQuote)].at(
+        -1,
+      );
       if (position?.[0] === marker) {
         const type = checker.getTypeAtLocation(span.expression);
         const constraint = checker.getBaseConstraintOfType(type) ?? type;
@@ -230,12 +285,8 @@ function scanReferences(knownNames) {
     if (!source) continue;
 
     function record(sql) {
-      if (
-        !sql ||
-        !/^\s*(?:SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql)
-      )
-        return;
-      for (const [table, access] of tableReferences(sql))
+      if (!sql || !statementStart.test(sql)) return;
+      for (const [table, access] of tableReferences(sql, true))
         references.get(table)?.[access].add(file);
     }
 

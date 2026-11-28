@@ -1992,3 +1992,13 @@ single synchronous return expression. The caller owns those
 possible references. Custom methods, async callbacks and unused
 templates outside prepare arguments stay outside that inference.
 Computed statements remain visible for review.
+
+## A162. D1 lineage recognizes SQLite token boundaries
+
+The same scanner handles source statements, finite table slots
+and trigger bodies. It consumes comments and quoted text as units
+and interprets quoted table names at a table operand. SQLite
+accepts single quotes at that position for historical compatibility.
+Leading comments and comments between SQL tokens preserve the
+statement's role. The report keeps its computed-site inventory for
+references beyond the analyzer's static evidence.

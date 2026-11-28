@@ -102,7 +102,12 @@ it(
       );
       await write(
         'hosted/migrations/0001_fixture.sql',
-        'CREATE TABLE audit_fixture (id INTEGER);',
+        `CREATE TABLE audit_fixture (id INTEGER);
+         CREATE TRIGGER retain_audit AFTER INSERT ON audit_fixture BEGIN
+           SELECT 'UPDATE audit_fixture SET id=0';
+           /* DELETE FROM audit_fixture */
+           SELECT 1;
+         END;`,
       );
       await write(
         'src/shared/query.ts',
@@ -121,6 +126,23 @@ it(
         'src/worker/suffix.ts',
         'declare const db: { prepare(sql: string): void };\n' +
           "export const change = (table: 'fixture') => db.prepare(`UPDATE ${table}_archive SET id=0`);\n",
+      );
+      await write(
+        'src/worker/sql-quoting.ts',
+        [
+          'declare const db: { prepare(sql: string): void };',
+          "db.prepare(\"SELECT 'don''t UPDATE fixture SET id=0' AS note\");",
+          'db.prepare("SELECT 1 /* DELETE FROM fixture */");',
+          'db.prepare("SELECT 1 -- UPDATE fixture SET id=0\\n");',
+          'db.prepare(\'SELECT "UPDATE fixture SET id=0" AS note\');',
+          "db.prepare('/* a read */ SELECT id FROM /* source */ [audit_fixture]');",
+          'db.prepare("SELECT id FROM \'audit_fixture\'");',
+          "db.prepare('SELECT id FROM `audit_fixture`');",
+          'db.prepare(\'UPDATE OR IGNORE "audit_fixture" SET id=1\');',
+          'db.prepare(\'DELETE /* verb gap */ FROM "audit_fixture" WHERE id=1\');',
+          'export const quoted = (table: \'fixture\') => db.prepare(`SELECT id FROM "${table}"`);',
+          "export const data = (table: 'audit_fixture') => db.prepare(`SELECT 'UPDATE ${table} SET id=0'`);",
+        ].join('\n'),
       );
       await write(
         'src/hosted/quota.ts',
@@ -159,16 +181,22 @@ it(
       ).toEqual(['src/worker/fixture.ts']);
       expect(report.databases.migrations.tables[0].possibleReaders).toEqual([
         'src/hosted/quota.ts',
+        'src/worker/sql-quoting.ts',
       ]);
-      expect(
-        report.databases['hosted/migrations'].tables[0].possibleReaders,
-      ).toEqual(['src/hosted/quota.ts']);
+      expect(report.databases['hosted/migrations'].tables[0]).toMatchObject({
+        readers: ['src/worker/sql-quoting.ts'],
+        writers: ['src/hosted/quota.ts', 'src/worker/sql-quoting.ts'],
+        possibleReaders: ['src/hosted/quota.ts'],
+        triggerWriters: [],
+      });
       expect(report.computedPrepareSites).toEqual([
         'src/hosted/opaque-quota.ts:3',
         'src/hosted/opaque-quota.ts:6',
         'src/hosted/quota.ts:4',
         'src/worker/fixture.ts:4',
         'src/worker/fixture.ts:5',
+        'src/worker/sql-quoting.ts:11',
+        'src/worker/sql-quoting.ts:12',
         'src/worker/suffix.ts:2',
       ]);
     } finally {

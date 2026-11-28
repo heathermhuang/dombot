@@ -2773,3 +2773,15 @@
 - SQLite executed a separate literal and comment fixture without
   writes. The report recorded both strings as writers. That
   lexical boundary is in the work queue.
+
+## D1 lineage distinguishes table operands from SQL examples
+
+- Replaced the reference matcher with shared SQLite token scanning
+  for source SQL, computed table slots and trigger bodies. Kept
+  identifier quoting and accepted comments between statement tokens.
+- Fixture coverage includes escaped string delimiters, line and
+  block comments, a trigger with no body writes, quoted table
+  operands and computed interpolation inside a string literal.
+- All seven lineage and architecture tests passed. The real report
+  matched the previous report byte for byte, including trigger
+  lineage and the 78 computed sites.
