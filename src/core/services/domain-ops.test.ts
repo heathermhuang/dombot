@@ -64,7 +64,8 @@ const prepareDomainControlConnection = vi.fn(
   }),
 );
 
-vi.mock('./registrars', () => ({
+vi.mock('./registrars', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./registrars')>()),
   resolveDomainAccount: (registrar: string, _domain: string, id?: string) => ({
     registrar,
     id: id ?? registrar,

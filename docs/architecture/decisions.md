@@ -1113,3 +1113,15 @@ is disabled or its credentials change. A provider error still reaches
 the caller while its connection remains current. Forwarding writes,
 transfer approval and their confirmation semantics remain in the
 operation dispatcher.
+
+## A103. Registrar pricing and availability share the connection reader
+
+The registrar connection owner checks the connection before sending and
+before accepting a live read. Domain controls, registration quotes and
+the MCP pricing and availability tools use that same implementation.
+
+The registration quote still converts an exact registration fee into a
+currency-specific decimal and preserves the no-fee response. MCP retains
+the provider pricing shape and the existing batch bound. Revoked reads
+return errors. This keeps provider responses distinct from missing
+pricing or an empty availability result.

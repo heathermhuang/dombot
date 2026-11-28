@@ -21,6 +21,8 @@ import {
   getPortfolio,
   getPortfolioPricing,
   getRegistrarClient,
+  getRegistrarPricing,
+  checkRegistrarAvailability,
   getRegistrarMetadata,
   registerDomainCached,
   registrarNames,
@@ -1250,9 +1252,7 @@ export function registerTools(
       },
       async ({ accountId, registrar, domains }) =>
         jsonToolResult(
-          await getRegistrarClient(registrar, accountId).checkAvailability(
-            domains,
-          ),
+          await checkRegistrarAvailability(registrar, domains, accountId),
         ),
     );
 
@@ -1273,9 +1273,7 @@ export function registerTools(
         annotations: { readOnlyHint: true },
       },
       async ({ accountId, registrar, tld }) =>
-        jsonToolResult(
-          await getRegistrarClient(registrar, accountId).getPricing(tld),
-        ),
+        jsonToolResult(await getRegistrarPricing(registrar, tld, accountId)),
     );
 
   if (allow('registrar_register_domain'))

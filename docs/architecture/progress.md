@@ -1495,3 +1495,24 @@
   dry-runs passed. All four Web assets match `.112`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,077
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for registration pricing and availability
+
+- The two-Worker baseline sent a registration quote after disablement
+  and returned an in-flight result after credential replacement.
+  The final fixtures prevent the first send, discard the revoked
+  result and retain the USD 18.00 quote after a label-only rename.
+- Actual MCP protocol calls use the shared connection reader. They
+  reject stale sends and late availability, preserve the raw pricing
+  and empty-input rejection, and still accept exactly 100 names in
+  one bounded call while rejecting 101 before contacting the provider.
+- A separate synthetic MCP fixture left the request's account view
+  hydrated while committing a disable. The spend-capable registration
+  tool called the fake provider once and returned its success.
+  Registration and transfer dispatch admission remain next.
+- Final Node 22 verification passed 1,118 tests across 56 files with
+  one default skip. Engine `.115` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.114`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,077
+  import edges and no runtime or type-inclusive cycles.

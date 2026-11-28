@@ -847,6 +847,37 @@ function requireActive(account: RegistrarAccount): void {
     );
 }
 
+async function readConnectedRegistrar<T>(
+  name: RegistrarName,
+  accountId: string | undefined,
+  read: (client: RegistrarClient) => Promise<T>,
+): Promise<T> {
+  const account = resolveAccount(name, accountId);
+  const connection = await prepareDomainControlConnection(name, account.id);
+  return readOnRegistrarConnection(connection, read);
+}
+
+/** Live pricing for the explicitly selected or inferred connected account. */
+export function getRegistrarPricing(
+  name: RegistrarName,
+  tldOrDomain: string,
+  accountId?: string,
+) {
+  return readConnectedRegistrar(name, accountId, (client) =>
+    client.getPricing(tldOrDomain),
+  );
+}
+
+export function checkRegistrarAvailability(
+  name: RegistrarName,
+  domains: string[],
+  accountId?: string,
+) {
+  return readConnectedRegistrar(name, accountId, (client) =>
+    client.checkAvailability(domains),
+  );
+}
+
 /**
  * The registrar's own registration fee for this name, from `getPricing`.
  * `amount` is null when the registrar has no pricing API, or the quote
@@ -857,10 +888,9 @@ export async function getRegistrationQuote(
   domainName: string,
   accountId?: string,
 ): Promise<{ amount: string | null; currency: string }> {
-  const account = resolveAccount(name, accountId);
   let pricing;
   try {
-    pricing = await getRegistrarClient(name, account.id).getPricing(domainName);
+    pricing = await getRegistrarPricing(name, domainName, accountId);
   } catch (err) {
     if (err instanceof NotImplementedError)
       return { amount: null, currency: 'USD' };
@@ -2906,6 +2936,29 @@ export async function prepareDomainControlConnection(
       return client;
     },
   };
+}
+
+/** Read on the selected connection and reject a response after it loses authority. */
+export async function readOnRegistrarConnection<T>(
+  connection: DomainControlConnection,
+  read: (client: RegistrarClient) => Promise<T>,
+): Promise<T> {
+  const client = await connection.forDispatch();
+  const check = async () => {
+    if (!(await connection.isCurrent()))
+      throw new Error(
+        'The registrar connection changed while reading. Refresh the portfolio.',
+      );
+  };
+  let result: T;
+  try {
+    result = await read(client);
+  } catch (error) {
+    await check();
+    throw error;
+  }
+  await check();
+  return result;
 }
 
 /** Overlay a confirmed field change on the current cached rows and keep their age. */

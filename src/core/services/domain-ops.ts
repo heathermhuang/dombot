@@ -55,6 +55,7 @@ import {
   getDomainFeatures,
   patchCachedDomain,
   prepareDomainControlConnection,
+  readOnRegistrarConnection,
   type DomainControlAdmission,
   type DomainControlConnection,
   renewDomainCached,
@@ -596,7 +597,7 @@ async function dispatch(
     }
     case 'urlForwarding': {
       if (op.skipIfExisting) {
-        const current = await readOnConnection(connection, (client) =>
+        const current = await readOnRegistrarConnection(connection, (client) =>
           client.getDomainForwarding(domainName, request),
         );
         if (current.length > 0) {
@@ -619,7 +620,7 @@ async function dispatch(
     }
     case 'emailForwarding': {
       if (op.skipIfExisting) {
-        const current = await readOnConnection(connection, (client) =>
+        const current = await readOnRegistrarConnection(connection, (client) =>
           client.getEmailForwarding(domainName, request),
         );
         if (current.length > 0) {
@@ -641,7 +642,7 @@ async function dispatch(
     case 'authCode': {
       // The RegistrarClient facade doesn't re-expose this extended method;
       // reach through to the provider (as the MCP tool always has).
-      const authCode = await readOnConnection(connection, (client) =>
+      const authCode = await readOnRegistrarConnection(connection, (client) =>
         client.provider.getAuthCode(domainName, request),
       );
       return done('ok', opSummary(op), { data: { authCode } });
@@ -722,29 +723,6 @@ function isRootTxt(
   );
 }
 
-/** Read on the selected connection and reject a response after it loses authority. */
-async function readOnConnection<T>(
-  connection: DomainControlConnection,
-  read: (client: RegistrarClient) => Promise<T>,
-): Promise<T> {
-  const client = await connection.forDispatch();
-  const check = async () => {
-    if (!(await connection.isCurrent()))
-      throw new Error(
-        'The registrar connection changed while reading. Refresh the portfolio.',
-      );
-  };
-  let result: T;
-  try {
-    result = await read(client);
-  } catch (error) {
-    await check();
-    throw error;
-  }
-  await check();
-  return result;
-}
-
 async function readDomainControl<T>(
   target: DomainTarget,
   feature: RegistrarFeature,
@@ -762,7 +740,7 @@ async function readDomainControl<T>(
     target.registrar,
     account.id,
   );
-  return readOnConnection(connection, read);
+  return readOnRegistrarConnection(connection, read);
 }
 
 export function getUrlForwarding(target: DomainTarget) {

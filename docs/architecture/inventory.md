@@ -326,3 +326,7 @@ Direct registrar control reads are owned by the domain service.
 The API and MCP use its readers for forwarding and transfer status,
 and MCP DNSSEC shares the same captured connection. Forwarding
 preflight and authorization codes use the same response check.
+
+The registrar service owns the connection reader for domain controls,
+registration quotes, MCP pricing and availability. The MCP transport
+keeps input bounds and the registration quote owner keeps fee formatting.

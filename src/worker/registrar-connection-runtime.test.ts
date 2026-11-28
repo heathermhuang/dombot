@@ -179,7 +179,7 @@ async function withFixture<T>(
             expect(url.pathname).toBe('/core/v1/domains/fixture.ai:getPricing');
             if ((await beforeFollowup('quote')) === false)
               return new Response(null, { status: 404 });
-            return Response.json({ renewalPrice: 80 });
+            return Response.json({ purchasePrice: 18, renewalPrice: 80 });
           }
           if (url.origin === 'https://api.godaddy.com') {
             if (url.pathname === '/v3/domains/domain-names')
@@ -2977,6 +2977,96 @@ it.each([
       async (read) => {
         if (read !== expectedRead) return;
         requests++;
+        if (!beforeDispatch) {
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    );
+  },
+  20_000,
+);
+
+it.each([
+  'disable before dispatch',
+  'rotate during response',
+  'rename during response',
+] as const)(
+  'admits a registration quote against the connected account during %s',
+  async (scenario) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const beforeDispatch = scenario === 'disable before dispatch';
+    let calls = 0;
+    await withFixture(
+      async ({ api }) => {
+        const configured = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(configured.status).toBe(200);
+        await configured.body?.cancel();
+        const pending = api(
+          'one',
+          'getRegistrationQuote',
+          ['namecom', 'fixture.ai', 'namecom'],
+          beforeDispatch,
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw Error('Expected the registration quote to pause');
+            }),
+          ]);
+          const updated = beforeDispatch
+            ? await api('two', 'setRegistrarEnabled', [
+                'namecom',
+                false,
+                'namecom',
+              ])
+            : scenario === 'rotate during response'
+              ? await api('two', 'saveRegistrarCredentials', [
+                  'namecom',
+                  { username: 'fixture', apiToken: 'replacement' },
+                  'namecom',
+                ])
+              : await api('two', 'renameRegistrarAccount', [
+                  'namecom',
+                  'Renamed',
+                ]);
+          expect(updated.status).toBe(200);
+          await updated.body?.cancel();
+          release.resolve();
+          const response = await pending;
+          expect(calls).toBe(beforeDispatch ? 0 : 1);
+          if (scenario === 'rename during response') {
+            expect(response.status).toBe(200);
+            expect(await response.json()).toMatchObject({
+              result: { amount: '18.00', currency: 'USD' },
+            });
+          } else {
+            expect(response.status).toBe(500);
+            expect(await response.json()).toMatchObject({
+              error: beforeDispatch
+                ? expect.stringMatching(/disabled.*No operation was sent/)
+                : expect.stringMatching(/connection changed while reading/),
+            });
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      async (read) => {
+        if (read !== 'quote') return;
+        calls++;
         if (!beforeDispatch) {
           entered.resolve();
           await release.promise;
