@@ -193,8 +193,65 @@ export function getMarketSyncState(id: string): MarketSyncState | null {
   return lastSync.get(id) ?? null;
 }
 
-export function setMarketSyncState(id: string, state: MarketSyncState): void {
-  void lastSync.set(id, state);
+export function prepareMarketSyncState(id: string, state: MarketSyncState) {
+  return lastSync.prepareSet(id, state);
+}
+
+export interface MarketObservation {
+  isCurrent(): Promise<boolean>;
+  publish(changes: readonly NamespaceChange[]): Promise<boolean>;
+}
+
+/** Fence cache observations with the account and the credentials that fetched them. */
+export async function captureMarketObservation(
+  account: MarketAccount,
+): Promise<MarketObservation | null> {
+  const { id, registrarAccountId } = account;
+  const currentSecret = () =>
+    registrarAccountId
+      ? getStoredCredentials(registrarAccountId)
+      : credentials.get(id);
+  const originalSecret = currentSecret();
+  const originalValue = JSON.stringify(originalSecret ?? null);
+  const pending = captureNamespaceCondition(
+    marketAccountWriteCheck(id, account),
+    registrarAccountId
+      ? registrarConnectionWriteCheck(registrarAccountId)
+      : credentials.writeCheck(
+          id,
+          (current) => JSON.stringify(current) === originalValue,
+        ),
+  );
+  const condition = pending && (await pending);
+  if (condition === null) return null;
+
+  const localCurrent = () =>
+    accounts.get(id) === account && currentSecret() === originalSecret;
+  const isCurrent = async () =>
+    localCurrent() && (!condition || (await condition.isCurrent()));
+  return {
+    isCurrent,
+    async publish(changes) {
+      if (!changes.length) return isCurrent();
+      if (!condition) {
+        if (!localCurrent()) return false;
+        await Promise.all(changes.map((change) => change.write()));
+        return true;
+      }
+      // A large portfolio publishes bounded batches. Every batch rechecks the connection.
+      for (let offset = 0; offset < changes.length; offset += 50) {
+        if (
+          !localCurrent() ||
+          !(await commitNamespaceChangesIf(
+            changes.slice(offset, offset + 50),
+            condition.commit,
+          ))
+        )
+          return false;
+      }
+      return true;
+    },
+  };
 }
 
 function cleanCredentials(market: MarketId, raw: Credentials): Credentials {
@@ -263,6 +320,14 @@ function marketLinkConflict(market: MarketId): Error {
   );
 }
 
+function marketAccountWriteCheck(
+  id: string,
+  previous: MarketAccount | undefined,
+) {
+  const expected = JSON.stringify(previous ?? null);
+  return accounts.writeCheck(id, (value) => JSON.stringify(value) === expected);
+}
+
 /** Check the account and connection used for provider validation at publication. */
 async function prepareMarketAccountPublication(
   next: MarketAccount,
@@ -279,7 +344,7 @@ async function prepareMarketAccountPublication(
       'The market account or registrar connection changed during validation. Try again.',
     );
   const pending = captureNamespaceCondition(
-    accounts.writeCheck(id, (value) => JSON.stringify(value) === expected),
+    marketAccountWriteCheck(id, previous),
     ...(registrarId ? [registrarConnectionWriteCheck(registrarId)] : []),
   );
   const condition = pending && (await pending);
@@ -476,15 +541,29 @@ export async function setMarketVerification(
   pasted: string,
 ): Promise<void> {
   const account = marketAccount(id);
-  const verificationId = parseVerificationId(
-    account.market,
-    pasted,
-    marketInfo(account.market).name,
-  );
+  const verificationId = marketVerificationId(account, pasted);
   await updateMarketAccount(id, (current) => ({
     ...current,
     verificationId,
   }));
+}
+
+function marketVerificationId(account: MarketAccount, pasted: string) {
+  return parseVerificationId(
+    account.market,
+    pasted,
+    marketInfo(account.market).name,
+  );
+}
+
+export function prepareMarketVerification(
+  account: MarketAccount,
+  pasted: string,
+) {
+  return accounts.prepareSet(account.id, {
+    ...account,
+    verificationId: marketVerificationId(account, pasted),
+  });
 }
 
 export async function setMarketAccountEnabled(

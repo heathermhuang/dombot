@@ -1241,3 +1241,24 @@
   passed. All four packaged Web hashes match `.96` and both migration
   streams have an empty diff. The graph reports 713 sources, 3,073 import
   edges and zero cycles including types.
+
+## Market sync cache publication and retired accounts
+
+- The shared-D1 baseline recreated sync state after retirement and
+  changed the state after a linked credential replacement. Full refresh,
+  targeted listing refresh and traffic observations now publish through
+  the account and credential versions used for the provider calls.
+- The shared-D1 fixtures confirm late state and listing rows are rejected.
+  A sale already requested completes historical recording after retirement.
+  Deduplication leaves the sale read by the current sync in history and
+  considers duplicates from other account ids. The regression verifies
+  its sold event and the absence of a recreated sync row.
+- A separate synthetic Dynadot listing write returned provider success
+  and recreated a listing after another Worker retired the account. This
+  establishes the next cache-projection scope for confirmed market writes.
+- Final local verification passed 974 Node 22 tests across 48 files,
+  with one default skip. Engine `.98` provenance, typecheck, lint,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. The four packaged Web hashes match `.97`. Both migration
+  streams have an empty diff. The graph has 713 sources, 3,074 import
+  edges and zero cycles including types.

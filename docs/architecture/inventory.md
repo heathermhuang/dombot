@@ -271,3 +271,7 @@ sales history stays with its owner.
 
 Market linkage uses a durable collection predicate for its single-link
 rule in addition to the registrar and market account version checks.
+
+Full market sync and targeted listing refresh publish current caches
+through the market observation boundary. Sales and their domain events
+retain the history contract for responses already requested.

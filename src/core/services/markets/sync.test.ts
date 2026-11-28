@@ -12,6 +12,7 @@ import { MemoryDocStore } from '../../storage/doc-store';
 import {
   configureStore,
   flushWrites,
+  getStore,
   hydrateStores,
 } from '../../storage/namespace';
 import { clearAll, clearRegistrarCaches } from '../cache';
@@ -32,6 +33,7 @@ const fake = {
   historyFrom: '2000-01-01' as string | undefined,
   /** An error for a sales read, by its range. */
   salesFail: null as ((since?: string, until?: string) => Error | null) | null,
+  beforeSaleRead: undefined as (() => Promise<void>) | undefined,
   statsDays: [] as number[],
   asyncInsert: false,
   /** What a single sale read says about the auth code, by sale id. */
@@ -94,6 +96,7 @@ vi.mock('./registry', async () => {
       },
       allSales: async (since?: string, until?: string) => {
         fake.salesRanges.push([since, until]);
+        await fake.beforeSaleRead?.();
         const failure = fake.salesFail?.(since, until);
         if (failure) throw failure;
         return fake.sales
@@ -159,7 +162,7 @@ const {
   connectMarketAccount,
   marketAccountViews,
   removeMarketAccount,
-  setMarketSyncState,
+  prepareMarketSyncState,
 } = await import('./accounts');
 const {
   isShownSale,
@@ -255,6 +258,7 @@ beforeEach(async () => {
     salesRanges: [],
     historyFrom: '2000-01-01',
     salesFail: null,
+    beforeSaleRead: undefined,
     asyncInsert: false,
     statsDays: [],
     saleCodes: new Map(),
@@ -362,6 +366,38 @@ describe('syncMarketAccount', () => {
     ]);
     expect(marketSales()).toHaveLength(1);
     expect(marketAccountViews()[0].sync?.salesRead).toBeUndefined();
+  });
+
+  it('preserves a sale already requested before retirement without restoring market state', async () => {
+    await connect();
+    fake.historyFrom = undefined;
+    fake.sales = [sale('late-sale', 'gone.com', '2026-10-01')];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fake.beforeSaleRead = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const refresh = syncMarketAccount(ACCOUNT);
+    try {
+      await Promise.race([
+        entered.promise,
+        refresh.then(() => {
+          throw Error('Expected the sales read');
+        }),
+      ]);
+      await removeMarketAccount(ACCOUNT);
+      release.resolve();
+      await refresh;
+      await flushWrites();
+      expect(marketSales().map((item) => item.id)).toEqual(['late-sale']);
+      expect(sold()).toHaveLength(1);
+      expect(await getStore().get('market-last-sync', ACCOUNT)).toBeNull();
+      expect(marketAccountViews()).toEqual([]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([refresh]);
+    }
   });
 
   it('pauses the history at a year that fails, and carries on from there', async () => {
@@ -1038,13 +1074,13 @@ describe('purchases in the sales list', () => {
 describe('account status on the card', () => {
   it('flags Discount Domain Club Domain Pro from the listings, and drops the old note', async () => {
     await connect();
-    setMarketSyncState(ACCOUNT, {
+    await prepareMarketSyncState(ACCOUNT, {
       ...marketAccountViews()[0].sync!,
       notes: [
         'No search data on this account (Discount Domain Club Domain Pro only).',
         'note',
       ],
-    });
+    }).write();
     fake.listings = [listing('plain.com')];
     await syncMarketAccount(ACCOUNT);
     let sync = marketAccountViews()[0].sync!;

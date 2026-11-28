@@ -75,7 +75,9 @@ async function withFixture<T>(
       | 'detail'
       | 'dns fallback'
       | 'registry'
-      | 'domain control',
+      | 'domain control'
+      | 'account listings'
+      | 'market listing',
   ) => Promise<boolean | void> = async () => {},
 ): Promise<T> {
   let validations = 0;
@@ -203,16 +205,32 @@ async function withFixture<T>(
           expect(url.origin).toBe('https://api.dynadot.com');
           if (url.pathname === '/restful/v2/domains') {
             await validate(++validations);
+            const forSale = (await beforeFollowup('account listings')) === true;
             return Response.json({
               code: 200,
               data: {
                 domain_info_list: [
                   {
                     domain_name: 'fixture.ai',
+                    is_for_sale: forSale,
                     registration_date: '2024-01-01T00:00:00Z',
                     expiration_date: '2031-01-01T00:00:00Z',
                   },
                 ],
+              },
+            });
+          }
+          if (url.pathname === '/restful/v2/aftermarket/listings/fixture.ai') {
+            await beforeFollowup('market listing');
+            return Response.json({
+              code: 200,
+              data: {
+                listing_item: {
+                  domain: 'fixture.ai',
+                  price: '57',
+                  type: 'buy_now',
+                  listing_id: '1',
+                },
               },
             });
           }
@@ -1908,6 +1926,123 @@ it.each(['two new accounts', 'new and existing account'] as const)(
         if (!validating || validated >= 2) return;
         if (++validated === 2) ready.resolve();
         await release.promise;
+      },
+    );
+  },
+  20000,
+);
+
+it.each([
+  'retirement',
+  'credential replacement',
+  'retirement during targeted refresh',
+] as const)(
+  'keeps a late market refresh out of cache after %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let pause = false;
+    let held = false;
+    const targeted = action === 'retirement during targeted refresh';
+    const retiring = action.startsWith('retirement');
+    await withFixture(
+      async ({ db, api }) => {
+        const creds = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          'dynadot',
+        ]);
+        expect(creds.status).toBe(200);
+        await creds.body?.cancel();
+        const configured = await api('one', 'connectMarketAccount', [
+          'dynadot',
+          {},
+          'Fixture market',
+          'dynadot',
+        ]);
+        expect(configured.status).toBe(200);
+        const {
+          result: [account],
+        } = await configured.json<{ result: { id: string }[] }>();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        if (targeted)
+          await store.put('market-listings', account.id + ':fixture.ai', {
+            accountId: account.id,
+            market: 'dynadot',
+            name: 'fixture.ai',
+            status: 'active',
+            forSale: true,
+          });
+        pause = true;
+        const sync = targeted
+          ? api('one', 'refreshMarketListings', [['fixture.ai']])
+          : api('one', 'syncMarketAccount', [account.id]);
+        try {
+          await Promise.race([
+            entered.promise,
+            sync.then(async (r) => {
+              throw Error(
+                'Expected a market read: ' +
+                  (await r.clone().text()).slice(0, 200),
+              );
+            }),
+          ]);
+          const historyKey = account.id + ':fixture-sale';
+          const history = {
+            id: 'fixture-sale',
+            accountId: account.id,
+            market: 'dynadot',
+            name: 'fixture.ai',
+          };
+          await store.put('market-sales', historyKey, history);
+          const before = await store.get('market-last-sync', account.id);
+          expect(before).not.toBeNull();
+          const changed = retiring
+            ? await api('two', 'removeRegistrarAccount', ['dynadot'])
+            : await api('two', 'saveRegistrarCredentials', [
+                'dynadot',
+                {
+                  apiKey: 'synthetic-replacement',
+                  apiSecret: 'synthetic',
+                },
+                'dynadot',
+              ]);
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+          release.resolve();
+          const completed = await sync;
+          expect(completed.status).toBe(200);
+          await completed.body?.cancel();
+          expect(await store.get('market-last-sync', account.id)).toEqual(
+            retiring ? null : before,
+          );
+          expect(await store.get('market-sales', historyKey)).toEqual(history);
+          expect(await store.list('market-listings')).toEqual({});
+          if (retiring) {
+            expect(await store.get('market-accounts', account.id)).toBeNull();
+            expect(await store.get('market-stats', account.id)).toBeNull();
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([sync]);
+        }
+      },
+      async () => {
+        if (targeted || !pause || held) return;
+        held = true;
+        entered.resolve();
+        await release.promise;
+      },
+      undefined,
+      async (read) => {
+        if (targeted && pause && read === 'market listing') {
+          entered.resolve();
+          await release.promise;
+        }
+        return read === 'account listings' && pause && !targeted;
       },
     );
   },

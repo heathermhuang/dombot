@@ -10,7 +10,7 @@ import type { AnyMarketAdapter } from './registry';
 import {
   marketTraffic,
   searchHistory,
-  snapshotSearches,
+  prepareSearchSnapshots,
   syncDomainTraffic,
   trafficQueue,
   trafficTotals,
@@ -165,12 +165,24 @@ describe('syncDomainTraffic with snapshot counters (Atom)', () => {
   });
 });
 
-describe('snapshotSearches', () => {
-  it('keeps a weekly snapshot for names with search data', () => {
+describe('prepareSearchSnapshots', () => {
+  it('keeps a weekly snapshot for names with search data', async () => {
     const names = [listing('a.com', 40), listing('b.com')];
-    snapshotSearches(A, names, '2026-10-01');
-    snapshotSearches(A, [listing('a.com', 55)], '2026-10-05');
-    snapshotSearches(A, [listing('a.com', 60)], '2026-10-08');
+    await Promise.all(
+      prepareSearchSnapshots(A, names, '2026-10-01').map((change) =>
+        change.write(),
+      ),
+    );
+    await Promise.all(
+      prepareSearchSnapshots(A, [listing('a.com', 55)], '2026-10-05').map(
+        (change) => change.write(),
+      ),
+    );
+    await Promise.all(
+      prepareSearchSnapshots(A, [listing('a.com', 60)], '2026-10-08').map(
+        (change) => change.write(),
+      ),
+    );
     expect(
       searchHistory(A, 'a.com').map((s) => [s.date, s.counts.total.days30]),
     ).toEqual([

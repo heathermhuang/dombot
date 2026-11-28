@@ -957,3 +957,13 @@ same transaction as the validated credentials and target account version.
 A competing collection change can retry the publication check. Provider
 validation remains outside that retry. A losing conversion retains its
 own key. Existing market records remain available for explicit removal.
+
+## A92. Market cache observations follow the connection that fetched them
+
+Full sync and targeted listing refresh capture the market account and its
+own or linked registrar credentials. Each bounded cache publication checks
+those versions. Listings, stats, traffic, search snapshots and final sync
+state share the publication rule. Verification metadata commits with the
+final state. Already requested sales can complete historical recording.
+Sale deduplication treats the current operation's account as the source of
+the new observation even if that account retired during the request.

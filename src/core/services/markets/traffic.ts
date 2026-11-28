@@ -15,6 +15,7 @@ import {
 } from '../../storage/names';
 import { Namespace } from '../../storage/namespace';
 import type { AnyMarketAdapter } from './registry';
+import type { MarketObservation } from './accounts';
 
 // Per-domain traffic for reporting (docs/afternic-api.md, "Reporting").
 //
@@ -104,10 +105,13 @@ export async function syncDomainTraffic(
   listings: readonly MarketListing[],
   budget = trafficBudget(),
   now: number = Date.now(),
+  observation?: MarketObservation,
 ): Promise<{ fetched: number; error: string | null }> {
   const snapshots =
     adapter.capabilities?.domainStats === 'snapshot' && adapter.domainCounters;
   if (!adapter.domainStats && !snapshots) return { fetched: 0, error: null };
+  if (observation && !(await observation.isCurrent()))
+    return { fetched: 0, error: null };
   const today = localDay(now);
   let fetched = 0;
   for (const name of trafficQueue(adapter.accountId, listings, budget, now)) {
@@ -149,24 +153,27 @@ export async function syncDomainTraffic(
     }
     const oldest = dayBefore(today, KEEP_DAYS);
     for (const d of Object.keys(days)) if (d < oldest) delete days[d];
-    void traffic.set(k, {
+    const change = traffic.prepareSet(k, {
       fetchedAt: now,
       through: today,
       days,
       ...(counters ? { counters } : {}),
     });
+    if (observation) {
+      if (!(await observation.publish([change]))) break;
+    } else await change.write();
     fetched++;
   }
   return { fetched, error: null };
 }
 
 /** Take a weekly snapshot of each listing's search counts, when it has them. */
-export function snapshotSearches(
+export function prepareSearchSnapshots(
   accountId: string,
   listings: readonly MarketListing[],
   today: string = localDay(),
-): void {
-  const writes: [string, Record<string, SearchSnapshot>][] = [];
+) {
+  const changes = [];
   for (const l of listings) {
     const counts = searchesOf(l);
     if (!counts) continue;
@@ -181,9 +188,9 @@ export function snapshotSearches(
     const next = { ...kept, [today]: counts };
     const oldest = dayBefore(today, KEEP_DAYS);
     for (const d of Object.keys(next)) if (d < oldest) delete next[d];
-    writes.push([k, next]);
+    changes.push(searches.prepareSet(k, next));
   }
-  if (writes.length) void searches.setMany(writes);
+  return changes;
 }
 
 export interface TrafficTotals {
