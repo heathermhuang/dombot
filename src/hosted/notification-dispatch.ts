@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { campaignEmailBuckets, reserveEmailBudgets } from './email-campaign';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 import {
@@ -108,44 +109,26 @@ export async function reserveNotificationEmail(env: HostedEnv) {
   const now = new Date(),
     day = now.toISOString().slice(0, 10),
     month = day.slice(0, 7);
-  const buckets = [
+  return reserveEmailBudgets(env.CONTROL_DB, [
     {
+      ledger: 'email_budgets',
       key: `notifications:day:${day}`,
-      max: daily,
-      expires: Date.now() + 2 * 86400_000,
+      limit: daily,
+      expires: now.getTime() + 2 * 86400_000,
     },
     {
+      ledger: 'email_budgets',
       key: `notifications:month:${month}`,
-      max: monthly,
-      expires: Date.now() + 32 * 86400_000,
+      limit: monthly,
+      expires: now.getTime() + 32 * 86400_000,
     },
-    {
-      key: `campaign:${campaign}`,
-      max: total - headroom,
-      expires: 253402300799000,
-    },
-    {
-      key: `campaign-day:${campaign}:${day}`,
-      max: sharedDaily - headroom,
-      expires: Date.now() + 2 * 86400_000,
-    },
-  ];
-  try {
-    await env.CONTROL_DB.batch(
-      buckets.flatMap((b) => [
-        env.CONTROL_DB.prepare(
-          "INSERT INTO notification_cas_guard(id,ok) SELECT 'budget',CASE WHEN COALESCE((SELECT count FROM email_budgets WHERE bucket=?),0)<? THEN 1 ELSE 0 END ON CONFLICT(id) DO UPDATE SET ok=excluded.ok",
-        ).bind(b.key, b.max),
-        env.CONTROL_DB.prepare(
-          'INSERT INTO email_budgets(bucket,count,expires_at) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=count+1',
-        ).bind(b.key, b.expires),
-      ]),
-    );
-    return true;
-  } catch (error) {
-    if (String(error).includes('CHECK constraint')) return false;
-    throw error;
-  }
+    ...campaignEmailBuckets(
+      now,
+      campaign,
+      total - headroom,
+      sharedDaily - headroom,
+    ),
+  ]);
 }
 export function notificationFailure(
   error: unknown,

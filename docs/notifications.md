@@ -109,9 +109,9 @@ retry deadline. Let active `.155` reservations settle before
 rolling back to an engine that charges attempts at lease issuance.
 
 Optional sending needs explicit daily/monthly allowance and shared-campaign
-headroom. Existing campaign IDs/counters, provider ceilings and authentication/
-conversation controls are retained. A denied atomic budget reservation does not
-partially consume another bucket. Admission reservations are conservative;
+headroom. Authentication, Sales and portfolio mail each reserve their required
+quota buckets atomically, using the existing campaign and feature ledgers.
+A denied reservation leaves every bucket intact. Admission reservations are conservative;
 they are not a report of physical provider sends or inbox delivery.
 
 New flags default off in repository templates. Managed deployment must preserve

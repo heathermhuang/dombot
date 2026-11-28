@@ -11,7 +11,11 @@ import {
   salesProviderFailure,
   type SalesClaimOutcome,
 } from '../shared/sales-delivery-outcome';
-import { reserveCampaignEmail } from './email-campaign';
+import {
+  configuredCampaignEmailBuckets,
+  reserveEmailBudgets,
+  type EmailBudgetBucket,
+} from './email-campaign';
 import { createHash } from 'node:crypto';
 import { newReplyAddress, relayDisplayName } from './sales-relay-address';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
@@ -248,52 +252,50 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
 }
 
 export function salesMailReady(env: HostedEnv): boolean {
+  const daily = Number(env.SALES_MAIL_DAILY_LIMIT);
+  const monthly = Number(env.SALES_MAIL_MONTHLY_LIMIT);
   return (
     env.SALES_MAIL_ENABLED === 'true' &&
     env.SALES_MAIL_DELIVERY_VERIFIED === 'true' &&
     !!env.SALES_EMAIL &&
     env.SALES_EMAIL_FROM === 'sales@mail.domains.domains' &&
-    Number(env.SALES_MAIL_DAILY_LIMIT) > 0 &&
-    Number(env.SALES_MAIL_MONTHLY_LIMIT) > 0
+    Number.isFinite(daily) &&
+    daily > 0 &&
+    Number.isFinite(monthly) &&
+    monthly > 0
   );
 }
 async function reserveBudget(
   env: HostedEnv,
   workspace: string,
 ): Promise<boolean> {
-  const now = new Date().toISOString(),
-    day = Number(env.SALES_MAIL_DAILY_LIMIT),
-    month = Number(env.SALES_MAIL_MONTHLY_LIMIT);
+  const now = new Date();
+  const campaign = configuredCampaignEmailBuckets(env, now);
+  if (!campaign) return false;
+  const date = now.toISOString();
+  const day = Number(env.SALES_MAIL_DAILY_LIMIT);
+  const month = Number(env.SALES_MAIL_MONTHLY_LIMIT);
   const buckets = [
     {
-      id: `global:day:${now.slice(0, 10)}`,
+      ledger: 'sales_email_budgets',
+      key: `global:day:${date.slice(0, 10)}`,
       limit: day,
-      expires: Date.now() + 2 * 86400_000,
+      expires: now.getTime() + 2 * 86400_000,
     },
     {
-      id: `global:month:${now.slice(0, 7)}`,
+      ledger: 'sales_email_budgets',
+      key: `global:month:${date.slice(0, 7)}`,
       limit: month,
-      expires: Date.now() + 32 * 86400_000,
+      expires: now.getTime() + 32 * 86400_000,
     },
     {
-      id: `${workspace}:day:${now.slice(0, 10)}`,
+      ledger: 'sales_email_budgets',
+      key: `${workspace}:day:${date.slice(0, 10)}`,
       limit: Math.min(day, 30),
-      expires: Date.now() + 2 * 86400_000,
+      expires: now.getTime() + 2 * 86400_000,
     },
-  ];
-  const r = await env.CONTROL_DB.batch(
-    buckets.map((b) =>
-      env.CONTROL_DB.prepare(
-        'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count',
-      ).bind(b.id, b.expires),
-    ),
-  );
-  const available = r.every(
-    (result, i) =>
-      Number((result.results[0] as { count: number }).count) <=
-      buckets[i].limit,
-  );
-  return available && (await reserveCampaignEmail(env)).allowed;
+  ] satisfies EmailBudgetBucket[];
+  return reserveEmailBudgets(env.CONTROL_DB, [...buckets, ...campaign]);
 }
 export async function drainSalesWorkspace(
   env: HostedEnv,

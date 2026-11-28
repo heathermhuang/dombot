@@ -318,6 +318,9 @@ describe('verified public account creation', () => {
     );
     expect(results.filter(Boolean)).toHaveLength(5);
     expect(messages).toHaveLength(5);
+    expect(
+      (await db.prepare('SELECT count FROM email_budgets').all()).results,
+    ).toEqual([{ count: 5 }, { count: 5 }, { count: 5 }, { count: 5 }]);
     await db
       .prepare("DELETE FROM email_budgets WHERE bucket NOT LIKE 'campaign:%'")
       .run();
@@ -330,6 +333,10 @@ describe('verified public account creation', () => {
       ),
     ).toBe(false);
     expect(messages).toHaveLength(5);
+    expect(
+      (await db.prepare('SELECT bucket,count FROM email_budgets').all())
+        .results,
+    ).toEqual([{ bucket: 'campaign:conference-test', count: 5 }]);
     const budget = await db
       .prepare(
         "SELECT expires_at FROM email_budgets WHERE bucket='campaign:conference-test'",
@@ -350,6 +357,9 @@ describe('verified public account creation', () => {
       ),
     ).toBe(false);
     expect(messages).toHaveLength(0);
+    expect(
+      (await db.prepare('SELECT * FROM email_budgets').all()).results,
+    ).toEqual([]);
   });
   it('fails closed on mail errors and reserves atomic daily/monthly budgets before concurrent sends', async () => {
     env.EMAIL = {
@@ -394,5 +404,8 @@ describe('verified public account creation', () => {
         'recovery',
       ),
     ).toBe(false);
+    expect(
+      (await db.prepare('SELECT count FROM email_budgets').all()).results,
+    ).toEqual([{ count: 300 }]);
   });
 });

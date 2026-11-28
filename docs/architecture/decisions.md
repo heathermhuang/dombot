@@ -1959,3 +1959,18 @@ counted at claim. A pre-upgrade lease already reserved an
 attempt, so claiming it does not charge again. Deferral or
 expiry releases its existing reservation. Historical counts
 are retained.
+
+## A159. Email quota reservation admits every required bucket together
+
+The hosted email budget owner builds shared campaign buckets
+and reserves the complete set of counters in one D1 batch.
+The first write checks every relevant limit against current
+counts. A denied first write aborts the transaction using
+the existing counter constraint.
+
+Sales includes global, workspace and campaign quotas in that
+reservation. Authentication includes its own limits and the
+same campaign keys. Portfolio mail keeps its configured
+headroom. An admitted attempt still charges its reservation
+when the provider fails. Authentication retains its budget
+retry guidance.

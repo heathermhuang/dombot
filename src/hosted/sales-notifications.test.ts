@@ -209,6 +209,58 @@ it('shares the auth campaign ceiling before sending inquiry mail', async () => {
   await drainSalesWorkspace(e, workspace);
   expect(sends).toBe(0);
   expect(acks.some((ack) => ack.state === 'retryable')).toBe(true);
+  expect(
+    (await db.prepare('SELECT * FROM sales_email_budgets').all()).results,
+  ).toEqual([]);
+  expect(
+    (await db.prepare('SELECT bucket,count FROM email_budgets').all()).results,
+  ).toEqual([{ bucket: 'campaign:conference-test', count: 1 }]);
+});
+it('leaves the other Sales counters intact when a workspace hits its cap', async () => {
+  const e = await verified();
+  e.SALES_MAIL_DAILY_LIMIT = '100';
+  const day = new Date().toISOString().slice(0, 10);
+  const expiry = Date.now() + 86_400_000;
+  await db.batch([
+    db
+      .prepare(
+        'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,30,?)',
+      )
+      .bind(workspace + ':day:' + day, expiry),
+    db
+      .prepare(
+        'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,2,?)',
+      )
+      .bind('global:day:' + day, expiry),
+  ]);
+  const budgets = () =>
+    db.prepare('SELECT * FROM sales_email_budgets ORDER BY bucket').all();
+  const before = (await budgets()).results;
+  await drainSalesWorkspace(e, workspace);
+  expect(sends).toBe(0);
+  expect(acks).toMatchObject([{ state: 'retryable' }]);
+  expect((await budgets()).results).toEqual(before);
+});
+it('counts one successful concurrent reservation in every Sales and campaign bucket', async () => {
+  const e = await verified();
+  e.EMAIL_CAMPAIGN_ID = 'conference-test';
+  e.EMAIL_CAMPAIGN_LIMIT = '1';
+  e.EMAIL_CAMPAIGN_DAILY_LIMIT = '10';
+  await Promise.all([
+    drainSalesWorkspace(e, workspace),
+    drainSalesWorkspace(e, workspace),
+  ]);
+  expect(sends).toBe(1);
+  expect(acks.map(({ state }) => state).sort()).toEqual([
+    'accepted',
+    'retryable',
+  ]);
+  expect(
+    (await db.prepare('SELECT count FROM sales_email_budgets').all()).results,
+  ).toEqual([{ count: 1 }, { count: 1 }, { count: 1 }]);
+  expect(
+    (await db.prepare('SELECT count FROM email_budgets').all()).results,
+  ).toEqual([{ count: 1 }, { count: 1 }]);
 });
 it.each([
   ['closure', 'verification', 'suppressed'],

@@ -2722,3 +2722,20 @@
   and a shared-campaign denial. Each denied delivery while
   incrementing the Sales global bucket. The work queue
   records the remaining reservation issue.
+
+## Hosted email quotas reserve the full bucket set together
+
+- Sales, authentication and portfolio mail reserve their own
+  limits and the shared campaign in one D1 transaction.
+  Denials leave every ledger unchanged. Admitted provider
+  attempts still count when the provider fails.
+- The 141 focused tests covered workspace and campaign
+  denials, concurrent reservations, auth mail quota handling
+  and portfolio headroom. The 18 platform and on-demand
+  integration tests also passed. Architecture, typecheck,
+  lint, D1 lineage and gateway dry-run passed. The `.155`
+  tenant engine verified unchanged. This adds no migration.
+- An isolated run of the hourly gateway scheduler removed
+  expired shared counters while retaining expired Sales
+  counters. Active counters and the shared lifetime bucket
+  remained intact. The work queue records the retention gap.
