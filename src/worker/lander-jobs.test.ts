@@ -21,6 +21,7 @@ import { LanderDynadot } from '../core/services/lander-dynadot';
 import { SalesStore } from './sales-store';
 import { LanderJobs } from './lander-jobs';
 import { D1ReadGuard, openTenantDocuments } from './storage/d1-doc-store';
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { emptySale } from '../shared/hosted-sales';
 import type {
   NativeDnsRecord,
@@ -297,6 +298,76 @@ describe('durable exact lander manifests and recovery', () => {
     expect((await jobs.get(id)).total).toBe(521);
     expect((await jobs.get(id, 499)).items).toHaveLength(21);
   }, 30000);
+  it.each(['expires in queue', 'remains current'] as const)(
+    'checks the stored Lander confirmation deadline when it %s',
+    async (action) => {
+      const { id, review } = await prepared();
+      const { expires_at: deadline } = (await db
+        .prepare(
+          `UPDATE lander_jobs SET expires_at=${SQLITE_NOW_MS}+? WHERE id=? RETURNING expires_at`,
+        )
+        .bind(action === 'expires in queue' ? 1500 : 60_000, id)
+        .first<{ expires_at: number }>())!;
+      const checkpoint = () =>
+        db
+          .prepare('SELECT state,digest FROM lander_items WHERE job_id=?')
+          .bind(id)
+          .first<{ state: string; digest: string }>();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const atomic = store.atomic.bind(store);
+      const pause = vi
+        .spyOn(store, 'atomic')
+        .mockImplementationOnce(async (statements) => {
+          entered.resolve();
+          await release.promise;
+          await atomic(statements);
+        });
+      const approving = jobs.approve(id, review.digest!);
+      try {
+        await Promise.race([
+          entered.promise,
+          approving.then(() => {
+            throw new Error('Expected confirmation to wait before the batch.');
+          }),
+        ]);
+        const before = await checkpoint();
+        expect(before?.state).toBe('ready');
+        expect((await jobs.get(id)).state).toBe('awaiting-review');
+        if (action === 'expires in queue') {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+          );
+          const clock = await db
+            .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+            .first<{ now: number }>();
+          expect(clock!.now).toBeGreaterThanOrEqual(deadline);
+          release.resolve();
+          await expect(approving).rejects.toMatchObject({ status: 409 });
+          expect((await jobs.get(id)).state).toBe('awaiting-review');
+          expect(await checkpoint()).toEqual(before);
+        } else {
+          release.resolve();
+          expect((await approving).state).toBe('running');
+          expect(await checkpoint()).toEqual({ ...before, state: 'queued' });
+          await db
+            .prepare('UPDATE lander_jobs SET expires_at=1 WHERE id=?')
+            .bind(id)
+            .run();
+          expect((await jobs.approve(id, review.digest!)).state).toBe(
+            'running',
+          );
+        }
+        expect(writes).toBe(0);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([approving]);
+        pause.mockRestore();
+      }
+    },
+    12000,
+  );
+
   it('requires the exact combined digest, keeps neutral publication private before approval and survives controller recreation', async () => {
     const { id, work, review } = await prepared();
     expect((await store.get(work.listing)).published).toBeNull();
@@ -701,6 +772,107 @@ describe('durable exact lander manifests and recovery', () => {
     expect((await store.get(work.listing)).published).toBeNull();
   });
 
+  it('does not persist a DNS intent when the lease expires before its checkpoint', async () => {
+    const { id, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    const delayedDb = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (
+              !sql.startsWith('UPDATE lander_items SET lease=?,lease_until=') &&
+              !sql.startsWith('UPDATE lander_items SET sealed=? WHERE job_id=?')
+            )
+              return statement;
+            return new Proxy(statement, {
+              get(wrapper, method) {
+                if (method === 'bind')
+                  return (...values: unknown[]) => {
+                    if (
+                      sql.startsWith(
+                        'UPDATE lander_items SET lease=?,lease_until=',
+                      )
+                    ) {
+                      values[1] = 2500;
+                    }
+                    const bound = wrapper.bind(...values);
+                    return new Proxy(bound, {
+                      get(prepared, method) {
+                        if (
+                          method === 'run' &&
+                          sql.startsWith(
+                            'UPDATE lander_items SET sealed=? WHERE job_id=?',
+                          ) &&
+                          held === false
+                        )
+                          return async () => {
+                            held = true;
+                            entered.resolve();
+                            await release.promise;
+                            return prepared.run();
+                          };
+                        const value = Reflect.get(prepared, method, prepared);
+                        return typeof value === 'function'
+                          ? value.bind(prepared)
+                          : value;
+                      },
+                    });
+                  };
+                const value = Reflect.get(wrapper, method, wrapper);
+                return typeof value === 'function'
+                  ? value.bind(wrapper)
+                  : value;
+              },
+            });
+          };
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    jobs = new LanderJobs(
+      new SalesStore(delayedDb, store.cipher, store.root),
+      observation,
+      fetcher,
+    );
+    const ticking = tick();
+    try {
+      await Promise.race([
+        entered.promise,
+        ticking.then(() => {
+          throw Error('Expected the intent checkpoint to pause.');
+        }),
+      ]);
+      const { lease_until: deadline } = (await db
+        .prepare('SELECT lease_until FROM lander_items WHERE job_id=?')
+        .bind(id)
+        .first<{ lease_until: number }>())!;
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+      );
+      expect(
+        (await db
+          .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+          .first<{ now: number }>())!.now,
+      ).toBeGreaterThanOrEqual(deadline);
+      release.resolve();
+      await ticking;
+      expect(writes).toBe(0);
+      const persisted = await db
+        .prepare('SELECT sealed FROM lander_items WHERE job_id=?')
+        .bind(id)
+        .first<{ sealed: string }>();
+      expect(
+        JSON.parse(await store.cipher.open(persisted!.sealed)),
+      ).not.toHaveProperty('write');
+    } finally {
+      release.resolve();
+      await Promise.allSettled([ticking]);
+    }
+  }, 12000);
   it('reconciles a timeout after submission without duplicate writes', async () => {
     const { id, review } = await prepared();
     await jobs.approve(id, review.digest!);

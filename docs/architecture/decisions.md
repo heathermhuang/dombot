@@ -1414,3 +1414,14 @@ Lander uses the same reservation check with its active approval. Its
 permission to use the matched review after manual expiry stays
 specific to that job. Ordinary Sales continues to use the deadline
 of its own review.
+
+## A123. Evaluate Lander confirmation and lease deadlines in D1
+
+Approval checks the stored review deadline in the transaction that
+queues items and starts the job. An already accepted digest can return
+its running state after the original confirmation deadline.
+
+D1 issues item leases and evaluates their deadlines at each guarded
+checkpoint. The initial ready state, digest and sealed plan are stored
+together. An expired step cannot arm a DNS intent or change the
+recovery checkpoint.

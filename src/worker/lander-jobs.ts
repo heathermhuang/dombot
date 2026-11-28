@@ -286,9 +286,8 @@ export class LanderJobs {
   async work() {
     const r = await this.store.db
       .prepare(
-        "SELECT i.*,j.state AS job_state FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id WHERE ((j.state='preparing' AND i.state='preparing') OR (j.state IN ('running','restoring') AND i.state NOT IN ('held','live','cancelled','restored','conflict'))) AND i.due_at<=? AND i.lease_until<=? ORDER BY i.due_at,j.created_at,i.ordinal LIMIT 1",
+        `SELECT i.*,j.state AS job_state FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id WHERE ((j.state='preparing' AND i.state='preparing') OR (j.state IN ('running','restoring') AND i.state NOT IN ('held','live','cancelled','restored','conflict'))) AND i.due_at<=${SQLITE_NOW_MS} AND i.lease_until<=${SQLITE_NOW_MS} ORDER BY i.due_at,j.created_at,i.ordinal LIMIT 1`,
       )
-      .bind(Date.now(), Date.now())
       .first<Item & { job_state: string }>();
     if (!r) return null;
     const p = await this.store.open(r.sealed, payloadSchema);
@@ -361,14 +360,13 @@ export class LanderJobs {
     if (r.job_state !== 'restoring' && snapshot && !this.dnsAllowed(snapshot)) {
       await this.store.db
         .prepare(
-          "UPDATE lander_items SET state='held',reason=? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=?",
+          `UPDATE lander_items SET state='held',reason=? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS}`,
         )
         .bind(
           'This DNS provider is not qualified for automatic connections on this portfolio.',
           r.job_id,
           r.ordinal,
           r.generation,
-          Date.now(),
         )
         .run();
       await this.finalize(r.job_id);
@@ -469,8 +467,8 @@ export class LanderJobs {
     // revalidated immediately before it can write.
     await this.store.atomic([
       ...this.store.guard(
-        "EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND digest=? AND state='awaiting-review' AND expires_at>?)",
-        [id, digest, Date.now()],
+        `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND digest=? AND state='awaiting-review' AND expires_at>${SQLITE_NOW_MS})`,
+        [id, digest],
       ),
       this.store.db
         .prepare(
@@ -540,13 +538,12 @@ export class LanderJobs {
     hosts?: LanderHostingPlan[],
     hostingState?: string,
   ) {
-    const lease = crypto.randomUUID(),
-      now = Date.now();
+    const lease = crypto.randomUUID();
     const r = await this.store.db
       .prepare(
-        "UPDATE lander_items SET lease=?,lease_until=? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=? AND state NOT IN ('held','ready','live','cancelled','restored','conflict') AND EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=job_id AND j.state IN ('preparing','running','restoring')) RETURNING *",
+        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND state NOT IN ('held','ready','live','cancelled','restored','conflict') AND EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=job_id AND j.state IN ('preparing','running','restoring')) RETURNING *`,
       )
-      .bind(lease, now + 120000, ref.job, ref.ordinal, ref.generation, now)
+      .bind(lease, 120000, ref.job, ref.ordinal, ref.generation)
       .first<Item>();
     if (!r) return;
     const p = await this.store.open(r.sealed, payloadSchema),
@@ -557,25 +554,27 @@ export class LanderJobs {
       this.store.db.prepare(leaseQuery).bind(...leaseArgs);
     const leaseIsLive = () => r.lease_until > Date.now();
     const leaseGuard = new D1ReadGuard(this.store.db, readLease, leaseIsLive);
+    const ownsItem = `job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>${SQLITE_NOW_MS}`;
+    const itemArgs = [r.job_id, r.ordinal, r.generation, lease];
+    const samePhase =
+      'EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)';
     const save = async (
       state: string,
       reason: string | null = null,
       due = 0,
+      digest: string | null = null,
     ) => {
       await this.store.db
         .prepare(
-          'UPDATE lander_items SET state=?,sealed=?,reason=?,due_at=?,lease=NULL,lease_until=0 WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)',
+          `UPDATE lander_items SET state=?,sealed=?,reason=?,due_at=?,digest=COALESCE(?,digest),lease=NULL,lease_until=0 WHERE ${ownsItem} AND ${samePhase}`,
         )
         .bind(
           state,
           await this.store.seal(p),
           reason,
           due,
-          r.job_id,
-          r.ordinal,
-          r.generation,
-          lease,
-          Date.now(),
+          digest,
+          ...itemArgs,
           j.state,
         )
         .run();
@@ -593,17 +592,9 @@ export class LanderJobs {
       const intent = await this.store.seal(p);
       const saved = await this.store.db
         .prepare(
-          'UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)',
+          `UPDATE lander_items SET sealed=? WHERE ${ownsItem} AND ${samePhase}`,
         )
-        .bind(
-          intent,
-          r.job_id,
-          r.ordinal,
-          r.generation,
-          lease,
-          Date.now(),
-          j.state,
-        )
+        .bind(intent, ...itemArgs, j.state)
         .run();
       if (saved.meta.changes !== 1) throw staleGeneration();
       return intent;
@@ -624,18 +615,9 @@ export class LanderJobs {
           // while the original lease and exact checkpoint still match.
           await this.store.db
             .prepare(
-              'UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>? AND sealed=? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state<>?)',
+              `UPDATE lander_items SET sealed=? WHERE ${ownsItem} AND sealed=? AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state<>?)`,
             )
-            .bind(
-              await this.store.seal(p),
-              r.job_id,
-              r.ordinal,
-              r.generation,
-              lease,
-              Date.now(),
-              intent,
-              j.state,
-            )
+            .bind(await this.store.seal(p), ...itemArgs, intent, j.state)
             .run();
         }
         throw error;
@@ -765,13 +747,7 @@ export class LanderJobs {
           'lander-item',
           canonicalJson(p.plan),
         );
-        await this.store.db
-          .prepare(
-            'UPDATE lander_items SET digest=? WHERE job_id=? AND ordinal=? AND lease=?',
-          )
-          .bind(digest, r.job_id, r.ordinal, lease)
-          .run();
-        await save('ready');
+        await save('ready', null, 0, digest);
       } else {
         const plan = p.plan;
         if (
@@ -892,16 +868,8 @@ export class LanderJobs {
           await fence();
           await this.store.atomic([
             ...this.store.guard(
-              "EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND state='running' AND digest=?) AND EXISTS(SELECT 1 FROM lander_items WHERE job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>?)",
-              [
-                r.job_id,
-                j.digest,
-                r.job_id,
-                r.ordinal,
-                r.generation,
-                lease,
-                Date.now(),
-              ],
+              `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND state='running' AND digest=?) AND EXISTS(SELECT 1 FROM lander_items WHERE ${ownsItem})`,
+              [r.job_id, j.digest, ...itemArgs],
             ),
             this.store.db
               .prepare(

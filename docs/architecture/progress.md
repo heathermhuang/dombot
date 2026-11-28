@@ -1948,3 +1948,24 @@
   assets match `.134`. Both migration streams are unchanged. The
   graph has 718 sources, 3,108 import edges and no runtime or
   type-inclusive cycles.
+
+## Database-time Lander approval and checkpoints
+
+- The local approval fixture let the deadline pass before executing
+  the batch. The job remained awaiting review and its item remained
+  ready. A live approval queued the item and retained its idempotent
+  response after the original deadline.
+- A real Lander step with a short synthetic lease previously stored
+  an unsent DNS intent after expiry. The database-time checkpoint
+  stops the intent and the provider call. Ready state and digest now
+  persist together.
+- A separate D1 probe held an older DNS discovery until a second
+  step leased the newer snapshot. The older discovery still replaced
+  that sealed evidence. Discovery ownership is next.
+- Final targeted Node 22 verification passed all 308 tests across
+  20 files, including 112 native DNS tests and the related hosting,
+  publication and D1 suites. Engine `.136` provenance, architecture,
+  lint, typecheck, D1 lineage, security, Relay, Demo, site and seven
+  Worker dry-runs passed. All four Web assets match `.135`, both
+  migration streams are unchanged, and the graph has 718 sources,
+  3,108 edges and no runtime or type-inclusive cycles.

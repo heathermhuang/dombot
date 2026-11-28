@@ -421,3 +421,7 @@ whether their persisted deadlines are active when the batch runs.
 The Sales writer combines child listing evidence with the caller's
 D1 reservation authority. Compound publication owns the exact parent
 and dependency-generation predicates. Lander owns its job approval.
+
+Lander uses the Worker SQLite clock for confirmation, lease selection,
+lease issuance and durable item checkpoints. The step stores its ready
+state, manifest digest and encrypted plan together.
