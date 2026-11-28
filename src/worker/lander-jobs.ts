@@ -5,7 +5,10 @@ import { toUnicode } from '../shared/domain-name';
 import { canonicalDomain } from '../shared/publication';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import { emptySale } from '../shared/hosted-sales';
-import { SalesError } from '../shared/sales-review';
+import {
+  SalesError,
+  matchLanderPublicationReviewItem,
+} from '../shared/sales-review';
 import { SalesStore, type SaleObserver } from './sales-store';
 import {
   canonicalJson,
@@ -74,6 +77,7 @@ interface Item {
 type ItemRef = z.infer<typeof landerItemRefSchema>;
 type WorkItem = Item & { job_state: string };
 type ClaimedItem = Item & { lease: string };
+type ReviewedItem = { item: Item; plan: LanderPlan; digest: string };
 const ownsItem = `job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>${SQLITE_NOW_MS}`;
 const preparingJob =
   "EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=lander_items.job_id AND j.state='preparing')";
@@ -103,13 +107,20 @@ function reviewedCheckpoint(item: ItemAlias) {
   return `a.job_id=${item}.job_id AND a.ordinal=${item}.ordinal AND a.generation=${item}.generation
     AND a.item_digest=${item}.digest AND a.listing_id=${item}.listing_id`;
 }
+function completeReviewedCheckpoint(item: ItemAlias) {
+  return `(${reviewedCheckpoint(item)} AND (a.publication_review_id IS NULL OR a.private_operational_revision IS NOT NULL))`;
+}
+function currentPublishedPage(revision: '?' | 'a.publication_revision') {
+  return `p.revision=${revision} AND d.availability='available'`;
+}
 function hasReviewedListing(item: ItemAlias, schema: WorkSchema) {
   if (!schema.reviewedListings) return '0';
   return `EXISTS(SELECT 1 FROM ${reviewedListingsTable} a
     JOIN sale_drafts d ON d.id=a.listing_id AND d.domain_hash=${item}.domain_hash
     LEFT JOIN published_sales p ON p.id=d.id
     WHERE ${reviewedCheckpoint(item)} AND d.revision=a.draft_revision
-    AND (p.revision=a.publication_revision OR (p.id IS NULL AND EXISTS(
+    AND ((${currentPublishedPage('a.publication_revision')}) OR (p.id IS NULL
+    AND d.operational_revision=a.private_operational_revision AND EXISTS(
       SELECT 1 FROM sales_reviews sr WHERE sr.id=a.publication_review_id AND sr.consumed_at IS NULL
     ))))`;
 }
@@ -121,7 +132,7 @@ function currentWorkListing(item: ItemAlias, schema: WorkSchema) {
 const retiredWorkReason =
   'The Sales listing was removed. Restore the retained connection before continuing.';
 const changedListingReason =
-  'The listing or public terms changed. Review a fresh connection.';
+  'The listing or public terms changed, or the page is unavailable. Review a fresh connection.';
 
 function workCheckpointValues(item: WorkItem) {
   return [
@@ -355,10 +366,20 @@ export class LanderJobs {
       cursor: rows.results.length > 100 ? rows.results[99].ordinal : null,
     };
   }
+  private async reviewedListingsReady() {
+    return Boolean(
+      await this.store.db
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('lander_reviewed_listings') WHERE name='private_operational_revision'",
+        )
+        .first(),
+    );
+  }
+
   private async workSchema(): Promise<WorkSchema> {
     const [retirementReceipts, reviewedListings] = await Promise.all([
       hasSqliteTable(this.store.db, listingRetirementsTable),
-      hasSqliteTable(this.store.db, reviewedListingsTable),
+      this.reviewedListingsReady(),
     ]);
     return { retirementReceipts, reviewedListings };
   }
@@ -368,21 +389,24 @@ export class LanderJobs {
     plan: LanderPlan,
     sealed: string,
     digest: string,
+    privateRevision: string | null,
   ) {
     return this.store.db
       .prepare(
         `INSERT INTO ${reviewedListingsTable}
-         (job_id,ordinal,generation,item_digest,listing_id,draft_revision,publication_revision,publication_review_id)
-         SELECT job_id,ordinal,generation,digest,listing_id,?,?,?
+         (job_id,ordinal,generation,item_digest,listing_id,draft_revision,publication_revision,publication_review_id,private_operational_revision)
+         SELECT job_id,ordinal,generation,digest,listing_id,?,?,?,?
          FROM lander_items WHERE job_id=? AND ordinal=? AND generation=? AND listing_id=? AND sealed=? AND digest=?
          ON CONFLICT(job_id,ordinal) DO UPDATE SET generation=excluded.generation,
          item_digest=excluded.item_digest,listing_id=excluded.listing_id,draft_revision=excluded.draft_revision,
-         publication_revision=excluded.publication_revision,publication_review_id=excluded.publication_review_id`,
+         publication_revision=excluded.publication_revision,publication_review_id=excluded.publication_review_id,
+         private_operational_revision=excluded.private_operational_revision`,
       )
       .bind(
         plan.revision,
         plan.publication.revision,
         plan.publicationReview,
+        privateRevision,
         item.job_id,
         item.ordinal,
         item.generation,
@@ -392,10 +416,28 @@ export class LanderJobs {
       );
   }
 
-  private async recoverReviewedListing(
+  private async privateReviewRevisions(plans: LanderPlan[]) {
+    const reviews = await this.store.reviews(
+      plans.flatMap((plan) =>
+        plan.publicationReview ? [plan.publicationReview] : [],
+      ),
+    );
+    return plans.map((plan) => {
+      if (!plan.publicationReview) return null;
+      return (
+        matchLanderPublicationReviewItem(reviews.get(plan.publicationReview), {
+          listingId: plan.listing,
+          draftRevision: plan.revision,
+          publicationRevision: plan.publication.revision,
+        })?.operationalRevision ?? null
+      );
+    });
+  }
+
+  private async verifiedReviewedItem(
     item: Item,
     payload: z.infer<typeof payloadSchema>,
-  ) {
+  ): Promise<ReviewedItem | null> {
     const plan = payload.plan;
     if (
       !plan ||
@@ -405,7 +447,26 @@ export class LanderJobs {
         (await this.store.hash('lander-item', canonicalJson(plan)))
     )
       return null;
-    return this.recordReviewedListing(item, plan, item.sealed, item.digest);
+    return { item, plan, digest: item.digest };
+  }
+
+  private async recoverReviewedListings(checkpoints: (ReviewedItem | null)[]) {
+    const verified = checkpoints.filter((checkpoint) => checkpoint !== null);
+    if (!verified.length) return;
+    const revisions = await this.privateReviewRevisions(
+      verified.map(({ plan }) => plan),
+    );
+    await this.store.atomic(
+      verified.map(({ item, plan, digest }, index) =>
+        this.recordReviewedListing(
+          item,
+          plan,
+          item.sealed,
+          digest,
+          revisions[index],
+        ),
+      ),
+    );
   }
 
   private async claimItem(
@@ -581,7 +642,7 @@ export class LanderJobs {
   async work() {
     const schema = await this.workSchema();
     const indexed = schema.reviewedListings
-      ? `EXISTS(SELECT 1 FROM ${reviewedListingsTable} a WHERE ${reviewedCheckpoint('i')})`
+      ? `EXISTS(SELECT 1 FROM ${reviewedListingsTable} a WHERE ${completeReviewedCheckpoint('i')})`
       : '0';
     const r = await this.store.db
       .prepare(
@@ -607,8 +668,9 @@ export class LanderJobs {
       !r.reviewed_indexed
     ) {
       payload = await this.store.open(r.sealed, payloadSchema);
-      const recovered = await this.recoverReviewedListing(r, payload);
-      await recovered?.run();
+      await this.recoverReviewedListings([
+        await this.verifiedReviewedItem(r, payload),
+      ]);
       current = (await this.currentWork(r, schema)) !== null;
     }
     if (!current) {
@@ -749,30 +811,29 @@ export class LanderJobs {
         'Apply the Lander database migration before approving a connection.',
         503,
       );
-    // Existing jobs may predate the lookup table. Recover only missing entries
-    // from their sealed plans, and still check current Sales state in the write.
+    // Recover missing lookup data from sealed plans and their exact Sales
+    // reviews, then check current Sales state in the approval transaction.
     let after = -1;
     for (;;) {
       const { results } = await this.store.db
         .prepare(
           `SELECT i.* FROM lander_items i WHERE i.job_id=? AND i.state='ready' AND i.ordinal>?
-           AND NOT EXISTS(SELECT 1 FROM ${reviewedListingsTable} a WHERE ${reviewedCheckpoint('i')})
+           AND NOT EXISTS(SELECT 1 FROM ${reviewedListingsTable} a WHERE ${completeReviewedCheckpoint('i')})
            ORDER BY i.ordinal LIMIT 50`,
         )
         .bind(id, after)
         .all<Item>();
       if (!results.length) break;
-      const records = (
+      await this.recoverReviewedListings(
         await Promise.all(
           results.map(async (item) =>
-            this.recoverReviewedListing(
+            this.verifiedReviewedItem(
               item,
               await this.store.open(item.sealed, payloadSchema),
             ),
           ),
-        )
-      ).filter((record) => record !== null);
-      if (records.length) await this.store.atomic(records);
+        ),
+      );
       after = results[results.length - 1].ordinal;
     }
     await this.store.atomic([
@@ -885,7 +946,13 @@ export class LanderJobs {
       if (digest && p.plan && schema.reviewedListings) {
         await this.store.atomic([
           update,
-          this.recordReviewedListing(r, p.plan, sealed, digest),
+          this.recordReviewedListing(
+            r,
+            p.plan,
+            sealed,
+            digest,
+            p.plan.publicationReview ? p.plan.operationalRevision : null,
+          ),
         ]);
       } else {
         await update.run();
@@ -1026,7 +1093,8 @@ export class LanderJobs {
           ).snapshot(p.domain, p.snapshot.zoneId),
           changes = planLanderDns(snapshot, hosts, r.generation);
         let publication = saved.published,
-          review: string | null = null;
+          review: string | null = null,
+          operationalRevision = saved.operationalRevision;
         if (!publication) {
           if (saved.draft.includeInShop)
             throw new SalesError(
@@ -1039,13 +1107,14 @@ export class LanderJobs {
             this.observe,
           );
           publication = v.items[0].after;
+          operationalRevision = v.items[0].operationalRevision;
           review = v.id;
         }
         p.plan = landerPlanSchema.parse({
           domain: p.domain,
           listing: saved.draft.id,
           revision: saved.revision,
-          operationalRevision: saved.operationalRevision,
+          operationalRevision,
           publicationReview: review,
           publication,
           snapshot,
@@ -1169,12 +1238,17 @@ export class LanderJobs {
             this.store.db,
             () => [
               readLease(),
-              this.store.checkDnsPublication(
-                plan.listing,
-                plan.revision,
-                approvedPublication.operationalRevision ?? '',
-                plan.publication.revision,
-              ),
+              this.store.db
+                .prepare(
+                  `SELECT 1 FROM sale_drafts d JOIN published_sales p ON p.id=d.id
+                   WHERE d.id=? AND d.revision=? AND d.operational_revision=? AND ${currentPublishedPage('?')}`,
+                )
+                .bind(
+                  plan.listing,
+                  plan.revision,
+                  approvedPublication.operationalRevision ?? '',
+                  plan.publication.revision,
+                ),
             ],
             () =>
               approvedPublication.operationalRevision !== undefined &&
@@ -1249,10 +1323,14 @@ export class LanderJobs {
             canonicalJson(revisedPlan),
           );
           const sealed = await this.store.seal({ ...p, plan: revisedPlan });
+          const [privateRevision] = await this.privateReviewRevisions([
+            revisedPlan,
+          ]);
           await fence();
           await this.store.atomic([
             ...this.store.guard(
-              `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND state='running' AND digest=?) AND EXISTS(SELECT 1 FROM lander_items WHERE ${ownsItem})`,
+              `EXISTS(SELECT 1 FROM lander_jobs WHERE id=? AND state='running' AND digest=?)
+               AND EXISTS(SELECT 1 FROM lander_items WHERE ${ownsItem} AND ${currentWorkListing('lander_items', schema)})`,
               [r.job_id, j.digest, ...itemArgs],
             ),
             this.store.db
@@ -1268,7 +1346,13 @@ export class LanderJobs {
                 r.generation,
                 lease,
               ),
-            this.recordReviewedListing(r, revisedPlan, sealed, digest),
+            this.recordReviewedListing(
+              r,
+              revisedPlan,
+              sealed,
+              digest,
+              privateRevision,
+            ),
             this.store.db
               .prepare(
                 "UPDATE lander_jobs SET state='preparing',digest=NULL,updated_at=? WHERE id=? AND state='running'",
@@ -1366,7 +1450,8 @@ export class LanderJobs {
         if (plan.publicationReview && !saved.published) {
           // Check the active parent and item approval in the Sales transaction.
           const approvalQuery =
-            leaseQuery + ' AND i.listing_id=? AND i.digest=? AND j.digest=?';
+            leaseQuery +
+            ` AND i.listing_id=? AND i.digest=? AND j.digest=? AND ${hasReviewedListing('i', schema)}`;
           const approvalArgs = [...leaseArgs, plan.listing, r.digest, j.digest];
           const approval = new D1ReadGuard(
             this.store.db,
@@ -1495,10 +1580,7 @@ export class LanderJobs {
     }
   }
   async due() {
-    const reviewedListings = await hasSqliteTable(
-      this.store.db,
-      reviewedListingsTable,
-    );
+    const reviewedListings = await this.reviewedListingsReady();
     const r = await this.store.db
       .prepare(
         `SELECT min(max(i.due_at,i.lease_until)) AS due ${scheduledWork}

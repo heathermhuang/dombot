@@ -520,3 +520,9 @@ The sealed Lander item plan owns the reviewed Sales revisions.
 The tenant's derived D1 lookup binds those values to the plan
 digest and item generation. Approval and forward hosted work
 check the same indexed revisions against current Sales state.
+
+The Lander controller owns the published-page eligibility
+predicate used at approval, hosted work and DNS dispatch. The
+sealed Sales review owns the operation revision for first
+publication. A shared matcher ties it to the reviewed listing,
+draft and publication for both the D1 lookup and publication.

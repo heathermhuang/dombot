@@ -1741,3 +1741,23 @@ Sales review is unconsumed. Once a page is published, its
 revision must match the reviewed target. Restore keeps its
 own listing and DNS authority, and DNS dispatch still checks
 the current publication and operational revision.
+
+## A144. Lander forward work requires an eligible Sales publication
+
+The Lander controller uses the same published-page predicate
+at approval, approved-work issuance, hosting validation, lease
+claim and DNS dispatch. A matching page must currently be available.
+DNS dispatch additionally rechecks the operational revision
+observed for that specific write.
+
+First publication checks the operational revision carried by
+its exact, unconsumed Sales review. Sales owns that revision
+even when the Lander plan was sealed after an earlier listing
+read. The shared review matcher binds the listing and the draft
+and publication revisions. The tenant recovers the derived
+operational revision from that review for existing plans,
+reading each approval page as a batch.
+
+The forward rules also apply to certificate re-review and the
+private publication transaction. Restore keeps its existing
+authority and can run before migration `0017` is installed.

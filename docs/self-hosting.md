@@ -225,12 +225,13 @@ Older listing deletions without a receipt remain held for review.
 
 ### Lander review and hosting authority
 
-Apply D1 migration `0016_lander_reviewed_listings.sql` before
-rolling out the runtime that checks reviewed Sales revisions.
-Approval and forward connection work pause if the lookup table
-is absent. Restore and cleanup can continue. Existing jobs
-recover their reviewed revisions from their sealed plans when
-they next seek approval or forward work.
+Apply D1 migrations `0016_lander_reviewed_listings.sql` and
+`0017_lander_private_review_revision.sql` before rolling out
+the runtime that checks current Sales publication eligibility.
+Approval and forward connection work pause until the lookup
+schema is ready. Restore and cleanup can continue. Existing
+jobs recover their reviewed revisions from their sealed plans
+and Sales reviews when they next seek approval or forward work.
 
 ### Root-key rotation maintenance
 

@@ -28,6 +28,8 @@ import {
   salesReviewSchema,
   conflict,
   SalesError,
+  matchLanderPublicationReviewItem,
+  type LanderPublicationTarget,
   type SalesReview,
 } from '../shared/sales-review';
 import type { ListPrice } from '../shared/ipc';
@@ -55,10 +57,7 @@ export type SaleObserver = (
   draft: SaleDraft,
 ) => SaleObservation | Promise<SaleObservation>;
 export type SavedSale = SalesListing;
-export interface LanderPublicationApproval {
-  listingId: string;
-  draftRevision: string;
-  publicationRevision: string;
+export interface LanderPublicationApproval extends LanderPublicationTarget {
   read: D1ReadGuard;
   guard(): D1PreparedStatement[];
 }
@@ -482,13 +481,27 @@ export class SalesStore {
     ]);
     return review;
   }
+  async reviews(ids: readonly string[]): Promise<Map<string, SalesReview>> {
+    if (!ids.length) return new Map();
+    const { results } = await this.db
+      .prepare(
+        'SELECT id,sealed FROM sales_reviews WHERE id IN (SELECT value FROM json_each(?))',
+      )
+      .bind(JSON.stringify(ids))
+      .all<{ id: string; sealed: string }>();
+    return new Map(
+      await Promise.all(
+        results.map(
+          async (row) =>
+            [row.id, await this.open(row.sealed, salesReviewSchema)] as const,
+        ),
+      ),
+    );
+  }
   async review(id: string): Promise<SalesReview> {
-    const r = await this.db
-      .prepare('SELECT sealed FROM sales_reviews WHERE id=?')
-      .bind(id)
-      .first<{ sealed: string }>();
-    if (!r) throw new SalesError('MISSING', 'Review not found.', 404);
-    return this.open(r.sealed, salesReviewSchema);
+    const review = (await this.reviews([id])).get(id);
+    if (!review) throw new SalesError('MISSING', 'Review not found.', 404);
+    return review;
   }
   async preparePublication(
     id: string,
@@ -569,13 +582,7 @@ export class SalesStore {
     if (!row) throw new SalesError('MISSING', 'Review not found.', 404);
     const review = await this.open(row.sealed, salesReviewSchema);
     if (approval) {
-      const [item] = review.items;
-      if (
-        review.items.length !== 1 ||
-        item.id !== approval.listingId ||
-        item.revision !== approval.draftRevision ||
-        item.after.revision !== approval.publicationRevision
-      )
+      if (!matchLanderPublicationReviewItem(review, approval))
         throw conflict('The review does not match Lander approval.');
       await requireApproval();
     } else if (row.expires_at <= Date.now()) {
@@ -814,20 +821,6 @@ export class SalesStore {
       this.db.prepare('DELETE FROM published_sales WHERE id=?').bind(id),
     ]);
   }
-  /** Recheck the reviewed draft and published page at final DNS admission. */
-  checkDnsPublication(
-    id: string,
-    draftRevision: string,
-    operationalRevision: string,
-    publicationRevision: string,
-  ): D1PreparedStatement {
-    return this.db
-      .prepare(
-        "SELECT 1 FROM sale_drafts d JOIN published_sales p ON p.id=d.id WHERE d.id=? AND d.revision=? AND d.operational_revision=? AND d.availability='available' AND p.revision=?",
-      )
-      .bind(id, draftRevision, operationalRevision, publicationRevision);
-  }
-
   async removeNames(names: string[]): Promise<void> {
     const hashes = await Promise.all(
       [...new Set(names.map(canonicalDomain))].map((name) =>

@@ -2394,3 +2394,27 @@
   both reviewed revisions and still received hosted authority
   before the DNS step held. Public availability at that handoff
   remains the next candidate.
+
+## Lander forward work follows Sales publication eligibility
+
+- Published pages must still be available at approval and at
+  each approved-work boundary. DNS dispatch uses the same
+  page predicate and keeps its per-write operational revision
+  check. Recovery retains its independent authority.
+- First publication requires the operational revision from
+  the exact Sales review. Migration `0017` adds the derived
+  lookup value. Existing plans recover it through the shared
+  Sales review matcher. The approval recovery loop reads
+  private reviews in bounded pages.
+- The 177 targeted tests passed, including seller pauses,
+  operational changes on private drafts, old-schema recovery
+  and normal first publication. Architecture, lint, typecheck,
+  D1 lineage, security, Relay, engine `.144` provenance,
+  seven Worker dry-runs, Demo and site passed. The four Web
+  assets match `.143`. The graph has 723 sources, 3,128 edges
+  and no cycles. The full local Node 22 matrix passed 4,106
+  tests in 347 files with two skips.
+- Two separate Workerd fixtures reproduced stale Sales
+  reconciliation writes after a replacement publication and
+  after a newer control renewal. Both follow the same runtime
+  reconciliation owner and are in the work queue.
