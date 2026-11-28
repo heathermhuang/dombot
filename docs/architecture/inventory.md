@@ -531,3 +531,9 @@ The Sales store owns reconciliation of the approved source with
 current provider evidence. The D1 write compares the observed
 listing state and control expiry. Legacy rows without an approved
 source compare the fallback draft revision as well.
+
+The tenant Sales control lease store reads and applies DNS
+observations. It commits the receipt, public eligibility and
+the publication revision fence together. Public availability
+states are shared by readers, directory discovery, inquiry
+admission and writers that act on the same states.

@@ -9,6 +9,7 @@ import type { SalesListing } from '../shared/sales-api';
 import { anyPublishedSchema, isOwnerSite } from '../shared/owner-site';
 import { canonicalDomain } from '../shared/publication';
 import { hasSqliteTable } from '../shared/sqlite-schema';
+import { PUBLIC_SALE_AVAILABILITY_SQL } from '../shared/read-public-sale';
 import { z } from 'zod';
 import { aesGcmCipher, type Cipher } from '../core/storage/encrypted';
 import {
@@ -926,7 +927,7 @@ export class SalesStore {
           `SELECT d.id,d.revision,d.availability,d.operational_revision,d.control_expires_at,
              s.revision AS source_revision,COALESCE(s.sealed,d.sealed) AS source
            FROM sale_drafts d LEFT JOIN sale_public_sources s ON s.listing_id=d.id
-           WHERE d.availability IN ('available','source-stale')
+           WHERE d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL})
              AND d.domain_hash IN (${hashes.map(() => '?').join(',')})`,
         )
         .bind(...hashes)

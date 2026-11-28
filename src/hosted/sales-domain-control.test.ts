@@ -211,6 +211,36 @@ async function publish(saved: Awaited<ReturnType<typeof draft>>) {
   );
   await store.publish(review.id, observe);
 }
+async function publicControlFixture(
+  availability: 'available' | 'source-stale',
+) {
+  const saved = await verified();
+  await publish(saved);
+  if (availability === 'source-stale') {
+    const observe = createVerifiedSaleObserver(tenantEnv);
+    await store.reconcile(
+      async (source) => ({
+        ...(await observe(source)),
+        price: { amount: '150', currency: 'USD', updatedAt: Date.now() },
+      }),
+      [domain],
+    );
+  }
+  expect((await store.get(saved.value.id)).availability).toBe(availability);
+  return saved;
+}
+async function backfillListings() {
+  const request = new Request(
+    'https://accounts.example/platform-internal/public-domain-backfill',
+  );
+  request.headers.set(
+    PROOF_HEADER,
+    await signGatewayRequest(key, workspace, null, request),
+  );
+  const reply = await publicDomainEligibility(request, tenantEnv);
+  expect(reply.status).toBe(200);
+  return ((await reply.json()) as { items: unknown[] }).items;
+}
 it('uses a tenant deletion receipt only for the observed hostname epochs', async () => {
   const removed = 'removed.fixture.example';
   const retained = 'retained.fixture.example';
@@ -467,63 +497,114 @@ it('suppresses an existing publication when the first DNS observation is a loss'
   );
   expect(await readPublicSale(tenant, domain)).toBeNull();
 });
-it('renews a due lease without changing the published terms or revision', async () => {
+it.each(['available', 'source-stale'] as const)(
+  'renews a due lease without changing %s publication terms or revision',
+  async (availability) => {
+    const saved = await publicControlFixture(availability);
+    const before = await readPublicSale(tenant, domain);
+    expect(before?.id).toBe(saved.value.id);
+    const old = await controller.read(workspace, saved.value.id);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 3600_000 + 1);
+    await refreshDomainControls(env, fetcher);
+    const after = await controller.read(workspace, saved.value.id);
+    expect(after!.expires_at).toBeGreaterThan(old!.expires_at);
+    expect((await store.get(saved.value.id)).availability).toBe(availability);
+    expect(await readPublicSale(tenant, domain, old!.expires_at + 1)).toEqual(
+      before,
+    );
+    expect(await readPublicSale(tenant, domain, after!.expires_at)).toBeNull();
+  },
+);
+it.each(['available', 'source-stale'] as const)(
+  'revokes DNS control for a %s page and requires review after recovery',
+  async (availability) => {
+    const saved = await publicControlFixture(availability);
+    const published = await readPublicSale(tenant, domain);
+    expect(published?.id).toBe(saved.value.id);
+    expect(await backfillListings()).toEqual([
+      { domain, listing: saved.value.id, revision: published!.revision },
+    ]);
+    const oldGrant = payloads.at(-1)!;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
+    dns.clear();
+    expect(
+      (
+        await controller.check(
+          (await controller.read(workspace, saved.value.id))!,
+        )
+      ).status,
+    ).toBe('lost');
+    expect(await readPublicSale(tenant, domain)).toBeNull();
+    expect(await backfillListings()).toEqual([]);
+    expect((await store.get(saved.value.id)).availability).toBe(
+      'ownership-uncertain',
+    );
+    const request = new Request(
+      'https://accounts.example/sales-internal/domain-control',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(oldGrant),
+      },
+    );
+    request.headers.set(
+      PROOF_HEADER,
+      await signGatewayRequest(key, workspace, null, request, {
+        purpose: 'sales-hostnames',
+      }),
+    );
+    expect(
+      await (
+        await new Hono()
+          .route('/sales-internal', createSalesInternalRoutes())
+          .fetch(request, tenantEnv)
+      ).json(),
+    ).toEqual({ ok: false });
+    const row = (await controller.read(workspace, saved.value.id))!;
+    dns.set(`_domains-inquiry.${domain}`, row.proof);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
+    await controller.check(row);
+    expect(
+      (await createVerifiedSaleObserver(tenantEnv)(saved.value)).available,
+    ).toBe(true);
+    expect(await readPublicSale(tenant, domain)).toBeNull();
+  },
+);
+it('rejects a publication prepared before its DNS proof was revoked', async () => {
   const saved = await verified();
-  await publish(saved);
-  const before = await readPublicSale(tenant, domain);
-  const old = await controller.read(workspace, saved.value.id);
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 3600_000 + 1);
-  await refreshDomainControls(env, fetcher);
-  const after = await controller.read(workspace, saved.value.id);
-  expect(after!.expires_at).toBeGreaterThan(old!.expires_at);
-  expect(await readPublicSale(tenant, domain)).toEqual(before);
-});
-it('revokes proof and never automatically republishes after it is restored', async () => {
-  const saved = await verified();
-  await publish(saved);
-  const oldGrant = payloads.at(-1)!;
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
+  const observe = createVerifiedSaleObserver(tenantEnv);
+  const review = await store.prepare(
+    [{ id: saved.value.id, revision: saved.revision }],
+    observe,
+  );
+  const prepared = await store.preparePublication(review.id, observe);
+  const before = await store.get(saved.value.id);
+  expect(before.availability).toBe('paused');
   dns.clear();
-  expect(
-    (
-      await controller.check(
-        (await controller.read(workspace, saved.value.id))!,
-      )
-    ).status,
-  ).toBe('lost');
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  const control = (await controller.read(workspace, saved.value.id))!;
+  expect((await controller.check(control)).status).toBe('lost');
+  const revoked = await store.get(saved.value.id);
+  expect(revoked.availability).toBe('paused');
+  expect(revoked.operationalRevision).not.toBe(before.operationalRevision);
+  await expect(store.atomic(prepared.statements)).rejects.toMatchObject({
+    code: 'REVISION_CHANGED',
+  });
   expect(await readPublicSale(tenant, domain)).toBeNull();
-  expect((await store.get(saved.value.id)).availability).toBe(
-    'ownership-uncertain',
+
+  const lost = (await controller.read(workspace, saved.value.id))!;
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  await controller.check(lost);
+  expect((await store.get(saved.value.id)).operationalRevision).toBe(
+    revoked.operationalRevision,
   );
-  const request = new Request(
-    'https://accounts.example/sales-internal/domain-control',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(oldGrant),
-    },
-  );
-  request.headers.set(
-    PROOF_HEADER,
-    await signGatewayRequest(key, workspace, null, request, {
-      purpose: 'sales-hostnames',
-    }),
-  );
-  expect(
-    await (
-      await new Hono()
-        .route('/sales-internal', createSalesInternalRoutes())
-        .fetch(request, tenantEnv)
-    ).json(),
-  ).toEqual({ ok: false });
-  const row = (await controller.read(workspace, saved.value.id))!;
-  dns.set(`_domains-inquiry.${domain}`, row.proof);
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10000);
-  await controller.check(row);
-  expect(
-    (await createVerifiedSaleObserver(tenantEnv)(saved.value)).available,
-  ).toBe(true);
+  dns.set(`_domains-inquiry.${domain}`, lost.proof);
+  const recovered = (await controller.read(workspace, saved.value.id))!;
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+  expect((await controller.check(recovered)).status).toBe('verified');
   expect(await readPublicSale(tenant, domain)).toBeNull();
+  await publish(saved);
+  expect((await readPublicSale(tenant, domain))?.id).toBe(saved.value.id);
 });
 it('keeps only the last bounded lease during a DNS outage and stops serving after expiry', async () => {
   const saved = await verified();

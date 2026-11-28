@@ -28,6 +28,7 @@ import {
 import { conflict, SalesError } from '../shared/sales-review';
 import { saleOutcomeSchema, SALE_RETENTION } from '../shared/sales-events';
 import { SalesStore } from './sales-store';
+import { PUBLIC_SALE_AVAILABILITY_SQL } from '../shared/read-public-sale';
 import { sha256 } from '../shared/sha256';
 import { decodeBase64Url, encodeBase64Url } from '../shared/base64.mjs';
 import { salesEmailContextSchema } from '../shared/sales-email';
@@ -281,7 +282,7 @@ export class SalesInquiryStore {
       await this.sales.atomic([
         ...('observedRevision' in input
           ? this.sales.guard(
-              "EXISTS(SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.id=? AND p.revision=? AND d.availability IN ('available','source-stale') AND d.control_expires_at>? AND (?=0 OR (d.availability='available' AND COALESCE(json_extract(p.payload,'$.sourceValidUntil'),9223372036854775807)>?)))",
+              `EXISTS(SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.id=? AND p.revision=? AND d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL}) AND d.control_expires_at>? AND (?=0 OR (d.availability='available' AND COALESCE(json_extract(p.payload,'$.sourceValidUntil'),9223372036854775807)>?)))`,
               [listing, input.observedRevision, now, offer ? 1 : 0, now],
             )
           : []),
@@ -844,7 +845,7 @@ export class SalesInquiryStore {
         statements.push(
           this.db
             .prepare(
-              "UPDATE sale_drafts SET availability='paused',operational_revision=? WHERE id=? AND availability IN ('sale-pending','sold','available','source-stale')",
+              `UPDATE sale_drafts SET availability='paused',operational_revision=? WHERE id=? AND availability IN ('sale-pending','sold',${PUBLIC_SALE_AVAILABILITY_SQL})`,
             )
             .bind(crypto.randomUUID(), l.listing_id),
         );
@@ -853,7 +854,7 @@ export class SalesInquiryStore {
       statements.push(
         this.db
           .prepare(
-            "UPDATE sale_drafts SET availability='sale-pending',operational_revision=? WHERE id=? AND availability IN ('available','source-stale')",
+            `UPDATE sale_drafts SET availability='sale-pending',operational_revision=? WHERE id=? AND availability IN (${PUBLIC_SALE_AVAILABILITY_SQL})`,
           )
           .bind(crypto.randomUUID(), l.listing_id),
       );

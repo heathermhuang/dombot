@@ -2439,3 +2439,34 @@
   revocation for a stale-price page. The public page retained
   the preceding expiry in both cases, including after revocation.
   The work queue records that separate control-state issue.
+
+## DNS control and eligible Sales pages share the same transition
+
+- One tenant lease store owns the DNS receipt and its effects.
+  Renewal extends eligible pages, including those with stale
+  prices, without changing their published terms. Accepted
+  loss removes eligibility for the reader and directory.
+- Another local fixture confirmed that a prepared first
+  publication could commit after DNS revocation. A new
+  loss now advances the private draft's operational revision
+  in the receipt transaction. Repeated observations of the
+  same loss preserve that revision. Fresh review can publish
+  after DNS control returns.
+- The new behavior applies when the tenant accepts a control
+  observation. Exact replays acknowledge their existing receipt.
+  The changes add no migration.
+- D1 lineage identifies the new lease store as the sole reader
+  and writer of the lease table. Architecture, typecheck, lint,
+  security, Relay, engine `.146` provenance and all seven
+  Worker dry-runs passed. The four Web assets match `.145`.
+  The graph has 724 sources, 3,134 edges and no cycles.
+- The full Node 22 matrix passed 4,113 tests in 347 files
+  with two skips. High local load caused five default
+  five-second timeouts in the focused run. All five passed
+  in isolation. The full run used local 20-second test and
+  30-second hook limits, with no configuration change.
+- Separate Workerd intake fixtures persisted a new inquiry
+  after the publication control deadline and an offer after
+  its price source expired. The public reader had already
+  applied both deadlines. The work queue records the
+  write-time cutoff as the next issue.

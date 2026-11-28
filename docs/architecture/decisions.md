@@ -1776,3 +1776,21 @@ uses the legacy draft and also checks its revision. Private edits
 still leave the approved source authoritative when it exists.
 A displaced observation is dropped without replaying its request-local
 provider evidence.
+
+## A146. Tenant DNS control changes follow public Sales eligibility
+
+The tenant lease store owns the current DNS receipt and its
+publication effects. Page reads, directory discovery, inquiry
+admission and control transitions use the same public availability
+states. Renewal extends control for eligible pages and leaves the
+published terms, revision and current availability intact. Loss
+and a newly required review remove public eligibility in the same
+transaction that accepts the observation.
+
+A new loss also advances the operational revision on a private
+draft while preserving its availability state. A prepared Sales
+publication cannot commit using the earlier proof. Further
+observations of the same loss avoid invalidating private drafts
+again. A restored DNS proof still requires fresh publication.
+Prior receipt replays remain acknowledgements and never apply
+their old effects to a newer publication.
