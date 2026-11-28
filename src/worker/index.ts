@@ -547,12 +547,20 @@ app.post(
           await NotificationStore.from(c.env),
         )[name];
       }
-      const result =
-        name === 'stepRenewalPricing'
-          ? await runRenewalPricing(c.env, () =>
-              invoke('stepRenewalPricing', webApi.stepRenewalPricing, args),
-            )
-          : await invoke(name, entry, args);
+      const method = entry;
+      const run = () => invoke(name, method, args);
+      let result: unknown;
+      if (name === 'stepRenewalPricing') {
+        result = await runRenewalPricing(c.env, run);
+      } else if (
+        c.env.DOMBOT_AUTH !== 'gateway' &&
+        (name === 'createRegistrarAccount' || name === 'renameRegistrarAccount')
+      ) {
+        const { raw } = await bootOnce(c.env);
+        result = await publishSelfHostedRegistrar(raw, run);
+      } else {
+        result = await run();
+      }
       if (name === 'connectRegistrarAccount')
         return connectionResponse(
           result as ConnectRegistrarResult,

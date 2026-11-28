@@ -5,7 +5,11 @@ import {
 } from '@aoxborrow/registrar-client';
 import type { RegistrarAccount } from '../../shared/ipc';
 import { REGISTRAR_ACCOUNTS_NAMESPACE } from '../storage/names';
-import { Namespace } from '../storage/namespace';
+import {
+  commitNamespacePuts,
+  Namespace,
+  supportsNamespaceBatches,
+} from '../storage/namespace';
 import {
   commitRegistrarCredentialsWithAccount,
   getStoredCredentials,
@@ -122,6 +126,11 @@ export async function createAccount(
   )
     return account;
 
+  if (!credentials && supportsNamespaceBatches()) {
+    await commitNamespacePuts([store.prepareSet(account.id, account)]);
+    return account;
+  }
+
   // Persist secrets first. A failed test/save never exposes an empty account.
   if (credentials) await setStoredCredentials(account.id, credentials);
   try {
@@ -151,7 +160,12 @@ export async function renameAccount(id: string, label: string): Promise<void> {
     while (taken.has(n)) n++;
     next = autoLabel(n);
   }
-  await store.set(id, { ...account, label: next });
+  const renamed = { ...account, label: next };
+  if (supportsNamespaceBatches()) {
+    await commitNamespacePuts([store.prepareSet(id, renamed)]);
+  } else {
+    await store.set(id, renamed);
+  }
 }
 
 /** Routes an account through a proxy profile, or back to a direct connection. */

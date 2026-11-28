@@ -31,5 +31,5 @@ export async function publishSelfHostedRegistrar<T>(
       });
     }
   }
-  throw new Error('Registrar accounts changed during connection. Try again.');
+  throw new Error('Registrar accounts changed while saving. Try again.');
 }

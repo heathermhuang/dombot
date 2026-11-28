@@ -839,3 +839,12 @@ predicates. D1 checks exact collection membership and persisted values
 in the same statement as the account and credential writes. A conflict
 retries the short publication phase against a newer snapshot. Hosted
 publication continues through the existing workspace coordinator.
+
+## A81. Manual registrar naming uses the same durable publication rule
+
+Self-hosted blank-account creation and rename share the verified
+connection publisher's collection admission. The core keeps the
+display-name and automatic-numbering rules. A conflicting publication
+refreshes the account state before applying either rule. Atomic stores
+publish the saved account to cache after durability. Desktop retains
+ordinary namespace writes.

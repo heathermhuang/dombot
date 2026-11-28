@@ -215,3 +215,8 @@ uses the [D1 document store](../../src/worker/storage/d1-doc-store.ts)
 collection snapshot to enforce verified connection admission across
 isolates. The core owns displayed-label and credential identity rules.
 The Worker retains the API argument and result contracts.
+
+Self-hosted manual account creation and renaming use the same
+[registrar publisher](../../src/worker/registrar-publication.ts) as
+verified connections. The core account service applies its existing
+label choice against the hydrated records.

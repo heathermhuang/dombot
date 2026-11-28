@@ -977,3 +977,26 @@
   create and concurrent rename each returned two successes and stored
   `Fixture` and `fixture`. This scopes the next mutation paths that
   need the same durable display-name admission.
+
+## Manual registrar naming across self-hosted Workers
+
+- Added a Worker fixture barrier immediately after both isolates
+  hydrate. The old runtime accepted both explicit names for create
+  and rename, and gave both unnamed accounts `Account 1`.
+  Manual create and rename now use the existing collection publisher.
+  The explicit duplicate cases each admit one write. Concurrent
+  automatic renames both succeed and allocate different numbers.
+  The connected-account cases and ordinary cache scope remain covered.
+  The five targeted files passed 131 tests with one default skip.
+- Final verification passed 3,742 tests across 342 files with two
+  default skips. Node 22 targeting passed 295 tests with one skip.
+  Typecheck, lint, architecture, changelog, security, Relay, Web,
+  Demo, site and seven Worker dry-runs passed with engine `.86`.
+  The four packaged Web asset hashes match `.85` and both D1
+  migration streams have an empty diff. The graph found zero static
+  cycles across 713 sources and 3,070 import edges.
+- A separate shared-D1 probe held the first inventory fetch while
+  another Worker completed an account rename. The durable label
+  changed to `After`. Completing inventory then set the tracked
+  marker and restored `Before`. First-sync marker ownership is the
+  next scope.

@@ -5,6 +5,7 @@ import {
   CONNECTION_RESULT_CONTRACT,
   CONNECTION_RESULT_HEADER,
 } from '../shared/connection-contract';
+import { openTenantDocuments } from './storage/d1-doc-store';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
 const origin = 'https://selfhost.example';
@@ -20,6 +21,29 @@ beforeAll(async () => {
     platform: 'browser',
     target: 'es2022',
     external: ['cloudflare:sockets'],
+    plugins: [
+      {
+        name: 'fixture-account-hydration-barrier',
+        setup(builder) {
+          builder.onLoad({ filter: /src\/worker\/index\.ts$/ }, ({ path }) => {
+            const source = readFileSync(path, 'utf8');
+            const entry =
+              "const name = c.req.param('method') as ApiMethodName;";
+            if (!source.includes(entry))
+              throw new Error('Expected authenticated API dispatch');
+            return {
+              contents: source.replace(
+                entry,
+                entry +
+                  " if (c.req.header('X-Registrar-Fixture-Wait')) await fetch('https://publication.fixture/wait');",
+              ),
+              loader: 'ts',
+              resolveDir: 'src/worker',
+            };
+          });
+        },
+      },
+    ],
   });
   script = bundled.outputFiles[0].text;
 }, 30_000);
@@ -27,6 +51,12 @@ beforeAll(async () => {
 async function withFixture<T>(
   exercise: (fixture: {
     db: D1Database;
+    api(
+      worker: 'one' | 'two',
+      method: string,
+      args: unknown[],
+      pause?: boolean,
+    ): Promise<Response>;
     connect(
       worker: 'one' | 'two',
       key: string,
@@ -36,8 +66,10 @@ async function withFixture<T>(
     validations(): number;
   }) => Promise<T>,
   validate: (count: number) => Promise<void> = async () => {},
+  pauseMutation: (count: number) => Promise<void> = async () => {},
 ): Promise<T> {
   let validations = 0;
+  let mutations = 0;
   const runtime = new Miniflare(
     convertV4MiniflareOptions({
       cf: false,
@@ -56,6 +88,10 @@ async function withFixture<T>(
         serviceBindings: { ASSETS: () => new Response('synthetic assets') },
         outboundService: async (request: Request) => {
           const url = new URL(request.url);
+          if (url.origin === 'https://publication.fixture') {
+            await pauseMutation(++mutations);
+            return new Response(null);
+          }
           expect(url.origin).toBe('https://api.dynadot.com');
           expect(url.pathname).toBe('/restful/v2/accounts/info');
           expect(request.method).toBe('GET');
@@ -81,6 +117,7 @@ async function withFixture<T>(
       path: string,
       body: unknown,
       cookie?: string,
+      pause?: boolean,
     ) =>
       (await runtime.getWorker(name)).fetch(origin + path, {
         method: 'POST',
@@ -88,6 +125,7 @@ async function withFixture<T>(
           Referer: origin + '/',
           'Content-Type': 'application/json',
           'CF-Connecting-IP': '192.0.2.1',
+          ...(pause ? { 'X-Registrar-Fixture-Wait': 'true' } : {}),
           ...(path === '/api/connectRegistrarAccount'
             ? { [CONNECTION_RESULT_HEADER]: CONNECTION_RESULT_CONTRACT }
             : {}),
@@ -123,6 +161,8 @@ async function withFixture<T>(
       connect,
       rows,
       validations: () => validations,
+      api: (name, method, args, pause) =>
+        call(name, '/api/' + method, { args }, cookie, pause),
     });
   } finally {
     await runtime.dispose();
@@ -221,6 +261,100 @@ it.each([
       async (count) => {
         (count === 1 ? firstValidation : secondValidation).resolve();
         await finish.promise;
+      },
+    );
+  },
+  30_000,
+);
+
+it.each(['create', 'rename', 'automatic rename'] as const)(
+  'admits concurrent manual account labels for %s',
+  async (operation) => {
+    const firstReady = Promise.withResolvers<void>();
+    const secondReady = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api, validations }) => {
+        let firstId: string | undefined;
+        let secondId: string | undefined;
+        if (operation !== 'create') {
+          firstId = (
+            await (
+              await api('one', 'createRegistrarAccount', ['dynadot', 'First'])
+            ).json<{ result: { id: string } }>()
+          ).result.id;
+          secondId = (
+            await (
+              await api('two', 'createRegistrarAccount', ['dynadot', 'Second'])
+            ).json<{ result: { id: string } }>()
+          ).result.id;
+        }
+        const mutate = (
+          worker: 'one' | 'two',
+          id: string | undefined,
+          label: string,
+        ) =>
+          operation === 'create'
+            ? api(worker, 'createRegistrarAccount', ['dynadot', label], true)
+            : api(
+                worker,
+                'renameRegistrarAccount',
+                [id, operation === 'automatic rename' ? '' : label],
+                true,
+              );
+        const first = mutate('one', firstId, 'Fixture');
+        let second: Promise<Response> | undefined;
+        try {
+          await Promise.race([
+            firstReady.promise,
+            first.then(() => {
+              throw Error('first did not reach the barrier');
+            }),
+          ]);
+          second = mutate('two', secondId, 'fixture');
+          await Promise.race([
+            secondReady.promise,
+            second.then(() => {
+              throw Error('second did not reach the barrier');
+            }),
+          ]);
+          release.resolve();
+          const replies = await Promise.all([first, second]);
+          expect(replies.map(({ status }) => status).sort()).toEqual(
+            operation === 'automatic rename' ? [200, 200] : [200, 500],
+          );
+          if (operation !== 'automatic rename')
+            expect(
+              await replies.find(({ status }) => status === 500)!.text(),
+            ).toMatch(/already named/);
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          const accounts = Object.values(
+            await store.list('registrar-accounts'),
+          ) as { label: string }[];
+          const labels = accounts
+            .map(({ label }) => label.toLowerCase())
+            .sort();
+          if (operation === 'automatic rename')
+            expect(labels).toEqual(['account 1', 'account 2']);
+          else {
+            expect(labels.filter((label) => label === 'fixture')).toHaveLength(
+              1,
+            );
+            expect(labels).toHaveLength(operation === 'create' ? 1 : 2);
+          }
+          expect(validations()).toBe(0);
+        } finally {
+          release.resolve();
+          await Promise.allSettled(second ? [first, second] : [first]);
+        }
+      },
+      undefined,
+      async (count) => {
+        (count === 1 ? firstReady : secondReady).resolve();
+        await release.promise;
       },
     );
   },
