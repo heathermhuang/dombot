@@ -1562,3 +1562,26 @@
   dry-runs passed. All four Web assets match `.116`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,075
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for live inventory and detail fallbacks
+
+- The prior MCP inventory probe returned a provider domain from a stale
+  account view. The final actual MCP route sends zero requests after
+  disablement and stops after a first page when disabled between pages.
+  A revoked result withholds the partial list.
+- Raw detail and nameserver fallback replies are withheld after a
+  committed disable. The MCP cache and row overlays retain their
+  existing behavior. A live inventory fixture preserves account labels
+  and date qualification without writing the portfolio.
+- The request scope is shared by reads and mutations. The tracked
+  provider lookups and domain controls forward it through SDK options,
+  keeping the original routing and pacing.
+- A separate direct MCP connection-diagnostic probe still sent one
+  synthetic provider request and reported success after a durable
+  disable. Connected-account diagnostics are next.
+- Final Node 22 verification passed 1,173 tests across 61 files with
+  one default skip. Engine `.119` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.117`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,074
+  import edges and no runtime or type-inclusive cycles.

@@ -1152,3 +1152,16 @@ stops further requests and leaves registrar state available for reconciliation.
 The domain service records accepted changes and notifies the portfolio.
 MCP retains the raw registrar result. Contact history contains only the
 submitted roles, while DNS history uses the established record format.
+
+## A106. Live inventory and fallback reads share the guarded transport
+
+The registrar service owns the MCP live inventory and preserves its
+account labels and registry date qualification. The list is a read-only
+result. Domain and nameserver fallbacks keep the selected account and
+the existing cached-detail and field-merging behavior.
+
+Reads and mutations share the scoped registrar transport. It checks
+admission before each paginated or multi-request SDK send. The read
+also checks the credential and account before accepting results, so a
+revoked page cannot escape as a partial list. Provider errors retain
+their existing behavior while the connection is current.

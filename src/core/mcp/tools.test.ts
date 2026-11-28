@@ -1,5 +1,4 @@
 import { marketId as apiMarketId } from '../api/schemas';
-import { qualifyCreationDate } from '../../shared/creation-date';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -7,11 +6,6 @@ import { localDay, type DomainEvent } from '../../shared/domain-events';
 import type { ImportedDomain, RegistrationLookup } from '../../shared/ipc';
 import type { ParkioCacheStatus } from '../../shared/parkio';
 
-vi.mock('../services/registry-creation', () => ({
-  recoverCreationDates: async (domains: unknown[]) =>
-    domains.map((d) => qualifyCreationDate(d as never)),
-  withCachedRegistryCreation: (d: unknown) => qualifyCreationDate(d as never),
-}));
 // ── Mock every service the tool handlers reach ───────────────────────────────
 // registrarNames must be a real non-empty array: tools.ts builds z.enum() from
 // it at module load. Everything else is a vi.fn scripted per test.
@@ -100,6 +94,8 @@ vi.mock('../services/registrars', () => ({
   getConfiguredRegistrars: () => getConfiguredRegistrars(),
   getActiveRegistrars: () => getActiveRegistrars(),
   getRegistrarClient: (n: string) => getRegistrarClient(n),
+  listRegistrarDomains: (...args: unknown[]) => listDomains(...args),
+  getRegistrarDomainFallback: (...args: unknown[]) => getDomain(...args),
   registerDomainCached: (...a: unknown[]) => registerDomainCached(...a),
   getDomainDetail: (...a: unknown[]) => getDomainDetail(...a),
   getMergedPortfolio: () => getMergedPortfolio(),
@@ -852,59 +848,20 @@ describe('end-to-end handlers', () => {
     expect(await rows({ ownership: 'all' })).toHaveLength(3);
   });
 
-  it('direct registrar domains suppress future creation without changing expiry', async () => {
-    listDomains.mockResolvedValue([
-      {
-        domainName: 'two-year.example',
-        createdDate: new Date('2099-12-28'),
-        expirationDate: new Date('2100-12-28'),
-      },
-    ]);
-    const out = await call('registrar_domains', { registrar: 'namecheap' });
-    expect(out).toMatchObject([
-      {
-        createdDate: null,
-        createdDateIssue: 'future',
-        expirationDate: '2100-12-28T00:00:00.000Z',
-      },
-    ]);
-  });
-
-  it('domain_get qualifies the direct provider fallback too', async () => {
-    findRegistrarsForDomain.mockReturnValue(['namecheap']);
-    getDomainDetail.mockResolvedValue(null);
-    getDomain.mockResolvedValue({
+  it('delegates live registrar inventory with the selected account', async () => {
+    const row = {
       domainName: 'two-year.example',
-      createdDate: new Date('2099-12-28'),
-      expirationDate: new Date('2100-12-28'),
-    });
-    const out = await call('domain_get', {
-      domain: 'two-year.example',
-      refresh: true,
-    });
-    expect(out).toMatchObject({
-      createdDate: null,
-      createdDateIssue: 'future',
-      expirationDate: '2100-12-28T00:00:00.000Z',
-    });
-  });
-
-  it('direct registrar domains suppress future creation without changing expiry', async () => {
-    listDomains.mockResolvedValue([
-      {
-        domainName: 'two-year.example',
-        createdDate: new Date('2099-12-28'),
-        expirationDate: new Date('2100-12-28'),
-      },
-    ]);
-    const out = await call('registrar_domains', { registrar: 'namecheap' });
-    expect(out).toMatchObject([
-      {
-        createdDate: null,
-        createdDateIssue: 'future',
-        expirationDate: '2100-12-28T00:00:00.000Z',
-      },
-    ]);
+      registrar: 'namecheap',
+      accountId: 'sibling',
+    };
+    listDomains.mockResolvedValue([row]);
+    expect(
+      await call('registrar_domains', {
+        registrar: 'namecheap',
+        accountId: 'sibling',
+      }),
+    ).toEqual([row]);
+    expect(listDomains).toHaveBeenCalledExactlyOnceWith('namecheap', 'sibling');
   });
 
   it('domain_get qualifies the direct provider fallback too', async () => {
@@ -973,7 +930,10 @@ describe('end-to-end handlers', () => {
     getDomain.mockResolvedValue({ domainName: 'a.com', status: 'active' });
     const out = await call('domain_get', { domain: 'a.com', refresh: true });
     expect(out).toMatchObject({ domainName: 'a.com', status: 'active' });
-    expect(getDomain).toHaveBeenCalledWith('a.com');
+    expect(getDomain).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'dynadot', registrar: 'dynadot' }),
+      'a.com',
+    );
   });
 
   it('domain_renew dispatches a renew op with the given years', async () => {

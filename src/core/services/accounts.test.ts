@@ -1098,7 +1098,10 @@ describe('GoDaddy Optional settings', () => {
     await expect(transferOut(sold(full.id))).resolves.toBeNull();
     expect(fakes.providers.get('gd-key')!.getTransferOut).toHaveBeenCalledWith(
       'sold.com',
-      {},
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        fetch: expect.any(Function),
+      }),
     );
     // URL forwarding: the app's read, the MCP read and the write.
     const forwarding = (target: DomainTarget) =>

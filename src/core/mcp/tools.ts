@@ -1,5 +1,4 @@
 import { jsonToolResult } from '../../shared/mcp-json';
-import { recoverCreationDates } from '../services/registry-creation';
 import { mergeDomainDetail } from '../../shared/creation-date';
 import { parkioSourceStatus } from '../services/parkio-projection';
 import { PARKIO_STATUS, parkioStatus } from '../../shared/parkio-status';
@@ -19,6 +18,9 @@ import {
   getPortfolioPricing,
   getRegistrarClient,
   getRegistrarPricing,
+  listRegistrarDomains,
+  getRegistrarDomainFallback,
+  getRegistrarNameserversFallback,
   checkRegistrarAvailability,
   getRegistrarMetadata,
   registerDomainCached,
@@ -1137,22 +1139,8 @@ export function registerTools(
         inputSchema: { accountId, registrar },
         annotations: { readOnlyHint: true },
       },
-      async ({ accountId, registrar }) => {
-        const account = resolveAccount(registrar, accountId);
-        const domains = await getRegistrarClient(
-          registrar,
-          account.id,
-        ).listDomains();
-        const recovered = await recoverCreationDates(domains);
-        return jsonToolResult(
-          recovered.map((d) => ({
-            ...d,
-            registrar,
-            accountId: account.id,
-            accountLabel: account.label,
-          })),
-        );
-      },
+      async ({ accountId, registrar }) =>
+        jsonToolResult(await listRegistrarDomains(registrar, accountId)),
     );
 
   if (allow('registrar_sync'))
@@ -1342,10 +1330,8 @@ export function registerTools(
           refresh ?? false,
           account.id,
         );
-        // getDomainDetail returns null only when neither the registrar nor the
-        // registry could resolve anything — fall back to a live getDomain so the
-        // Detail overlays the synced row, which owns list-only fields such as
-        // Namecheap auto-renew. Retain hosted OAuth tool admission above.
+        // Retain the direct fallback for a missing detail. Merge it over
+        // list-only fields such as Namecheap auto-renew.
         const key = toAscii(domain);
         const row = getMergedPortfolio().domains.find(
           (d) => d.accountId === account.id && toAscii(d.domainName) === key,
@@ -1353,8 +1339,7 @@ export function registerTools(
         return jsonToolResult({
           ...mergeDomainDetail(
             row ?? {},
-            detail ??
-              (await getRegistrarClient(r, account.id).getDomain(domain)),
+            detail ?? (await getRegistrarDomainFallback(account, domain)),
           ),
           registrar: r,
           accountId: account.id,
@@ -1942,7 +1927,7 @@ export function registerTools(
         );
         return jsonToolResult(
           detail?.nameservers ??
-            (await getRegistrarClient(r, account.id).getNameservers(domain)),
+            (await getRegistrarNameserversFallback(account, domain)),
         );
       },
     );

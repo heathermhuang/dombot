@@ -340,3 +340,8 @@ DNS and contact tools delegate to the domain service for read
 admission, guarded mutations and accepted history. Full replacement
 and additive TXT reuse one DNS write path while keeping their distinct
 input, history, and response contracts.
+
+Live inventory and detail fallbacks delegate to the registrar service.
+The read and mutation paths share the request scope and its per-send
+admission. Domain listing keeps registrar metadata and registry date
+qualification outside the MCP transport.

@@ -867,7 +867,7 @@ function requireActive(account: RegistrarAccount): void {
 async function readConnectedRegistrar<T>(
   name: RegistrarName,
   accountId: string | undefined,
-  read: (client: RegistrarClient) => Promise<T>,
+  read: (client: RegistrarClient, options?: RequestOptions) => Promise<T>,
 ): Promise<T> {
   const account = resolveAccount(name, accountId);
   const connection = await prepareDomainControlConnection(name, account.id);
@@ -880,8 +880,8 @@ export function getRegistrarPricing(
   tldOrDomain: string,
   accountId?: string,
 ) {
-  return readConnectedRegistrar(name, accountId, (client) =>
-    client.getPricing(tldOrDomain),
+  return readConnectedRegistrar(name, accountId, (client, options) =>
+    client.getPricing(tldOrDomain, options),
   );
 }
 
@@ -890,8 +890,52 @@ export function checkRegistrarAvailability(
   domains: string[],
   accountId?: string,
 ) {
-  return readConnectedRegistrar(name, accountId, (client) =>
-    client.checkAvailability(domains),
+  return readConnectedRegistrar(name, accountId, (client, options) =>
+    client.checkAvailability(domains, options),
+  );
+}
+
+/** Live provider inventory without a portfolio cache write. */
+export async function listRegistrarDomains(
+  registrar: RegistrarName,
+  accountId?: string,
+) {
+  const account = resolveAccount(registrar, accountId);
+  const connection = await prepareDomainControlConnection(
+    registrar,
+    account.id,
+  );
+  return readOnRegistrarConnection(connection, async (client, options) => {
+    const domains = await client.listDomains(options);
+    await requireRegistrarReadCurrent(connection);
+    return (await recoverCreationDates(domains)).map((domain) => ({
+      ...domain,
+      registrar,
+      accountId: account.id,
+      accountLabel: account.label,
+    }));
+  });
+}
+
+export function getRegistrarDomainFallback(
+  account: RegistrarAccount,
+  domain: string,
+) {
+  return readConnectedRegistrar(
+    account.registrar,
+    account.id,
+    (client, options) => client.getDomain(domain, options),
+  );
+}
+
+export function getRegistrarNameserversFallback(
+  account: RegistrarAccount,
+  domain: string,
+) {
+  return readConnectedRegistrar(
+    account.registrar,
+    account.id,
+    (client, options) => client.getNameservers(domain, options),
   );
 }
 
@@ -2982,21 +3026,33 @@ export async function prepareDomainControlConnection(
   };
 }
 
+function registrarReadInterrupted(): Error {
+  return new Error(
+    'The registrar connection changed while reading. Refresh the portfolio.',
+  );
+}
+
+async function requireRegistrarReadCurrent(
+  connection: DomainControlConnection,
+) {
+  if (!(await connection.isCurrent())) throw registrarReadInterrupted();
+}
+
 /** Read on the selected connection and reject a response after it loses authority. */
 export async function readOnRegistrarConnection<T>(
   connection: DomainControlConnection,
-  read: (client: RegistrarClient) => Promise<T>,
+  read: (client: RegistrarClient, options?: RequestOptions) => Promise<T>,
+  options?: RequestOptions,
 ): Promise<T> {
   const client = await connection.forDispatch();
+  const scope = scopeRegistrarRequest(connection, options);
   const check = async () => {
-    if (!(await connection.isCurrent()))
-      throw new Error(
-        'The registrar connection changed while reading. Refresh the portfolio.',
-      );
+    if (scope.interrupted()) throw registrarReadInterrupted();
+    await requireRegistrarReadCurrent(connection);
   };
   let result: T;
   try {
-    result = await read(client);
+    result = await read(client, scope.options);
   } catch (error) {
     await check();
     throw error;
@@ -3229,6 +3285,39 @@ export async function renewDomainCached(
   return { result, patch };
 }
 
+// Bind each SDK request to the connection after provider pacing.
+function scopeRegistrarRequest(
+  connection: DomainControlConnection,
+  options?: RequestOptions,
+) {
+  const scopedFetch = connection.scopedFetch;
+  if (!scopedFetch) return { options, interrupted: () => undefined };
+
+  const controller = new AbortController();
+  let interruption: Error | undefined;
+  const fetch = scopedFetch(async () => {
+    if (!interruption) {
+      try {
+        await connection.forDispatch();
+        return;
+      } catch {
+        interruption = new Error(
+          'The registrar connection changed. No further registrar request was sent. Check the registrar state before retrying.',
+        );
+        controller.abort();
+      }
+    }
+    throw controller.signal.reason;
+  });
+  const signal = options?.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  return {
+    options: { ...options, fetch, signal },
+    interrupted: () => interruption,
+  };
+}
+
 /** Authorize the SDK invocation and every request it issues after preflight. */
 export async function sendRegistrarMutation(
   connection: DomainControlConnection,
@@ -3239,37 +3328,17 @@ export async function sendRegistrarMutation(
   options?: RequestOptions,
 ): Promise<OperationResult> {
   const client = await connection.forDispatch();
-  if (!connection.scopedFetch) return send(client, options);
-
-  const controller = new AbortController();
-  let interrupted: Error | undefined;
-  const fetch = connection.scopedFetch(async () => {
-    if (!interrupted) {
-      try {
-        await connection.forDispatch();
-        return;
-      } catch {
-        interrupted = new Error(
-          'The registrar connection changed. No further registrar request was sent. Check the registrar state before retrying.',
-        );
-        controller.abort();
-      }
-    }
-    throw controller.signal.reason;
-  });
-
+  const scope = scopeRegistrarRequest(connection, options);
   let result: OperationResult;
   try {
-    const signal = options?.signal
-      ? AbortSignal.any([options.signal, controller.signal])
-      : controller.signal;
-    result = await send(client, { ...options, fetch, signal });
+    result = await send(client, scope.options);
   } catch (error) {
     if (error instanceof OutcomeUnknownError) throw error;
-    throw interrupted ?? error;
+    throw scope.interrupted() ?? error;
   }
-  if (interrupted && !result.success && result.outcome !== 'unknown')
-    throw interrupted;
+  const interruption = scope.interrupted();
+  if (interruption && !result.success && result.outcome !== 'unknown')
+    throw interruption;
   return result;
 }
 

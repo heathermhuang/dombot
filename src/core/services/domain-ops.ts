@@ -600,8 +600,10 @@ async function dispatch(
     }
     case 'urlForwarding': {
       if (op.skipIfExisting) {
-        const current = await readOnRegistrarConnection(connection, (client) =>
-          client.getDomainForwarding(domainName, request),
+        const current = await readOnRegistrarConnection(
+          connection,
+          (client, options) => client.getDomainForwarding(domainName, options),
+          request,
         );
         if (current.length > 0) {
           return done(
@@ -623,8 +625,10 @@ async function dispatch(
     }
     case 'emailForwarding': {
       if (op.skipIfExisting) {
-        const current = await readOnRegistrarConnection(connection, (client) =>
-          client.getEmailForwarding(domainName, request),
+        const current = await readOnRegistrarConnection(
+          connection,
+          (client, options) => client.getEmailForwarding(domainName, options),
+          request,
         );
         if (current.length > 0) {
           return done(
@@ -645,8 +649,10 @@ async function dispatch(
     case 'authCode': {
       // The RegistrarClient facade doesn't re-expose this extended method;
       // reach through to the provider (as the MCP tool always has).
-      const authCode = await readOnRegistrarConnection(connection, (client) =>
-        client.provider.getAuthCode(domainName, request),
+      const authCode = await readOnRegistrarConnection(
+        connection,
+        (client, options) => client.provider.getAuthCode(domainName, options),
+        request,
       );
       return done('ok', opSummary(op), { data: { authCode } });
     }
@@ -662,11 +668,12 @@ async function dispatch(
       // is elsewhere (another DNS host, or a market's nameservers).
       const nameservers = await readOnRegistrarConnection(
         connection,
-        (client) =>
-          client.getNameservers(domainName, request).catch((err: unknown) => {
+        (client, options) =>
+          client.getNameservers(domainName, options).catch((err: unknown) => {
             if (err instanceof AbortError) throw err;
             return [] as string[];
           }),
+        request,
       );
       if (!registrarHostsDns(registrar, nameservers)) {
         return done(
@@ -675,8 +682,10 @@ async function dispatch(
         );
       }
       // Registrars replace the whole record set: read, add, write back.
-      const records = await readOnRegistrarConnection(connection, (client) =>
-        client.getDnsRecords(domainName, request),
+      const records = await readOnRegistrarConnection(
+        connection,
+        (client, options) => client.getDnsRecords(domainName, options),
+        request,
       );
       const missing = [...new Set(op.values)].filter(
         (v) => !records.some((r) => isRootTxt(r, domainName, v)),
@@ -740,27 +749,29 @@ async function readDomainControl<T>(
   target: DomainTarget,
   feature: RegistrarFeature,
   label: string,
-  read: (client: RegistrarClient) => Promise<T>,
+  read: (client: RegistrarClient, options?: RequestOptions) => Promise<T>,
+  options?: RequestOptions,
 ): Promise<T> {
   if (!getDomainFeatures(target).includes(feature))
     throw new Error(missingFeatureReason(target.registrar, feature, label));
   return readOnRegistrarConnection(
     await prepareDomainTargetConnection(target),
     read,
+    options,
   );
 }
 
 export async function getDomainDnsRecords(target: DomainTarget) {
   return readOnRegistrarConnection(
     await prepareDomainTargetConnection(target),
-    (client) => client.getDnsRecords(target.domainName),
+    (client, options) => client.getDnsRecords(target.domainName, options),
   );
 }
 
 export async function getDomainContacts(target: DomainTarget) {
   return readOnRegistrarConnection(
     await prepareDomainTargetConnection(target),
-    (client) => client.getContacts(target.domainName),
+    (client, options) => client.getContacts(target.domainName, options),
   );
 }
 
@@ -831,7 +842,7 @@ export function getUrlForwarding(target: DomainTarget) {
     target,
     Feature.GetDomainForwarding,
     'URL forwarding',
-    (client) => client.getDomainForwarding(target.domainName),
+    (client, options) => client.getDomainForwarding(target.domainName, options),
   );
 }
 
@@ -840,7 +851,7 @@ export function getEmailForwarding(target: DomainTarget) {
     target,
     Feature.GetEmailForwarding,
     'email forwarding',
-    (client) => client.getEmailForwarding(target.domainName),
+    (client, options) => client.getEmailForwarding(target.domainName, options),
   );
 }
 
@@ -849,7 +860,7 @@ export function getDomainDnssec(target: DomainTarget) {
     target,
     Feature.GetDnssec,
     'DNSSEC reports',
-    (client) => client.provider.getDnssec(target.domainName),
+    (client, options) => client.provider.getDnssec(target.domainName, options),
   );
 }
 
@@ -867,7 +878,9 @@ export async function getTransferOut(
     target,
     Feature.GetTransferOut,
     'transfer-out reports',
-    (client) => client.provider.getTransferOut(target.domainName, request),
+    (client, options) =>
+      client.provider.getTransferOut(target.domainName, options),
+    request,
   );
   if (!transfer) return null;
   return {
