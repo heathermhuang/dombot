@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, afterAll, describe, it, expect } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
+import { salesHostRequest } from './sales-host-routes';
 import edge from './lander-edge';
 import { claimHostname, HostnameClaimError } from './hostname-claims';
 import {
@@ -967,6 +968,242 @@ it('rejects a replacement prepared before a concurrent creation intent was armed
     await replacement;
   }
 });
+
+it('recovers a detached creation without consulting the missing tenant listing', async () => {
+  const configured = env(),
+    hostname = 'fixture.example';
+  const known = {
+    id: 'provider-id',
+    hostname,
+    status: 'active',
+    ssl: { status: 'active' },
+  };
+  let results: (typeof known)[] = [],
+    lookups = 0,
+    creates = 0,
+    tenantReads = 0;
+  const transport: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.hostname === 'api.cloudflare.com') {
+      if (request.method === 'POST') {
+        creates++;
+        throw Error('fixture lost create reply');
+      }
+      if (url.searchParams.get('hostname') === hostname) {
+        lookups++;
+        return Response.json({ success: true, result: results });
+      }
+    }
+    return fetcher(request);
+  };
+  const controller = new SalesHostnames(configured, transport);
+  const activate = (plan: { epoch: number; challenge: string }) =>
+    controller.activate(
+      workspace,
+      listing,
+      hostname,
+      plan.epoch,
+      plan.challenge,
+      'published-fixture-revision',
+    );
+  const plan = await controller.plan(workspace, listing, hostname, hostname);
+  challenge = plan.challenge;
+  await expect(activate(plan)).rejects.toThrow('fixture lost create reply');
+  const detached = await controller.detach(
+    workspace,
+    listing,
+    hostname,
+    plan.epoch,
+  );
+  configured.WORKSPACE_0 = {
+    fetch: async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/sales/listings/' + listing);
+      tenantReads++;
+      return new Response('Fixture listing gone', { status: 404 });
+    },
+  } as Fetcher;
+  const response = await salesHostRequest(
+    configured,
+    workspace,
+    crypto.randomUUID(),
+    '/sales/hosts/plans',
+    new Request('https://accounts.example/sales/hosts/plans', {
+      method: 'POST',
+      body: JSON.stringify({ listingId: listing, hostname }),
+    }),
+  );
+  expect(await response.json()).toMatchObject({
+    error: 'The listing is unavailable.',
+  });
+  const read = () =>
+    db
+      .prepare(
+        'SELECT status,epoch,provider_id,next_check_at FROM sales_hostnames WHERE hostname=?',
+      )
+      .bind(hostname)
+      .first<{
+        status: string;
+        epoch: number;
+        provider_id: string | null;
+        next_check_at: number;
+      }>();
+  const makeDue = () =>
+    db
+      .prepare('UPDATE sales_hostnames SET next_check_at=0 WHERE hostname=?')
+      .bind(hostname)
+      .run();
+  await refreshSalesHostnames(configured, transport);
+  expect(lookups).toBe(2);
+  expect(await read()).toMatchObject({
+    status: 'detached',
+    epoch: detached.epoch,
+    provider_id: null,
+  });
+  expect((await read())!.next_check_at).toBeGreaterThan(Date.now());
+  results = [known, { ...known, id: 'ambiguous-provider-id' }];
+  await refreshSalesHostnames(configured, transport);
+  expect(lookups).toBe(2);
+  await makeDue();
+  await refreshSalesHostnames(configured, transport);
+  expect(lookups).toBe(3);
+  expect(await read()).toMatchObject({
+    status: 'detached',
+    epoch: detached.epoch,
+    provider_id: null,
+  });
+  results = [known];
+  await makeDue();
+  await refreshSalesHostnames(configured, transport);
+  expect(lookups).toBe(4);
+  expect(await read()).toMatchObject({
+    status: 'detached',
+    epoch: detached.epoch,
+    provider_id: known.id,
+  });
+  expect(
+    (await controller.list(workspace, listing))[0].plan,
+  ).not.toHaveProperty('hostnameCreateDetachedReadback');
+  await makeDue();
+  await refreshSalesHostnames(configured, transport);
+  expect(lookups).toBe(4);
+  expect(tenantReads).toBe(1);
+  expect(creates).toBe(1);
+  expect(bindingWrites).toEqual([
+    { hostname, listing, enabled: false, epoch: detached.epoch },
+  ]);
+  const replanned = await controller.plan(
+    workspace,
+    listing,
+    hostname,
+    hostname,
+  );
+  expect(await read()).toMatchObject({
+    status: 'pending-proof',
+    epoch: replanned.epoch,
+    provider_id: known.id,
+  });
+  expect(lookups).toBe(4);
+});
+
+it('keeps the fresh-plan path after detaching a previously active binding', async () => {
+  const hostname = 'fixture.example';
+  const controller = new SalesHostnames(env(), fetcher);
+  const original = await controller.plan(
+    workspace,
+    listing,
+    hostname,
+    hostname,
+  );
+  challenge = original.challenge;
+  await expect(
+    controller.activate(
+      workspace,
+      listing,
+      hostname,
+      original.epoch,
+      original.challenge,
+      'published-fixture-revision',
+    ),
+  ).resolves.toMatchObject({ status: 'active' });
+  const detached = await controller.detach(
+    workspace,
+    listing,
+    hostname,
+    original.epoch,
+  );
+  const replacement = await controller.plan(
+    workspace,
+    listing,
+    hostname,
+    hostname,
+  );
+  expect(replacement.epoch).toBe(detached.epoch + 1);
+  expect(
+    await db
+      .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
+      .bind(hostname)
+      .first(),
+  ).toEqual({ provider_id: null });
+});
+
+it.each(['intent replaced', 'workspace disabled'] as const)(
+  'preserves the detached row when %s during provider readback',
+  async (change) => {
+    const hostname = 'fixture.example',
+      configured = env();
+    const controller = new SalesHostnames(configured, fetcher);
+    const plan = await controller.plan(workspace, listing, hostname, hostname);
+    await db
+      .prepare(
+        "UPDATE sales_hostnames SET status='detached',plan=json_set(plan,'$.hostnameCreateIntent',?) WHERE hostname=?",
+      )
+      .bind(crypto.randomUUID(), hostname)
+      .run();
+    let read = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      expect(request.method).toBe('GET');
+      expect(new URL(request.url).searchParams.get('hostname')).toBe(hostname);
+      read++;
+      if (change === 'intent replaced')
+        await db
+          .prepare(
+            "UPDATE sales_hostnames SET plan=json_set(plan,'$.hostnameCreateIntent',?) WHERE hostname=?",
+          )
+          .bind(crypto.randomUUID(), hostname)
+          .run();
+      else
+        await db
+          .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+          .bind(workspace)
+          .run();
+      return Response.json({
+        success: true,
+        result: [
+          {
+            id: 'provider-id',
+            hostname,
+            status: 'active',
+            ssl: { status: 'active' },
+          },
+        ],
+      });
+    };
+    await refreshSalesHostnames(configured, transport);
+    expect(read).toBe(1);
+    expect(
+      await db
+        .prepare(
+          'SELECT status,epoch,provider_id FROM sales_hostnames WHERE hostname=?',
+        )
+        .bind(hostname)
+        .first(),
+    ).toEqual({ status: 'detached', epoch: plan.epoch, provider_id: null });
+    expect(bindingWrites).toEqual([]);
+  },
+);
 
 it.each(['current epoch', 'after detach'] as const)(
   'clears the exact creation intent when dispatch is denied before sending %s',

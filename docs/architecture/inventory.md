@@ -467,3 +467,8 @@ Sales plan replacement uses the same retained provider evidence
 as activation. Its D1 compare protects the provider ID and intent
 through refresh. Lander and Portfolio respect unresolved Sales
 creation independently of tenant routing status.
+
+The Sales maintenance queue owns readback of detached unresolved
+creates. It can bind a provider receipt to the exact retained
+intent after the tenant listing is removed. The same predicate
+also governs Portfolio admission for unresolved Sales rows.

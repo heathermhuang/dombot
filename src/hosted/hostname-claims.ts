@@ -7,7 +7,7 @@ export async function hostnameClaimsExist(db: D1Database): Promise<boolean> {
   return hasSqliteTable(db, 'public_hostname_claims');
 }
 
-const openHostingWorkspace = `w.enabled=1
+export const openHostingWorkspace = `w.enabled=1
   AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)`;
 const currentSalesHostname = `SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1
   AND s.workspace_id=?2 AND s.status NOT IN ('detaching','detached')
@@ -15,6 +15,7 @@ const currentSalesHostname = `SELECT 1 FROM sales_hostnames s WHERE s.hostname=?
 export const salesHostnameCreateIntentKey = 'hostnameCreateIntent';
 export const salesHostnameCreateIntentPath =
   '$.' + salesHostnameCreateIntentKey;
+export const unresolvedSalesHostnameCreation = `s.provider_id IS NULL AND json_type(s.plan,'${salesHostnameCreateIntentPath}') IS NOT NULL`;
 
 export async function canWriteSalesHostname(
   db: D1Database,
@@ -73,7 +74,7 @@ export async function claimHostname(
     AND (?4='portfolio' OR NOT EXISTS(SELECT 1 FROM portfolio_hostnames p WHERE p.hostname=?1 AND p.status!='detached'))
     AND (?4='sales' OR NOT EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND (
       s.status NOT IN ('detached','pending-proof') OR
-      (s.provider_id IS NULL AND json_type(s.plan,'${salesHostnameCreateIntentPath}') IS NOT NULL)
+      (${unresolvedSalesHostnameCreation})
     )))
     ON CONFLICT(hostname) DO UPDATE SET kind=excluded.kind,workspace_id=excluded.workspace_id,
       owner_key=excluded.owner_key,held=1,updated_at=excluded.updated_at

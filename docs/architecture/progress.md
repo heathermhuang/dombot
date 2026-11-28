@@ -2144,3 +2144,25 @@
   and later exposed the matching provider hostname. The owner
   plan route and scheduled maintenance left the result pending.
   Recovery for that detached row is next.
+
+## Detached Sales creation readback after listing deletion
+
+- Sales maintenance now uses the retained detached binding to
+  look up unresolved provider creates. It maintains the bounded
+  queue and retry schedule for empty or ambiguous readback.
+- A matching resource fills the provider ID only for the same
+  open workspace, listing, epoch, state and creation intent.
+  The fixture proves that the row stays detached, that the old
+  listing is unnecessary and that an owner can retain the
+  provider receipt on a later plan. A successful binding can
+  still be detached and receive a fresh plan through its
+  established path.
+- All 137 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 721 sources, 3,119 edges and
+  no cycles.
+- A separate diagnostic confirmed that activation stays pending
+  when the provider ID inherited from detached readback later
+  returns 404. The next batch will establish the correct
+  evidence boundary for that response.

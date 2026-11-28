@@ -1565,3 +1565,19 @@ carries the provider ID into the new plan. Lander and Portfolio
 admission preserve unresolved Sales ownership, even when tenant
 routing has been detached. Proven unsent work can clear its exact
 marker after the binding epoch advances.
+
+## A132. Sales maintenance resolves detached creates from the retained binding
+
+The existing bounded maintenance queue includes detached Sales
+rows with an unresolved creation intent. It observes the provider
+from the retained binding, including after listing deletion.
+Empty or ambiguous observations preserve the intent and retry
+schedule.
+
+A single matching resource can record its provider ID only if
+the workspace is still open and the workspace, listing, epoch,
+detached state and creation intent are still current. The row
+stays detached. Readback evidence remains private and the same
+binding can retain the observed ID when it is explicitly planned
+again. Ordinary detach of an already settled binding permits a
+fresh plan.

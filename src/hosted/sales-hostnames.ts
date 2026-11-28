@@ -3,9 +3,11 @@ import {
   claimHostname,
   canWriteSalesHostname,
   finishAcknowledgedSalesDetach,
+  openHostingWorkspace,
   rememberHostnameProvider,
   salesHostnameCreateIntentKey,
   salesHostnameCreateIntentPath,
+  unresolvedSalesHostnameCreation,
 } from './hostname-claims';
 import { managedHosts, operatorHosts } from '../shared/sales-managed-control';
 import { z } from 'zod';
@@ -51,8 +53,15 @@ const salesProviderHostnameSchema = z
   .passthrough();
 const pendingHostnameCreation =
   'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.';
+const detachedCreateReadbackKey = 'hostnameCreateDetachedReadback';
+const detachedCreateReadbackPath = '$.' + detachedCreateReadbackKey;
 
-/** Renew existing approved bindings and resume revocations of retained bindings. */
+function storedCreateIntent(plan: Record<string, unknown> | null) {
+  const intent = plan?.[salesHostnameCreateIntentKey];
+  return typeof intent === 'string' ? intent : null;
+}
+
+/** Renew existing approved bindings and reconcile retained revocations. */
 export async function refreshSalesHostnames(
   env: HostedEnv,
   fetcher?: typeof fetch,
@@ -69,19 +78,31 @@ export async function refreshSalesHostnames(
     .filter((name) => !!name && (!legacy.has(name) || policies.has(name)));
   const now = Date.now(),
     rows = await env.CONTROL_DB.prepare(
-      "SELECT h.* FROM sales_hostnames h JOIN workspaces w ON w.id=h.workspace_id WHERE (h.status='detaching' OR (h.hostname IN (SELECT value FROM json_each(?)) AND h.status IN ('active','checking-page','pending-dns','pending-tls'))) AND h.next_check_at<=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id) ORDER BY h.next_check_at LIMIT 20",
+      `SELECT s.* FROM sales_hostnames s JOIN workspaces w ON w.id=s.workspace_id
+       WHERE (s.status='detaching'
+         OR (s.status='detached' AND ${unresolvedSalesHostnameCreation})
+         OR (s.hostname IN (SELECT value FROM json_each(?)) AND s.status IN ('active','checking-page','pending-dns','pending-tls')))
+       AND s.next_check_at<=? AND ${openHostingWorkspace}
+       ORDER BY s.next_check_at LIMIT 20`,
     )
       .bind(JSON.stringify(names), now)
       .all<HostBinding>();
   const controller = new SalesHostnames(env, fetcher);
-  for (const row of rows.results) {
-    const claimed = await env.CONTROL_DB.prepare(
-      'UPDATE sales_hostnames SET next_check_at=? WHERE hostname=? AND epoch=? AND next_check_at<=? RETURNING hostname',
+  for (const queued of rows.results) {
+    const row = await env.CONTROL_DB.prepare(
+      `UPDATE sales_hostnames AS s SET next_check_at=?
+       WHERE s.hostname=? AND s.epoch=? AND s.next_check_at<=?
+       AND EXISTS(SELECT 1 FROM workspaces w WHERE w.id=s.workspace_id AND ${openHostingWorkspace})
+       RETURNING *`,
     )
-      .bind(now + 120_000, row.hostname, row.epoch, now)
-      .first();
-    if (!claimed) continue;
+      .bind(now + 120_000, queued.hostname, queued.epoch, now)
+      .first<HostBinding>();
+    if (!row) continue;
     try {
+      if (row.status === 'detached') {
+        await controller.reconcileDetachedCreation(row);
+        continue;
+      }
       if (row.status === 'detaching') {
         await controller.detach(
           row.workspace_id,
@@ -262,8 +283,10 @@ export class SalesHostnames {
       const r: Partial<HostBinding> = { ...row };
       delete r.challenge_hash;
       const plan = JSON.parse(row.plan);
-      if (plan && typeof plan === 'object')
+      if (plan && typeof plan === 'object') {
         delete plan[salesHostnameCreateIntentKey];
+        delete plan[detachedCreateReadbackKey];
+      }
       return { ...r, plan };
     });
   }
@@ -321,19 +344,24 @@ export class SalesHostnames {
       throw new Error(
         'The operator must renew the managed hostname observation.',
       );
-    const observedIntent = current
-      ? (JSON.parse(current.plan)?.[salesHostnameCreateIntentKey] ?? null)
+    const storedPlan: Record<string, unknown> | null = current
+      ? JSON.parse(current.plan)
       : null;
+    const observedIntent = storedCreateIntent(storedPlan);
     const unresolved = observedIntent && !current?.provider_id;
     const sameBinding =
       current?.workspace_id === workspace &&
       current.listing_id === listing &&
       current.domain === domain;
     const retainedIntent =
-      sameBinding && (unresolved || current.status !== 'detached')
+      sameBinding &&
+      source === 'sales' &&
+      (unresolved ||
+        current.status !== 'detached' ||
+        storedPlan?.[detachedCreateReadbackKey] === current.provider_id)
         ? observedIntent
         : null;
-    if ((unresolved || retainedIntent) && source === 'lander')
+    if (unresolved && source === 'lander')
       throw Error(
         'Review the retained Sales hostname setup before preparing a Lander connection.',
       );
@@ -425,6 +453,31 @@ export class SalesHostnames {
     if (exact.length > 1)
       throw Error('Provider hostname identity needs reconciliation.');
     return exact[0];
+  }
+  async reconcileDetachedCreation(row: HostBinding) {
+    if (row.status !== 'detached' || row.provider_id) return;
+    const intent = storedCreateIntent(JSON.parse(row.plan));
+    if (!intent) return;
+    const provider = await this.findProviderHostname(row.hostname);
+    if (!provider) return;
+    await this.env.CONTROL_DB.prepare(
+      `UPDATE sales_hostnames AS s SET provider_id=?,updated_at=?,plan=json_set(plan,'${detachedCreateReadbackPath}',?)
+       WHERE s.hostname=? AND s.workspace_id=? AND s.listing_id=? AND s.epoch=?
+       AND s.status='detached' AND ${unresolvedSalesHostnameCreation}
+       AND json_extract(s.plan,'${salesHostnameCreateIntentPath}')=?
+       AND EXISTS(SELECT 1 FROM workspaces w WHERE w.id=s.workspace_id AND ${openHostingWorkspace})`,
+    )
+      .bind(
+        provider.id,
+        Date.now(),
+        provider.id,
+        row.hostname,
+        row.workspace_id,
+        row.listing_id,
+        row.epoch,
+        intent,
+      )
+      .run();
   }
   /** One recheck per retained claim, including before routing cutover. */
   async recheckCertificate(
