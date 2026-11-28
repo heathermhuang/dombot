@@ -1905,3 +1905,23 @@
   Worker dry-runs passed. All four Web assets match `.132`. Both
   migration streams are unchanged, and the graph has 717 sources,
   3,101 import edges and no runtime or type-inclusive cycles.
+
+## Database-time publication deadlines
+
+- Ordinary Sales reviews that expire during preparation or reservation
+  cannot consume the review or publish the listing. The writer also
+  rejects a verified control observation that expires during reservation.
+- A shop review or member-control expiry stops the shop transaction.
+  A parent change-set expiry rolls back both Sales and owner-site
+  publication while leaving their receipts unused.
+- A separate compound fixture expired the parent while its Sales child
+  prepared. Both publications stayed uncommitted, but the still-valid
+  child called route reservation. Carrying the parent check to that
+  handoff is next.
+- Final Node 22 verification covered 93 files with 1,763 passes and one
+  default skip, including 109 native DNS tests. Engine `.134`
+  provenance, architecture, lint, typecheck, D1 lineage, security,
+  Relay, Demo, site and seven Worker dry-runs passed. All four Web
+  assets match `.133`. Both migration streams are unchanged, and the
+  graph has 718 sources, 3,106 import edges and no runtime or
+  type-inclusive cycles.

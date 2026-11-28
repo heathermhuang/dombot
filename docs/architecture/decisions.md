@@ -1385,3 +1385,16 @@ gateway.
 The running job can consume only its matching review. The manual
 review's expiry remains as originally stored. Existing Sales jobs and
 ordinary Sales publication retain their approval paths.
+
+## A121. Commit publication against the database deadline
+
+Sales reviews, shop reviews and parent change sets compare their
+persisted deadlines with the SQLite clock inside the write
+transaction. Sale publication also binds the observed ownership
+deadline. Shop publication rechecks the control deadlines of its
+members. The Sales writer checks its own review and current control
+before starting route reservation.
+
+A consumed ordinary Sales review still returns its existing receipt.
+The Lander publication path continues to use the active approved job
+and the pinned review without renewing manual expiry.

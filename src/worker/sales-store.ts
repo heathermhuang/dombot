@@ -1,3 +1,4 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import type { MarketPublicOffer } from '../shared/market-public-offer';
 import {
   saleRouteReservation,
@@ -581,14 +582,11 @@ export class SalesStore {
     }
     if (shop.revision !== expectedShopRevision)
       throw conflict('The shop changed. Review again.');
-    statements.push(
-      ...this.guard(
-        approval
-          ? 'EXISTS(SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND sealed=?)'
-          : 'EXISTS(SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND expires_at>?)',
-        [id, approval ? row.sealed : Date.now()],
-      ),
-    );
+    const activeReview =
+      'SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND sealed=?' +
+      (approval ? '' : ` AND expires_at>${SQLITE_NOW_MS}`);
+    const reviewArgs = [id, row.sealed];
+    statements.push(...this.guard(`EXISTS(${activeReview})`, reviewArgs));
     statements.push(
       ...this.guard(
         expectedShopRevision
@@ -625,6 +623,15 @@ export class SalesStore {
         throw conflict();
       if (this.reserveRoute) {
         await requireApproval();
+        if (
+          !(await this.db
+            .prepare(`${activeReview} AND ?>${SQLITE_NOW_MS}`)
+            .bind(...reviewArgs, o.controlExpiresAt)
+            .first())
+        )
+          throw conflict(
+            'The review or verified domain control expired or changed. Review the latest changes.',
+          );
         await this.reserveRoute({
           domain: item.after.domain,
           listing: item.id,
@@ -633,8 +640,13 @@ export class SalesStore {
       }
       statements.push(
         ...this.guard(
-          'EXISTS(SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=?)',
-          [item.id, item.revision, item.operationalRevision],
+          `EXISTS(SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=?) AND ?>${SQLITE_NOW_MS}`,
+          [
+            item.id,
+            item.revision,
+            item.operationalRevision,
+            o.controlExpiresAt,
+          ],
         ),
       );
       if (destination)

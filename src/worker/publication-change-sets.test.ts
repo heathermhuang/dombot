@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { aesGcmCipher } from '../core/storage/encrypted';
 import { deriveEncryptionKey } from './keys';
 import { PublicationStore } from './publication-store';
 import { SalesStore, type SaleObservation } from './sales-store';
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { PublicationChangeSets } from './publication-change-sets';
 import {
   emptyOwnerSite,
@@ -482,6 +483,69 @@ it('commits Sales and a profile in one batch and rolls them both back when recei
   await sets.commit(m.id, request.requestKey, input, observation, auth);
   expect((await sales.get(sale.id)).published).not.toBeNull();
 });
+it('rolls back both publications when the parent review expires before the batch', async () => {
+  const { revision } = await site();
+  const sale = emptySale('new.example', sourcePriceFingerprint(null));
+  const saleRevision = await sales.save(sale, null);
+  const request = publish(revision, {
+    sales: [{ id: sale.id, revision: saleRevision }],
+  });
+  const approved = await sets.prepare(request, input, observation, auth);
+  const before = await publication.published();
+  const { expires_at: deadline } = (await db
+    .prepare(
+      `UPDATE publication_change_sets SET expires_at=${SQLITE_NOW_MS}+1500 WHERE id=? RETURNING expires_at`,
+    )
+    .bind(approved.id)
+    .first<{ expires_at: number }>())!;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const atomic = sales.atomic.bind(sales);
+  const spy = vi
+    .spyOn(sales, 'atomic')
+    .mockImplementationOnce(async (statements) => {
+      entered.resolve();
+      await release.promise;
+      await atomic(statements);
+    });
+  const committing = sets.commit(
+    approved.id,
+    request.requestKey,
+    input,
+    observation,
+    auth,
+  );
+  try {
+    await Promise.race([
+      entered.promise,
+      committing.then(() => {
+        throw new Error('Expected the combined commit to pause.');
+      }),
+    ]);
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+    );
+    const clock = await db
+      .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+      .first<{ now: number }>();
+    expect(clock!.now).toBeGreaterThanOrEqual(deadline);
+    release.resolve();
+    await expect(committing).rejects.toMatchObject({ status: 409 });
+    expect((await sales.get(sale.id)).published).toBeNull();
+    expect(await publication.published()).toEqual(before);
+    expect(await sets.receipt(approved.id, request.requestKey)).toBeNull();
+    expect(
+      await db
+        .prepare('SELECT consumed_at,receipt FROM sales_reviews WHERE id=?')
+        .bind(approved.salesReviewId)
+        .first(),
+    ).toEqual({ consumed_at: null, receipt: null });
+  } finally {
+    release.resolve();
+    await Promise.allSettled([committing]);
+    spy.mockRestore();
+  }
+}, 12000);
 it('rejects changed operational state through an existing standalone Sales writer', async () => {
   const { revision } = await site(),
     sale = emptySale('new.example', sourcePriceFingerprint(null)),

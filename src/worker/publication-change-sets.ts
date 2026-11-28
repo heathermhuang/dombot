@@ -1,3 +1,4 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { sha256Hex } from '../shared/sha256';
 import { z } from 'zod';
 import {
@@ -464,8 +465,8 @@ export class PublicationChangeSets {
         [generation],
       ),
       ...this.sales.guard(
-        'EXISTS(SELECT 1 FROM publication_change_sets WHERE id=? AND request_key=? AND consumed_at IS NULL AND expires_at>?)',
-        [id, key, Date.now()],
+        `EXISTS(SELECT 1 FROM publication_change_sets WHERE id=? AND request_key=? AND consumed_at IS NULL AND expires_at>${SQLITE_NOW_MS})`,
+        [id, key],
       ),
     ];
     if (m.salesReviewId) {

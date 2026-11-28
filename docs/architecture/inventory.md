@@ -413,3 +413,7 @@ Restore continues to use the retained recovery record.
 Automatic Lander publication supplies its active approval to the Sales
 commit. The Lander job owns the evidence for its lease, phase and
 digests. Sales owns review matching, publication and receipt storage.
+
+The Worker SQLite clock expression is shared by publication, Lander and
+inquiry admission. Sales, shop and parent publication guards determine
+whether their persisted deadlines are active when the batch runs.

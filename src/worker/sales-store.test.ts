@@ -39,6 +39,7 @@ import { emptyDraft } from '../shared/publication';
 import { emptyOwnerSite } from '../shared/owner-site';
 import { aesGcmCipher } from '../core/storage/encrypted';
 import { deriveEncryptionKey } from './keys';
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 
 let mf: Miniflare, db: D1Database, store: SalesStore, inbox: SalesInquiryStore;
 const root = new Uint8Array(32).fill(9);
@@ -121,6 +122,15 @@ beforeEach(async () => {
     ].map((t) => db.prepare(`DELETE FROM ${t}`)),
   );
 });
+async function waitForDeadline(deadline: number) {
+  await new Promise<void>((resolve) =>
+    setTimeout(resolve, Math.max(25, deadline - Date.now() + 25)),
+  );
+  const clock = await db
+    .prepare(`SELECT ${SQLITE_NOW_MS} AS now`)
+    .first<{ now: number }>();
+  expect(clock!.now).toBeGreaterThanOrEqual(deadline);
+}
 async function live(name = 'fixture.example') {
   const draft = emptySale(name, sourcePriceFingerprint(price));
   const revision = await store.save(draft, null);
@@ -461,6 +471,82 @@ describe('sales transaction and privacy boundary', () => {
     const receipt = await store.publish(review.id, observation);
     expect(await store.publish(review.id, observation)).toEqual(receipt);
   });
+  it.each([
+    ['review', 'before reservation'],
+    ['review', 'during reservation'],
+    ['control', 'during reservation'],
+  ] as const)(
+    'leaves publication uncommitted when the %s expires %s',
+    async (authority, stage) => {
+      const draft = emptySale('fixture.example', sourcePriceFingerprint(price));
+      const revision = await store.save(draft, null);
+      const review = await store.prepare(
+        [{ id: draft.id, revision }],
+        observation,
+      );
+      const original = await store.get(draft.id);
+      const { deadline } = (await db
+        .prepare(`SELECT ${SQLITE_NOW_MS}+1500 AS deadline`)
+        .first<{ deadline: number }>())!;
+      const reviewExpiry = authority === 'review' ? deadline : review.expiresAt;
+      if (authority === 'review')
+        await db
+          .prepare('UPDATE sales_reviews SET expires_at=? WHERE id=?')
+          .bind(reviewExpiry, review.id)
+          .run();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const pause = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const reserve = vi.fn(async () => {
+        if (stage === 'during reservation') await pause();
+      });
+      const publication = new SalesStore(db, store.cipher, store.root, reserve);
+      const pending = publication.publish(review.id, async () => {
+        if (stage === 'before reservation') await pause();
+        return authority === 'review'
+          ? observation()
+          : { ...observation(), controlExpiresAt: deadline };
+      });
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected publication to pause.');
+          }),
+        ]);
+        await waitForDeadline(deadline);
+        release.resolve();
+        await expect(pending).rejects.toMatchObject({ status: 409 });
+        expect(reserve).toHaveBeenCalledTimes(
+          stage === 'before reservation' ? 0 : 1,
+        );
+        expect(await store.get(draft.id)).toMatchObject({
+          published: null,
+          operationalRevision: original.operationalRevision,
+          availability: original.availability,
+        });
+        expect(
+          await db
+            .prepare(
+              'SELECT consumed_at,receipt,expires_at FROM sales_reviews WHERE id=?',
+            )
+            .bind(review.id)
+            .first(),
+        ).toEqual({
+          consumed_at: null,
+          receipt: null,
+          expires_at: reviewExpiry,
+        });
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
+    },
+    12000,
+  );
   it('pause and expired control suppress public reads immediately', async () => {
     const p = await live(),
       saved = await store.get(p.id);
@@ -1384,7 +1470,7 @@ describe('sales recovery and isolation regressions', () => {
     expect((await app.request(owner, undefined, env)).status).toBe(200);
     expect(hydrations).toBe(1);
   });
-  it('returns recognizable kept, added and removed names in the exact shop review', async () => {
+  it('returns recognizable terms and checks shop review and control expiry at commit', async () => {
     const kept = await live('kept.example'),
       added = await live('added.example'),
       removed = await live('removed.example');
@@ -1451,7 +1537,93 @@ describe('sales recovery and isolation regressions', () => {
       { id: removed.id, domain: 'removed.example' },
     ]);
     expect(JSON.stringify(review)).not.toContain('SECRET_FLOOR');
-  });
+    const publishShop = async () => {
+      const request = new Request(
+        'https://fixture.example/sales/shop/publications',
+        {
+          method: 'POST',
+          headers: {
+            Origin: 'https://fixture.example',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ reviewId: review.id }),
+        },
+      );
+      request.headers.set(
+        'x-dombot-gateway-proof',
+        await signGatewayRequest(key, workspace, 'seller', request, {
+          purpose: 'sales-owner',
+          recipientVerified: true,
+        }),
+      );
+      return app.request(request, undefined, env);
+    };
+
+    const atomic = SalesStore.prototype.atomic;
+    for (const expires of ['review', 'control'] as const) {
+      const cutoff = await db
+        .prepare(`SELECT ${SQLITE_NOW_MS} + 1500 AS expires_at`)
+        .first<{ expires_at: number }>();
+      const deadline = cutoff!.expires_at;
+      const expire =
+        expires === 'review'
+          ? db
+              .prepare('UPDATE sales_shop_reviews SET expires_at=? WHERE id=?')
+              .bind(deadline, review.id)
+          : db
+              .prepare('UPDATE sale_drafts SET control_expires_at=? WHERE id=?')
+              .bind(deadline, kept.id);
+      await expire.run();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(SalesStore.prototype, 'atomic')
+        .mockImplementationOnce(async function (this: SalesStore, statements) {
+          entered.resolve();
+          await release.promise;
+          await atomic.call(this, statements);
+        });
+      const committing = publishShop();
+      try {
+        await Promise.race([
+          entered.promise,
+          committing.then(() => {
+            throw new Error('Expected the shop commit to pause.');
+          }),
+        ]);
+        await waitForDeadline(deadline);
+        release.resolve();
+        expect((await committing).status).toBe(409);
+        expect(
+          await db
+            .prepare('SELECT consumed_at FROM sales_shop_reviews WHERE id=?')
+            .bind(review.id)
+            .first(),
+        ).toEqual({ consumed_at: null });
+        expect((await store.shop()).published).toEqual(prior);
+        // Keep the unrelated deadline live for the next transaction.
+        if (expires === 'review')
+          await db
+            .prepare('UPDATE sales_shop_reviews SET expires_at=? WHERE id=?')
+            .bind(Date.now() + 60_000, review.id)
+            .run();
+        else
+          await db
+            .prepare('UPDATE sale_drafts SET control_expires_at=? WHERE id=?')
+            .bind(Date.now() + 60_000, kept.id)
+            .run();
+      } finally {
+        release.resolve();
+        await Promise.allSettled([committing]);
+        spy.mockRestore();
+      }
+    }
+    expect((await publishShop()).status).toBe(200);
+    expect((await store.shop()).published?.listingIds).toEqual([
+      kept.id,
+      added.id,
+    ]);
+  }, 12000);
   it('shop filters and CSV recheck availability and exclude unpublished names', async () => {
     const a = await live('one.example'),
       b = await live('two.example'),

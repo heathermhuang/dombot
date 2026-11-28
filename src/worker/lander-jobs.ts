@@ -1,3 +1,4 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { z } from 'zod';
 import { revisedCertificatePlan } from './lander-certificate-review';
 import { toUnicode } from '../shared/domain-name';
@@ -550,8 +551,7 @@ export class LanderJobs {
     if (!r) return;
     const p = await this.store.open(r.sealed, payloadSchema),
       j = await this.job(r.job_id);
-    const leaseQuery =
-      "SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND j.state IN ('preparing','running','restoring') AND j.state=?";
+    const leaseQuery = `SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>${SQLITE_NOW_MS} AND j.state IN ('preparing','running','restoring') AND j.state=?`;
     const leaseArgs = [r.job_id, r.ordinal, r.generation, lease, j.state];
     const readLease = () =>
       this.store.db.prepare(leaseQuery).bind(...leaseArgs);

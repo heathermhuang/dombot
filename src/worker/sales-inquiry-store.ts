@@ -1,3 +1,4 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { encodeHex } from '../shared/hex';
 import {
   buyerDetailsSchema,
@@ -368,7 +369,7 @@ export class SalesInquiryStore {
       try {
         await this.sales.atomic([
           ...this.sales.guard(
-            "EXISTS(SELECT 1 FROM sales_tokens t JOIN sales_leads l ON l.id=t.lead_id WHERE t.token_hash=? AND t.purpose='verify' AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND l.verification='pending' AND l.status!='spam')",
+            `EXISTS(SELECT 1 FROM sales_tokens t JOIN sales_leads l ON l.id=t.lead_id WHERE t.token_hash=? AND t.purpose='verify' AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>${SQLITE_NOW_MS} AND l.verification='pending' AND l.status!='spam')`,
             [hash],
           ),
           this.db
@@ -673,7 +674,7 @@ export class SalesInquiryStore {
     const statements = [
       ...(emailGrant
         ? this.sales.guard(
-            "EXISTS(SELECT 1 FROM sales_tokens WHERE token_hash=? AND lead_id=? AND purpose=? AND grant_id=? AND revoked_at IS NULL AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)) AND EXISTS(SELECT 1 FROM sales_leads WHERE id=? AND verification='verified' AND status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))",
+            `EXISTS(SELECT 1 FROM sales_tokens WHERE token_hash=? AND lead_id=? AND purpose=? AND grant_id=? AND revoked_at IS NULL AND expires_at>${SQLITE_NOW_MS}) AND EXISTS(SELECT 1 FROM sales_leads WHERE id=? AND verification='verified' AND status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})`,
             [
               emailGrant.tokenHash,
               id,
@@ -1067,7 +1068,7 @@ export class SalesInquiryStore {
       try {
         await this.sales.atomic([
           ...this.sales.guard(
-            "EXISTS(SELECT 1 FROM sales_outbox o JOIN sales_leads l ON l.id=o.lead_id WHERE o.id=? AND o.state='leased' AND o.lease_token=? AND o.lease_expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND o.claimed_at IS NULL AND l.verification='verified' AND l.status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))",
+            `EXISTS(SELECT 1 FROM sales_outbox o JOIN sales_leads l ON l.id=o.lead_id WHERE o.id=? AND o.state='leased' AND o.lease_token=? AND o.lease_expires_at>${SQLITE_NOW_MS} AND o.claimed_at IS NULL AND l.verification='verified' AND l.status!='spam') AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})`,
             [
               id,
               lease,

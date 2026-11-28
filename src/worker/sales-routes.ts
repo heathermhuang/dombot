@@ -1,3 +1,4 @@
+import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import { journeyReady } from './sales-journey';
 import {
   marketOffersFor,
@@ -740,15 +741,15 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
     );
     const statements = [
       ...db.guard(
-        "EXISTS(SELECT 1 FROM sales_shop WHERE id='main' AND revision=?) AND EXISTS(SELECT 1 FROM sales_shop_reviews WHERE id=? AND consumed_at IS NULL)",
-        [row.revision, v.reviewId],
+        `EXISTS(SELECT 1 FROM sales_shop WHERE id='main' AND revision=?) AND EXISTS(SELECT 1 FROM sales_shop_reviews WHERE id=? AND sealed=? AND consumed_at IS NULL AND expires_at>${SQLITE_NOW_MS})`,
+        [row.revision, v.reviewId, row.sealed],
       ),
     ];
     for (const term of review.terms)
       statements.push(
         ...db.guard(
-          "EXISTS(SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.id=? AND p.revision=? AND d.availability='available' AND d.control_expires_at>?)",
-          [term.id, term.revision, Date.now()],
+          `EXISTS(SELECT 1 FROM published_sales p JOIN sale_drafts d ON d.id=p.id WHERE p.id=? AND p.revision=? AND d.availability='available' AND d.control_expires_at>${SQLITE_NOW_MS})`,
+          [term.id, term.revision],
         ),
       );
     statements.push(
