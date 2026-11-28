@@ -72,6 +72,7 @@ beforeAll(async () => {
 afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   for (const t of [
+    'closure_requests',
     'notification_preferences',
     'notification_attempts',
     'notification_unsubscribe',
@@ -352,6 +353,129 @@ it('settles a pending record already acknowledged by an older gateway', async ()
   expect(fetch).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each([
+  'opt-out',
+  'closure',
+  'address change',
+  'verification loss',
+  'preparation change',
+] as const)(
+  'suppresses notification delivery when %s invalidates send admission',
+  async (change) => {
+    const send = await configureReceiptRecovery(true);
+    const id = crypto.randomUUID(),
+      lease = crypto.randomUUID();
+    const acknowledgements: unknown[] = [];
+    let claimed = false;
+    if (change === 'preparation change')
+      await db.exec(
+        "CREATE TRIGGER fixture_preparation_optout AFTER INSERT ON notification_unsubscribe BEGIN UPDATE notification_preferences SET revision='fixture-late-revision' WHERE workspace_id=NEW.workspace_id; END;",
+      );
+    env.WORKSPACE_0 = {
+      fetch: async (remote: Request) => {
+        const path = new URL(remote.url).pathname;
+        if (path.endsWith('/lease'))
+          return Response.json({
+            item: {
+              id,
+              lease,
+              mail: {
+                kind: 'weekly',
+                count: 1,
+                at: Date.now(),
+                rows: [
+                  {
+                    domain: 'sample.example',
+                    date: '2026-12-01',
+                    autoRenew: false,
+                    stale: false,
+                    imported: false,
+                    observedAt: Date.now(),
+                    price: null,
+                    account: 'Sample',
+                    failure: null,
+                  },
+                ],
+              },
+            },
+          });
+        if (path.endsWith('/claim')) {
+          claimed = true;
+          if (change === 'opt-out') {
+            const revision = await db
+              .prepare(
+                'SELECT revision FROM notification_preferences WHERE workspace_id=?',
+              )
+              .bind(workspace)
+              .first('revision');
+            const changed = await request('/account/notifications', 'PATCH', {
+              revision,
+              preferences: {
+                ...notificationDefaults,
+                renewalReminders: false,
+                weeklyOverview: false,
+              },
+            });
+            expect(changed.status).toBe(200);
+          } else if (change === 'closure') {
+            await db
+              .prepare(
+                'INSERT INTO closure_requests(workspace_id,user_id,requested_at,purge_after) VALUES(?,?,?,?)',
+              )
+              .bind(workspace, user, Date.now(), Date.now() + 86400_000)
+              .run();
+          } else if (change === 'address change') {
+            await db
+              .prepare('UPDATE users SET email=? WHERE id=?')
+              .bind('changed@example.com', user)
+              .run();
+          } else if (change === 'verification loss') {
+            await db
+              .prepare(
+                'DELETE FROM sales_verified_recipients WHERE workspace_id=?',
+              )
+              .bind(workspace)
+              .run();
+          }
+        }
+        if (path.endsWith('/ack')) acknowledgements.push(await remote.json());
+        return Response.json({ ok: true });
+      },
+    } as Fetcher;
+    try {
+      await drainNotificationWorkspace(env, workspace);
+      expect(claimed).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      expect(acknowledgements).toEqual([
+        { id, lease, state: 'suppressed', receipt: null },
+      ]);
+      expect(
+        await db
+          .prepare(
+            'SELECT state,ack_state,provider_receipt FROM notification_attempts WHERE envelope_id=?',
+          )
+          .bind(id)
+          .first(),
+      ).toEqual({
+        state: 'suppressed',
+        ack_state: 'acknowledged',
+        provider_receipt: null,
+      });
+      expect(
+        await db
+          .prepare(
+            'SELECT last_weekly_at FROM notification_preferences WHERE workspace_id=?',
+          )
+          .bind(workspace)
+          .first('last_weekly_at'),
+      ).toBeNull();
+    } finally {
+      if (change === 'preparation change')
+        await db.exec('DROP TRIGGER fixture_preparation_optout');
+    }
+  },
+);
 
 it('backs off failed acknowledgement transport and settles other saved receipts', async () => {
   const send = await configureReceiptRecovery(false);

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
-import { recipientStatus, recipientEmailHash } from './verified-recipient';
+import { recipientEmailHash } from './verified-recipient';
 import {
   notificationPreferencesSchema,
   nextDailySlot,
@@ -14,6 +14,23 @@ import {
   getNotificationPreferences,
   notificationUnsubscribeUrl,
 } from './notification-preferences';
+
+const notificationFrom = 'accounts@mail.domains.domains';
+const notificationRecipient = `SELECT u.email FROM notification_preferences p
+  JOIN workspaces w ON w.id=p.workspace_id
+  JOIN users u ON u.workspace_id=w.id
+  JOIN sales_verified_recipients r ON r.workspace_id=p.workspace_id AND r.email_hash=p.email_hash
+  WHERE p.workspace_id=? AND p.revision=? AND p.email_hash=? AND w.enabled=1
+    AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)`;
+
+function notificationSender(env: HostedEnv) {
+  return env.NOTIFICATION_POLICY_ENABLED === 'true' &&
+    env.NOTIFICATION_MAIL_ENABLED === 'true' &&
+    env.EMAIL_DELIVERY_VERIFIED === 'true' &&
+    env.EMAIL_FROM === notificationFrom
+    ? env.EMAIL
+    : undefined;
+}
 
 /** Persist work for the scheduler, which owns send leases and retry checkpoints. */
 export async function wakeNotificationWorkspace(
@@ -246,31 +263,21 @@ export async function drainNotificationWorkspace(
   env: HostedEnv,
   workspace: string,
 ) {
-  if (
-    env.NOTIFICATION_POLICY_ENABLED !== 'true' ||
-    env.NOTIFICATION_MAIL_ENABLED !== 'true' ||
-    env.EMAIL_DELIVERY_VERIFIED !== 'true' ||
-    !env.EMAIL ||
-    env.EMAIL_FROM !== 'accounts@mail.domains.domains'
-  )
-    return;
+  if (!notificationSender(env)) return;
   const saved = await getNotificationPreferences(env, workspace);
   if (!saved) return;
   const prefs = notificationPreferencesSchema.parse(
     JSON.parse(saved.preferences),
   );
   if (!prefs.renewalReminders && !prefs.weeklyOverview) return;
-  const owner = await env.CONTROL_DB.prepare(
-    'SELECT u.email FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE w.id=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)',
-  )
-    .bind(workspace)
+  const authority = [workspace, saved.revision, saved.email_hash];
+  const owner = await env.CONTROL_DB.prepare(notificationRecipient)
+    .bind(...authority)
     .first<{ email: string }>();
-  if (
-    !owner ||
-    recipientEmailHash(env, owner.email) !== saved.email_hash ||
-    !(await recipientStatus(env, workspace, owner.email)).verified
-  )
+  if (!owner || recipientEmailHash(env, owner.email) !== saved.email_hash)
     return;
+  const exactRecipient = `${notificationRecipient} AND u.email=?`;
+  const recipientArgs = [...authority, owner.email];
   const weeklyInFlight = saved.weekly_envelope_id
     ? await env.CONTROL_DB.prepare(
         "SELECT 1 FROM notification_attempts WHERE workspace_id=? AND envelope_id=? AND state IN ('sending','unknown','accepted','acknowledged') LIMIT 1",
@@ -300,13 +307,10 @@ export async function drainNotificationWorkspace(
     })
     .parse(await leased.json());
   if (!item) return;
-  const latest = await getNotificationPreferences(env, workspace);
-  const active = await env.CONTROL_DB.prepare(
-    'SELECT id FROM workspaces WHERE id=? AND enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests WHERE workspace_id=?)',
-  )
-    .bind(workspace, workspace)
+  const active = await env.CONTROL_DB.prepare(exactRecipient)
+    .bind(...recipientArgs)
     .first();
-  if (!active || latest?.revision !== saved.revision) {
+  if (!active) {
     await notificationInternal(env, workspace, 'ack', {
       id: item.id,
       lease: item.lease,
@@ -338,8 +342,9 @@ export async function drainNotificationWorkspace(
   );
   try {
     const guard = env.CONTROL_DB.prepare(
-      "INSERT INTO notification_cas_guard(id,ok) SELECT 'admission',CASE WHEN EXISTS(SELECT 1 FROM notification_preferences p JOIN workspaces w ON w.id=p.workspace_id WHERE p.workspace_id=? AND p.revision=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests WHERE workspace_id=p.workspace_id)) THEN 1 ELSE 0 END ON CONFLICT(id) DO UPDATE SET ok=excluded.ok",
-    ).bind(workspace, saved.revision);
+      `INSERT INTO notification_cas_guard(id,ok) SELECT 'admission',CASE WHEN EXISTS(${exactRecipient}) THEN 1 ELSE 0 END
+       ON CONFLICT(id) DO UPDATE SET ok=excluded.ok`,
+    ).bind(...recipientArgs);
     if (item.mail.kind === 'urgent')
       await env.CONTROL_DB.batch([guard, attempt]);
     else
@@ -388,24 +393,34 @@ export async function drainNotificationWorkspace(
     unsubscribe,
     item.id,
   );
-  let state: NotificationOutcome = 'unknown',
+  const ready = await env.CONTROL_DB.prepare(
+    `${exactRecipient} AND EXISTS(
+       SELECT 1 FROM notification_attempts a WHERE a.attempt_id=? AND a.workspace_id=w.id
+         AND a.envelope_id=? AND a.lease_token=? AND a.state='sending')`,
+  )
+    .bind(...recipientArgs, attemptId, item.id, item.lease)
+    .first();
+  const sender = ready && notificationSender(env);
+  let state: NotificationOutcome = 'suppressed',
     receipt: string | null = null;
-  try {
-    const result = await env.EMAIL.send({
-      from: { email: env.EMAIL_FROM, name: 'domains.domains' },
-      to: owner.email,
-      ...content,
-      headers: {
-        'List-Unsubscribe': `<${unsubscribe}>`,
-        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-        'X-Notification-ID': attemptId,
-        'X-Auto-Response-Suppress': 'All',
-      },
-    });
-    state = 'accepted';
-    receipt = result.messageId;
-  } catch (error) {
-    state = notificationFailure(error);
+  if (sender) {
+    try {
+      const result = await sender.send({
+        from: { email: notificationFrom, name: 'domains.domains' },
+        to: owner.email,
+        ...content,
+        headers: {
+          'List-Unsubscribe': `<${unsubscribe}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          'X-Notification-ID': attemptId,
+          'X-Auto-Response-Suppress': 'All',
+        },
+      });
+      state = 'accepted';
+      receipt = result.messageId;
+    } catch (error) {
+      state = notificationFailure(error);
+    }
   }
   const recordedAt = Date.now();
   await env.CONTROL_DB.batch([

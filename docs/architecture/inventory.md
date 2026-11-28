@@ -555,3 +555,7 @@ The hosted notification ledger owns provider evidence and the
 pending acknowledgement queue. A separate scheduled pass
 reconciles exact attempts against tenants while the send path
 retains preference, recipient and budget checks.
+
+The hosted notification dispatcher owns recipient admission
+through the provider boundary. Selection, reservation and the
+final send check use the same recipient and workspace predicate.

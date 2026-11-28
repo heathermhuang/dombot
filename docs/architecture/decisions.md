@@ -1849,3 +1849,15 @@ not prevent acknowledgement recovery. Transport failures keep
 their receipt pending with a five-minute delay. Explicit tenant
 rejection is retained as a separate resolution. No recovery path
 opens a delivery claim or calls the provider.
+
+## A151. Portfolio notification send admission follows current recipient authority
+
+The gateway uses one recipient predicate at selection, attempt
+reservation and final provider admission. It binds the reviewed
+preference revision, current owner address, verified recipient
+hash and open workspace. The final read follows tenant claim
+and message preparation and includes the exact sending attempt.
+
+A lost admission records known suppression on the attempt and
+uses the existing tenant acknowledgement workflow. The weekly
+delivery checkpoint advances on provider acceptance.

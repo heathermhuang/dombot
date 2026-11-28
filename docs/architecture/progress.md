@@ -2549,3 +2549,22 @@
 - A separate local fixture changed preferences during the tenant
   claim and still reached the provider stub. The work queue
   records the remaining send admission check.
+
+## Hosted portfolio notification admission reaches the provider boundary
+
+- One control query checks the current owner, verified recipient,
+  preference revision and open workspace. The gateway reuses
+  it at selection, reservation and after tenant claim and
+  unsubscribe link preparation. The final check includes the
+  exact attempt.
+- Opt-out, closure, address change, lost verification and a
+  preference update during preparation all suppress delivery.
+  The gateway records the suppression and acknowledges it
+  in the tenant. The weekly acceptance checkpoint remains unset.
+- The 33 notification tests passed. Architecture, typecheck,
+  lint, D1 lineage and the gateway Worker dry-run passed.
+  The `.149` tenant engine verified unchanged. This adds
+  no migration.
+- Two separate Sales mail fixtures still reached the provider
+  stub after closure and after recipient verification was
+  removed during claim. Those cases are in the work queue.
