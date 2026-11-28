@@ -312,10 +312,12 @@ function qualifiedDomainDates<T extends Partial<Domain>>(
 
 // Cache one client per account so we don't rebuild it on every call.
 type RegistrarFetchScope = (admit: () => Promise<void>) => typeof fetch;
-interface ConnectedRegistrarClient {
+interface RegistrarClientBinding {
   client: RegistrarClient;
-  fingerprint: string;
   scopedFetch?: RegistrarFetchScope;
+}
+interface ConnectedRegistrarClient extends RegistrarClientBinding {
+  fingerprint: string;
 }
 const clients = new Map<string, ConnectedRegistrarClient>();
 type InventorySyncOutcome = 'discarded' | RegistrarObservation | undefined;
@@ -996,18 +998,32 @@ function connectedRegistrar(
   const previous = clients.get(account.id);
   if (previous?.fingerprint === fingerprint) return previous;
   if (previous) invalidateAccount(account.id);
+  const connected = {
+    ...buildAccountClient(name, credentials, account.id, proxy),
+    fingerprint,
+  };
+  clients.set(account.id, connected);
+  return connected;
+}
+
+function buildAccountClient(
+  name: RegistrarName,
+  credentials: RegistrarCredentials,
+  accountId: string,
+  proxy: ProxyRoute | null,
+): RegistrarClientBinding {
   const { provider, scopedFetch } = buildProvider(
     name,
     credentials,
-    account.id,
+    accountId,
     proxy,
   );
-  const client = new RegistrarClient(
-    protectRegistrar(provider, accountSecrets(account.id, proxy)),
-  );
-  const connected = { client, fingerprint, scopedFetch };
-  clients.set(account.id, connected);
-  return connected;
+  return {
+    client: new RegistrarClient(
+      protectRegistrar(provider, accountSecrets(accountId, proxy)),
+    ),
+    scopedFetch,
+  };
 }
 
 /** Verify the host-managed route without changing a saved customer override,
@@ -1018,24 +1034,26 @@ export async function testRegistrarAccount(
   managedRoute = false,
 ) {
   if (!managedRoute)
-    return getRegistrarClient(name, accountId).testConnection();
+    return readConnectedRegistrar(name, accountId, (client, options) =>
+      client.testConnection(options),
+    );
   const account = resolveAccount(name, accountId);
   requireActive(account);
   const proxy = managedProxyFor(name);
   if (!proxy)
     throw new Error('No managed connection is configured for this registrar.');
-  const client = new RegistrarClient(
-    protectRegistrar(
-      buildProvider(
-        name,
-        resolveCredentials(name, account.id),
-        account.id,
-        proxy,
-      ).provider,
-      accountSecrets(account.id, proxy),
-    ),
+  const client = buildAccountClient(
+    name,
+    resolveCredentials(name, account.id),
+    account.id,
+    proxy,
   );
-  return client.testConnection({ retries: 0 });
+  const connection = await authorizeRegistrarClient(account.id, client);
+  return readOnRegistrarConnection(
+    connection,
+    (managed, options) => managed.testConnection(options),
+    { retries: 0 },
+  );
 }
 
 /** Every string that must never appear in this account's diagnostics. */
@@ -2992,7 +3010,18 @@ export async function prepareDomainControlConnection(
   accountId: string,
   admission?: DomainControlAdmission,
 ): Promise<DomainControlConnection> {
-  const { client, scopedFetch } = connectedRegistrar(registrar, accountId);
+  return authorizeRegistrarClient(
+    accountId,
+    connectedRegistrar(registrar, accountId),
+    admission,
+  );
+}
+
+async function authorizeRegistrarClient(
+  accountId: string,
+  { client, scopedFetch }: RegistrarClientBinding,
+  admission?: DomainControlAdmission,
+): Promise<DomainControlConnection> {
   const authority = await captureRegistrarConnection(accountId);
   const changed = () =>
     new Error(

@@ -172,3 +172,26 @@ it.each([
     expect(await store.list('registrar-details')).toEqual({});
   },
 );
+
+it.each(['before dispatch', 'during reply'] as const)(
+  'rejects the MCP registrar diagnostic when disabled %s',
+  async (stage) => {
+    const fetch = vi.fn(async () => {
+      await store.put('registrars', 'disabled', ['gandi']);
+      return Response.json([]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    if (stage === 'before dispatch')
+      await store.put('registrars', 'disabled', ['gandi']);
+    const result = await call('registrar_test', { accountId: 'gandi' });
+    expect(result).toMatchObject({
+      error: true,
+      text: expect.stringMatching(
+        stage === 'before dispatch'
+          ? /disabled.*No operation was sent/
+          : /connection changed while reading/i,
+      ),
+    });
+    expect(fetch).toHaveBeenCalledTimes(stage === 'before dispatch' ? 0 : 1);
+  },
+);

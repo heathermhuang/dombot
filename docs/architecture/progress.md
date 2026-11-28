@@ -1585,3 +1585,25 @@
   dry-runs passed. All four Web assets match `.117`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,074
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for connected-account diagnostics
+
+- Two-Worker Web and synthetic MCP fixtures deny an unsent diagnostic
+  after disablement and withhold replies revoked during the request.
+  Credential replacement invalidates the Web reply; a label-only rename
+  preserves it.
+- The managed-proxy diagnostic uses the same account authority. Tests
+  preserve the saved override and cached client, use the selected
+  managed route, and preserve a provider failure for a current account.
+  A new candidate can still be verified and published while the
+  registrar's default account is disabled.
+- A separate saved-route probe paused a Namecheap diagnostic after its
+  send, saved a replacement proxy through the Core API and received a
+  success from the old route. The next diagnostic used the new route.
+  Binding connection authority to the route is the next scope.
+- Final Node 22 verification passed 1,182 tests across 61 files with
+  one default skip. Engine `.120` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.119`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,074
+  import edges and no runtime or type-inclusive cycles.

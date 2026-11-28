@@ -16,6 +16,7 @@ import {
 import {
   configureStore,
   flushWrites,
+  getStore,
   hydrateStores,
 } from '../storage/namespace';
 import { MemoryDocStore } from '../storage/doc-store';
@@ -580,6 +581,62 @@ describe('host-managed registrar defaults', () => {
       expect(getRegistrarClient(name)).toBe(client);
     },
   );
+
+  it.each(['before dispatch', 'during reply'] as const)(
+    'rejects a revoked managed-route diagnostic %s without switching the saved route',
+    async (stage) => {
+      const custom = {
+        url: 'https://own:password@1.1.1.1:8080/',
+        egressIp: '1.0.0.1',
+      };
+      await saveProxyProfile(custom);
+      await saveRegistrarCredentials('namecheap', credentials, undefined, true);
+      const client = getRegistrarClient('namecheap');
+      const disable = () =>
+        getStore().put('registrars', 'disabled', ['namecheap']);
+      transport.mockClear();
+      transport.mockImplementation(async () => {
+        await disable();
+        return new Response(xml);
+      });
+      if (stage === 'before dispatch') await disable();
+      await expect(
+        testRegistrarAccount('namecheap', undefined, true),
+      ).rejects.toThrow(
+        stage === 'before dispatch'
+          ? /disabled.*No operation was sent/
+          : /connection changed while reading/i,
+      );
+      expect(transport).toHaveBeenCalledTimes(
+        stage === 'before dispatch' ? 0 : 1,
+      );
+      if (stage === 'during reply')
+        expect(transport.mock.calls[0][0]).toEqual(proxy);
+      expect(getRegistrarClient('namecheap')).toBe(client);
+      expect(getProxyProfile()).toMatchObject(custom);
+    },
+  );
+
+  it('can verify and publish candidate credentials while the default account is disabled', async () => {
+    await getStore().put('registrars', 'disabled', ['namecheap']);
+    await hydrateStores();
+    transport.mockImplementation(async () => new Response(xml));
+    const result = await connectRegistrarAccount(
+      'namecheap',
+      credentials,
+      'Candidate',
+    );
+    expect(result).toMatchObject({
+      success: true,
+      account: { registrar: 'namecheap', label: 'Candidate' },
+    });
+    expect(result.success && result.account.id).not.toBe('namecheap');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0]).toEqual(proxy);
+    expect(await getStore().get('registrars', 'disabled')).toEqual([
+      'namecheap',
+    ]);
+  });
 
   it('rejects a managed test when the route is unavailable, without falling back to the override', async () => {
     await saveRegistrarCredentials('namecheap', credentials);

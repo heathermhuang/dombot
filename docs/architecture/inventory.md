@@ -345,3 +345,7 @@ Live inventory and detail fallbacks delegate to the registrar service.
 The read and mutation paths share the request scope and its per-send
 admission. Domain listing keeps registrar metadata and registry date
 qualification outside the MCP transport.
+
+The registrar service owns saved and host-managed connection diagnostics.
+The latter binds a temporary route to the saved account authority.
+Candidate validation remains the pre-publication step of account connection.

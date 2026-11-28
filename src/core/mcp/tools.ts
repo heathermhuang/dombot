@@ -16,7 +16,7 @@ import {
   getMergedPortfolio,
   getPortfolio,
   getPortfolioPricing,
-  getRegistrarClient,
+  testRegistrarAccount,
   getRegistrarPricing,
   listRegistrarDomains,
   getRegistrarDomainFallback,
@@ -1125,9 +1125,7 @@ export function registerTools(
         annotations: { readOnlyHint: true },
       },
       async ({ accountId, registrar }) =>
-        jsonToolResult(
-          await getRegistrarClient(registrar, accountId).testConnection(),
-        ),
+        jsonToolResult(await testRegistrarAccount(registrar, accountId)),
     );
 
   if (allow('registrar_domains'))

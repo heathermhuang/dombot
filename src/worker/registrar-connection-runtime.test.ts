@@ -3077,6 +3077,98 @@ it.each([
   20_000,
 );
 
+it.each([
+  'disable before dispatch',
+  'disable during reply',
+  'rotate during reply',
+  'rename during reply',
+] as const)(
+  'qualifies the saved-account Web diagnostic during %s',
+  async (scenario) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const beforeDispatch = scenario === 'disable before dispatch';
+    let calls = 0;
+    await withFixture(
+      async ({ api }) => {
+        const configured = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(configured.status).toBe(200);
+        await configured.body?.cancel();
+        const pending = api(
+          'one',
+          'testRegistrarAccount',
+          ['namecom', 'namecom'],
+          beforeDispatch,
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw Error('Expected the diagnostic to pause');
+            }),
+          ]);
+          const changed =
+            scenario === 'rotate during reply'
+              ? await api('two', 'saveRegistrarCredentials', [
+                  'namecom',
+                  { username: 'fixture', apiToken: 'replacement' },
+                  'namecom',
+                ])
+              : scenario === 'rename during reply'
+                ? await api('two', 'renameRegistrarAccount', [
+                    'namecom',
+                    'Renamed',
+                  ])
+                : await api('two', 'setRegistrarEnabled', [
+                    'namecom',
+                    false,
+                    'namecom',
+                  ]);
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+          release.resolve();
+          const response = await pending;
+          expect(calls).toBe(beforeDispatch ? 0 : 1);
+          if (scenario === 'rename during reply') {
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({
+              result: { success: true, message: 'Connection successful' },
+            });
+          } else {
+            expect(response.status).toBe(500);
+            expect(await response.json()).toMatchObject({
+              error: beforeDispatch
+                ? expect.stringMatching(/disabled.*No operation was sent/)
+                : expect.stringMatching(/connection changed while reading/i),
+            });
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      async (read) => {
+        if (read !== 'inventory') return;
+        calls++;
+        if (!beforeDispatch) {
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    );
+  },
+  20_000,
+);
+
 it('merges concurrent enable and disable updates from two Workers', async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

@@ -17,10 +17,6 @@ const replaceDomainDnsRecords = vi.fn();
 const updateDomainContacts = vi.fn();
 const getDomain = vi.fn();
 const listDomains = vi.fn();
-const getRegistrarClient = vi.fn((name: string) => {
-  void name;
-  return { getDomain, listDomains };
-});
 const registerDomainCached = vi.fn();
 const getDomainDetail = vi.fn();
 const getMergedPortfolio = vi.fn();
@@ -93,7 +89,7 @@ vi.mock('../services/registrars', () => ({
   findRegistrarsForDomain: (d: string) => findRegistrarsForDomain(d),
   getConfiguredRegistrars: () => getConfiguredRegistrars(),
   getActiveRegistrars: () => getActiveRegistrars(),
-  getRegistrarClient: (n: string) => getRegistrarClient(n),
+  testRegistrarAccount: vi.fn(),
   listRegistrarDomains: (...args: unknown[]) => listDomains(...args),
   getRegistrarDomainFallback: (...args: unknown[]) => getDomain(...args),
   registerDomainCached: (...a: unknown[]) => registerDomainCached(...a),
@@ -283,7 +279,6 @@ const schema = (name: string) => z.object(tools.get(name)!.config.inputSchema);
 beforeEach(() => {
   vi.clearAllMocks();
   parkioSourceStatus.mockReturnValue([]);
-  getRegistrarClient.mockReturnValue({ getDomain, listDomains });
   getConfiguredRegistrars.mockReturnValue(['dynadot']);
   getActiveRegistrars.mockReturnValue(['dynadot']);
   getFolders.mockReturnValue({ folders: [], assignments: {} });

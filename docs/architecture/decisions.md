@@ -1165,3 +1165,16 @@ admission before each paginated or multi-request SDK send. The read
 also checks the credential and account before accepting results, so a
 revoked page cannot escape as a partial list. Provider errors retain
 their existing behavior while the connection is current.
+
+## A107. Saved registrar diagnostics use the shared guarded reader
+
+Web and MCP delegate to the same saved-account test. It checks the
+captured credential and enabled state before each request and before
+returning a success or provider failure. A label-only rename leaves
+the credential authority usable.
+
+The host-managed proxy probe builds a temporary client bound to that
+route and uses the same saved-account authority. It preserves its
+one-attempt policy. The saved override and cached client remain in use
+for normal calls. New-account candidate checks precede publication
+and keep their own validation contract.
