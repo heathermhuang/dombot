@@ -114,6 +114,9 @@ quota buckets atomically, using the existing campaign and feature ledgers.
 A denied reservation leaves every bucket intact. Admission reservations are conservative;
 they are not a report of physical provider sends or inbox delivery.
 
+Hourly maintenance expires both email quota ledgers and retains
+live counters and the campaign lifetime allowance.
+
 New flags default off in repository templates. Managed deployment must preserve
 all current bindings, secrets, identities, credentials, publications and schedules.
 Use the matched pinned engine/UI artifact, current release-preservation procedure

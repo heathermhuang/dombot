@@ -1,5 +1,10 @@
+import { hasSqliteTable } from '../shared/sqlite-schema';
+
+const emailBudgetLedgers = ['email_budgets', 'sales_email_budgets'] as const;
+const campaignLifetimePrefix = 'campaign:';
+
 export type EmailBudgetBucket = {
-  ledger: 'email_budgets' | 'sales_email_budgets';
+  ledger: (typeof emailBudgetLedgers)[number];
   key: string;
   limit: number;
   expires: number;
@@ -20,7 +25,7 @@ export function campaignEmailBuckets(
     // Hourly cleanup must never reset the approved lifetime allowance.
     {
       ledger: 'email_budgets',
-      key: `campaign:${id}`,
+      key: `${campaignLifetimePrefix}${id}`,
       limit: total,
       expires: 253402300799000,
       retryAt: null,
@@ -101,4 +106,20 @@ export async function reserveEmailBudgets(
       return false;
     throw error;
   }
+}
+
+export async function emailBudgetExpiryStatements(
+  db: D1Database,
+  now = Date.now(),
+) {
+  const hasSalesLedger = await hasSqliteTable(db, 'sales_email_budgets');
+  return emailBudgetLedgers
+    .filter((ledger) => ledger === 'email_budgets' || hasSalesLedger)
+    .map((ledger) =>
+      db
+        .prepare(
+          `DELETE FROM ${ledger} WHERE expires_at<? AND bucket NOT GLOB ?`,
+        )
+        .bind(now, campaignLifetimePrefix + '*'),
+    );
 }

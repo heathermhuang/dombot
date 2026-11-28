@@ -23,6 +23,7 @@ import {
 } from './sales-form-previous';
 import { captureInquiryRequest } from '../shared/inquiry-identity';
 import { drainSecurityNotifications } from './notification-security';
+import { emailBudgetExpiryStatements } from './email-campaign';
 import {
   notificationPreferencesSchema,
   NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
@@ -2372,9 +2373,7 @@ export default {
       env.CONTROL_DB.prepare(
         'DELETE FROM signup_proofs WHERE expires_at<?1',
       ).bind(Date.now()),
-      env.CONTROL_DB.prepare(
-        'DELETE FROM email_budgets WHERE expires_at<?1',
-      ).bind(Date.now()),
+      ...(await emailBudgetExpiryStatements(env.CONTROL_DB)),
       env.CONTROL_DB.prepare(
         'DELETE FROM signup_requests WHERE created_at<?1',
       ).bind(Date.now() - 30 * 86400_000),

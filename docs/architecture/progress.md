@@ -2739,3 +2739,21 @@
   expired shared counters while retaining expired Sales
   counters. Active counters and the shared lifetime bucket
   remained intact. The work queue records the retention gap.
+
+## Hourly retention covers both email budget ledgers
+
+- The shared budget owner supplies both expiry statements to
+  the existing hourly gateway batch. It uses one cutoff and
+  protects campaign lifetime keys, including older finite
+  expiry values.
+- The real scheduled handler preserved both ledgers on the
+  two-minute tick, then deleted expired counters from both
+  on the hourly tick. Active rows and the campaign lifetime
+  count stayed intact.
+- The 26 related tests passed. Architecture, typecheck, lint,
+  D1 lineage and the gateway dry-run passed. Engine `.155`
+  verified unchanged and this adds no migration.
+- The lineage report includes the shared owner's possible
+  writes to both ledgers. It omits the quota checks that
+  read both finite table names in a composed fragment. The
+  work queue records that audit gap.

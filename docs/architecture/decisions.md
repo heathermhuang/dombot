@@ -1974,3 +1974,11 @@ same campaign keys. Portfolio mail keeps its configured
 headroom. An admitted attempt still charges its reservation
 when the provider fails. Authentication retains its budget
 retry guidance.
+
+## A160. Email quota retention follows the shared budget owner
+
+The hosted quota owner prepares expiry writes for both installed
+email ledgers. The hourly gateway batch deletes rows past the
+same cutoff. Live rows remain available for admission.
+Campaign lifetime keys retain their usage even when an older
+import stored a finite expiry.

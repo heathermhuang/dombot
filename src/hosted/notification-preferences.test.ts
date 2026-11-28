@@ -82,6 +82,7 @@ beforeEach(async () => {
     'sales_verified_recipients',
     'rate_limits',
     'email_budgets',
+    'sales_email_budgets',
     'users',
     'workspaces',
   ])
@@ -545,6 +546,42 @@ it('backs off failed acknowledgement transport and settles other saved receipts'
 });
 
 describe('hosted notification preferences and admission', () => {
+  it('expires both quota ledgers on the hourly schedule and retains campaign lifetime usage', async () => {
+    env.NOTIFICATION_POLICY_ENABLED = 'false';
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const read = (ledger: 'email_budgets' | 'sales_email_budgets') =>
+      db.prepare(`SELECT bucket,count FROM ${ledger} ORDER BY bucket`).all();
+    const run = (cron: string) =>
+      gateway.scheduled({ cron, scheduledTime: now, noRetry() {} }, env);
+    try {
+      await db.batch([
+        db
+          .prepare(
+            "INSERT INTO email_budgets(bucket,count,expires_at) VALUES('day:expired',4,?),('day:active',2,?),('campaign-day:fixture:expired',3,?),('campaign:fixture',7,?)",
+          )
+          .bind(now - 1, now, now - 1, now - 1),
+        db
+          .prepare(
+            "INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES('global:day:expired',8,?),('global:day:active',6,?)",
+          )
+          .bind(now - 1, now + 1),
+      ]);
+      await run('*/2 * * * *');
+      expect((await read('email_budgets')).results).toHaveLength(4);
+      expect((await read('sales_email_budgets')).results).toHaveLength(2);
+      await run('17 * * * *');
+      expect((await read('email_budgets')).results).toEqual([
+        { bucket: 'campaign:fixture', count: 7 },
+        { bucket: 'day:active', count: 2 },
+      ]);
+      expect((await read('sales_email_budgets')).results).toEqual([
+        { bucket: 'global:day:active', count: 6 },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('does not apply notification body limits to unrelated gateway uploads', async () => {
     const parent = new Hono<{ Bindings: HostedEnv }>();
     parent.route('/', notificationPreferenceRoutes());

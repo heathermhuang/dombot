@@ -594,3 +594,6 @@ attempt at that boundary and preserves in-flight older leases.
 The hosted email budget owner builds campaign keys and
 atomically reserves Sales, authentication and portfolio
 quota sets against their existing ledgers.
+
+The same quota owner supplies hourly retention for both ledgers
+and protects the non-resetting campaign keys.
