@@ -30,6 +30,8 @@ interface Row extends D1DocumentKey {
   value: string;
 }
 
+type DocumentVersion = D1DocumentVersion | { ns: string; count: number };
+
 interface WriteGuard {
   check: (versions: readonly D1DocumentVersion[]) => D1PreparedStatement;
   dependencies: (document: D1DocumentKey) => readonly D1DocumentKey[];
@@ -188,26 +190,34 @@ export class D1DocStore implements DocStore {
       collection,
       projected,
     ) => {
-      if (this.collectionScope)
-        throw new Error(
-          'Conditional publication cannot replace the collection snapshot.',
-        );
       if (
         this.guardedScope &&
         changes.some((change) => 'delete' in change && change.prefix)
       )
         throw new Error('A guarded document write cannot delete by prefix.');
 
+      const scoped = this.collectionScope;
+      const snapshot = this.collectionVersions();
+      const namespaces = collection
+        ? 'ns' in collection
+          ? [collection]
+          : collection
+        : [];
       const expected =
-        collection || projected?.length
-          ? await this.collectVersions(originals, collection, projected)
+        scoped || namespaces.length || projected?.length
+          ? await this.collectVersions(
+              [...originals, ...snapshot],
+              namespaces,
+              projected,
+            )
           : versions;
       if (expected === null) return false;
       const check = () => this.versionAdmission(expected);
       if (!changes.length) return Boolean(await check().first());
 
       const dependent = (change: DocChange) =>
-        change.ns === collection?.ns ||
+        scoped?.namespaces.has(change.ns) ||
+        namespaces.some(({ ns }) => ns === change.ns) ||
         [...checks, ...(projected ?? [])].some(
           ({ ns, key }) =>
             change.ns === ns &&
@@ -261,13 +271,18 @@ export class D1DocStore implements DocStore {
       if (finalChanges.length <= 1) {
         writes.push(...finalChanges.map(statement));
       } else {
-        if (finalChanges.some((change) => 'delete' in change))
-          throw new Error('Multiple condition rows must be replaced together.');
-        const rows = (finalChanges as DocPut[]).map(({ ns, key, value }) => ({
-          ns,
-          key,
-          value: JSON.stringify(value),
-        }));
+        const deletes = finalChanges.filter((change) => 'delete' in change);
+        if (deletes.length > 1 || deletes[0]?.prefix)
+          throw new Error(
+            'A conditional batch can release only one condition row alongside replacements.',
+          );
+        const rows = finalChanges
+          .filter((change): change is DocPut => !('delete' in change))
+          .map(({ ns, key, value }) => ({
+            ns,
+            key,
+            value: JSON.stringify(value),
+          }));
         writes.push(
           this.db
             .prepare(
@@ -282,6 +297,18 @@ export class D1DocStore implements DocStore {
             )
             .bind(JSON.stringify(rows), expected, now),
         );
+        // Run immediately after the guarded upsert, in the same D1 transaction.
+        // A rejected upsert changes zero rows, so it cannot release the profile.
+        if (deletes.length) {
+          const [{ ns, key }] = deletes;
+          writes.push(
+            this.db
+              .prepare(
+                'DELETE FROM docs WHERE ns = ?1 AND key = ?2 AND changes() = ?3',
+              )
+              .bind(ns, key, rows.length),
+          );
+        }
       }
       const [result] = await this.guardedBatch(
         [check(), ...writes],
@@ -292,6 +319,8 @@ export class D1DocStore implements DocStore {
         })),
         ([admission]) => admission.results.length > 0,
       );
+      if (scoped && !result.results.length)
+        throw new DocumentCollectionChanged();
       return result.results.length > 0;
     };
     return {
@@ -328,18 +357,27 @@ export class D1DocStore implements DocStore {
     return accepted.length === snapshots.length ? accepted : null;
   }
 
+  private collectionVersions(): DocumentVersion[] {
+    const scope = this.collectionScope;
+    if (!scope) return [];
+    if (!scope.rows) throw new Error('Collection writes require hydration.');
+    const counts = new Map([...scope.namespaces].map((ns) => [ns, 0]));
+    for (const { ns } of scope.rows) counts.set(ns, (counts.get(ns) ?? 0) + 1);
+    return [
+      ...scope.rows,
+      ...Array.from(counts, ([ns, count]) => ({ ns, count })),
+    ];
+  }
+
   private async collectVersions(
-    originals: readonly D1DocumentVersion[],
-    collection?: DocCollectionCheck,
+    originals: readonly DocumentVersion[],
+    collections: readonly DocCollectionCheck[] = [],
     projected: readonly DocWriteCheck[] = [],
   ): Promise<string | null> {
     const current = await this.captureRows(projected);
     if (!current) return null;
-    const versions: (D1DocumentVersion | { ns: string; count: number })[] = [
-      ...originals,
-      ...current,
-    ];
-    if (collection) {
+    const versions: DocumentVersion[] = [...originals, ...current];
+    for (const collection of collections) {
       const { ns } = collection;
       const rows = await this.readNamespaceRows(ns);
       const values = Object.fromEntries(
@@ -388,7 +426,7 @@ export class D1DocStore implements DocStore {
         collection || projected?.length
           ? await this.collectVersions(
               dependencies ?? [],
-              collection,
+              collection ? [collection] : [],
               projected,
             )
           : versions;
@@ -439,32 +477,22 @@ export class D1DocStore implements DocStore {
       key,
       value: JSON.stringify(value),
     }));
-    const collection = this.collectionScope;
-    if (collection) {
-      if (!collection.rows)
-        throw new Error('Collection writes require hydration.');
+    if (this.collectionScope) {
       // Decide from one pre-write snapshot, including absent and added keys.
       const result = await this.db
         .prepare(
-          `WITH admission AS MATERIALIZED (
-          SELECT
-            (SELECT COUNT(*) FROM docs WHERE ns IN (SELECT value FROM json_each(?2)))
-              = json_array_length(?3)
-            AND ${versionsMatch(3)} AS allowed
-        )
+          `WITH admission AS MATERIALIZED (SELECT ${versionsMatch(2)} AS allowed)
         INSERT INTO docs (ns, key, value, updated_at)
         SELECT json_extract(put.value, '$.ns'), json_extract(put.value, '$.key'),
-          json_extract(put.value, '$.value'), ?4
+          json_extract(put.value, '$.value'), ?3
         FROM json_each(?1) AS put, admission
         WHERE admission.allowed
-        ON CONFLICT(ns, key) DO UPDATE SET
-          value = excluded.value, updated_at = excluded.updated_at
+        ${UPSERT_SUFFIX}
         RETURNING key`,
         )
         .bind(
           JSON.stringify(changes),
-          JSON.stringify([...collection.namespaces]),
-          JSON.stringify(collection.rows),
+          JSON.stringify(this.collectionVersions()),
           updatedAt,
         )
         .all();

@@ -364,3 +364,9 @@ Direct live market reads share the observation owner. The capability
 catalog supplies snapshot versus live statistics, direct write batch
 size and appraisal availability without instantiating an adapter.
 The Core API and MCP architecture check enforces the import boundary.
+
+Explicit account proxy selections share the profile owner's persisted
+check. The registrar and market account namespaces supply reference
+detachments with their original field shapes. Worker removal checks
+both collections and releases the profile in the same D1 transaction.
+Desktop serializes writes for the affected profile.

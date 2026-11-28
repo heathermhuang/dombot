@@ -3633,3 +3633,111 @@ it('keeps an expired registrar claim unknown while recording its late confirmed 
     },
   );
 }, 20000);
+
+it.each(['assignment', 'removal'] as const)(
+  'keeps proxy references consistent when a competing Worker commits %s first',
+  async (first) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ api, db }) => {
+        const original = { username: 'fixture', apiToken: 'original' };
+        const replacement = { ...original, apiToken: 'replacement' };
+        const save = (worker: 'one' | 'two', pause?: boolean) =>
+          api(
+            worker,
+            'saveRegistrarCredentials',
+            ['namecom', replacement, 'namecom', true],
+            pause,
+          );
+        const remove = (worker: 'one' | 'two', pause?: boolean) =>
+          api(worker, 'removeProxySettings', [], pause);
+        const consume = async (response: Response, status = 200) => {
+          expect(response.status, await response.text()).toBe(status);
+        };
+        await consume(
+          await api('one', 'saveProxySettings', [
+            { url: 'https://proxy:fixture@1.1.1.1:8080/', egressIp: '1.0.0.1' },
+          ]),
+        );
+        await consume(
+          await api('one', 'saveRegistrarCredentials', [
+            'namecom',
+            original,
+            'namecom',
+            false,
+          ]),
+        );
+        await consume(
+          await api('one', 'renameRegistrarAccount', [
+            'namecom',
+            'Fixture account',
+          ]),
+        );
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const market = {
+          id: 'market-fixture',
+          market: 'spaceship',
+          label: 'Market fixture',
+          proxyId: 'default',
+          enabled: false,
+          createdAt: 1,
+        };
+        const paused =
+          first === 'assignment' ? remove('one', true) : save('one', true);
+        try {
+          await Promise.race([
+            entered.promise,
+            paused.then(() => {
+              throw new Error('Expected the hydrated request to pause.');
+            }),
+          ]);
+          // Insert a standalone market account after Worker one's hydration.
+          await store.put('market-accounts', market.id, market);
+          if (first === 'assignment') {
+            await consume(await save('two'));
+            expect(
+              await store.get('registrar-accounts', 'namecom'),
+            ).toMatchObject({ proxyId: 'default' });
+          } else {
+            await consume(await remove('two'));
+          }
+          release.resolve();
+          const resumed = await paused;
+          const body = await resumed.text();
+          if (first === 'removal') {
+            expect(resumed.ok, body).toBe(false);
+            expect(body).toMatch(/no proxy is configured/);
+          } else {
+            expect(resumed.status, body).toBe(200);
+          }
+          expect(await store.get('registrar-proxies', 'default')).toBeNull();
+          expect(await store.get('registrar-accounts', 'namecom')).toEqual({
+            id: 'namecom',
+            registrar: 'namecom',
+            label: 'Fixture account',
+          });
+          expect(await store.get('registrar-credentials', 'namecom')).toEqual(
+            first === 'assignment' ? replacement : original,
+          );
+          expect(await store.get('market-accounts', market.id)).toEqual({
+            ...market,
+            proxyId: null,
+          });
+        } finally {
+          release.resolve();
+          await Promise.allSettled([paused]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);

@@ -1673,3 +1673,27 @@
   dry-runs passed. All four Web assets match `.122`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,076
   import edges and no runtime or type-inclusive cycles.
+
+## Atomic proxy retirement and assignment
+
+- The pre-change two-Worker fixture returned a successful removal and
+  kept a registrar account pointing to the deleted proxy. The regression
+  now verifies both commit orders. It also inserts a standalone market
+  account after hydration and checks that removal preserves its other
+  metadata.
+- Storage tests cover a successful mixed batch and a competing account
+  insert between the two collection reads. The latter preserves the
+  profile and both original selections. A desktop market connection
+  fixture verifies that withdrawing the route during provider validation
+  leaves no account or credentials.
+- A separate Namecheap fixture paused candidate validation on the
+  original proxy and replaced the profile. The candidate still connected
+  with the same profile ID even though the replacement was never used
+  in validation. Carrying the validated physical route into registrar
+  candidate publication is next.
+- Final Node 22 verification passed 1,393 tests across 71 files with
+  one default skip. Engine `.124` provenance, architecture, lint,
+  typecheck, D1 lineage, security, Relay, Demo, site and the seven
+  Worker dry-runs passed. All four Web assets match `.123`. Both D1
+  migration streams have an empty diff. The graph has 714 source files,
+  3,084 import edges and no runtime or type-inclusive cycles.

@@ -95,7 +95,10 @@ export class EncryptedDocStore implements DocStore {
                     'delete' in change ? change : this.sealPut(change),
                   ),
                 ),
-                this.openCollection(collection),
+                collection &&
+                  ('ns' in collection
+                    ? this.openCollection(collection)
+                    : collection.map((check) => this.openCollection(check))),
                 projected && this.openChecks(projected),
               ),
             update: async (ns, key, transform, collection, projected) => {
@@ -103,7 +106,7 @@ export class EncryptedDocStore implements DocStore {
                 ns,
                 key,
                 this.sealedUpdate(ns, key, transform),
-                this.openCollection(collection),
+                collection && this.openCollection(collection),
                 projected && this.openChecks(projected),
               );
               return (
@@ -170,10 +173,7 @@ export class EncryptedDocStore implements DocStore {
     }));
   }
 
-  private openCollection(
-    collection?: DocCollectionCheck,
-  ): DocCollectionCheck | undefined {
-    if (!collection) return;
+  private openCollection(collection: DocCollectionCheck): DocCollectionCheck {
     const { ns } = collection;
     return {
       ns,

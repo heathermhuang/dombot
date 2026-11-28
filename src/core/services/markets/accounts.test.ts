@@ -324,3 +324,54 @@ describe('order', () => {
     expect(marketAccountViews().map((a) => a.label)).toEqual(['alpha', 'Zeta']);
   });
 });
+
+it('rejects a new standalone account when its proxy is removed during validation', async () => {
+  await saveProxyProfile({
+    url: 'https://proxy:fixture@1.1.1.1:8080/',
+    egressIp: '1.0.0.1',
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  configureMarketFactory((market, accountId) => ({
+    market,
+    accountId,
+    capabilities: {} as never,
+    test: async () => {
+      entered.resolve();
+      await release.promise;
+      return { listings: null, notes: [] };
+    },
+    allListings: async () => ({ listings: [], complete: true }),
+    getListings: async () => [],
+    writeListings: async () => [],
+    deleteListings: async () => [],
+  }));
+  const id = 'pending-proxy-fixture';
+  const connect = connectMarketAccount(
+    'spaceship',
+    { apiKey: 'synthetic-key', apiSecret: 'synthetic-secret' },
+    'Pending market',
+    id,
+    undefined,
+    true,
+  );
+  try {
+    await Promise.race([
+      entered.promise,
+      connect.then(() => {
+        throw new Error('Expected validation to pause.');
+      }),
+    ]);
+    await removeProxyProfile();
+    release.resolve();
+    await expect(connect).rejects.toThrow(
+      /connection changed during validation/,
+    );
+    const store = getStore();
+    expect(await store.get('market-accounts', id)).toBeNull();
+    expect(await store.get('market-credentials', id)).toBeNull();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([connect]);
+  }
+});

@@ -1220,3 +1220,22 @@ submission uses the mutation path and keeps its provider receipt.
 The architecture checker prevents direct raw registrar and market
 factory imports at the Core API and MCP boundaries. Named metadata
 and connection-aware service imports remain supported.
+
+## A111. Proxy removal and account publication share the durable selection
+
+The proxy profile store owns the profile record and its write check.
+Registrar and market account owners supply their current references.
+The removal checks both collections for new references and commits the
+detaches with the profile deletion. An account save that selects a
+removed profile fails before publishing credentials or account metadata.
+Registrar rename merges the durable record so it cannot restore a proxy
+selection removed by another Worker.
+
+The conditional D1 writer uses the existing version predicates and
+batches the admitted account updates with a single exact-key deletion.
+The delete follows the grouped upsert and requires the same number of
+SQLite changes as the group. The self-hosted account naming scope shares
+the collection-version representation. The desktop serializes assigning
+and removing the same profile and persists the detaches before deletion.
+The persisted profile, registrar account, and market account formats
+are unchanged. [D1 batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) [SQLite changes](https://www.sqlite.org/lang_corefunc.html#changes)

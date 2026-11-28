@@ -27,6 +27,13 @@ import {
   autoLabel,
 } from '../../shared/account-label';
 
+import {
+  prepareProxyReferenceRemoval,
+  proxyProfileWriteCheck,
+  requireProxyProfile,
+  withProxyProfileChange,
+} from './proxy-profiles';
+
 // Default IDs deliberately equal legacy storage keys: no credential rewrite or
 // loss of cached domains, folders, manual prices, or disabled state on upgrade.
 type StoredAccount = RegistrarAccount & { removed?: boolean };
@@ -148,33 +155,51 @@ export async function createAccount(
     label: cleanLabel(label),
     ...(proxyId ? { proxyId } : {}),
   };
-  assertUniqueAccountLabel(registrar, account.label);
-  if (
-    credentials &&
-    (await commitRegistrarCredentialsWithAccount(
-      credentials,
-      store.prepareSet(account.id, account),
-    ))
-  )
-    return account;
+  return withProxyProfileChange(proxyId, async () => {
+    assertUniqueAccountLabel(registrar, account.label);
+    if (proxyId) await requireProxyProfile(proxyId);
+    const pending =
+      proxyId && captureNamespaceCondition(proxyProfileWriteCheck(proxyId));
+    const condition = pending ? await pending : undefined;
+    const stale = () =>
+      new Error('The proxy changed while saving the account. Try again.');
+    if (condition === null) throw stale();
+    if (
+      credentials &&
+      (await commitRegistrarCredentialsWithAccount(
+        credentials,
+        store.prepareSet(account.id, account),
+        condition,
+      ))
+    )
+      return account;
 
-  if (!credentials && supportsNamespaceBatches()) {
-    await commitNamespacePuts([store.prepareSet(account.id, account)]);
-    return account;
-  }
+    if (!credentials && supportsNamespaceBatches()) {
+      const publication = [store.prepareSet(account.id, account)];
+      if (condition) {
+        if (!(await commitNamespaceChangesIf(publication, condition.commit)))
+          throw stale();
+      } else {
+        await commitNamespacePuts(publication);
+      }
+      return account;
+    }
 
-  // Persist secrets first. A failed test/save never exposes an empty account.
-  if (credentials) await setStoredCredentials(account.id, credentials);
-  try {
-    await store.set(account.id, account);
-  } catch (err) {
-    const all = store.all();
-    delete all[account.id];
-    store.replace(all);
-    if (credentials) await setStoredCredentials(account.id, {});
-    throw err;
-  }
-  return account;
+    if (condition) throw stale();
+
+    // Persist secrets first. A failed test/save never exposes an empty account.
+    if (credentials) await setStoredCredentials(account.id, credentials);
+    try {
+      await store.set(account.id, account);
+    } catch (err) {
+      const all = store.all();
+      delete all[account.id];
+      store.replace(all);
+      if (credentials) await setStoredCredentials(account.id, {});
+      throw err;
+    }
+    return account;
+  });
 }
 
 /** Sets an account's nickname. A blank nickname removes it: the account goes
@@ -192,30 +217,27 @@ export async function renameAccount(id: string, label: string): Promise<void> {
     while (taken.has(n)) n++;
     next = autoLabel(n);
   }
-  const renamed = { ...account, label: next };
-  if (supportsNamespaceBatches()) {
-    await commitNamespacePuts([store.prepareSet(id, renamed)]);
-  } else {
-    await store.set(id, renamed);
-  }
+  const rename = (current: StoredAccount) => {
+    if (current.removed) throw unknownAccount(id);
+    return { ...current, label: next };
+  };
+  if (
+    await commitAccountChange(id, (current) => [
+      store.prepareSet(id, rename(current)),
+    ])
+  )
+    return;
+  await store.update(id, (current) => rename(current ?? account));
 }
 
-/** Routes an account through a proxy profile, or back to a direct connection. */
-export async function setAccountProxy(
-  id: string,
-  proxyId: string | null,
-): Promise<void> {
-  const account = accountById(id);
-  await store.update(id, (current) => {
-    if (current?.removed) throw unknownAccount(id);
-    const latest = current ?? account;
-    const updated = withAccountProxy(latest, proxyId);
-    return updated === latest ? undefined : updated;
-  });
+export function prepareRegistrarProxyRemoval(proxyId: string) {
+  return prepareProxyReferenceRemoval(store, proxyId, (account) =>
+    withAccountProxy(account, null),
+  );
 }
 
-function withAccountProxy(
-  account: RegistrarAccount,
+function withAccountProxy<T extends RegistrarAccount>(
+  account: T,
   proxyId: string | null | undefined,
 ) {
   if (proxyId === undefined || (account.proxyId ?? null) === proxyId)
@@ -231,6 +253,7 @@ async function commitAccountChange(
   id: string,
   prepare: (account: StoredAccount) => readonly NamespaceChange[],
   checks: readonly DocWriteCheck[] = [],
+  proxyId?: string | null,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
     let account: StoredAccount | undefined;
@@ -251,8 +274,14 @@ async function commitAccountChange(
     if (!pending) return false;
     const condition = await pending;
     if (!condition || !account) throw unknownAccount(id);
-    if (await commitNamespaceChangesIf(prepare(account), condition.commit))
+    const proxy = proxyId ? [proxyProfileWriteCheck(proxyId)] : undefined;
+    if (
+      await commitNamespaceChangesIf(prepare(account), (changes) =>
+        condition.commit(changes, undefined, proxy),
+      )
+    )
       return true;
+    if (proxyId) await requireProxyProfile(proxyId);
   }
   throw new Error('Registrar account changed while saving. Try again.');
 }
@@ -266,45 +295,54 @@ export async function saveAccountCredentials(
     previousCredentials: RegistrarCredentials,
   ) => readonly NamespaceChange[],
 ): Promise<void> {
-  await withRegistrarCredentialChange(
-    id,
-    credentials,
-    async (credentialsChange) => {
-      const deleting = 'delete' in credentialsChange.document;
-      let previous: RegistrarCredentials = {};
-      const checks =
-        invalidate && !deleting
-          ? [
-              registrarCredentialWriteCheck(id, (value) => {
-                previous = value;
-              }),
-            ]
-          : [];
-      if (
-        await commitAccountChange(
-          id,
-          (account) => {
-            if (account.removed) throw unknownAccount(id);
-            const updated = withAccountProxy(account, proxyId);
-            const changes = [
-              ...(invalidate?.(previous) ?? []),
-              credentialsChange,
-            ];
-            if (updated !== account)
-              changes.push(store.prepareSet(id, updated));
-            return changes;
-          },
-          checks,
+  await withProxyProfileChange(proxyId, async () => {
+    if (proxyId) await requireProxyProfile(proxyId);
+    await withRegistrarCredentialChange(
+      id,
+      credentials,
+      async (credentialsChange) => {
+        const deleting = 'delete' in credentialsChange.document;
+        let previous: RegistrarCredentials = {};
+        const checks =
+          invalidate && !deleting
+            ? [
+                registrarCredentialWriteCheck(id, (value) => {
+                  previous = value;
+                }),
+              ]
+            : [];
+        if (
+          await commitAccountChange(
+            id,
+            (account) => {
+              if (account.removed) throw unknownAccount(id);
+              const updated = withAccountProxy(account, proxyId);
+              const changes = [
+                ...(invalidate?.(previous) ?? []),
+                credentialsChange,
+              ];
+              if (updated !== account)
+                changes.push(store.prepareSet(id, updated));
+              return changes;
+            },
+            checks,
+            proxyId,
+          )
         )
-      )
-        return;
-      accountById(id);
-      const cacheChanges = invalidate?.(getStoredCredentials(id)) ?? [];
-      await credentialsChange.write();
-      if (proxyId !== undefined) await setAccountProxy(id, proxyId);
-      await Promise.all(cacheChanges.map((change) => change.write()));
-    },
-  );
+          return;
+        const account = accountById(id);
+        const cacheChanges = invalidate?.(getStoredCredentials(id)) ?? [];
+        await credentialsChange.write();
+        if (proxyId !== undefined)
+          await store.update(id, (current) => {
+            const latest = current ?? account;
+            const updated = withAccountProxy(latest, proxyId);
+            return updated === latest ? undefined : updated;
+          });
+        await Promise.all(cacheChanges.map((change) => change.write()));
+      },
+    );
+  });
 }
 
 /** Accounts whose changes sync records (see `trackedSince`). */

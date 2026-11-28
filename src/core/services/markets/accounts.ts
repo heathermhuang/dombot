@@ -29,6 +29,10 @@ import {
   registrarRouteSnapshot,
   setMarketProxyUsers,
 } from '../proxies';
+import {
+  prepareProxyReferenceRemoval,
+  withProxyProfileChange,
+} from '../proxy-profiles';
 import { pinnedProxyFetch } from '../proxy-transport';
 import { DEFAULT_PROXY_ID } from '../../../shared/proxy';
 import { serialByKey } from '../serial-by-key';
@@ -63,9 +67,11 @@ setMarketProxyUsers({
     listMarketAccounts()
       .filter((a) => !a.registrarAccountId && a.proxyId === proxyId)
       .map((a) => ({ accountId: a.id, market: a.market, label: a.label })),
-  clear: async (id) => {
-    await updateMarketAccount(id, (account) => ({ ...account, proxyId: null }));
-  },
+  prepareRemoval: (proxyId) =>
+    prepareProxyReferenceRemoval(accounts, proxyId, (account) => ({
+      ...account,
+      proxyId: null,
+    })),
 });
 
 /** Owned cache partitions supplied by the market services. */
@@ -501,70 +507,72 @@ async function prepareMarketAccountPublication(
   const condition = pending && (await pending);
   if (condition === null) throw stale();
   return async (changes: NamespaceChange[], local: () => Promise<void>) => {
-    await saveInOrder(id, async () => {
-      if (!route.isHostCurrent()) throw stale();
-      if (condition) {
-        if (!registrarId) {
-          if (
-            !(await commitNamespaceChangesIf(changes, (documents) =>
-              condition.commit(documents, undefined, route.checks),
-            ))
-          )
-            throw stale();
-          return;
-        }
-        // Refresh the collection after a competing publication. The validated
-        // credential and target account versions stay fixed across retries.
-        for (let attempt = 0; attempt < 3; attempt++) {
-          let rejected: Error | undefined;
-          const collection = accounts.collectionCheck((values) => {
-            const rows = Object.values(values);
+    await saveInOrder(id, () =>
+      withProxyProfileChange(next.proxyId, async () => {
+        if (!route.isHostCurrent()) throw stale();
+        if (condition) {
+          if (!registrarId) {
             if (
-              rows.some(
-                (value) =>
-                  !value || typeof value !== 'object' || !('id' in value),
-              )
+              !(await commitNamespaceChangesIf(changes, (documents) =>
+                condition.commit(documents, undefined, route.checks),
+              ))
             )
-              rejected = new Error(
-                'Could not verify the existing market links.',
-              );
-            else if (
-              anotherMarketUsesRegistrar(
-                rows as MarketAccount[],
-                id,
-                registrarId,
-              )
-            )
-              rejected = marketLinkConflict(next.market);
-            return !rejected;
-          });
-          if (
-            await commitNamespaceChangesIf(changes, (documents) =>
-              condition.commit(documents, collection, route.checks),
-            )
-          )
+              throw stale();
             return;
-          if (rejected) throw rejected;
-          if (
-            !(await condition.isCurrent(route.checks)) ||
-            !route.isHostCurrent()
-          )
+          }
+          // Refresh the collection after a competing publication. The validated
+          // credential and target account versions stay fixed across retries.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            let rejected: Error | undefined;
+            const collection = accounts.collectionCheck((values) => {
+              const rows = Object.values(values);
+              if (
+                rows.some(
+                  (value) =>
+                    !value || typeof value !== 'object' || !('id' in value),
+                )
+              )
+                rejected = new Error(
+                  'Could not verify the existing market links.',
+                );
+              else if (
+                anotherMarketUsesRegistrar(
+                  rows as MarketAccount[],
+                  id,
+                  registrarId,
+                )
+              )
+                rejected = marketLinkConflict(next.market);
+              return !rejected;
+            });
+            if (
+              await commitNamespaceChangesIf(changes, (documents) =>
+                condition.commit(documents, collection, route.checks),
+              )
+            )
+              return;
+            if (rejected) throw rejected;
+            if (
+              !(await condition.isCurrent(route.checks)) ||
+              !route.isHostCurrent()
+            )
+              throw stale();
+          }
+          throw stale();
+        }
+        if (
+          JSON.stringify(accounts.get(id) ?? null) !== expected ||
+          !(await matchPersistedDocuments(route.checks))
+        )
+          throw stale();
+        if (registrarId) {
+          assertLinkable(next, registrarId);
+          if (getStoredCredentials(registrarId) !== registrarCredentials)
             throw stale();
         }
-        throw stale();
-      }
-      if (
-        JSON.stringify(accounts.get(id) ?? null) !== expected ||
-        !(await matchPersistedDocuments(route.checks))
-      )
-        throw stale();
-      if (registrarId) {
-        assertLinkable(next, registrarId);
-        if (getStoredCredentials(registrarId) !== registrarCredentials)
-          throw stale();
-      }
-      await local();
-    });
+        await local();
+      }),
+    );
   };
 }
 

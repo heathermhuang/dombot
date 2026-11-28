@@ -334,3 +334,56 @@ it.each(['insert', 'replace'] as const)(
     expect(await store.get('sync', 'candidate')).toBeNull();
   },
 );
+
+it.each([false, true])(
+  'commits two collections and a dependent delete together (competing write: %s)',
+  async (competingWrite) => {
+    const { store } = await openTenantDocuments(
+      db,
+      new Uint8Array(32).fill(32),
+    );
+    const proxy = { ns: 'registrar-proxies', key: 'default' };
+    const attached = { proxyId: 'default' };
+    const detached = { proxyId: null };
+    await store.put(proxy.ns, proxy.key, attached);
+    await store.put('registrar-accounts', 'first', attached);
+    await store.put('market-accounts', 'second', attached);
+    const condition = await store.captureWriteCondition!([
+      { ...proxy, matches: async (value) => value !== null },
+    ]);
+    expect(condition).not.toBeNull();
+
+    const accepted = await condition!.commit(
+      [
+        { ns: 'registrar-accounts', key: 'first', value: detached },
+        { ns: 'market-accounts', key: 'second', value: detached },
+        { ...proxy, delete: true },
+      ],
+      [
+        { ns: 'registrar-accounts', matches: async () => true },
+        {
+          ns: 'market-accounts',
+          matches: async () => {
+            if (competingWrite)
+              await store.put('registrar-accounts', 'third', attached);
+            return true;
+          },
+        },
+      ],
+    );
+
+    expect(accepted).toBe(!competingWrite);
+    expect(await store.get(proxy.ns, proxy.key)).toEqual(
+      competingWrite ? attached : null,
+    );
+    expect(await store.get('registrar-accounts', 'first')).toEqual(
+      competingWrite ? attached : detached,
+    );
+    expect(await store.get('market-accounts', 'second')).toEqual(
+      competingWrite ? attached : detached,
+    );
+    expect(await store.get('registrar-accounts', 'third')).toEqual(
+      competingWrite ? attached : null,
+    );
+  },
+);

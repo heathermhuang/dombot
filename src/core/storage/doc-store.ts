@@ -48,7 +48,7 @@ export interface DocWriteCondition {
   fingerprint(ns: string, key: string): Promise<string | null>;
   commit(
     changes: readonly DocChange[],
-    collection?: DocCollectionCheck,
+    collection?: DocCollectionCheck | readonly DocCollectionCheck[],
     checks?: readonly DocWriteCheck[],
   ): Promise<boolean>;
   /** Merge the latest document. Null means the condition was superseded. */

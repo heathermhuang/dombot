@@ -1,6 +1,5 @@
 import {
   DEFAULT_PROXY_ID,
-  PROXIES_NAMESPACE,
   isPublicIpv4,
   parseProxy,
   parseProxyUrl,
@@ -17,36 +16,35 @@ import { proxySecrets } from '../../shared/proxy';
 import { proxyRequestTimeout, sendThroughProxy } from './proxy-transport';
 import { redactSecrets } from '@aoxborrow/registrar-client';
 
-import { Namespace } from '../storage/namespace';
+import type { DocChange } from '../storage/doc-store';
+import { commitNamespaceChangesIf } from '../storage/namespace';
 import {
   isSavedAccount,
   listAccounts,
   registrarRouteWriteCheck,
-  setAccountProxy,
+  prepareRegistrarProxyRemoval,
   saveAccountCredentials,
 } from './accounts';
 import { getStoredCredentials } from './credentials';
 import { managedProxyFor, managedProxyInfo } from './managed-proxy';
+import {
+  getProxyProfile,
+  listProxyProfiles,
+  missingProxyProfile,
+  prepareProxyProfileRemoval,
+  prepareProxyReferenceRemoval,
+  proxyProfilesLoaded,
+  proxyProfileWriteCheck,
+  withProxyProfileChange,
+  writeProxyProfile,
+} from './proxy-profiles';
 
-// The fixed IP proxy, configured once and switched on per account. Stored like
-// credentials (the URL carries a password): sealed at rest, included in data
-// exports, kept out of diagnostics. The store holds a list so a second egress
-// IP never needs a migration, but the app manages exactly one: `default`.
-
-const store = new Namespace<ProxyProfile>(PROXIES_NAMESPACE);
-
-export function getProxyProfile(id = DEFAULT_PROXY_ID): ProxyProfile | null {
-  return store.get(id) ?? null;
-}
-
-export function listProxyProfiles(): ProxyProfile[] {
-  return Object.values(store.all());
-}
+export { getProxyProfile, listProxyProfiles } from './proxy-profiles';
 
 /** Each proxy URL and the username and password inside it, for scrubbing
  *  diagnostics (see stored-secrets.ts). Empty until storage is hydrated. */
 export function proxySecretValues(): string[] {
-  if (!store.loaded) return [];
+  if (!proxyProfilesLoaded()) return [];
   return listProxyProfiles().flatMap((profile) => proxySecrets(profile.url));
 }
 
@@ -60,10 +58,7 @@ export function accountProxyRoute(account: {
   if (!account.proxyId)
     return account.registrar ? managedProxyFor(account.registrar) : null;
   const profile = getProxyProfile(account.proxyId);
-  if (!profile)
-    throw new Error(
-      'This account uses the fixed IP proxy, but no proxy is configured. Add one in Settings → Proxy.',
-    );
+  if (!profile) throw missingProxyProfile();
   return { url: profile.url, ip: profile.egressIp };
 }
 
@@ -81,11 +76,11 @@ export function proxyRouteSnapshot(
   const checks =
     profileId && proxy
       ? [
-          store.writeCheck(profileId, (value) => {
-            if (!value || typeof value !== 'object') return false;
-            const profile = value as ProxyProfile;
-            return profile.url === proxy.url && profile.egressIp === proxy.ip;
-          }),
+          proxyProfileWriteCheck(
+            profileId,
+            (profile) =>
+              profile.url === proxy.url && profile.egressIp === proxy.ip,
+          ),
         ]
       : [];
   return {
@@ -121,11 +116,10 @@ export function registrarRouteSnapshot(
  * imports this module). */
 interface MarketProxyUsers {
   list(id: string): ProxySettings['marketUsers'];
-  clear(accountId: string): Promise<void>;
+  prepareRemoval?(id: string): ReturnType<typeof prepareProxyReferenceRemoval>;
 }
 let marketProxyUsers: MarketProxyUsers = {
   list: () => [],
-  clear: async () => {},
 };
 export function setMarketProxyUsers(users: MarketProxyUsers): void {
   marketProxyUsers = users;
@@ -151,18 +145,46 @@ export async function saveProxyProfile(
     url: route.url,
     egressIp: route.ip,
   };
-  await store.set(id, profile);
+  await writeProxyProfile(profile);
   return profile;
 }
 
 /** Removes the proxy, first switching it off for any account that used it.
  * Accounts return to their host-managed route when available, otherwise direct. */
 export async function removeProxyProfile(id = DEFAULT_PROXY_ID): Promise<void> {
-  for (const user of proxyUsers(id)) await setAccountProxy(user.id, null);
-  for (const user of marketProxyUsers.list(id)) {
-    await marketProxyUsers.clear(user.accountId);
-  }
-  await store.delete(id);
+  await withProxyProfileChange(id, async () => {
+    const removal = prepareProxyProfileRemoval(id);
+    const condition = await removal.condition;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const registrar = await prepareRegistrarProxyRemoval(id);
+      const market = await marketProxyUsers.prepareRemoval?.(id);
+      const references = market ? [registrar, market] : [registrar];
+      if (condition === undefined) {
+        for (const reference of references) await reference.detach();
+        await removal.change.write();
+        return;
+      }
+      if (!condition) break;
+      if (
+        await commitNamespaceChangesIf<DocChange>(
+          [
+            ...references.flatMap((reference) => reference.changes),
+            removal.change,
+          ],
+          (changes) =>
+            condition.commit(
+              changes,
+              references.map(({ collection }) => collection),
+            ),
+        )
+      )
+        return;
+      if (!(await condition.isCurrent())) break;
+    }
+    throw new Error(
+      'The proxy or its accounts changed while removing it. Try again.',
+    );
+  });
 }
 
 /**
@@ -197,7 +219,7 @@ export async function migrateLegacyProxies(): Promise<number> {
         match?.id ??
         (getProxyProfile() ? crypto.randomUUID() : DEFAULT_PROXY_ID);
       if (!match) {
-        await store.set(id, {
+        await writeProxyProfile({
           id,
           label:
             id === DEFAULT_PROXY_ID
