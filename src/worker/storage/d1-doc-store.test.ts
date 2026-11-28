@@ -201,6 +201,51 @@ it.each(['account', 'unrelated'] as const)(
   },
 );
 
+it('checks projected route rows on admission, commit and merge without pinning unrelated labels', async () => {
+  const root = new Uint8Array(32).fill(23);
+  const { store } = await openTenantDocuments(db, root);
+  await store.put('connections', 'account', { credential: 'synthetic' });
+  await store.put('routes', 'selected', { address: 'first', label: 'Before' });
+  const condition = await store.captureWriteCondition!([
+    { ns: 'connections', key: 'account', matches: async (row) => row !== null },
+  ]);
+  expect(condition).not.toBeNull();
+  const projected = [
+    {
+      ns: 'routes',
+      key: 'selected',
+      matches: async (row: unknown) =>
+        (row as { address: string } | null)?.address === 'first',
+    },
+  ];
+  await store.put('routes', 'selected', { address: 'first', label: 'After' });
+  expect(await condition!.isCurrent(projected)).toBe(true);
+  expect(
+    await condition!.commit(
+      [{ ns: 'cache', key: 'detail', value: { version: 1 } }],
+      undefined,
+      projected,
+    ),
+  ).toBe(true);
+  expect(
+    await condition!.update(
+      'cache',
+      'detail',
+      async () => {
+        await store.put('routes', 'selected', {
+          address: 'replacement',
+          label: 'After',
+        });
+        return { version: 2 };
+      },
+      undefined,
+      projected,
+    ),
+  ).toBeNull();
+  expect(await condition!.isCurrent(projected)).toBe(false);
+  expect(await store.get('cache', 'detail')).toEqual({ version: 1 });
+});
+
 it.each(['target', 'dependency'] as const)(
   'merges against the current target while enforcing the dependency version after a %s edit',
   async (changed) => {

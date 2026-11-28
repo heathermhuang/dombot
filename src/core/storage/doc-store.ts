@@ -44,11 +44,12 @@ export interface DocUpdateResult {
 
 /** A captured document version that can admit a dependent write. */
 export interface DocWriteCondition {
-  isCurrent(): Promise<boolean>;
+  isCurrent(checks?: readonly DocWriteCheck[]): Promise<boolean>;
   fingerprint(ns: string, key: string): Promise<string | null>;
   commit(
     changes: readonly DocChange[],
     collection?: DocCollectionCheck,
+    checks?: readonly DocWriteCheck[],
   ): Promise<boolean>;
   /** Merge the latest document. Null means the condition was superseded. */
   update(
@@ -56,6 +57,7 @@ export interface DocWriteCondition {
     key: string,
     transform: DocUpdate,
     collection?: DocCollectionCheck,
+    checks?: readonly DocWriteCheck[],
   ): Promise<DocUpdateResult | null>;
 }
 

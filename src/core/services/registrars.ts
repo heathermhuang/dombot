@@ -67,7 +67,6 @@ import { recordSync } from './domain-history';
 import { serialByKey } from './serial-by-key';
 import {
   captureRegistrarConnection,
-  captureRegistrarCredentialCondition,
   getStoredCredentials,
 } from './credentials';
 import { createProxiedRegistrar, proxyFailureMessage } from './proxy-transport';
@@ -100,7 +99,12 @@ import { removeMarketAccountsOf } from './markets/accounts';
 
 import { consentIp } from './consent-ip';
 import { recordsPrivacyConsent } from '../../shared/domain-ops';
-import { accountProxyRoute, getProxyProfile } from './proxies';
+import {
+  accountProxyRoute,
+  getProxyProfile,
+  registrarRouteSnapshot,
+} from './proxies';
+import { sha256Hex } from '../../shared/sha256';
 import { managedProxyFor } from './managed-proxy';
 import {
   DEFAULT_PROXY_ID,
@@ -312,7 +316,9 @@ function qualifiedDomainDates<T extends Partial<Domain>>(
 
 // Cache one client per account so we don't rebuild it on every call.
 type RegistrarFetchScope = (admit: () => Promise<void>) => typeof fetch;
+type RegistrarRouteSnapshot = ReturnType<typeof registrarRouteSnapshot>;
 interface RegistrarClientBinding {
+  route: RegistrarRouteSnapshot;
   client: RegistrarClient;
   scopedFetch?: RegistrarFetchScope;
 }
@@ -465,11 +471,11 @@ export async function advanceRenewalPricing(
         if (isRegistrarEnabled(id)) await renewalJobs.delete(id);
         return;
       }
-      const pending = captureRegistrarCredentialCondition(id);
-      const condition = pending && (await pending);
-      if (condition === null) return;
+      const route = registrarRouteSnapshot(account);
+      const authority = await captureRoutedRegistrarAuthority(id, route);
+      if (!authority) return;
       let generation = generations.get(id) ?? 0;
-      const publication = registrarObservation(id, () => generation, condition);
+      const publication = registrarObservation(id, () => generation, authority);
       const save = (puts: NamespacePut[]) =>
         publication.publish(puts, commitNamespacePuts);
       if (JSON.stringify(queued[id]) !== JSON.stringify(job)) {
@@ -493,8 +499,9 @@ export async function advanceRenewalPricing(
       let failure: unknown;
       // Background slices don't spend minutes retrying one optional quote.
       try {
-        const client = getRegistrarClient(account.registrar, id);
+        const { client } = connectedRegistrar(account.registrar, id, route);
         generation = generations.get(id) ?? 0;
+        if (!(await publication.isCurrent())) return;
         quote = await fetchRenewalQuote(
           account.registrar,
           domain,
@@ -984,6 +991,7 @@ export function getRegistrarClient(
 function connectedRegistrar(
   name: RegistrarName,
   accountId?: string,
+  route?: RegistrarRouteSnapshot,
 ): ConnectedRegistrarClient {
   const account = resolveAccount(name, accountId);
   requireActive(account);
@@ -991,15 +999,13 @@ function connectedRegistrar(
   // An account may route through the fixed IP proxy. The route is folded into
   // the fingerprint below, so editing the proxy or flipping the account's
   // toggle rebuilds the client.
-  const proxy = accountProxyRoute(account);
-  const fingerprint =
-    JSON.stringify(credentials) +
-    (proxy ? `|proxy:${proxy.url}|${proxy.ip}` : '');
+  route ??= registrarRouteSnapshot(account);
+  const fingerprint = JSON.stringify([credentials, route.identity]);
   const previous = clients.get(account.id);
   if (previous?.fingerprint === fingerprint) return previous;
   if (previous) invalidateAccount(account.id);
   const connected = {
-    ...buildAccountClient(name, credentials, account.id, proxy),
+    ...buildAccountClient(name, credentials, account.id, route),
     fingerprint,
   };
   clients.set(account.id, connected);
@@ -1010,17 +1016,18 @@ function buildAccountClient(
   name: RegistrarName,
   credentials: RegistrarCredentials,
   accountId: string,
-  proxy: ProxyRoute | null,
+  route: RegistrarRouteSnapshot,
 ): RegistrarClientBinding {
   const { provider, scopedFetch } = buildProvider(
     name,
     credentials,
     accountId,
-    proxy,
+    route.proxy,
   );
   return {
+    route,
     client: new RegistrarClient(
-      protectRegistrar(provider, accountSecrets(accountId, proxy)),
+      protectRegistrar(provider, accountSecrets(accountId, route.proxy)),
     ),
     scopedFetch,
   };
@@ -1039,14 +1046,14 @@ export async function testRegistrarAccount(
     );
   const account = resolveAccount(name, accountId);
   requireActive(account);
-  const proxy = managedProxyFor(name);
-  if (!proxy)
+  const route = registrarRouteSnapshot(account, true);
+  if (!route.proxy)
     throw new Error('No managed connection is configured for this registrar.');
   const client = buildAccountClient(
     name,
     resolveCredentials(name, account.id),
     account.id,
-    proxy,
+    route,
   );
   const connection = await authorizeRegistrarClient(account.id, client);
   return readOnRegistrarConnection(
@@ -1254,16 +1261,17 @@ async function performInventorySync(
     dynadotInventorySyncHeld(prev.recovery, trigger, Date.now())
   )
     return;
-  const pendingCondition = originalConnection
-    ? originalConnection.condition
-    : captureRegistrarCredentialCondition(accountId);
-  const condition = pendingCondition && (await pendingCondition);
-  if (condition === null) return 'discarded';
+  const route = originalConnection
+    ? undefined
+    : registrarRouteSnapshot(account);
+  const authority = route
+    ? await captureRoutedRegistrarAuthority(accountId, route)
+    : originalConnection;
+  if (!authority) return 'discarded';
   const publication = registrarObservation(
     accountId,
     () => generation,
-    condition,
-    originalConnection && (() => originalConnection.isCurrent()),
+    authority,
   );
   if (!(await publication.isCurrent())) return 'discarded';
   const previousByName = new Map(
@@ -1272,9 +1280,11 @@ async function performInventorySync(
   let entry: RegistrarPortfolioEntry;
   try {
     const client =
-      originalConnection?.client ?? getRegistrarClient(name, accountId);
+      originalConnection?.client ??
+      connectedRegistrar(name, accountId, route).client;
     generation = (generations.get(accountId) ?? 0) + 1;
     generations.set(accountId, generation);
+    if (!(await publication.isCurrent())) return 'discarded';
     const { domains, errors } = await listPortfolio(
       [client],
       name === 'dynadot' ? { retries: 0 } : undefined,
@@ -1585,21 +1595,16 @@ async function fetchGodaddyTldRenewal(
 function registrarObservation(
   accountId: string,
   generation: () => number,
-  condition?: DocWriteCondition,
-  connectionIsCurrent?: () => Promise<boolean>,
+  connection: Pick<DomainControlConnection, 'condition' | 'isCurrent'>,
 ) {
+  const { condition } = connection;
   let discarded = false;
   const enabled = registrarEnablementCheck(accountId);
   const active = () =>
     !discarded && (generations.get(accountId) ?? 0) === generation();
-  const checkConnection =
-    connectionIsCurrent ??
-    (async () =>
-      (!condition || (await condition.isCurrent())) &&
-      (await isRegistrarEnabledForDispatch(accountId)));
   const isCurrent = async () => {
     if (!active()) return false;
-    if (!(await checkConnection())) discarded = true;
+    if (!(await connection.isCurrent())) discarded = true;
     return active();
   };
   const publish = async (
@@ -2284,9 +2289,9 @@ async function readDirectRenewalQuote(
   kind: 'held-name' | 'estimate',
 ): Promise<RenewalQuote | null | 'discarded'> {
   const exactPremium = kind === 'held-name' && registrar === 'namecheap';
-  let client: RegistrarClient;
+  let binding: RegistrarClientBinding;
   try {
-    client = getRegistrarClient(registrar, accountId);
+    binding = connectedRegistrar(registrar, accountId);
   } catch (error) {
     if (exactPremium) throw error;
     console.warn(`[pricing] ${registrar} getPricing(${domain}) failed`, error);
@@ -2294,13 +2299,13 @@ async function readDirectRenewalQuote(
   }
 
   const generation = generations.get(accountId) ?? 0;
-  const pending = captureRegistrarCredentialCondition(accountId);
-  const condition = pending && (await pending);
-  if (condition === null) return 'discarded';
+  const { client, route } = binding;
+  const authority = await captureRoutedRegistrarAuthority(accountId, route);
+  if (!authority) return 'discarded';
   const observation = registrarObservation(
     accountId,
     () => generation,
-    condition,
+    authority,
   );
   if (!(await observation.isCurrent())) return 'discarded';
 
@@ -2748,22 +2753,23 @@ export async function getDomainDetail(
     requireCurrent(await observation.isCurrent());
   };
   const beginRead = async () => {
-    const client =
-      originalConnection?.client ?? getRegistrarClient(name, accountId);
+    const binding = originalConnection ?? connectedRegistrar(name, accountId);
     const generation = generations.get(accountId) ?? 0;
-    const pending = originalConnection
-      ? originalConnection.condition
-      : captureRegistrarCredentialCondition(accountId);
-    const condition = await pending;
-    requireCurrent(condition !== null);
+    const authority =
+      'route' in binding
+        ? await captureRoutedRegistrarAuthority(accountId, binding.route)
+        : binding;
+    if (!authority)
+      throw new Error(
+        'Account changed while loading detail; refresh the portfolio.',
+      );
     const observation = registrarObservation(
       accountId,
       () => generation,
-      condition ?? undefined,
-      originalConnection && (() => originalConnection.isCurrent()),
+      authority,
     );
     await checkRead(observation);
-    return { client, observation };
+    return { client: binding.client, observation };
   };
   const mergeDetail = async (
     observation: RegistrarObservation,
@@ -3017,12 +3023,53 @@ export async function prepareDomainControlConnection(
   );
 }
 
+async function captureRoutedRegistrarAuthority(
+  accountId: string,
+  route: RegistrarRouteSnapshot,
+) {
+  const authority = await captureRegistrarConnection(
+    accountId,
+    route.checks,
+    route.isHostCurrent,
+  );
+  if (!authority) return null;
+  return {
+    ...authority,
+    routeIsCurrent: authority.isCurrent,
+    isCurrent: async () =>
+      (await authority.isCurrent()) &&
+      (await isRegistrarEnabledForDispatch(accountId)),
+    async version(): Promise<string | null> {
+      const credentials = await authority.version();
+      return credentials
+        ? sha256Hex(
+            JSON.stringify(['registrar-route-v1', credentials, route.identity]),
+          )
+        : null;
+    },
+  };
+}
+
+/** Version pinned by queued commands. Older credential-only jobs cannot prove their route. */
+export async function getRegistrarConnectionVersion(
+  accountId: string,
+): Promise<string> {
+  const route = registrarRouteSnapshot(accountById(accountId));
+  const authority = await captureRoutedRegistrarAuthority(accountId, route);
+  const version = await authority?.version();
+  if (!version || !(await authority?.isCurrent()))
+    throw new Error(
+      'Could not verify the registrar connection. Check its credentials and routing before queuing this job.',
+    );
+  return version;
+}
+
 async function authorizeRegistrarClient(
   accountId: string,
-  { client, scopedFetch }: RegistrarClientBinding,
+  { client, scopedFetch, route }: RegistrarClientBinding,
   admission?: DomainControlAdmission,
 ): Promise<DomainControlConnection> {
-  const authority = await captureRegistrarConnection(accountId);
+  const authority = await captureRoutedRegistrarAuthority(accountId, route);
   const changed = () =>
     new Error(
       'The registrar connection changed. No operation was sent. Refresh the portfolio.',
@@ -3037,15 +3084,13 @@ async function authorizeRegistrarClient(
     condition: authority.condition,
     client,
     scopedFetch,
-    isCurrent: async () =>
-      (await authority.isCurrent()) &&
-      (await isRegistrarEnabledForDispatch(accountId)),
+    isCurrent: authority.isCurrent,
     async forDispatch() {
       if (admission && !(await admission.ownsClaim()))
         throw new AbortError(
           'The bulk job no longer owns this target. No operation was sent.',
         );
-      if (!(await authority.isCurrent())) throw changed();
+      if (!(await authority.routeIsCurrent())) throw changed();
       if (!(await isRegistrarEnabledForDispatch(accountId)))
         throw new Error(
           'The registrar account is disabled or its status could not be verified. No operation was sent.',

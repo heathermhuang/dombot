@@ -1178,3 +1178,18 @@ route and uses the same saved-account authority. It preserves its
 one-attempt policy. The saved override and cached client remain in use
 for normal calls. New-account candidate checks precede publication
 and keep their own validation contract.
+
+## A108. Registrar authority binds the selected route
+
+A registrar connection captures its credential version and route choice.
+Fresh account and profile predicates check the selected profile and its
+URL and egress address. Display labels and unrelated profiles can change
+without invalidating a connection. A host-managed diagnostic selects the
+managed route independently of the saved override.
+
+D1 evaluates the projected route rows together with the original
+credential version at admission, conditional publication and merge.
+Single-writer admission reads the same projected values from storage.
+Queued registrar jobs bind an opaque route-and-credential version.
+Credential-only jobs from older engines require re-queuing when a
+pending command cannot prove its route.

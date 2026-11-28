@@ -123,6 +123,20 @@ export function captureNamespaceCondition(...checks: DocWriteCheck[]) {
   return store.captureWriteCondition?.(checks);
 }
 
+/** Check projected rows on a host without a conditional writer. */
+export async function matchPersistedDocuments(
+  checks: readonly DocWriteCheck[],
+): Promise<boolean> {
+  const matched = await Promise.all(
+    checks.map(({ ns, key, matches }) =>
+      enqueue(`${storageLogKey(ns, key)} read`, async () =>
+        matches(await store.get(ns, key)),
+      ),
+    ),
+  );
+  return matched.every(Boolean);
+}
+
 export function readNamespaceFingerprint(
   check: DocWriteCheck,
   condition?: DocWriteCondition,

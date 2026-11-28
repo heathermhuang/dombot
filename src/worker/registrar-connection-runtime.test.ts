@@ -2680,8 +2680,31 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
   20_000,
 );
 
-it.each(['before send', 'before response', 'unrelated account'] as const)(
-  'admits inventory and follow-ups against current enablement when disable is %s',
+async function assignNamecomFixtureProxy(db: D1Database) {
+  const { store } = await openTenantDocuments(db, new Uint8Array(32).fill(10));
+  const account = await store.get('registrar-accounts', 'namecom');
+  await store.put('registrar-proxies', 'default', {
+    id: 'default',
+    label: 'Fixture',
+    url: 'https://fixture:synthetic@1.1.1.1:8080/',
+    egressIp: '1.0.0.1',
+  });
+  await store.put('registrar-accounts', 'namecom', {
+    ...(account as object),
+    id: 'namecom',
+    registrar: 'namecom',
+    label: 'Default',
+    proxyId: 'default',
+  });
+}
+
+it.each([
+  'before send',
+  'before response',
+  'unrelated account',
+  'route reassignment',
+] as const)(
+  'admits inventory and follow-ups against current connection authority during %s',
   async (timing) => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -2709,14 +2732,18 @@ it.each(['before send', 'before response', 'unrelated account'] as const)(
               throw Error('Expected the inventory refresh to pause');
             }),
           ]);
-          const id = timing === 'unrelated account' ? 'gandi' : 'namecom';
-          const disabled = await api('two', 'setRegistrarEnabled', [
-            id,
-            false,
-            id,
-          ]);
-          expect(disabled.status).toBe(200);
-          await disabled.body?.cancel();
+          if (timing === 'route reassignment')
+            await assignNamecomFixtureProxy(db);
+          else {
+            const id = timing === 'unrelated account' ? 'gandi' : 'namecom';
+            const disabled = await api('two', 'setRegistrarEnabled', [
+              id,
+              false,
+              id,
+            ]);
+            expect(disabled.status).toBe(200);
+            await disabled.body?.cancel();
+          }
           release.resolve();
           const response = await sync;
           expect(response.status).toBe(200);
@@ -3081,6 +3108,7 @@ it.each([
   'disable before dispatch',
   'disable during reply',
   'rotate during reply',
+  'assign proxy during reply',
   'rename during reply',
 ] as const)(
   'qualifies the saved-account Web diagnostic during %s',
@@ -3090,7 +3118,7 @@ it.each([
     const beforeDispatch = scenario === 'disable before dispatch';
     let calls = 0;
     await withFixture(
-      async ({ api }) => {
+      async ({ api, db }) => {
         const configured = await api('one', 'saveRegistrarCredentials', [
           'namecom',
           { username: 'fixture', apiToken: 'synthetic' },
@@ -3111,25 +3139,29 @@ it.each([
               throw Error('Expected the diagnostic to pause');
             }),
           ]);
-          const changed =
-            scenario === 'rotate during reply'
-              ? await api('two', 'saveRegistrarCredentials', [
-                  'namecom',
-                  { username: 'fixture', apiToken: 'replacement' },
-                  'namecom',
-                ])
-              : scenario === 'rename during reply'
-                ? await api('two', 'renameRegistrarAccount', [
+          if (scenario === 'assign proxy during reply') {
+            await assignNamecomFixtureProxy(db);
+          } else {
+            const changed =
+              scenario === 'rotate during reply'
+                ? await api('two', 'saveRegistrarCredentials', [
                     'namecom',
-                    'Renamed',
+                    { username: 'fixture', apiToken: 'replacement' },
+                    'namecom',
                   ])
-                : await api('two', 'setRegistrarEnabled', [
-                    'namecom',
-                    false,
-                    'namecom',
-                  ]);
-          expect(changed.status).toBe(200);
-          await changed.body?.cancel();
+                : scenario === 'rename during reply'
+                  ? await api('two', 'renameRegistrarAccount', [
+                      'namecom',
+                      'Renamed',
+                    ])
+                  : await api('two', 'setRegistrarEnabled', [
+                      'namecom',
+                      false,
+                      'namecom',
+                    ]);
+            expect(changed.status).toBe(200);
+            await changed.body?.cancel();
+          }
           release.resolve();
           const response = await pending;
           expect(calls).toBe(beforeDispatch ? 0 : 1);
@@ -3168,6 +3200,71 @@ it.each([
   },
   20_000,
 );
+
+it('leaves queued registrar writes unsent when their selected route changes before dispatch', async () => {
+  let writes = 0;
+  await withFixture(
+    async ({ api, db }) => {
+      const credentials = { username: 'fixture', apiToken: 'synthetic' };
+      const configured = await api('one', 'saveRegistrarCredentials', [
+        'namecom',
+        credentials,
+        'namecom',
+      ]);
+      expect(configured.status).toBe(200);
+      await configured.body?.cancel();
+      const setup = await api('one', 'syncRegistrar', ['namecom', 'namecom']);
+      expect(setup.status).toBe(200);
+      await setup.body?.cancel();
+      const started = await api('one', 'startBulk', [
+        [
+          {
+            registrar: 'namecom',
+            domainName: 'fixture.ai',
+            accountId: 'namecom',
+          },
+        ],
+        { kind: 'autoRenew', enabled: true },
+      ]);
+      expect(started.status).toBe(200);
+      const {
+        result: { id },
+      } = await started.json<{ result: { id: string } }>();
+      const { store } = await openTenantDocuments(
+        db,
+        new Uint8Array(32).fill(10),
+      );
+      await assignNamecomFixtureProxy(db);
+      expect(await store.get('registrar-credentials', 'namecom')).toEqual(
+        credentials,
+      );
+
+      const response = await api('two', 'stepBulk', [id]);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        result: {
+          job: {
+            status: 'done',
+            results: [
+              {
+                status: 'failed',
+                message: expect.stringMatching(
+                  /connection changed.*No operation was sent/,
+                ),
+              },
+            ],
+          },
+        },
+      });
+      expect(writes).toBe(0);
+    },
+    undefined,
+    undefined,
+    async (read) => {
+      if (read === 'domain control') writes++;
+    },
+  );
+}, 20_000);
 
 it('merges concurrent enable and disable updates from two Workers', async () => {
   const entered = Promise.withResolvers<void>();

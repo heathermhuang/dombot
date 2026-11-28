@@ -71,19 +71,11 @@ export class EncryptedDocStore implements DocStore {
     if (capture)
       this.captureWriteCondition = async (checks) => {
         const sealed = new Set<DocWriteCheck>();
-        const condition = await capture(
-          checks.map((check) => ({
-            ns: check.ns,
-            key: check.key,
-            matches: async (raw) => {
-              if (isEnvelope(raw)) sealed.add(check);
-              return check.matches(await this.open(check.ns, check.key, raw));
-            },
-          })),
-        );
+        const condition = await capture(this.openChecks(checks, sealed));
         return (
           condition && {
-            isCurrent: () => condition.isCurrent(),
+            isCurrent: (projected) =>
+              condition.isCurrent(projected && this.openChecks(projected)),
             fingerprint: async (ns, key) => {
               const check = checks.find(
                 (candidate) => candidate.ns === ns && candidate.key === key,
@@ -96,7 +88,7 @@ export class EncryptedDocStore implements DocStore {
                 ? this.fingerprintLegacy(JSON.stringify([ns, key, version]))
                 : null;
             },
-            commit: async (changes, collection) =>
+            commit: async (changes, collection, projected) =>
               condition.commit(
                 await Promise.all(
                   changes.map((change) =>
@@ -104,13 +96,15 @@ export class EncryptedDocStore implements DocStore {
                   ),
                 ),
                 this.openCollection(collection),
+                projected && this.openChecks(projected),
               ),
-            update: async (ns, key, transform, collection) => {
+            update: async (ns, key, transform, collection, projected) => {
               const saved = await condition.update(
                 ns,
                 key,
                 this.sealedUpdate(ns, key, transform),
                 this.openCollection(collection),
+                projected && this.openChecks(projected),
               );
               return (
                 saved && {
@@ -160,6 +154,20 @@ export class EncryptedDocStore implements DocStore {
     if (!isEnvelope(raw) || !(await matches(await this.open(ns, key, raw))))
       return null;
     return sha256Hex(JSON.stringify(raw));
+  }
+
+  private openChecks(
+    checks: readonly DocWriteCheck[],
+    sealed?: Set<DocWriteCheck>,
+  ): DocWriteCheck[] {
+    return checks.map((check) => ({
+      ns: check.ns,
+      key: check.key,
+      matches: async (raw) => {
+        if (isEnvelope(raw)) sealed?.add(check);
+        return check.matches(await this.open(check.ns, check.key, raw));
+      },
+    }));
   }
 
   private openCollection(

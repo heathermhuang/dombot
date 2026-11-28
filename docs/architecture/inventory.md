@@ -349,3 +349,8 @@ qualification outside the MCP transport.
 The registrar service owns saved and host-managed connection diagnostics.
 The latter binds a temporary route to the saved account authority.
 Candidate validation remains the pre-publication step of account connection.
+
+Registrar connection authority includes the selected proxy assignment,
+profile address and egress, or the captured host-managed route. The
+account and proxy owners supply projected predicates for registrar
+reads, queued writes and cache publication.

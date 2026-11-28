@@ -638,6 +638,61 @@ describe('host-managed registrar defaults', () => {
     ]);
   });
 
+  it.each([
+    'replace profile',
+    'rename profile',
+    'change unrelated profile',
+  ] as const)(
+    'qualifies a saved-route diagnostic across %s',
+    async (action) => {
+      await saveProxyProfile({
+        url: 'https://own:fixture@1.1.1.1:8080/',
+        egressIp: '1.0.0.1',
+      });
+      await saveRegistrarCredentials('namecheap', credentials, undefined, true);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      transport.mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return new Response(xml);
+      });
+      const pending = testRegistrarAccount('namecheap');
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw Error('Expected the existing proxy read to pause');
+          }),
+        ]);
+        const profile = getProxyProfile()!;
+        if (action === 'replace profile') {
+          await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+        } else if (action === 'rename profile') {
+          await getStore().put('registrar-proxies', profile.id, {
+            ...profile,
+            label: 'Renamed',
+          });
+        } else {
+          await saveProxyProfile(
+            { url: proxy.url, egressIp: proxy.ip },
+            'other',
+          );
+        }
+        release.resolve();
+        if (action === 'replace profile')
+          await expect(pending).rejects.toThrow(
+            /connection changed while reading/i,
+          );
+        else await expect(pending).resolves.toMatchObject({ success: true });
+        expect(transport.mock.calls[0][0].ip).toBe('1.0.0.1');
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
+    },
+  );
+
   it('rejects a managed test when the route is unavailable, without falling back to the override', async () => {
     await saveRegistrarCredentials('namecheap', credentials);
     configureManagedProxy();

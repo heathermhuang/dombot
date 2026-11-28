@@ -9,7 +9,7 @@ import { runMigrations } from '../../core/storage/migrations';
 import { MemoryDocStore } from '../../core/storage/doc-store';
 import { configureStore, hydrateStores } from '../../core/storage/namespace';
 import {
-  getRegistrarConnectionVersion,
+  captureRegistrarConnection,
   setStoredCredentials,
 } from '../../core/services/credentials';
 
@@ -28,12 +28,14 @@ describe('FsDocStore', () => {
       await hydrateStores();
       const credentials = { apiToken: 'synthetic-test-key' };
       await setStoredCredentials('namecom', credentials);
-      const first = await getRegistrarConnectionVersion('namecom');
+      const version = async () =>
+        (await captureRegistrarConnection('namecom'))?.version();
+      const first = await version();
       expect(first).toMatch(/^[0-9a-f-]{36}$/);
       await setStoredCredentials('another', { apiToken: 'another-test-key' });
-      expect(await getRegistrarConnectionVersion('namecom')).toBe(first);
+      expect(await version()).toBe(first);
       await setStoredCredentials('namecom', credentials);
-      expect(await getRegistrarConnectionVersion('namecom')).not.toBe(first);
+      expect(await version()).not.toBe(first);
     } finally {
       configureStore(new MemoryDocStore());
     }

@@ -171,20 +171,23 @@ export class D1DocStore implements DocStore {
   ): Promise<DocWriteCondition | null> {
     if (!checks.length)
       throw new Error('A write condition needs at least one document.');
-    const snapshots = await Promise.all(
-      checks.map(async ({ ns, key, matches }) => {
-        const value = (await this.readRow(ns, key))?.value ?? null;
-        return (await matches(value === null ? null : JSON.parse(value)))
-          ? { ns, key, value }
-          : null;
-      }),
-    );
-    const originals = snapshots.filter((version) => version !== null);
-    if (originals.length !== snapshots.length) return null;
+    const originals = await this.captureRows(checks);
+    if (!originals) return null;
     const versions = JSON.stringify(originals);
-    const admission = () => this.versionAdmission(versions);
-    const isCurrent = async () => Boolean(await admission().first());
-    const commit: DocWriteCondition['commit'] = async (changes, collection) => {
+    const isCurrent: DocWriteCondition['isCurrent'] = async (projected) => {
+      const expected = projected?.length
+        ? await this.collectVersions(originals, undefined, projected)
+        : versions;
+      return (
+        expected !== null &&
+        Boolean(await this.versionAdmission(expected).first())
+      );
+    };
+    const commit: DocWriteCondition['commit'] = async (
+      changes,
+      collection,
+      projected,
+    ) => {
       if (this.collectionScope)
         throw new Error(
           'Conditional publication cannot replace the collection snapshot.',
@@ -195,16 +198,17 @@ export class D1DocStore implements DocStore {
       )
         throw new Error('A guarded document write cannot delete by prefix.');
 
-      const expected = collection
-        ? await this.collectVersions(originals, collection)
-        : versions;
+      const expected =
+        collection || projected?.length
+          ? await this.collectVersions(originals, collection, projected)
+          : versions;
       if (expected === null) return false;
       const check = () => this.versionAdmission(expected);
       if (!changes.length) return Boolean(await check().first());
 
       const dependent = (change: DocChange) =>
         change.ns === collection?.ns ||
-        checks.some(
+        [...checks, ...(projected ?? [])].some(
           ({ ns, key }) =>
             change.ns === ns &&
             ('delete' in change && change.prefix
@@ -299,26 +303,55 @@ export class D1DocStore implements DocStore {
         return value == null ? null : sha256Hex(value);
       },
       commit,
-      update: (ns, key, transform, collection) =>
-        this.updateDocument(ns, key, transform, originals, collection),
+      update: (ns, key, transform, collection, projected) =>
+        this.updateDocument(
+          ns,
+          key,
+          transform,
+          originals,
+          collection,
+          projected,
+        ),
     };
+  }
+
+  private async captureRows(checks: readonly DocWriteCheck[]) {
+    const snapshots = await Promise.all(
+      checks.map(async ({ ns, key, matches }) => {
+        const value = (await this.readRow(ns, key))?.value ?? null;
+        return (await matches(value === null ? null : JSON.parse(value)))
+          ? { ns, key, value }
+          : null;
+      }),
+    );
+    const accepted = snapshots.filter((row) => row !== null);
+    return accepted.length === snapshots.length ? accepted : null;
   }
 
   private async collectVersions(
     originals: readonly D1DocumentVersion[],
-    collection: DocCollectionCheck,
+    collection?: DocCollectionCheck,
+    projected: readonly DocWriteCheck[] = [],
   ): Promise<string | null> {
-    const { ns } = collection;
-    const rows = await this.readNamespaceRows(ns);
-    const values = Object.fromEntries(
-      rows.map(({ key, value }) => [key, JSON.parse(value)]),
-    );
-    if (!(await collection.matches(values))) return null;
-    return JSON.stringify([
+    const current = await this.captureRows(projected);
+    if (!current) return null;
+    const versions: (D1DocumentVersion | { ns: string; count: number })[] = [
       ...originals,
-      { ns, count: rows.length },
-      ...rows.map((row) => ({ ns, ...row })),
-    ]);
+      ...current,
+    ];
+    if (collection) {
+      const { ns } = collection;
+      const rows = await this.readNamespaceRows(ns);
+      const values = Object.fromEntries(
+        rows.map(({ key, value }) => [key, JSON.parse(value)]),
+      );
+      if (!(await collection.matches(values))) return null;
+      versions.push(
+        { ns, count: rows.length },
+        ...rows.map((row) => ({ ns, ...row })),
+      );
+    }
+    return JSON.stringify(versions);
   }
 
   private versionAdmission(versions: string): D1PreparedStatement {
@@ -339,18 +372,26 @@ export class D1DocStore implements DocStore {
     transform: DocUpdate,
     dependencies?: readonly D1DocumentVersion[],
     collection?: DocCollectionCheck,
+    projected?: readonly DocWriteCheck[],
   ): Promise<DocUpdateResult | null> {
     if (this.guardedScope || this.collectionScope)
       throw new Error('Guarded document changes require a batch.');
 
     const statement = this.db.prepare(
-      dependencies || collection ? UPSERT_WITH_DEPENDENCIES : UPSERT_IF_CURRENT,
+      dependencies || collection || projected?.length
+        ? UPSERT_WITH_DEPENDENCIES
+        : UPSERT_IF_CURRENT,
     );
     const versions = dependencies && JSON.stringify(dependencies);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const expected = collection
-        ? await this.collectVersions(dependencies ?? [], collection)
-        : versions;
+      const expected =
+        collection || projected?.length
+          ? await this.collectVersions(
+              dependencies ?? [],
+              collection,
+              projected,
+            )
+          : versions;
       if (expected === null) return null;
       const row = await this.readRow(ns, key);
       const current = row ? (JSON.parse(row.value) as unknown) : null;
@@ -372,7 +413,7 @@ export class D1DocStore implements DocStore {
       } else if (!expected || (await this.versionAdmission(expected).first())) {
         return { value: current };
       }
-      if (next === undefined && !collection) return null;
+      if (next === undefined && !collection && !projected?.length) return null;
       if (versions && !(await this.versionAdmission(versions).first()))
         return null;
     }

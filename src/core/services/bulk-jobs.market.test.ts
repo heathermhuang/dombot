@@ -1,7 +1,5 @@
-vi.mock('./credentials', () => ({
-  getRegistrarConnectionVersion: async (id: string) => 'version-for-' + id,
-}));
 vi.mock('./registrars', () => ({
+  getRegistrarConnectionVersion: async (id: string) => 'version-for-' + id,
   resolveDomainAccount: (registrar: string, _domain: string, id?: string) => ({
     registrar,
     id: id ?? registrar,

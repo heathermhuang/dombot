@@ -53,6 +53,27 @@ export function accountById(id: string): RegistrarAccount {
   return account;
 }
 
+/** Check connection metadata without tying it to the account's display label. */
+export function registrarRouteWriteCheck(
+  account: RegistrarAccount,
+  matchProxy: boolean,
+): DocWriteCheck {
+  const { id, registrar } = account;
+  const proxyId = account.proxyId ?? null;
+  return store.writeCheck(id, (value) => {
+    if (value === null)
+      return id === registrar && (!matchProxy || proxyId === null);
+    if (!value || typeof value !== 'object') return false;
+    const row = value as StoredAccount;
+    return (
+      row.id === id &&
+      row.registrar === registrar &&
+      !row.removed &&
+      (!matchProxy || (row.proxyId ?? null) === proxyId)
+    );
+  });
+}
+
 function unknownAccount(id: string): Error {
   return new Error(`Unknown account "${id}". Choose an account in Settings.`);
 }

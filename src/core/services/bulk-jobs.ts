@@ -1,4 +1,7 @@
-import { resolveDomainAccount } from './registrars';
+import {
+  getRegistrarConnectionVersion,
+  resolveDomainAccount,
+} from './registrars';
 import type {
   BulkJob,
   BulkStep,
@@ -16,7 +19,6 @@ import {
 } from '../events';
 import { Namespace } from '../storage/namespace';
 import { applyDomainOp } from './domain-ops';
-import { getRegistrarConnectionVersion } from './credentials';
 import { recordRenewals, type ConfirmedRenewal } from './domain-history';
 import { putEvents } from './domain-events';
 import type {

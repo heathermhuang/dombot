@@ -21,6 +21,7 @@ import { Namespace } from '../storage/namespace';
 import {
   isSavedAccount,
   listAccounts,
+  registrarRouteWriteCheck,
   setAccountProxy,
   saveAccountCredentials,
 } from './accounts';
@@ -64,6 +65,42 @@ export function accountProxyRoute(account: {
       'This account uses the fixed IP proxy, but no proxy is configured. Add one in Settings → Proxy.',
     );
   return { url: profile.url, ip: profile.egressIp };
+}
+
+/** Bind the route selected for a registrar operation without using display fields. */
+export function registrarRouteSnapshot(
+  account: RegistrarAccount,
+  managedOnly = false,
+) {
+  const profileId = managedOnly ? null : (account.proxyId ?? null);
+  const proxy = managedOnly
+    ? managedProxyFor(account.registrar)
+    : accountProxyRoute(account);
+  const checks = [registrarRouteWriteCheck(account, !managedOnly)];
+  if (profileId && proxy) {
+    checks.push(
+      store.writeCheck(profileId, (value) => {
+        if (!value || typeof value !== 'object') return false;
+        const profile = value as ProxyProfile;
+        return profile.url === proxy.url && profile.egressIp === proxy.ip;
+      }),
+    );
+  }
+  return {
+    proxy,
+    checks,
+    identity: [
+      profileId ? 'profile' : proxy ? 'managed' : 'direct',
+      profileId,
+      proxy?.url ?? null,
+      proxy?.ip ?? null,
+    ],
+    isHostCurrent: () => {
+      if (profileId) return true;
+      const current = managedProxyFor(account.registrar);
+      return current?.url === proxy?.url && current?.ip === proxy?.ip;
+    },
+  };
 }
 
 /** How the proxy reaches market accounts, set by their service (which

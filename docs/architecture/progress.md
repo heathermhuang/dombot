@@ -1607,3 +1607,24 @@
   dry-runs passed. All four Web assets match `.119`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,074
   import edges and no runtime or type-inclusive cycles.
+
+## Registrar connection route version admission
+
+- The prior proxy-change probe returned a success on the old route.
+  The final fixtures reject that reply and reject a durable proxy
+  assignment changed by another Worker. Renaming the selected profile
+  and editing an unrelated profile keep the diagnostic valid.
+- A two-Worker route change leaves a previously queued registrar write
+  unsent and stops a late inventory result before cache and history.
+  Encrypted D1 tests verify projected route admission, commit and merge
+  while leaving display labels outside the match.
+- A separate linked-market probe showed the old observation still
+  reported current after its registrar proxy was replaced. Its
+  queued connection version also remained equal. Market route
+  admission is next.
+- Final Node 22 verification passed 1,189 tests across 61 files with
+  one default skip. Engine `.121` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.120`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,075
+  import edges and no runtime or type-inclusive cycles.

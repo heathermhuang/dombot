@@ -1,8 +1,10 @@
 import type { RegistrarCredentials } from '@aoxborrow/registrar-client';
 import { CREDENTIALS_NAMESPACE } from '../storage/names';
+import type { DocWriteCheck, DocWriteCondition } from '../storage/doc-store';
 import {
   commitNamespacePuts,
   captureNamespaceCondition,
+  matchPersistedDocuments,
   readNamespaceFingerprint,
   Namespace,
   supportsNamespaceBatches,
@@ -31,23 +33,43 @@ export function getStoredCredentials(name: string): RegistrarCredentials {
   return store.get(name) ?? {};
 }
 
-/** Fence publications made using the currently hydrated connection. */
-export function captureRegistrarCredentialCondition(id: string) {
-  return captureNamespaceCondition(registrarConnectionWriteCheck(id));
-}
-
 /** Keep the hydrated credentials tied to the checked storage row. */
-export async function captureRegistrarConnection(id: string) {
+export async function captureRegistrarConnection(
+  id: string,
+  projected: readonly DocWriteCheck[] = [],
+  stillSelected: () => boolean = () => true,
+) {
   const credentials = store.get(id);
   const check = registrarConnectionWriteCheck(id);
   const pending = captureNamespaceCondition(check);
-  const condition = pending && (await pending);
+  const original = pending && (await pending);
   const localCurrent = () => store.get(id) === credentials;
-  if (condition === null || !localCurrent()) return null;
+  if (original === null || !localCurrent()) return null;
+  const condition: DocWriteCondition | undefined = original && {
+    isCurrent: async (checks = []) =>
+      stillSelected() &&
+      (await original.isCurrent([...projected, ...checks])) &&
+      stillSelected(),
+    fingerprint: (ns, key) => original.fingerprint(ns, key),
+    commit: async (changes, collection, checks = []) =>
+      stillSelected() &&
+      original.commit(changes, collection, [...projected, ...checks]),
+    update: async (ns, key, transform, collection, checks = []) =>
+      stillSelected()
+        ? original.update(ns, key, transform, collection, [
+            ...projected,
+            ...checks,
+          ])
+        : null,
+  };
   return {
     condition,
     isCurrent: async () =>
-      (!condition || (await condition.isCurrent())) && localCurrent(),
+      (condition
+        ? await condition.isCurrent()
+        : stillSelected() &&
+          (await matchPersistedDocuments(projected)) &&
+          stillSelected()) && localCurrent(),
     async version(): Promise<string | null> {
       const version = await readNamespaceFingerprint(check, condition);
       if (version || condition || !credentials) return version ?? null;
@@ -66,19 +88,6 @@ export async function captureRegistrarConnection(id: string) {
       return local;
     },
   };
-}
-
-/** Capture the credential version authorized when the registrar job is queued. */
-export async function getRegistrarConnectionVersion(
-  id: string,
-): Promise<string> {
-  const snapshot = await captureRegistrarConnection(id);
-  const version = await snapshot?.version();
-  if (!version || !(await snapshot?.isCurrent()))
-    throw new Error(
-      'Could not verify the registrar connection. Check or re-save its credentials before queuing this job.',
-    );
-  return version;
 }
 
 export function registrarConnectionWriteCheck(id: string) {
