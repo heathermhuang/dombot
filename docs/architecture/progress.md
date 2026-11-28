@@ -2011,3 +2011,25 @@
   seven Worker dry-runs passed. All four Web assets match `.137`
   and both migration streams are unchanged. The graph has 719
   sources, 3,113 import edges and no runtime or type-inclusive cycles.
+
+## Recoverable Sales hostname revocation
+
+- A tenant 503 previously left the control row marked detached.
+  Lander skipped revocation on retry and removed the provider
+  resources while the exact hostname claim stayed held.
+- Manual detach, scheduled maintenance and Lander restore now
+  share a controller that retains the disabled epoch until the
+  tenant acknowledges it. The claim stays held while pending.
+  Retained legacy rows can replay the same epoch, and a stale retry
+  cannot release a replacement claim. New pending rows have their
+  activation challenge invalidated when the operation starts.
+- The four-worker Node 22 unit command passed 3,970 tests and
+  skipped two. One file hit a local Miniflare `EADDRNOTAVAIL`
+  error and passed all 55 tests on a serial rerun. The final 63
+  focused tests, gateway dry-run, architecture, lint, typecheck,
+  D1 lineage, security, Relay and engine `.138` verification
+  passed. The graph has 719 sources, 3,113 edges and no cycles.
+- A separate signed gateway probe removed one selected domain in
+  tenant D1. The control update detached both hostnames, even
+  though tenant D1 still had the retained domain's enabled binding.
+  The actual deletion result is the next authority to align.

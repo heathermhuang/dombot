@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, afterAll, describe, it, expect } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
-import { SalesHostnames } from './sales-hostnames';
+import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
 import edge from './lander-edge';
 import { claimHostname } from './hostname-claims';
 import {
@@ -245,6 +245,98 @@ describe('controlled hostname lifecycle', () => {
       ),
     ).rejects.toThrow();
   });
+  it('resumes a failed manual detach from maintenance after the allowlist changes', async () => {
+    const configured = env(),
+      hostname = 'fixture.example';
+    const controller = new SalesHostnames(configured, fetcher);
+    const plan = await controller.plan(workspace, listing, hostname, hostname);
+    await claimHostname(
+      db,
+      hostname,
+      'sales',
+      workspace,
+      `${workspace}:${listing}:${plan.epoch}`,
+    );
+    configured.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        expect(new URL(request.url).pathname).toBe(
+          '/sales-internal/host-binding',
+        );
+        bindingWrites.push(await request.json());
+        return Response.json(
+          { ok: bindingWrites.length > 1 },
+          { status: bindingWrites.length > 1 ? 200 : 503 },
+        );
+      },
+    } as Fetcher;
+    await expect(
+      controller.detach(workspace, listing, hostname, plan.epoch),
+    ).rejects.toThrow('Tenant binding update failed');
+    expect(await controller.list(workspace, listing)).toMatchObject([
+      { epoch: plan.epoch + 1, status: 'detaching' },
+    ]);
+    expect(
+      await db
+        .prepare('SELECT challenge_hash FROM sales_hostnames WHERE hostname=?')
+        .bind(hostname)
+        .first(),
+    ).toEqual({ challenge_hash: '' });
+    await expect(
+      controller.plan(workspace, listing, hostname, hostname),
+    ).rejects.toThrow('Detach the existing binding');
+    await expect(
+      controller.activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch + 1,
+        plan.challenge,
+        'fixture',
+      ),
+    ).rejects.toThrow('Hostname claim changed');
+    configured.SALES_HOST_ALLOWLIST = '';
+    await refreshSalesHostnames(configured, fetcher);
+    const write = { hostname, listing, epoch: plan.epoch + 1, enabled: false };
+    expect(bindingWrites).toEqual([write, write]);
+    expect(await controller.list(workspace, listing)).toMatchObject([
+      { epoch: plan.epoch + 1, status: 'detached' },
+    ]);
+    expect(
+      await db
+        .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+        .bind(hostname)
+        .first(),
+    ).toEqual({ held: 0 });
+    const replacement = await controller.plan(
+      workspace,
+      listing,
+      hostname,
+      hostname,
+    );
+    await claimHostname(
+      db,
+      hostname,
+      'sales',
+      workspace,
+      `${workspace}:${listing}:${replacement.epoch}`,
+    );
+    await expect(
+      controller.detach(workspace, listing, hostname, plan.epoch),
+    ).rejects.toThrow('Binding changed');
+    expect(bindingWrites).toEqual([write, write]);
+    expect(
+      await db
+        .prepare(
+          'SELECT owner_key,held FROM public_hostname_claims WHERE hostname=?',
+        )
+        .bind(hostname)
+        .first(),
+    ).toEqual({
+      owner_key: `${workspace}:${listing}:${replacement.epoch}`,
+      held: 1,
+    });
+  });
+
   it('qualifies an allowlisted managed Worker host through its platform control observation and exact HTTPS revision proof', async () => {
     const e = env(),
       now = Date.now();

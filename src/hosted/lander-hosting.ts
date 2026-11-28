@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { SalesHostnames, salesDns, type HostBinding } from './sales-hostnames';
+import {
+  SalesHostnames,
+  salesDns,
+  salesHostnameDetachStarted,
+  type HostBinding,
+} from './sales-hostnames';
 import { certificateInstructions } from './portfolio-domain-provider';
 import { canonicalDomain } from '../shared/publication';
 import { type LanderHostingPlan } from '../shared/lander-connection';
@@ -348,6 +353,8 @@ export class LanderHosting {
         throw Error(
           'An existing hostname setup is preserved. Review or detach it before a new connection.',
         );
+      if (row?.status === 'detaching')
+        throw Error('Hostname revocation is still in progress.');
       if (!row || row.connection_key !== generation) {
         const plan = await controller.plan(
           workspace,
@@ -615,7 +622,7 @@ export class LanderHosting {
       )
         .bind(host.hostname, workspace, listing, host.epoch, generation)
         .first<ConnectionHost>();
-      if (!row?.provider_id || row.status === 'detached')
+      if (!row?.provider_id || salesHostnameDetachStarted(row.status))
         throw Error('Hostname generation changed.');
       const provider = providerSchema.parse(
         (await this.zoneCall('/custom_hostnames/' + row.provider_id)).result,
@@ -788,11 +795,9 @@ export class LanderHosting {
           'An unknown edge-route creation must reconcile before preparation cleanup.',
         );
       const base =
-        row.status === 'control-lost'
+        row.status === 'control-lost' || salesHostnameDetachStarted(row.status)
           ? row.epoch - 1
-          : row.status === 'detached'
-            ? row.epoch - 1
-            : row.epoch;
+          : row.epoch;
       await this.finishRestore(workspace, listing, generation, [
         { hostname: row.hostname, epoch: base },
       ]);
@@ -805,6 +810,7 @@ export class LanderHosting {
     generation: string,
     hosts: Pick<LanderHostingPlan, 'hostname' | 'epoch'>[],
   ) {
+    const controller = new SalesHostnames(this.env, this.fetcher, this.fence);
     for (const host of hosts) {
       const row = await this.env.CONTROL_DB.prepare(
         'SELECT * FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND connection_key=?',
@@ -816,18 +822,12 @@ export class LanderHosting {
         !(
           row.epoch === host.epoch ||
           (row.status === 'control-lost' && row.epoch === host.epoch + 1) ||
-          (row.status === 'detached' &&
+          (salesHostnameDetachStarted(row.status) &&
             [host.epoch + 1, host.epoch + 2].includes(row.epoch))
         )
       )
         throw Error('Restore hostname generation changed.');
-      if (row.status !== 'detached')
-        await new SalesHostnames(this.env, this.fetcher, this.fence).detach(
-          workspace,
-          listing,
-          host.hostname,
-          row.epoch,
-        );
+      await controller.detach(workspace, listing, host.hostname, row.epoch);
       if (row.connection_route_id) {
         const routes = z
             .array(

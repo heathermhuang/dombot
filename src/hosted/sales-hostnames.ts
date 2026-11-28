@@ -34,7 +34,11 @@ export interface HostBinding {
   next_check_at: number;
 }
 
-/** Renew only existing approved bindings. Never discover or activate private inventory. */
+export function salesHostnameDetachStarted(status: string) {
+  return status === 'detaching' || status === 'detached';
+}
+
+/** Renew existing approved bindings and resume revocations of retained bindings. */
 export async function refreshSalesHostnames(
   env: HostedEnv,
   fetcher?: typeof fetch,
@@ -49,10 +53,9 @@ export async function refreshSalesHostnames(
   const names = (env.SALES_HOST_ALLOWLIST ?? '')
     .split(',')
     .filter((name) => !!name && (!legacy.has(name) || policies.has(name)));
-  if (!names.length) return;
   const now = Date.now(),
     rows = await env.CONTROL_DB.prepare(
-      "SELECT h.* FROM sales_hostnames h JOIN workspaces w ON w.id=h.workspace_id WHERE h.hostname IN (SELECT value FROM json_each(?)) AND h.status IN ('active','checking-page','pending-dns','pending-tls') AND h.next_check_at<=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id) ORDER BY h.next_check_at LIMIT 20",
+      "SELECT h.* FROM sales_hostnames h JOIN workspaces w ON w.id=h.workspace_id WHERE (h.status='detaching' OR (h.hostname IN (SELECT value FROM json_each(?)) AND h.status IN ('active','checking-page','pending-dns','pending-tls'))) AND h.next_check_at<=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id) ORDER BY h.next_check_at LIMIT 20",
     )
       .bind(JSON.stringify(names), now)
       .all<HostBinding>();
@@ -65,6 +68,15 @@ export async function refreshSalesHostnames(
       .first();
     if (!claimed) continue;
     try {
+      if (row.status === 'detaching') {
+        await controller.detach(
+          row.workspace_id,
+          row.listing_id,
+          row.hostname,
+          row.epoch,
+        );
+        continue;
+      }
       const configured = await workspaceFor(env, row.workspace_id);
       if (!configured) throw Error('Account unavailable');
       const request = new Request(
@@ -479,7 +491,11 @@ export class SalesHostnames {
     )
       .bind(hostname, workspace, listing, epoch)
       .first<HostBinding>();
-    if (!r || r.status === 'detached' || digest(challenge) !== r.challenge_hash)
+    if (
+      !r ||
+      salesHostnameDetachStarted(r.status) ||
+      digest(challenge) !== r.challenge_hash
+    )
       throw new Error('Hostname claim changed. Prepare a fresh plan.');
     const policy = operatorHosts(this.env.SALES_OPERATOR_HOSTS).find(
       (v) => v.hostname === hostname,
@@ -698,20 +714,42 @@ export class SalesHostnames {
     epoch: number,
   ) {
     await this.fence();
-    const r = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='detached',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? RETURNING epoch",
-    )
-      .bind(Date.now(), hostname, workspace, listing, epoch)
-      .first<{ epoch: number }>();
-    if (!r) throw new Error('Binding changed. Reload before detaching.');
-    await bindingWrite(this.env, workspace, hostname, listing, r.epoch, false);
+    const identity = [hostname, workspace, listing] as const;
+    const revoked =
+      (await this.env.CONTROL_DB.prepare(
+        "UPDATE sales_hostnames SET status='detaching',epoch=epoch+1,challenge_hash='',control_expires_at=0,updated_at=?,next_check_at=0 WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') RETURNING epoch",
+      )
+        .bind(Date.now(), ...identity, epoch)
+        .first<{ epoch: number }>()) ??
+      (await this.env.CONTROL_DB.prepare(
+        "SELECT epoch FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch IN (?,?) AND status IN ('detaching','detached')",
+      )
+        .bind(...identity, epoch, epoch + 1)
+        .first<{ epoch: number }>());
+    if (!revoked) throw new Error('Binding changed. Reload before detaching.');
+    // Replaying the same disabled epoch reconciles a lost response and
+    // detached rows written by the former controller.
+    await bindingWrite(
+      this.env,
+      workspace,
+      hostname,
+      listing,
+      revoked.epoch,
+      false,
+    );
     await releaseSalesHostname(
       this.env.CONTROL_DB,
       hostname,
       workspace,
       listing,
-      epoch,
+      revoked.epoch - 1,
     );
-    return { status: 'detached', epoch: r.epoch };
+    const confirmed = await this.env.CONTROL_DB.prepare(
+      "UPDATE sales_hostnames SET status='detached',next_check_at=0 WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status IN ('detaching','detached') RETURNING epoch",
+    )
+      .bind(...identity, revoked.epoch)
+      .first<{ epoch: number }>();
+    if (!confirmed) throw new Error('Binding changed during detachment.');
+    return { status: 'detached', epoch: confirmed.epoch };
   }
 }

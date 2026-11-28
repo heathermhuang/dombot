@@ -436,3 +436,9 @@ hosting operations, and the tenant consumes hosted results only
 through an exact checkpoint claim. The shared private wire schema
 is imported by the gateway and tenant. Browser code uses the
 existing review and connection models.
+
+The hosted Sales hostname controller owns the revocation epoch,
+tenant disable handoff and release of the previous Sales claim.
+The account button, maintenance loop and Lander cleanup resume
+that operation. The tenant remains the owner of its exact binding
+epoch and the hosting adapter owns the retained provider resources.

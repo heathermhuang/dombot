@@ -384,6 +384,70 @@ it('cleans only its exact retained resources after cutback, with idempotent clea
   expect(next.map((p) => p.epoch)).toEqual([3, 3]);
   expect(creates).toBe(4);
 });
+
+it.each(['pending revocation', 'legacy detached row'] as const)(
+  'retries tenant revocation from a %s before cleaning provider resources',
+  async (checkpoint) => {
+    const env = environment();
+    const rootRevocations: number[] = [];
+    env.WORKSPACE_0 = {
+      fetch: async (request: Request) => {
+        expect(
+          (await verifyGatewayRequest(secret, workspace, request))?.sales
+            ?.purpose,
+        ).toBe('sales-hostnames');
+        const body = (await request.json()) as {
+          hostname: string;
+          enabled: boolean;
+          epoch: number;
+        };
+        expect(body.enabled).toBe(false);
+        if (body.hostname === domain) {
+          rootRevocations.push(body.epoch);
+          if (rootRevocations.length === 1)
+            return Response.json(
+              { error: 'Fixture tenant unavailable' },
+              { status: 503 },
+            );
+        }
+        return Response.json({ ok: true });
+      },
+    } as Fetcher;
+    const port = new LanderHosting(env, fetcher);
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    const claim = () =>
+      db
+        .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+        .bind(domain)
+        .first();
+    await expect(
+      port.finishRestore(workspace, listing, generation, plans),
+    ).rejects.toThrow('Tenant binding update failed');
+    expect(
+      await db
+        .prepare('SELECT epoch,status FROM sales_hostnames WHERE hostname=?')
+        .bind(domain)
+        .first(),
+    ).toEqual({ epoch: plans[0].epoch + 1, status: 'detaching' });
+    expect(await claim()).toEqual({ held: 1 });
+    expect(providers.size).toBe(2);
+    expect(routes).toHaveLength(2);
+    if (checkpoint === 'legacy detached row')
+      await db
+        .prepare(
+          "UPDATE sales_hostnames SET status='detached' WHERE hostname=?",
+        )
+        .bind(domain)
+        .run();
+    expect(
+      await port.finishRestore(workspace, listing, generation, plans),
+    ).toBe('detached');
+    expect(rootRevocations).toEqual([plans[0].epoch + 1, plans[0].epoch + 1]);
+    expect(await claim()).toEqual({ held: 0 });
+    expect(providers.size).toBe(0);
+    expect(routes).toHaveLength(0);
+  },
+);
 it('advances bounded scheduled slices with no browser and skips closed accounts', async () => {
   const env = environment();
   let workReads = 0,

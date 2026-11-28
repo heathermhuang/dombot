@@ -199,7 +199,7 @@ export class SalesDomainControl {
     if (!changed) throw Error('Verification changed. Reload before retrying.');
     if (!valid)
       await this.env.CONTROL_DB.prepare(
-        "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE workspace_id=? AND listing_id=? AND status NOT IN ('detached','control-lost') AND EXISTS(SELECT 1 FROM sales_domain_controls WHERE workspace_id=? AND listing_id=? AND revision=?)",
+        "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE workspace_id=? AND listing_id=? AND status NOT IN ('detaching','detached','control-lost') AND EXISTS(SELECT 1 FROM sales_domain_controls WHERE workspace_id=? AND listing_id=? AND revision=?)",
       )
         .bind(
           now,

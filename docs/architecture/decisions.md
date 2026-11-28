@@ -1459,3 +1459,23 @@ updated gateway waits for a tenant that supplies authority before
 performing hosted changes. An older gateway can use the unchanged
 step request during a rolling release. Update the gateway first
 when the release requires the stronger hosting handoff immediately.
+
+## A126. A Sales hostname detach keeps its revocation epoch until acknowledgement
+
+The control row enters `detaching` at the next epoch. This
+immediately removes routing eligibility, invalidates the previous
+activation challenge and reserves the hostname during revocation.
+Manual detach, maintenance and Lander cleanup use the same
+controller. Retry sends the same disabled binding at the saved
+epoch. The tenant accepts a replay of the exact epoch and rejects
+an older epoch once a newer binding owns the hostname.
+
+The controller releases only claims for the same workspace and
+listing through the epoch before revocation. It stores `detached`
+after the tenant acknowledges the disable and the claim release
+succeeds. Lander then cleans its retained provider resources.
+An explicit retry of a retained older `detached` row can replay
+the same disable for recovery. The bounded maintenance query
+resumes new pending rows even if their host leaves the activation
+allowlist. A gateway rollback can leave pending rows for the
+updated maintenance controller to resume.
