@@ -1,16 +1,16 @@
 {
   "name": "@domains-domains/dombot-engine",
-  "version": "2.2.2-hosted.153",
+  "version": "2.2.2-hosted.154",
   "upstream": {
     "repository": "https://github.com/aoxborrow/dombot",
     "revision": "c933ae929c147c97bf34e4fce2eef38d026d247c",
     "version": "2.2.2"
   },
-  "archive": "vendor/domains-domains-dombot-engine-2.2.2-hosted.153.tgz",
-  "sourceSha256": "19aac48fab62b02ab4e5b727a92d90d866592cbbebe637c79568c80c967c5dc7",
-  "packageSha256": "df8492aff9dd55bcbc093af191f76f9782dcedf4590a7ed3892a14d3cb07fa08",
+  "archive": "vendor/domains-domains-dombot-engine-2.2.2-hosted.154.tgz",
+  "sourceSha256": "2147d9f03efdd75127b795ac44b0778a11a12626c6b74e90c5d9b606f0ce8f76",
+  "packageSha256": "b301b6d24a52174ee818a5e852ce41714cb5e9a8e060e8d0d472de26e50b8a1a",
   "typesSha256": "1e1720f9499985f9db55a7fa2976b4112666a97b74f53c57286280e51108a333",
-  "manifestSha256": "6cfea02ae6437947cda7b876b11d0b1e8021174493cc6b0a27ef8d5d31c27cb9",
-  "sha256": "c5e46acb033ca83f9864d56ab71f359540f3d5511975ea75ccdb02ea5a41aceb",
-  "integrity": "sha512-cEIJMrChCow0ztRbXcq7KUOwgh9thjIIm3RhC+hT8cHxIdq9lFwQSDyGSVX/3cmDimMXjVIW1UNYwVDtP6v4ig=="
+  "manifestSha256": "4a3450ff068cb19eead3bfc94d3a11dd4f76bc887bc6495d6a7d9cae813baacd",
+  "sha256": "d37864337f6653401bde40738fded2cdfa67304c8bb8583cd43e5d73a0103a89",
+  "integrity": "sha512-Tm0uMX2q6g4EFiRmGTJANVbTwebt4Ekk6WV0s6n59dnn/WcQCmtNkGMSOZ2bxHMYozzDqiEjRXZ9ZTw2SCaj1A=="
 }

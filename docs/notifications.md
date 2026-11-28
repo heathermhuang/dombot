@@ -97,6 +97,11 @@ engine `.153` reconciles that evidence against the original
 claimed attempt. Older suppressed rows with empty receipts
 remain unclassified.
 
+Tenant engine `.154` reclaims expired Sales reservations
+that never received a send claim. A new lease makes them
+available for current admission checks. Claimed expiries
+and historical unknown outcomes retain their recovery rules.
+
 Optional sending needs explicit daily/monthly allowance and shared-campaign
 headroom. Existing campaign IDs/counters, provider ceilings and authentication/
 conversation controls are retained. A denied atomic budget reservation does not

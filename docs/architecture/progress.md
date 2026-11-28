@@ -2679,3 +2679,24 @@
   and never received a claim. After the acknowledgement was
   lost, expiry still produced unknown. That case is in the
   work queue.
+
+## Sales reclaims expired reservations before the send claim
+
+- The only hosted Sales provider dispatch follows successful
+  tenant claim. Expiry now returns an unclaimed reservation
+  to retryable, releases its unused attempt and invalidates
+  the old lease. Claimed expiries keep their unknown state
+  and original claim identity.
+- A local opt-out fixture lost a pre-claim acknowledgement,
+  recovered the reservation under a new lease, and applied
+  current suppression. The provider was never called.
+  Historical unknown rows remain untouched.
+- The 135 Sales tests passed, including the delayed claim,
+  stale acknowledgement and cleanup paths. The installed
+  `.154` engine passed 31 public-route and backup tests
+  with one skip. Architecture, typecheck, lint, D1 lineage
+  and seven Worker dry-runs passed. The four Web assets
+  match `.153`. This adds no migration.
+- A separate fixture confirmed that five quota deferrals
+  can mark a message failed without a claim or any provider
+  call. The work queue records the remaining attempt issue.

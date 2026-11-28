@@ -308,8 +308,9 @@ it.each([
   ['suppressed', 'E_RECIPIENT_SUPPRESSED', 'reconcile-terminal'],
   ['failed', 'E_VALIDATION_ERROR', 'reconcile-terminal'],
   ['suppressed', null, 'reconcile-terminal'],
+  ['suppressed', null, 'ack'],
 ] as const)(
-  'reconciles a saved Sales %s outcome with receipt %s after acknowledgement loss and lease expiry',
+  'recovers Sales %s with receipt %s through %s after acknowledgement loss and lease expiry',
   async (state, providerReceipt, recoveryPath) => {
     const e = await verified();
     await tenantDb.batch(
@@ -318,6 +319,7 @@ it.each([
       ),
     );
     const gatewaySuppression = providerReceipt === null;
+    const beforeClaim = recoveryPath === 'ack';
     if (state !== 'accepted' && !gatewaySuppression)
       e.SALES_EMAIL = {
         send: async () => {
@@ -385,32 +387,38 @@ it.each([
       .bind(gatewaySuppression ? 'seller-alert' : 'verification')
       .first('id');
     expect(mailId).toBeTypeOf('string');
+    const optOut = () =>
+      db
+        .prepare(
+          'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
+        )
+        .bind(
+          workspace,
+          recipientEmailHash(e, 'seller@example.com'),
+          crypto.randomUUID(),
+          JSON.stringify({ ...notificationDefaults, inquiryEmails: false }),
+          Date.now(),
+        )
+        .run();
+    if (beforeClaim) await optOut();
     let recoveryReady = false;
+    let lostAck = false;
     const requests: string[] = [];
     e.WORKSPACE_0 = {
       fetch: async (request: Request) => {
         const path = new URL(request.url).pathname.split('/').at(-1)!;
         requests.push(path);
-        if (gatewaySuppression && path === 'claim')
-          await db
-            .prepare(
-              'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
-            )
-            .bind(
-              workspace,
-              recipientEmailHash(e, 'seller@example.com'),
-              crypto.randomUUID(),
-              JSON.stringify({ ...notificationDefaults, inquiryEmails: false }),
-              Date.now(),
-            )
-            .run();
-        if (path === 'ack') return new Response(null, { status: 503 });
-        if (path === recoveryPath && !recoveryReady)
+        if (gatewaySuppression && path === 'claim') await optOut();
+        if (path === 'ack' && !lostAck) {
+          lostAck = true;
+          return new Response(null, { status: 503 });
+        }
+        if (!beforeClaim && path === recoveryPath && !recoveryReady)
           return new Response(null, { status: 404 });
         return tenant.fetch(request, tenantEnv);
       },
     } as Fetcher;
-    if (gatewaySuppression)
+    if (gatewaySuppression && !beforeClaim)
       await expect(drainSalesWorkspace(e, workspace)).rejects.toThrow(
         'Sales receipt reconciliation unavailable.',
       );
@@ -427,6 +435,32 @@ it.each([
         .prepare('SELECT state,provider_receipt FROM sales_outbox WHERE id=?')
         .bind(mailId)
         .first();
+    if (beforeClaim) {
+      expect(await control()).toBeNull();
+      expect(await delivery()).toEqual({
+        state: 'leased',
+        provider_receipt: null,
+      });
+      await tenantDb
+        .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+        .bind(mailId)
+        .run();
+      await drainSalesWorkspace(e, workspace);
+      expect(await delivery()).toEqual({
+        state: 'suppressed',
+        provider_receipt: null,
+      });
+      expect(
+        await tenantDb
+          .prepare('SELECT claimed_at,attempts FROM sales_outbox WHERE id=?')
+          .bind(mailId)
+          .first(),
+      ).toEqual({ claimed_at: null, attempts: 1 });
+      expect(await control()).toBeNull();
+      expect(sends).toBe(0);
+      expect(requests).toEqual(['due', 'lease', 'ack', 'due', 'lease', 'ack']);
+      return;
+    }
     expect(await control()).toMatchObject({
       state,
       provider_receipt: providerReceipt,

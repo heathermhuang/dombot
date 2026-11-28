@@ -989,10 +989,13 @@ export class SalesInquiryStore {
     ]);
   }
   private expireOutboxLeases() {
-    // An expired lease may have reached the provider: never automatically resend.
+    // Provider dispatch requires a claim. Only a claimed expiry has an unknown outcome.
     return this.db.prepare(
-      `UPDATE sales_outbox SET state='unknown',
-         lease_token=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_token END,updated_at=${SQLITE_NOW_MS}
+      `UPDATE sales_outbox SET state=CASE WHEN claimed_at IS NULL THEN 'retryable' ELSE 'unknown' END,
+         attempts=CASE WHEN claimed_at IS NULL THEN MAX(attempts-1,0) ELSE attempts END,
+         lease_token=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_token END,
+         lease_expires_at=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_expires_at END,
+         updated_at=${SQLITE_NOW_MS}
        WHERE state='leased' AND lease_expires_at<=${SQLITE_NOW_MS}`,
     );
   }

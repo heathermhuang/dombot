@@ -582,3 +582,7 @@ The gateway Sales ledger also owns explicit pre-send
 suppression evidence. Terminal recovery checks the original
 claimed attempt and preserves empty provider receipts for
 known unsent results.
+
+Sales expiry distinguishes an unclaimed reservation from
+a claimed send. The same tenant statement drives leasing
+and cleanup.

@@ -1816,7 +1816,8 @@ before it records the claim and inserts the grant together.
 
 Leasing and maintenance share the same expiry statement.
 An expired lease goes to the existing unknown state and
-remains outside the automatic retry queue.
+remains outside the automatic retry queue. A157 later
+distinguishes expired reservations that never received a claim.
 
 ## A149. Portfolio notification claims and receipts follow durable state
 
@@ -1934,3 +1935,13 @@ the index within their provider receipt scope. Migration leaves
 historical suppressed rows with empty receipts unclassified.
 The tenant matches the retained claim, terminal state and empty
 provider receipt when it receives the same evidence again.
+
+## A157. Sales reclaims expired reservations that never received a send claim
+
+The hosted Sales dispatcher requires a successful tenant claim
+before provider dispatch. Both claim paths persist that boundary
+under the live D1 lease. The expiry statement returns unclaimed
+reservations to retryable, releases one unused attempt and
+invalidates the old lease identity. Claimed work retains its
+unknown outcome and original recovery identity. Historical
+unknown rows remain evidence holds.

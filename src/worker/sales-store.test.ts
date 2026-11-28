@@ -1136,12 +1136,13 @@ describe('durable inquiry and outbox', () => {
     });
   });
 
-  it('two drainers cannot share a lease, expired sends become unknown, stale ACK fails', async () => {
+  it('two drainers cannot share a lease and a claimed expiry stays unknown', async () => {
     const p = await live();
     await inbox.intake({ ...input(), observedRevision: p.revision }, p);
     const [a, b] = await Promise.all([inbox.lease(), inbox.lease()]);
     expect(a.length + b.length).toBe(1);
     const item = [...a, ...b][0];
+    expect(await inbox.claim(item.id, item.lease)).toBe(true);
     await db.prepare('UPDATE sales_outbox SET lease_expires_at=0').run();
     expect(await inbox.lease()).toHaveLength(0);
     await expect(
@@ -1152,6 +1153,39 @@ describe('durable inquiry and outbox', () => {
         .prepare('SELECT state FROM sales_outbox')
         .first<{ state: string }>())!.state,
     ).toBe('unknown');
+  });
+  it('reissues an unclaimed expiry under a new lease without spending a send attempt', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [original] = await inbox.lease();
+    expect(original.attempts).toBe(1);
+    await db
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(original.id)
+      .run();
+    await inbox.cleanup();
+    await inbox.cleanup();
+    expect(
+      await db
+        .prepare(
+          'SELECT state,attempts,lease_token,lease_expires_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(original.id)
+        .first(),
+    ).toEqual({
+      state: 'retryable',
+      attempts: 0,
+      lease_token: null,
+      lease_expires_at: null,
+    });
+    const [retry] = await inbox.lease();
+    expect(retry).toMatchObject({ id: original.id, attempts: 1 });
+    expect(retry.lease).not.toBe(original.lease);
+    expect(await inbox.claim(original.id, original.lease)).toBe(false);
+    await expect(
+      inbox.ack(original.id, original.lease, 'suppressed', null),
+    ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
+    expect(await inbox.claim(retry.id, retry.lease)).toBe(true);
   });
   it('claims each send once and rejects cached leases after spam, deletion or expiry', async () => {
     const p = await live();
@@ -1275,8 +1309,15 @@ describe('durable inquiry and outbox', () => {
           }
           expect(await read()).toEqual({ ...before, state: 'unknown' });
         }
-        expect(await inbox.lease()).toEqual([]);
-        expect(await read()).toEqual({ ...before, state: 'unknown' });
+        if (action === 'claim') {
+          const [retry] = await inbox.lease();
+          expect(retry).toMatchObject({ id: mail.id, attempts: mail.attempts });
+          expect(retry.lease).not.toBe(mail.lease);
+          expect(await read()).toEqual({ ...before, state: 'leased' });
+        } else {
+          expect(await inbox.lease()).toEqual([]);
+          expect(await read()).toEqual({ ...before, state: 'unknown' });
+        }
       } finally {
         requestClock.mockRestore();
       }
