@@ -629,7 +629,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   // runs it a little (a few names on Atom); the desktop drives it itself.
   advanceMarketBulk: method(none, async () => advanceMarketBulk(10_000)),
   cancelMarketBulk: method(z.tuple([z.string()]), async (jobId) => {
-    cancelMarketBulk(jobId);
+    await cancelMarketBulk(jobId);
   }),
   relistMarketListings: method(
     z.tuple([s.marketAccountId, s.marketNames, s.relistMode.optional()]),

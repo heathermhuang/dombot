@@ -191,6 +191,15 @@ export class Namespace<T> {
     );
   }
 
+  /** Read one durable row without changing the request's hydrated view. */
+  readPersistedKey(key: string): Promise<T | undefined> {
+    return enqueue(
+      this.name + ' read',
+      async () =>
+        ((await store.get(this.name, key)) ?? undefined) as T | undefined,
+    );
+  }
+
   /** Installs a namespace's entries wholesale (used by hydrateStores). */
   replace(entries: Record<string, unknown>): void {
     this.pendingPuts.clear();

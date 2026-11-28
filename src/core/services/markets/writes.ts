@@ -50,6 +50,8 @@ export interface WriteOptions {
   skipUnchanged?: boolean;
   /** Bind a deferred command to its originally authorized connection. */
   connectionVersion?: string;
+  /** Durable admission for a queued command, checked immediately before sending. */
+  beforeSend?: () => Promise<boolean>;
 }
 
 function enabledAccount(accountId: string) {
@@ -67,6 +69,7 @@ function enabledAdapter(accountId: string): AnyMarketAdapter {
 interface MarketWriteConnection {
   adapter: AnyMarketAdapter;
   observation: MarketObservation;
+  beforeSend?: () => Promise<boolean>;
 }
 
 const CONNECTION_CHANGED = 'The market account or its credentials changed.';
@@ -77,9 +80,16 @@ export class MarketConnectionChangedError extends Error {
   }
 }
 
+export class MarketWriteNotSentError extends Error {
+  constructor() {
+    super('The market job no longer owns this target. No request was sent.');
+  }
+}
+
 async function beginMarketWrite(
   accountId: string,
   expectedVersion?: string,
+  beforeSend?: () => Promise<boolean>,
 ): Promise<MarketWriteConnection> {
   const account = enabledAccount(accountId);
   const adapter = marketAdapter(accountId);
@@ -91,7 +101,25 @@ async function beginMarketWrite(
     !(await observation.isCurrent())
   )
     throw new MarketConnectionChangedError();
-  return { adapter, observation };
+  if (beforeSend && !(await beforeSend())) throw new MarketWriteNotSentError();
+  return { adapter, observation, beforeSend };
+}
+
+async function canSend({
+  observation,
+  beforeSend,
+}: MarketWriteConnection): Promise<boolean> {
+  try {
+    return (
+      (await canContinue(observation)) && (!beforeSend || (await beforeSend()))
+    );
+  } catch (error) {
+    console.warn(
+      '[markets] could not verify the queued write claim:',
+      errorSummary(error),
+    );
+    return false;
+  }
 }
 
 async function canContinue(observation: MarketObservation): Promise<boolean> {
@@ -127,14 +155,14 @@ async function cacheListings(
 
 /** Runs `write` over `items` in the market's batch size, collecting results. */
 async function inBatches<T extends string | { name: string }>(
-  { adapter, observation }: MarketWriteConnection,
+  connection: MarketWriteConnection,
   items: readonly T[],
   write: (batch: T[]) => Promise<MarketWriteResult[]>,
 ): Promise<MarketWriteResult[]> {
-  const size = Math.max(1, adapter.capabilities.writeBatch);
+  const size = Math.max(1, connection.adapter.capabilities.writeBatch);
   const out: MarketWriteResult[] = [];
   for (let i = 0; i < items.length; i += size) {
-    if (i > 0 && !(await canContinue(observation))) {
+    if (i > 0 && !(await canSend(connection))) {
       for (const item of items.slice(i)) {
         out.push(
           failedMarketWrite(
@@ -164,7 +192,11 @@ export async function writeMarketListings(
     accountId,
     asked,
     options,
-    await beginMarketWrite(accountId, options.connectionVersion),
+    await beginMarketWrite(
+      accountId,
+      options.connectionVersion,
+      options.beforeSend,
+    ),
   );
 }
 
@@ -318,6 +350,7 @@ export async function pushAskingPrices(
   const connection = await beginMarketWrite(
     accountId,
     options.connectionVersion,
+    options.beforeSend,
   );
   const { adapter } = connection;
   const prices = getListPrices();
@@ -389,11 +422,15 @@ export async function pushAskingPrices(
 export async function deleteMarketListings(
   accountId: string,
   names: readonly string[],
-  options: Pick<WriteOptions, 'silent' | 'connectionVersion'> = {},
+  options: Pick<
+    WriteOptions,
+    'silent' | 'connectionVersion' | 'beforeSend'
+  > = {},
 ): Promise<MarketWriteResult[]> {
   const connection = await beginMarketWrite(
     accountId,
     options.connectionVersion,
+    options.beforeSend,
   );
   const { adapter, observation } = connection;
   const results = await inBatches(connection, names, (batch) =>
@@ -451,7 +488,7 @@ async function relistAfterPush(
   }
   const outcome = new Map<string, MarketWriteResult['relisted']>();
   for (const [mode, names] of byMode) {
-    if (!(await canContinue(observation))) break;
+    if (!(await canSend(connection))) break;
     try {
       for (const r of await inBatches(connection, names, (b) =>
         relist(b, mode),

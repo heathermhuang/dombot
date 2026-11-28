@@ -283,3 +283,7 @@ own outcome contract.
 Market bulk checkpoints retain an opaque version of the authorized market
 connection. The credential owner and storage adapter derive the version;
 the job runner binds each command to it before dispatch.
+
+Market bulk execution also claims its pending slice in the job row before
+dispatch. The same row owns cancellation, expiry recovery and outcome
+settlement across Worker instances.

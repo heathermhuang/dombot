@@ -2286,3 +2286,220 @@ it.each(['credential replacement', 'market rename'] as const)(
   },
   20000,
 );
+
+it('sends a queued market target once when two Workers advance the same snapshot', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  await withFixture(
+    async ({ db, api }) => {
+      const setup = await api('one', 'saveRegistrarCredentials', [
+        'dynadot',
+        { apiKey: 'synthetic', apiSecret: 'synthetic' },
+        'dynadot',
+      ]);
+      expect(setup.status).toBe(200);
+      await setup.body?.cancel();
+      const market = await api('one', 'connectMarketAccount', [
+        'dynadot',
+        {},
+        'Fixture',
+        'dynadot',
+      ]);
+      expect(market.status).toBe(200);
+      const {
+        result: [account],
+      } = await market.json<{ result: { id: string }[] }>();
+      const queued = await api('one', 'startMarketBulk', [
+        [
+          {
+            accountId: account.id,
+            name: 'fixture.ai',
+            change: {
+              name: 'fixture.ai',
+              price: '57',
+              buyNow: true,
+              forSale: true,
+              currency: 'USD',
+            },
+          },
+        ],
+        { kind: 'write' },
+      ]);
+      expect(queued.status).toBe(200);
+      await queued.body?.cancel();
+      const attempts = [
+        api('one', 'advanceMarketBulk', [], true),
+        api('two', 'advanceMarketBulk', [], true),
+      ];
+      try {
+        await Promise.race([
+          entered.promise,
+          ...attempts.map((attempt) =>
+            attempt.then((r) => {
+              throw Error('Expected both hydrated Worker steps: ' + r.status);
+            }),
+          ),
+        ]);
+        expect(writes).toBe(0);
+        release.resolve();
+        const responses = await Promise.all(attempts);
+        const statuses = responses.map((r) => r.status);
+        await Promise.all(responses.map((r) => r.body?.cancel()));
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        expect(statuses).toEqual([200, 200]);
+        expect(writes).toBe(1);
+        expect(await store.get('bulk-jobs', 'market-job')).toMatchObject({
+          status: 'done',
+          counts: { ok: 1, cancelled: 0 },
+        });
+      } finally {
+        release.resolve();
+        await Promise.allSettled(attempts);
+      }
+    },
+    undefined,
+    async (count) => {
+      if (count === 2) entered.resolve();
+      await release.promise;
+    },
+    async (read) => {
+      if (read === 'market write') writes++;
+    },
+  );
+}, 20000);
+
+it.each(['cancel while active', 'recover after expiry'] as const)(
+  'preserves the durable market claim when another Worker must %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let writes = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          'dynadot',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const market = await api('one', 'connectMarketAccount', [
+          'dynadot',
+          {},
+          'Fixture',
+          'dynadot',
+        ]);
+        expect(market.status).toBe(200);
+        const {
+          result: [account],
+        } = await market.json<{ result: { id: string }[] }>();
+        const names =
+          action === 'cancel while active'
+            ? ['fixture.ai', 'later.ai']
+            : ['fixture.ai'];
+        const queued = await api('one', 'startMarketBulk', [
+          names.map((name) => ({
+            accountId: account.id,
+            name,
+            change: {
+              name,
+              price: '57',
+              buyNow: true,
+              forSale: true,
+              currency: 'USD',
+            },
+          })),
+          { kind: 'write' },
+        ]);
+        expect(queued.status).toBe(200);
+        const {
+          result: { id },
+        } = await queued.json<{ result: { id: string } }>();
+        const running = api('one', 'advanceMarketBulk', []);
+        try {
+          await Promise.race([
+            entered.promise,
+            running.then(() => {
+              throw Error('Expected a claimed market write');
+            }),
+          ]);
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          const readJob = async () =>
+            (await store.get('bulk-jobs', 'market-job')) as {
+              claim: { id: string; expiresAt: number };
+              status: string;
+              results: { name: string; status: string; message: string }[];
+            };
+          const held = await readJob();
+          expect(held.claim.expiresAt).toBeGreaterThan(Date.now());
+          if (action === 'recover after expiry') {
+            await store.put('bulk-jobs', 'market-job', {
+              ...held,
+              claim: { ...held.claim, expiresAt: 1 },
+            });
+          }
+          const contender = await api('two', 'advanceMarketBulk', []);
+          expect(contender.status).toBe(200);
+          const { result } = await contender.json<{
+            result: { status: string; results: unknown[] };
+          }>();
+          if (action === 'cancel while active') {
+            expect(result).toMatchObject({ status: 'running', results: [] });
+            expect((await readJob()).claim).toEqual(held.claim);
+            const cancelled = await api('two', 'cancelMarketBulk', [id]);
+            expect(cancelled.status).toBe(200);
+            await cancelled.body?.cancel();
+          } else {
+            expect(result).toMatchObject({
+              status: 'done',
+              results: [
+                {
+                  name: 'fixture.ai',
+                  status: 'cancelled',
+                  message: expect.stringContaining('outcome unknown'),
+                },
+              ],
+            });
+          }
+          release.resolve();
+          const completed = await running;
+          expect(completed.status).toBe(200);
+          await completed.body?.cancel();
+          expect(writes).toBe(1);
+          const finished = await readJob();
+          expect(finished).not.toHaveProperty('claim');
+          if (action === 'cancel while active') {
+            expect(finished).toMatchObject({
+              status: 'cancelled',
+              results: [
+                { name: 'fixture.ai', status: 'ok' },
+                { name: 'later.ai', status: 'cancelled' },
+              ],
+            });
+          } else {
+            expect(finished).toMatchObject(result);
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([running]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read !== 'market write') return;
+        writes++;
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);

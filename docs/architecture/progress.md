@@ -1305,3 +1305,26 @@
   passed. The packaged Web hashes match `.99`; both migration streams
   have an empty diff. The graph reports 713 sources, 3,078 import edges
   and zero cycles including types.
+
+## Durable market bulk step claims
+
+- The synchronized two-Worker baseline sent the same queued market
+  command twice. The new fixture observes one provider write and one
+  recorded result. A live competitor reads progress while the owner
+  finishes. Cancellation leaves the confirmed write intact and stops
+  the waiting target.
+- Claimed slices have a bounded recovery window. A dispatch checks its
+  current claim before sending. The expiry fixture recovers an unknown
+  outcome and keeps it after the old worker returns. The legacy in-flight
+  and explicit rate-limit regressions keep their existing behavior.
+- An independent registrar bulk probe sent two synthetic Name.com
+  auto-renew commands for one queued target and read one successful
+  result. The registrar runner remains the next durability scope.
+- The broad Node 22 run passed 1,012 tests, skipped one and found one
+  invalid test reference. The corrected `.102` candidate passed all 157
+  tests in seven affected files. Its Worker payload matches `.101` after
+  version and provenance normalization, and all four Web hashes match.
+  Final engine provenance, typecheck, lint, changelog and seven Worker
+  dry-runs passed. Both D1 migration streams have an empty diff. The
+  architecture graph has 713 sources, 3,078 import edges and zero cycles
+  including types.

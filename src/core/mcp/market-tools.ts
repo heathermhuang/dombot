@@ -1048,7 +1048,7 @@ export function registerMarketWriteTools(
         },
       },
       async ({ cancel }) => {
-        if (cancel) cancelMarketBulk();
+        if (cancel) await cancelMarketBulk();
         return jsonToolResult(jobSummary(await advanceMarketBulk(20_000)));
       },
     );

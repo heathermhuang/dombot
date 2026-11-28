@@ -220,6 +220,15 @@ beforeEach(async () => {
   );
 });
 
+it('does not send a queued command when its claim has been withdrawn', async () => {
+  await expect(
+    writes.writeMarketListings(ID, [{ name: 'a.com', price: '2500' }], {
+      beforeSend: async () => false,
+    }),
+  ).rejects.toThrow('No request was sent');
+  expect(fake.written).toEqual([]);
+});
+
 describe('pushAskingPrices', () => {
   it('sends DomBot’s asking prices and skips names it can’t send', async () => {
     setListPrices([

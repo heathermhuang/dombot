@@ -38,6 +38,7 @@ const pushAskingPrices = vi.fn();
 const deleteMarketListings = vi.fn();
 vi.mock('./markets/writes', () => ({
   MarketConnectionChangedError: class extends Error {},
+  MarketWriteNotSentError: class extends Error {},
   writeMarketListings: (...a: unknown[]) => writeMarketListings(...a),
   pushAskingPrices: (...a: unknown[]) => pushAskingPrices(...a),
   deleteMarketListings: (...a: unknown[]) => deleteMarketListings(...a),
@@ -117,6 +118,7 @@ describe('market jobs', () => {
       silent: true,
       skipUnchanged: true,
       connectionVersion: 'version-for-a1',
+      beforeSend: expect.any(Function),
     });
     // Lanes are spaced a second apart (no published rate).
     expect(first.nextAt).toBe(Date.now() + 1000);
@@ -211,6 +213,7 @@ describe('market jobs', () => {
         silent: true,
         skipUnchanged: true,
         connectionVersion: 'version-for-a1',
+        beforeSend: expect.any(Function),
       },
     );
   });
@@ -242,7 +245,7 @@ describe('market jobs', () => {
       kind: 'delete',
     });
     await stepMarketBulk(job.id);
-    cancelMarketBulk(job.id);
+    await cancelMarketBulk(job.id);
     const { job: after } = await stepMarketBulk(job.id);
     expect(after.status).toBe('cancelled');
     expect(after.counts).toMatchObject({ ok: 1, cancelled: 2 });

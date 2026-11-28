@@ -37,6 +37,7 @@ import { marketInfo } from './markets/registry';
 import {
   deleteMarketListings,
   MarketConnectionChangedError,
+  MarketWriteNotSentError,
   listVerifiedListings,
   pushAskingPrices,
   writeMarketListings,
@@ -517,7 +518,6 @@ export function resetBulkMemory(): void {
   wakeDriver = null;
   marketJob = null;
   marketInFlight = null;
-  marketStepActive = false;
   wakeMarketDriver = null;
 }
 
@@ -539,6 +539,8 @@ export function resetBulkMemory(): void {
 interface StoredMarketJob extends MarketBulkJob {
   pending: MarketBulkTarget[];
   inFlight: MarketBulkTarget[];
+  /** One durable owner for this slice; older interrupted jobs have no claim. */
+  claim?: { id: string; expiresAt: number };
   cancelRequested: boolean;
   /** Per market account: the earliest time its next request may start. */
   notBefore: Record<string, number>;
@@ -549,6 +551,9 @@ interface StoredMarketJob extends MarketBulkJob {
 }
 
 const MARKET_JOB_KEY = 'market-job';
+// Allow provider calls and readbacks to settle before recovering a stalled
+// slice as unknown. Expired targets are never requeued.
+const MARKET_CLAIM_MS = 5 * 60_000;
 /** A name rate-limited more often than this is recorded as rate-limited. */
 const MARKET_REQUEUES = 3;
 /** Tell open windows after this many saved names, and at the end. */
@@ -573,7 +578,6 @@ const UNSUPPORTED_CODES = new Set([
 let marketJob: StoredMarketJob | null = null;
 let marketStarting = false;
 let marketInFlight: Promise<MarketBulkStep> | null = null;
-let marketStepActive = false;
 let wakeMarketDriver: (() => void) | null = null;
 let savedSinceBroadcast = 0;
 
@@ -599,8 +603,22 @@ function loadMarketJob(): StoredMarketJob | null {
   return marketJob;
 }
 
-function persistMarket(): void {
-  if (marketJob) void store.set(MARKET_JOB_KEY, marketJob);
+async function updateMarketJob(
+  id: string,
+  update: (draft: StoredMarketJob) => boolean,
+): Promise<{ job: StoredMarketJob; changed: boolean }> {
+  let changed = false;
+  const merged = await store.merge(MARKET_JOB_KEY, (current) => {
+    changed = false;
+    if (!current || current.id !== id) return undefined;
+    const draft = structuredClone(current as StoredMarketJob);
+    changed = update(draft);
+    return changed ? draft : undefined;
+  });
+  const persisted = merged?.value as StoredMarketJob | undefined;
+  marketJob = persisted ?? null;
+  if (!persisted) throw new Error('No such market bulk job.');
+  return { job: persisted, changed };
 }
 
 function marketSnapshot(j: StoredMarketJob | null): MarketBulkJob | null {
@@ -697,12 +715,14 @@ export async function startMarketBulk(
 }
 
 /** Requests cancellation; names not yet sent are recorded as cancelled. */
-export function cancelMarketBulk(jobId?: string): void {
+export async function cancelMarketBulk(jobId?: string): Promise<void> {
   const j = loadMarketJob();
-  if (!j || j.status !== 'running') return;
-  if (jobId && j.id !== jobId) return;
-  j.cancelRequested = true;
-  persistMarket();
+  if (!j || j.status !== 'running' || (jobId && j.id !== jobId)) return;
+  await updateMarketJob(j.id, (draft) => {
+    if (draft.status !== 'running' || draft.cancelRequested) return false;
+    draft.cancelRequested = true;
+    return true;
+  });
   wakeMarketDriver?.();
 }
 
@@ -753,6 +773,7 @@ async function applyMarket(
   target: MarketBulkTarget,
   op: MarketBulkOp,
   connectionVersion: string | undefined,
+  beforeSend: () => Promise<boolean>,
 ): Promise<MarketBulkResult> {
   if (!connectionVersion)
     return marketResult(
@@ -761,7 +782,12 @@ async function applyMarket(
       'The queued market connection could not be verified. No request was sent.',
       { code: 'CONNECTION_UNVERIFIED' },
     );
-  const options = { silent: true, skipUnchanged: true, connectionVersion };
+  const options = {
+    silent: true,
+    skipUnchanged: true,
+    connectionVersion,
+    beforeSend,
+  };
   try {
     switch (op.kind) {
       case 'write': {
@@ -784,12 +810,14 @@ async function applyMarket(
         const [r] = await deleteMarketListings(
           target.accountId,
           [target.name],
-          { silent: true, connectionVersion },
+          { silent: true, connectionVersion, beforeSend },
         );
         return fromWrite(target, r);
       }
     }
   } catch (error) {
+    if (error instanceof MarketWriteNotSentError)
+      return marketResult(target, 'cancelled', error.message);
     // The account was disabled or removed mid-job, or the market threw.
     return marketResult(
       target,
@@ -806,38 +834,27 @@ async function applyMarket(
 }
 
 function recordMarket(j: StoredMarketJob, result: MarketBulkResult): void {
-  j.inFlight = j.inFlight.filter((t) => marketKey(t) !== marketKey(result));
   j.results.push(result);
   j.counts[result.status] = (j.counts[result.status] ?? 0) + 1;
-  if (
-    result.status === 'ok' &&
-    ++savedSinceBroadcast >= MARKET_BROADCAST_EVERY
-  ) {
-    savedSinceBroadcast = 0;
-    broadcastPortfolioChanged();
-  }
 }
 
-function finishMarket(j: StoredMarketJob): void {
+function finishMarket(j: StoredMarketJob, now: number): void {
   j.status = j.cancelRequested ? 'cancelled' : 'done';
-  j.finishedAt = Date.now();
+  j.finishedAt = now;
   j.pending = [];
-  persistMarket();
-  if (j.counts.ok > 0) broadcastPortfolioChanged();
 }
 
 const MARKET_ORPHAN_MESSAGE =
   'Interrupted mid-request — outcome unknown; check the listing on the market';
 
-/** Names a previous process sent but never recorded: outcome unknown. */
-function reconcileMarketOrphans(j: StoredMarketJob): void {
-  if (marketStepActive || j.inFlight.length === 0) return;
-  for (const target of j.inFlight) {
-    j.results.push(marketResult(target, 'cancelled', MARKET_ORPHAN_MESSAGE));
-    j.counts.cancelled += 1;
-  }
+/** Recover an expired or legacy in-flight slice without repeating a write. */
+function recoverMarketClaim(j: StoredMarketJob): boolean {
+  const changed = Boolean(j.claim || j.inFlight.length);
+  for (const target of j.inFlight)
+    recordMarket(j, marketResult(target, 'cancelled', MARKET_ORPHAN_MESSAGE));
   j.inFlight = [];
-  persistMarket();
+  delete j.claim;
+  return changed;
 }
 
 function nextMarketStartAt(j: StoredMarketJob): number | null {
@@ -867,83 +884,136 @@ export function stepMarketBulk(jobId?: string): Promise<MarketBulkStep> {
     throw new Error('No such market bulk job.');
   }
   if (marketInFlight) return marketInFlight;
-  marketInFlight = runMarketStep(j).finally(() => {
+  marketInFlight = runMarketStep(j.id).finally(() => {
     marketInFlight = null;
   });
   return marketInFlight;
 }
 
-async function runMarketStep(j: StoredMarketJob): Promise<MarketBulkStep> {
-  if (j.status !== 'running') return { job: marketSnapshot(j)!, nextAt: null };
-  reconcileMarketOrphans(j);
+function claimMarketSlice(
+  j: StoredMarketJob,
+  owner: string,
+  now: number,
+): boolean {
+  if (j.status !== 'running' || (j.claim && j.claim.expiresAt > now))
+    return false;
+  const recovered = recoverMarketClaim(j);
   if (j.cancelRequested) cancelPendingMarket(j);
-  if (j.pending.length === 0) {
-    finishMarket(j);
-    return { job: marketSnapshot(j)!, nextAt: null };
+  if (!j.pending.length) {
+    finishMarket(j, now);
+    return true;
   }
 
-  const now = Date.now();
   const slice: MarketBulkTarget[] = [];
   const taken = new Set<string>();
   for (const target of j.pending) {
-    if (taken.has(target.accountId)) continue;
-    if ((j.notBefore[target.accountId] ?? 0) > now) continue;
+    if (
+      taken.has(target.accountId) ||
+      (j.notBefore[target.accountId] ?? 0) > now
+    )
+      continue;
     taken.add(target.accountId);
     slice.push(target);
   }
-  if (slice.length === 0) {
-    return { job: marketSnapshot(j)!, nextAt: nextMarketStartAt(j) };
-  }
+  if (!slice.length) return recovered;
 
-  j.pending = j.pending.filter((t) => !slice.includes(t));
+  const keys = new Set(slice.map(marketKey));
+  j.pending = j.pending.filter((target) => !keys.has(marketKey(target)));
   j.inFlight = slice;
-  for (const accountId of taken) {
+  j.claim = { id: owner, expiresAt: now + MARKET_CLAIM_MS };
+  for (const accountId of taken)
     j.notBefore[accountId] = now + marketSpacing(accountId);
-  }
-  persistMarket();
+  return true;
+}
 
-  marketStepActive = true;
-  try {
-    await Promise.all(
-      slice.map(async (target) => {
-        const result = await applyMarket(
-          target,
-          j.op,
-          j.connections?.[target.accountId],
-        );
-        const key = marketKey(target);
-        if (
-          result.status === 'rate-limited' &&
-          (j.requeued[key] ?? 0) < MARKET_REQUEUES
-        ) {
-          // The market didn't apply it: back in the queue, lane paused.
-          j.requeued[key] = (j.requeued[key] ?? 0) + 1;
-          j.inFlight = j.inFlight.filter((t) => marketKey(t) !== key);
-          j.pending.push(target);
-          j.notBefore[target.accountId] = Date.now() + RATE_LIMIT_PAUSE_MS;
-          return;
-        }
-        recordMarket(j, result);
-      }),
+function marketStepSnapshot(j: StoredMarketJob): MarketBulkStep {
+  return {
+    job: marketSnapshot(j)!,
+    nextAt:
+      j.status === 'running'
+        ? (j.claim?.expiresAt ?? nextMarketStartAt(j))
+        : null,
+  };
+}
+
+async function runMarketStep(id: string): Promise<MarketBulkStep> {
+  const owner = crypto.randomUUID();
+  const claimed = await updateMarketJob(id, (draft) =>
+    claimMarketSlice(draft, owner, Date.now()),
+  );
+  const j = claimed.job;
+  if (j.id !== id || j.claim?.id !== owner) {
+    if (claimed.changed && j.status !== 'running' && j.counts.ok > 0)
+      broadcastPortfolioChanged();
+    return marketStepSnapshot(j);
+  }
+
+  const beforeSend = async () => {
+    const latest = (await store.readPersistedKey(MARKET_JOB_KEY)) as
+      StoredMarketJob | undefined;
+    return (
+      latest?.id === id &&
+      latest.status === 'running' &&
+      latest.claim?.id === owner &&
+      latest.claim.expiresAt > Date.now() &&
+      !latest.cancelRequested
     );
-  } finally {
-    marketStepActive = false;
-    persistMarket();
-  }
+  };
+  const results = await Promise.all(
+    j.inFlight.map(async (target) => ({
+      target,
+      outcome: await applyMarket(
+        target,
+        j.op,
+        j.connections?.[target.accountId],
+        beforeSend,
+      ),
+    })),
+  );
 
-  if (j.cancelRequested) cancelPendingMarket(j);
-  if (j.pending.length === 0) {
-    finishMarket(j);
-    return { job: marketSnapshot(j)!, nextAt: null };
+  const settled = await updateMarketJob(id, (draft) => {
+    if (draft.status !== 'running' || draft.claim?.id !== owner) return false;
+    const now = Date.now();
+    for (const { target, outcome } of results) {
+      const key = marketKey(target);
+      if (
+        outcome.status === 'rate-limited' &&
+        (draft.requeued[key] ?? 0) < MARKET_REQUEUES
+      ) {
+        draft.requeued[key] = (draft.requeued[key] ?? 0) + 1;
+        draft.pending.push(target);
+        draft.notBefore[target.accountId] = now + RATE_LIMIT_PAUSE_MS;
+      } else {
+        recordMarket(draft, outcome);
+      }
+    }
+    draft.inFlight = [];
+    delete draft.claim;
+    if (draft.cancelRequested) cancelPendingMarket(draft);
+    if (!draft.pending.length) finishMarket(draft, now);
+    return true;
+  });
+
+  if (settled.changed) {
+    savedSinceBroadcast += results.filter(
+      ({ outcome }) => outcome.status === 'ok',
+    ).length;
+    if (
+      savedSinceBroadcast >= MARKET_BROADCAST_EVERY ||
+      (settled.job.status !== 'running' && settled.job.counts.ok > 0)
+    ) {
+      savedSinceBroadcast = 0;
+      broadcastPortfolioChanged();
+    }
   }
-  return { job: marketSnapshot(j)!, nextAt: nextMarketStartAt(j) };
+  return marketStepSnapshot(settled.job);
 }
 
 /** Steps the market job to completion, sleeping until each next start. */
 export async function driveMarketBulk(jobId: string): Promise<void> {
   for (;;) {
     const { job: j, nextAt } = await stepMarketBulk(jobId);
-    if (j.status !== 'running') return;
+    if (j.id !== jobId || j.status !== 'running') return;
     const wait = nextAt === null ? 0 : nextAt - Date.now();
     if (wait > 0) {
       await new Promise<void>((resolve) => {
@@ -972,7 +1042,7 @@ export async function advanceMarketBulk(
   const until = Date.now() + budgetMs;
   for (;;) {
     const { job: after, nextAt } = await stepMarketBulk(j.id);
-    if (after.status !== 'running') return after;
+    if (after.id !== j.id || after.status !== 'running') return after;
     const wait = nextAt === null ? 0 : nextAt - Date.now();
     if (Date.now() + Math.max(wait, 0) >= until) return after;
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -988,6 +1058,5 @@ export async function advanceMarketBulk(
 function resumeInterruptedMarketBulk(): void {
   const j = loadMarketJob();
   if (!j || j.status !== 'running') return;
-  reconcileMarketOrphans(j);
   if (autoDrive) void driveMarketBulk(j.id);
 }

@@ -989,3 +989,14 @@ adapter's captured connection, so retries and restarts use the original
 authorization. A rename leaves that version usable. Pending legacy
 targets without a version are recorded as unsent. Interrupted targets
 retain their unknown outcome. The public job snapshot omits the versions.
+
+## A95. Market steps acquire a durable claim before sending
+
+The market runner claims a slice with an atomic update of the persisted
+job. Each claim has one owner and a five-minute recovery window. Contenders
+read live progress. Dispatch checks ownership and cancellation before
+sending. Settlement updates the latest job only for the same owner and
+preserves a cancellation made during the request. Expired or legacy
+in-flight targets recover as unknown and stay out of the queue. A late
+response cannot replace a recovered outcome. Explicit rate-limit responses
+keep their existing retry contract.
