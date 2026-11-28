@@ -1728,3 +1728,26 @@
   Web assets match `.124`. Both D1 migration streams have an empty
   diff. The graph has 714 source files, 3,084 import edges and no
   runtime or type-inclusive cycles.
+
+## Native Lander DNS connection admission
+
+- The original Dynadot probe accepted a suspended read after the durable
+  credential row changed. Both adapters now use the shared account,
+  credential, enablement and route checks for coherent snapshots,
+  dispatch admission and readback. The native send checks the job fence
+  in both adapters. Dynadot applies the check after local pacing.
+- The durable recovery fixture distinguishes a rejected, unsent mutation
+  from an acknowledged one whose verification was interrupted. Only a
+  new unsent intent is cleared. Readback in a fresh step reconciles an
+  acknowledged write once, without repeating the native mutation.
+- A separate Worker transport probe paused the shared proxy scheduler
+  and replaced the durable credential before releasing the lease. The
+  tunnel still received the original authorization. Carrying admission
+  through the scheduler is the next batch.
+- Final serial Node 22 verification passed 1,531 tests across 77 files
+  with one default skip. This includes all 94 native DNS, Worker and
+  recovery tests. Engine `.126` provenance, architecture, lint, typecheck,
+  D1 lineage, security, Relay, Demo, site and seven Worker dry-runs passed.
+  The four Web assets match `.125`, both migration streams are unchanged
+  and the graph has 716 sources, 3,087 edges and no runtime or
+  type-inclusive cycles.

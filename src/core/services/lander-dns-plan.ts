@@ -4,7 +4,8 @@ import type {
   LanderHostingPlan,
   NativeDnsRecord,
 } from '../../shared/lander-connection';
-import { LanderDnsError, sameRecord } from './lander-cloudflare';
+import { sameRecord } from './lander-cloudflare';
+import { LanderDnsError } from './lander-dns-connection';
 
 const name = (s: string) => s.toLowerCase().replace(/\.$/, '');
 export const isLanderWebChange = (change: DnsChange) =>

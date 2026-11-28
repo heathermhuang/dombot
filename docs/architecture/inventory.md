@@ -375,3 +375,9 @@ The profile owner resolves and snapshots the physical proxy. The
 registrar account owner adds persisted assignment authority for
 operations retaining an existing route. Candidate and Optional
 settings validation use the same route snapshot at publication.
+
+Native Lander DNS adapters use the routed registrar authority for
+credential, route and enabled-account admission, with one captured
+connection per provider instance. Cloudflare retains native record
+operations and Dynadot retains paced, signed requests. The job stores
+intent and separately records observed progress.

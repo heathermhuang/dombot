@@ -1,11 +1,7 @@
 import { sha256Hex } from '../../shared/sha256';
 import { encodeBase64 } from '../../shared/base64.mjs';
 import { z } from 'zod';
-import { accountById } from './accounts';
-import { getStoredCredentials } from './credentials';
-import { isRegistrarEnabled } from './registrar-state';
-import { accountProxyRoute } from './proxy-profiles';
-import { sendThroughProxy } from './proxy-transport';
+import { landerDnsConnection, LanderDnsError } from './lander-dns-connection';
 import { createDynadotFetch } from './dynadot-transport';
 import { resolveNameservers } from '../dns';
 import { canonicalDomain } from '../../shared/publication';
@@ -17,7 +13,7 @@ import {
   type DnsChange,
   type NativeDnsRecord,
 } from '../../shared/lander-connection';
-import { LanderDnsError, sameRecord } from './lander-cloudflare';
+import { sameRecord } from './lander-cloudflare';
 import { readBoundedUtf8 } from '../../shared/bounded-utf8';
 
 const hash = async (v: string) => await sha256Hex(v);
@@ -42,47 +38,31 @@ const glueSchema = z
 const normalize = (s: string) => s.toLowerCase().replace(/\.$/, '');
 /** Native append/exact-remove only. Never replaces a zone or changes NS. */
 export class LanderDynadot {
-  readonly send: typeof fetch;
+  private readonly connection: ReturnType<typeof landerDnsConnection>;
+  private readonly send: typeof fetch;
+
   constructor(
     readonly accountId: string,
     readonly fetcher: typeof fetch = fetch,
-    readonly fence: () => Promise<void> = async () => {},
+    fence?: () => Promise<void>,
   ) {
-    this.send = createDynadotFetch(async (input, init) => {
-      if ((init?.method ?? 'GET') !== 'GET') {
-        try {
-          await this.fence();
-        } catch {
-          throw new LanderDnsError(
-            'DNS_LEASE',
-            'The connection lease is no longer valid. No DNS request was sent.',
-          );
-        }
-      }
-      const proxy = accountProxyRoute(accountById(accountId));
-      return proxy
-        ? sendThroughProxy(proxy, String(input), init ?? {})
-        : fetcher(input, init);
-    });
+    this.connection = landerDnsConnection(
+      accountId,
+      'dynadot',
+      (credentials) => Boolean(credentials.apiKey && credentials.apiSecret),
+      'Connect the enabled Dynadot account controlling this domain.',
+      fetcher,
+      fence,
+    );
+    // Run admission from the paced transport's send callback, after its queue.
+    this.send = createDynadotFetch(this.connection.send);
   }
   credentials() {
-    const a = accountById(this.accountId),
-      c = getStoredCredentials(a.id);
-    if (
-      a.registrar !== 'dynadot' ||
-      !isRegistrarEnabled(a.id) ||
-      !c.apiKey ||
-      !c.apiSecret
-    )
-      throw new LanderDnsError(
-        'DNS_ACCOUNT',
-        'Connect the enabled Dynadot account controlling this domain.',
-      );
-    return c;
+    return this.connection.credentials();
   }
   async call(domain: string, suffix: string, method = 'GET', body?: unknown) {
     domain = canonicalDomain(domain);
-    const c = this.credentials(),
+    const { credentials: c } = await this.connection.capture(),
       p = `/restful/v2/domains/${encodeURIComponent(domain)}${suffix}`,
       text = body === undefined ? '' : JSON.stringify(body);
     const key = await crypto.subtle.importKey(
@@ -124,6 +104,7 @@ export class LanderDynadot {
     }
     try {
       const result = await readBoundedUtf8(response.body, 500000);
+      if (method === 'GET') await this.connection.requireCurrent();
       const value = z
         .object({ code: z.coerce.number().int(), data: z.unknown().optional() })
         .parse(JSON.parse(result));
@@ -231,7 +212,8 @@ export class LanderDynadot {
   }
   async snapshot(domain: string, zoneId?: string): Promise<DnsSnapshot> {
     domain = canonicalDomain(domain);
-    const credentialIdentity = await hash(this.credentials().apiKey!);
+    const { credentials } = await this.connection.capture();
+    const credentialIdentity = await hash(credentials.apiKey!);
     if (zoneId && zoneId !== (await this.zoneId(domain)))
       throw new LanderDnsError(
         'DNS_ZONE',
@@ -266,11 +248,6 @@ export class LanderDynadot {
       })
       .passthrough()
       .parse(await this.call(domain, '/dnssec'));
-    if (credentialIdentity !== (await hash(this.credentials().apiKey!)))
-      throw new LanderDnsError(
-        'DNS_ACCOUNT',
-        'The Dynadot credential changed during preflight. Review the account again.',
-      );
     const snapshot = dnsSnapshotSchema.parse({
       provider: 'dynadot',
       accountId: this.accountId,

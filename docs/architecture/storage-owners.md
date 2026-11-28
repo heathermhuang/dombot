@@ -50,10 +50,10 @@ namespaces, including two with both flags.
 | `registrar-portal-quotes`        | [core/services/pricing.ts](../../src/core/services/pricing.ts#L113)                        | Yes   | Yes   |
 | `registrar-proxies`              | [core/services/proxy-profiles.ts](../../src/core/services/proxy-profiles.ts#L12)                         | —     | —     |
 | `registrar-tld-rates`            | [core/services/pricing.ts](../../src/core/services/pricing.ts#L139)                        | Yes   | —     |
-| `registrars`                     | [core/services/registrar-state.ts](../../src/core/services/registrar-state.ts#L10)         | —     | —     |
+| `registrars`                     | [core/services/registrar-state.ts](../../src/core/services/registrar-state.ts#L5)         | —     | —     |
 | `registry-creation-dates`        | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L18) | Yes   | —     |
 | `renewal-decisions`              | [core/services/renewal-decisions.ts](../../src/core/services/renewal-decisions.ts#L12)     | —     | —     |
-| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L343)                  | Yes   | Yes   |
+| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L340)                  | Yes   | Yes   |
 | `settings`                       | [core/services/settings.ts](../../src/core/services/settings.ts#L28)                       | —     | —     |
 | `sync-monitor`                   | [core/services/sync-diagnostics.ts](../../src/core/services/sync-diagnostics.ts#L13)       | —     | Yes   |
 

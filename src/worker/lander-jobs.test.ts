@@ -10,7 +10,11 @@ import {
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MemoryDocStore } from '../core/storage/doc-store';
-import { configureStore, hydrateStores } from '../core/storage/namespace';
+import {
+  configureStore,
+  getStore,
+  hydrateStores,
+} from '../core/storage/namespace';
 import { createAccount } from '../core/services/accounts';
 import { LanderCloudflare } from '../core/services/lander-cloudflare';
 import { LanderDynadot } from '../core/services/lander-dynadot';
@@ -315,6 +319,57 @@ describe('durable exact lander manifests and recovery', () => {
     });
     expect(records.filter((r) => r.type === 'CNAME')).toHaveLength(2);
   });
+  it.each(['before dispatch', 'after receipt'] as const)(
+    'preserves the correct DNS recovery intent when credentials change %s',
+    async (stage) => {
+      const { id, review } = await prepared();
+      await jobs.approve(id, review.digest!);
+      const rotate = () =>
+        getStore().put('registrar-credentials', 'cloudflare', {
+          apiToken: 'fixture-replacement',
+          accountId: account,
+        });
+      if (stage === 'before dispatch') {
+        const write = LanderCloudflare.prototype.write;
+        vi.spyOn(LanderCloudflare.prototype, 'write').mockImplementationOnce(
+          async function (this: LanderCloudflare, snapshot, change) {
+            await rotate();
+            return write.call(this, snapshot, change);
+          },
+        );
+      } else {
+        jobs = new LanderJobs(store, observation, async (input, init) => {
+          const response = await fetcher(input, init);
+          if (init?.method !== undefined && init.method !== 'GET')
+            await rotate();
+          return response;
+        });
+      }
+      await tick();
+      const { items } = await jobs.get(id);
+      if (stage === 'before dispatch') {
+        expect(writes).toBe(0);
+        expect(items[0]).toMatchObject({
+          state: 'held',
+          dnsProgress: { verified: 0, tracked: 0 },
+        });
+      } else {
+        expect(writes).toBe(1);
+        expect(items[0]).toMatchObject({
+          state: 'reconciling',
+          dnsProgress: { verified: 0, tracked: 1 },
+        });
+        await hydrateStores();
+        await tick();
+        expect(writes).toBe(1);
+        expect((await jobs.get(id)).items[0]).toMatchObject({
+          state: 'dns',
+          dnsProgress: { verified: 1, tracked: 1 },
+        });
+      }
+    },
+    12000,
+  );
   it('reconciles a timeout after submission without duplicate writes', async () => {
     const { id, review } = await prepared();
     await jobs.approve(id, review.digest!);

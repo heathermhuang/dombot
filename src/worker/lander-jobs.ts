@@ -16,7 +16,10 @@ import {
   type LanderSelection,
   type DnsSnapshot,
 } from '../shared/lander-connection';
-import { LanderDnsError } from '../core/services/lander-cloudflare';
+import {
+  LanderDnsError,
+  isDnsAdmissionError,
+} from '../core/services/lander-dns-connection';
 import {
   discoverLanderZone,
   landerDnsProvider,
@@ -582,6 +585,19 @@ export class LanderJobs {
           409,
         );
     };
+    let confirmedDnsWrite = false;
+    const submitDns = async (
+      send: () => Promise<void>,
+      clearUnsentIntent: () => void,
+    ) => {
+      try {
+        await send();
+        confirmedDnsWrite = true;
+      } catch (error) {
+        if (isDnsAdmissionError(error)) clearUnsentIntent();
+        throw error;
+      }
+    };
     try {
       // A retained lock serializes review, execution and recovery for a domain.
       await this.store.db
@@ -895,11 +911,16 @@ export class LanderJobs {
                 Date.now(),
               )
               .run();
-            await fence();
-            await provider.write(current, {
-              before: seen.record,
-              after: change.before,
-            });
+            await submitDns(
+              () =>
+                provider.write(current, {
+                  before: seen.record,
+                  after: change.before,
+                }),
+              () => {
+                delete p.restoreIntent;
+              },
+            );
             const verified = observeDnsChange(
               (await provider.snapshot(plan.domain, current.zoneId)).records,
               change,
@@ -981,6 +1002,7 @@ export class LanderJobs {
               );
               return;
             }
+            const previousWrite = p.write;
             p.write = { index, state: 'intent' };
             // Persist intent before submission, retaining the finite claim.
             await this.store.db
@@ -995,8 +1017,12 @@ export class LanderJobs {
                 Date.now(),
               )
               .run();
-            await fence();
-            await provider.write(current, change);
+            await submitDns(
+              () => provider.write(current, change),
+              () => {
+                p.write = previousWrite;
+              },
+            );
           }
           const checked = observeDnsChange(
             (await provider.snapshot(plan.domain, current.zoneId)).records,
@@ -1020,7 +1046,9 @@ export class LanderJobs {
           );
       }
     } catch (error) {
-      const uncertain = error instanceof LanderDnsError && error.uncertain;
+      const uncertain =
+        error instanceof LanderDnsError &&
+        (error.uncertain || (confirmedDnsWrite && isDnsAdmissionError(error)));
       const retry =
         error instanceof LanderDnsError &&
         ['DNS_UNAVAILABLE', 'DNS_RATE_LIMIT'].includes(error.code);

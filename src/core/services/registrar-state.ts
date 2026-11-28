@@ -1,4 +1,4 @@
-import { Namespace } from '../storage/namespace';
+import { captureNamespaceCondition, Namespace } from '../storage/namespace';
 
 // Absence means enabled. The persisted list keeps existing settings and
 // backups compatible while individual changes merge by account identity.
@@ -21,13 +21,19 @@ export function isRegistrarEnabled(accountId: string): boolean {
 export async function isRegistrarEnabledForDispatch(
   accountId: string,
 ): Promise<boolean> {
-  const checked = store.captureWriteCondition(DISABLED_KEY, (disabled) =>
-    isEnabled(disabled, accountId),
+  const checked = captureNamespaceCondition(
+    registrarEnablementWriteCheck(accountId),
   );
   if (checked) return (await checked) !== null;
   return isEnabled(
     (await store.readPersistedKey(DISABLED_KEY)) ?? null,
     accountId,
+  );
+}
+
+export function registrarEnablementWriteCheck(accountId: string) {
+  return store.writeCheck(DISABLED_KEY, (disabled) =>
+    isEnabled(disabled, accountId),
   );
 }
 

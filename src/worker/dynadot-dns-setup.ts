@@ -1,7 +1,10 @@
 import { sha256Hex } from '../shared/sha256';
 import { z } from 'zod';
 import { LanderDynadot } from '../core/services/lander-dynadot';
-import { LanderDnsError } from '../core/services/lander-cloudflare';
+import {
+  LanderDnsError,
+  isDnsAdmissionError,
+} from '../core/services/lander-dns-connection';
 import { canonicalJson, type DnsSnapshot } from '../shared/lander-connection';
 import {
   dynadotDnsSetupScope,
@@ -348,6 +351,10 @@ export class DynadotDnsSetup {
         submitted = true;
         await api.call(s.domain, '/records', 'POST', desired);
       } catch (e) {
+        if (isDnsAdmissionError(e)) {
+          submitted = false;
+          throw e;
+        }
         error = e;
       }
       const result = await this.reconcile(

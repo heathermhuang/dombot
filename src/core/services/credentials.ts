@@ -69,11 +69,15 @@ export async function captureRegistrarConnection(
   };
   return {
     condition,
-    isCurrent: async () =>
+    isCurrent: async (checks: readonly DocWriteCheck[] = []) =>
       (condition
-        ? await condition.isCurrent()
+        ? await condition.isCurrent(checks)
         : stillSelected() &&
-          (await matchPersistedDocuments(projected)) &&
+          (await matchPersistedDocuments([
+            ...(credentials ? [check] : []),
+            ...projected,
+            ...checks,
+          ])) &&
           stillSelected()) && localCurrent(),
     async version(): Promise<string | null> {
       const version = await readNamespaceFingerprint(check, condition);

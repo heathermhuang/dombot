@@ -1255,3 +1255,25 @@ publishable. Self-hosted publication retains the collection check for
 duplicate credentials and account names. The desktop checks the
 snapshot inside the same profile and credential queues used by other
 writers. Managed and direct routing use the host-side snapshot check.
+
+## A113. Native DNS operations share the routed registrar authority
+
+The registrar authority owns credential, enabled-account and route
+admission. D1 checks these against one version predicate. Single-writer
+storage also checks the persisted credential when a saved row exists.
+The native DNS adapters hold this authority for one provider instance
+created in the current job step or request. A composite DNS snapshot cannot
+mix pages, public delegation evidence and records from different native
+connections. [Workers request-scoped state](https://developers.cloudflare.com/workers/best-practices/#do-not-store-request-scoped-state-in-global-scope)
+
+Both adapters check the active task lease and the connection before
+handing a write to the selected transport. Dynadot does this inside the
+paced sender. A stale read is discarded. A confirmed write keeps its
+receipt, and the runner reconciles it when readback loses authority.
+A definite admission rejection clears only the newly armed, unsent
+intent. The fixed-scope Dynadot setup closes that intent as rejected.
+
+The Worker proxy scheduler has its own asynchronous lease after native
+admission. A separate fixture verified that this boundary still needs
+to carry admission to the tunnel. DNS mutation shapes, recovery records
+and account identity on approved plans retain their existing contracts.

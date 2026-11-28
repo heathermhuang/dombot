@@ -66,10 +66,8 @@ import { currencyInfo } from '../../shared/money';
 import { expiryDay, type AccountHoldings } from '../../shared/sync-diff';
 import { recordSync } from './domain-history';
 import { serialByKey } from './serial-by-key';
-import {
-  captureRegistrarConnection,
-  getStoredCredentials,
-} from './credentials';
+import { getStoredCredentials } from './credentials';
+import { captureRoutedRegistrarAuthority } from './registrar-authority';
 import { createProxiedRegistrar, proxyFailureMessage } from './proxy-transport';
 import {
   createRegistrationAwareRegistrar,
@@ -105,7 +103,6 @@ import {
   getProxyProfile,
   proxyRouteSnapshot,
 } from './proxy-profiles';
-import { sha256Hex } from '../../shared/sha256';
 import { managedProxyFor } from './managed-proxy';
 import {
   DEFAULT_PROXY_ID,
@@ -3031,33 +3028,6 @@ export async function prepareDomainControlConnection(
     connectedRegistrar(registrar, accountId),
     admission,
   );
-}
-
-async function captureRoutedRegistrarAuthority(
-  accountId: string,
-  route: RegistrarRouteSnapshot,
-) {
-  const authority = await captureRegistrarConnection(
-    accountId,
-    route.checks,
-    route.isHostCurrent,
-  );
-  if (!authority) return null;
-  return {
-    ...authority,
-    routeIsCurrent: authority.isCurrent,
-    isCurrent: async () =>
-      (await authority.isCurrent()) &&
-      (await isRegistrarEnabledForDispatch(accountId)),
-    async version(): Promise<string | null> {
-      const credentials = await authority.version();
-      return credentials
-        ? sha256Hex(
-            JSON.stringify(['registrar-route-v1', credentials, route.identity]),
-          )
-        : null;
-    },
-  };
 }
 
 /** Version pinned by queued commands. Older credential-only jobs cannot prove their route. */
