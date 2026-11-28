@@ -32,10 +32,11 @@ import {
   DomainEventSource,
   type DomainEvent,
 } from '../../shared/domain-events';
-import { marketAccount } from './markets/accounts';
+import { getMarketConnectionVersion, marketAccount } from './markets/accounts';
 import { marketInfo } from './markets/registry';
 import {
   deleteMarketListings,
+  MarketConnectionChangedError,
   listVerifiedListings,
   pushAskingPrices,
   writeMarketListings,
@@ -543,6 +544,8 @@ interface StoredMarketJob extends MarketBulkJob {
   notBefore: Record<string, number>;
   /** How often each rate-limited name went back in the queue. */
   requeued: Record<string, number>;
+  /** The authorized credential version for each account. Older jobs lack this. */
+  connections?: Record<string, string>;
 }
 
 const MARKET_JOB_KEY = 'market-job';
@@ -568,6 +571,7 @@ const UNSUPPORTED_CODES = new Set([
 ]);
 
 let marketJob: StoredMarketJob | null = null;
+let marketStarting = false;
 let marketInFlight: Promise<MarketBulkStep> | null = null;
 let marketStepActive = false;
 let wakeMarketDriver: (() => void) | null = null;
@@ -627,11 +631,11 @@ export function isMarketBulkRunning(): boolean {
  * an unknown account or (for `write`) has no change. A name given twice for
  * the same account runs once.
  */
-export function startMarketBulk(
+export async function startMarketBulk(
   targets: readonly MarketBulkTarget[],
   op: MarketBulkOp,
-): MarketBulkJob {
-  if (isMarketBulkRunning()) {
+): Promise<MarketBulkJob> {
+  if (marketStarting || isMarketBulkRunning()) {
     throw new Error('A market bulk job is already running.');
   }
   if (targets.length === 0) throw new Error('No domains selected.');
@@ -649,27 +653,47 @@ export function startMarketBulk(
     };
     unique.set(marketKey(target), target);
   }
-  marketJob = {
-    id: crypto.randomUUID(),
-    op,
-    status: 'running',
-    total: unique.size,
-    results: [],
-    counts: Object.fromEntries(
-      MARKET_STATUSES.map((s) => [s, 0]),
-    ) as MarketBulkJob['counts'],
-    startedAt: Date.now(),
-    finishedAt: null,
-    pending: [...unique.values()],
-    inFlight: [],
-    cancelRequested: false,
-    notBefore: {},
-    requeued: {},
-  };
-  savedSinceBroadcast = 0;
-  persistMarket();
-  if (autoDrive) void driveMarketBulk(marketJob.id);
-  return marketSnapshot(marketJob)!;
+  marketStarting = true;
+  try {
+    const pending = [...unique.values()];
+    const accountIds = new Set(pending.map((target) => target.accountId));
+    const connections = Object.fromEntries(
+      await Promise.all(
+        [...accountIds].map(
+          async (id) => [id, await getMarketConnectionVersion(id)] as const,
+        ),
+      ),
+    );
+    const queued: StoredMarketJob = {
+      id: crypto.randomUUID(),
+      op,
+      status: 'running',
+      total: unique.size,
+      results: [],
+      counts: Object.fromEntries(
+        MARKET_STATUSES.map((s) => [s, 0]),
+      ) as MarketBulkJob['counts'],
+      startedAt: Date.now(),
+      finishedAt: null,
+      pending,
+      inFlight: [],
+      cancelRequested: false,
+      notBefore: {},
+      requeued: {},
+      connections,
+    };
+    await store.update(MARKET_JOB_KEY, (current) => {
+      if (current?.status === 'running')
+        throw new Error('A market bulk job is already running.');
+      return queued;
+    });
+    marketJob = queued;
+    savedSinceBroadcast = 0;
+    if (autoDrive) void driveMarketBulk(queued.id);
+    return marketSnapshot(queued)!;
+  } finally {
+    marketStarting = false;
+  }
 }
 
 /** Requests cancellation; names not yet sent are recorded as cancelled. */
@@ -728,8 +752,16 @@ function fromWrite(
 async function applyMarket(
   target: MarketBulkTarget,
   op: MarketBulkOp,
+  connectionVersion: string | undefined,
 ): Promise<MarketBulkResult> {
-  const options = { silent: true, skipUnchanged: true };
+  if (!connectionVersion)
+    return marketResult(
+      target,
+      'failed',
+      'The queued market connection could not be verified. No request was sent.',
+      { code: 'CONNECTION_UNVERIFIED' },
+    );
+  const options = { silent: true, skipUnchanged: true, connectionVersion };
   try {
     switch (op.kind) {
       case 'write': {
@@ -752,7 +784,7 @@ async function applyMarket(
         const [r] = await deleteMarketListings(
           target.accountId,
           [target.name],
-          { silent: true },
+          { silent: true, connectionVersion },
         );
         return fromWrite(target, r);
       }
@@ -763,7 +795,12 @@ async function applyMarket(
       target,
       'failed',
       error instanceof Error ? error.message : String(error),
-      { code: 'ERROR' },
+      {
+        code:
+          error instanceof MarketConnectionChangedError
+            ? 'CONNECTION_CHANGED'
+            : 'ERROR',
+      },
     );
   }
 }
@@ -869,7 +906,11 @@ async function runMarketStep(j: StoredMarketJob): Promise<MarketBulkStep> {
   try {
     await Promise.all(
       slice.map(async (target) => {
-        const result = await applyMarket(target, j.op);
+        const result = await applyMarket(
+          target,
+          j.op,
+          j.connections?.[target.accountId],
+        );
         const key = marketKey(target);
         if (
           result.status === 'rate-limited' &&

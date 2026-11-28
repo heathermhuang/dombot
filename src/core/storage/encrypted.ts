@@ -1,6 +1,7 @@
 import { decodeBase64, encodeBase64 } from '../../shared/base64.mjs';
+import { sha256Hex } from '../../shared/sha256';
 import { storageLogKey } from './names';
-import type { DocPut, DocStore, DocUpdate } from './doc-store';
+import type { DocPut, DocStore, DocUpdate, DocWriteCheck } from './doc-store';
 
 // Encryption-at-rest decorator for a DocStore. Values in the chosen namespaces
 // are sealed before they reach the inner store and opened on the way back, so
@@ -62,18 +63,27 @@ export class EncryptedDocStore implements DocStore {
     const capture = inner.captureWriteCondition?.bind(inner);
     if (capture)
       this.captureWriteCondition = async (checks) => {
+        const sealed = new Set<DocWriteCheck>();
         const condition = await capture(
-          checks.map(({ ns, key, matches }) => ({
-            ns,
-            key,
+          checks.map((check) => ({
+            ns: check.ns,
+            key: check.key,
             matches: async (raw) => {
-              return matches(await this.open(ns, key, raw));
+              if (isEnvelope(raw)) sealed.add(check);
+              return check.matches(await this.open(check.ns, check.key, raw));
             },
           })),
         );
         return (
           condition && {
             isCurrent: () => condition.isCurrent(),
+            fingerprint: async (ns, key) =>
+              checks.some(
+                (check) =>
+                  check.ns === ns && check.key === key && sealed.has(check),
+              )
+                ? condition.fingerprint(ns, key)
+                : null,
             commit: async (changes, collection) =>
               condition.commit(
                 await Promise.all(
@@ -142,6 +152,17 @@ export class EncryptedDocStore implements DocStore {
 
   private async sealPut({ ns, key, value }: DocPut): Promise<DocPut> {
     return { ns, key, value: this.sealed(ns) ? await this.seal(value) : value };
+  }
+
+  async readCheckedFingerprint({
+    ns,
+    key,
+    matches,
+  }: DocWriteCheck): Promise<string | null> {
+    const raw = await this.inner.get(ns, key);
+    if (!isEnvelope(raw) || !(await matches(await this.open(ns, key, raw))))
+      return null;
+    return sha256Hex(JSON.stringify(raw));
   }
 
   private sealedUpdate(

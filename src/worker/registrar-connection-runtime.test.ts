@@ -2195,3 +2195,94 @@ it.each([
   },
   20_000,
 );
+
+it.each(['credential replacement', 'market rename'] as const)(
+  'keeps a resumed market job bound to its queued connection during %s',
+  async (mutation) => {
+    let writes = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          'dynadot',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const market = await api('one', 'connectMarketAccount', [
+          'dynadot',
+          {},
+          'Fixture',
+          'dynadot',
+        ]);
+        expect(market.status).toBe(200);
+        const {
+          result: [account],
+        } = await market.json<{ result: { id: string }[] }>();
+        const job = await api('one', 'startMarketBulk', [
+          [
+            {
+              accountId: account.id,
+              name: 'fixture.ai',
+              change: {
+                name: 'fixture.ai',
+                price: '57',
+                buyNow: true,
+                forSale: true,
+                currency: 'USD',
+              },
+            },
+          ],
+          { kind: 'write' },
+        ]);
+        expect(job.status).toBe(200);
+        const queued = await job.json<{ result: { status: string } }>();
+        expect(queued.result.status).toBe('running');
+        expect(queued.result).not.toHaveProperty('connections');
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const checkpoint = await store.get('bulk-jobs', 'market-job');
+        expect(checkpoint).toMatchObject({
+          connections: {
+            [account.id]: expect.stringMatching(/^[0-9a-f]{64}$/),
+          },
+        });
+        expect(JSON.stringify(checkpoint)).not.toContain('synthetic');
+        expect(writes).toBe(0);
+        const changed =
+          mutation === 'credential replacement'
+            ? await api('two', 'saveRegistrarCredentials', [
+                'dynadot',
+                { apiKey: 'next-synthetic', apiSecret: 'synthetic' },
+                'dynadot',
+              ])
+            : await api('two', 'renameMarketAccount', [account.id, 'Renamed']);
+        expect(changed.status).toBe(200);
+        await changed.body?.cancel();
+        const advanced = await api('two', 'advanceMarketBulk', []);
+        expect(advanced.status).toBe(200);
+        const { result } = await advanced.json<{
+          result: { status: string; counts: unknown; results: unknown[] };
+        }>();
+        expect(result.status).toBe('done');
+        expect(writes).toBe(mutation === 'credential replacement' ? 0 : 1);
+        if (mutation === 'credential replacement') {
+          expect(result.counts).toMatchObject({ failed: 1, ok: 0 });
+          expect(result.results).toMatchObject([
+            { code: 'CONNECTION_CHANGED' },
+          ]);
+        } else {
+          expect(result.counts).toMatchObject({ failed: 0, ok: 1 });
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read === 'market write') writes++;
+      },
+    );
+  },
+  20000,
+);

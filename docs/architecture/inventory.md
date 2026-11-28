@@ -279,3 +279,7 @@ retain the history contract for responses already requested.
 Market listing commands also use the market observation boundary for
 their cache projection and follow-ups. The provider results retain their
 own outcome contract.
+
+Market bulk checkpoints retain an opaque version of the authorized market
+connection. The credential owner and storage adapter derive the version;
+the job runner binds each command to it before dispatch.

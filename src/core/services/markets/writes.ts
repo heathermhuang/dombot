@@ -48,6 +48,8 @@ export interface WriteOptions {
   silent?: boolean;
   /** Skip a name whose synced listing already has every value asked for. */
   skipUnchanged?: boolean;
+  /** Bind a deferred command to its originally authorized connection. */
+  connectionVersion?: string;
 }
 
 function enabledAccount(accountId: string) {
@@ -69,14 +71,27 @@ interface MarketWriteConnection {
 
 const CONNECTION_CHANGED = 'The market account or its credentials changed.';
 
+export class MarketConnectionChangedError extends Error {
+  constructor() {
+    super(CONNECTION_CHANGED);
+  }
+}
+
 async function beginMarketWrite(
   accountId: string,
+  expectedVersion?: string,
 ): Promise<MarketWriteConnection> {
   const account = enabledAccount(accountId);
+  const adapter = marketAdapter(accountId);
   const observation = await captureMarketObservation(account);
-  if (!observation || !(await observation.isCurrent()))
-    throw new Error(CONNECTION_CHANGED);
-  return { adapter: marketAdapter(accountId), observation };
+  if (
+    !observation ||
+    (expectedVersion !== undefined &&
+      (await observation.connectionVersion()) !== expectedVersion) ||
+    !(await observation.isCurrent())
+  )
+    throw new MarketConnectionChangedError();
+  return { adapter, observation };
 }
 
 async function canContinue(observation: MarketObservation): Promise<boolean> {
@@ -149,7 +164,7 @@ export async function writeMarketListings(
     accountId,
     asked,
     options,
-    await beginMarketWrite(accountId),
+    await beginMarketWrite(accountId, options.connectionVersion),
   );
 }
 
@@ -300,7 +315,10 @@ export async function pushAskingPrices(
   names: readonly string[],
   options: WriteOptions = {},
 ): Promise<MarketWriteResult[]> {
-  const connection = await beginMarketWrite(accountId);
+  const connection = await beginMarketWrite(
+    accountId,
+    options.connectionVersion,
+  );
   const { adapter } = connection;
   const prices = getListPrices();
   const currencies = adapter.capabilities.currencies;
@@ -371,9 +389,12 @@ export async function pushAskingPrices(
 export async function deleteMarketListings(
   accountId: string,
   names: readonly string[],
-  options: Pick<WriteOptions, 'silent'> = {},
+  options: Pick<WriteOptions, 'silent' | 'connectionVersion'> = {},
 ): Promise<MarketWriteResult[]> {
-  const connection = await beginMarketWrite(accountId);
+  const connection = await beginMarketWrite(
+    accountId,
+    options.connectionVersion,
+  );
   const { adapter, observation } = connection;
   const results = await inBatches(connection, names, (batch) =>
     adapter.deleteListings(batch),

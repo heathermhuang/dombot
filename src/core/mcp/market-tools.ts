@@ -967,7 +967,7 @@ export function registerMarketWriteTools(
           if (asJob(id, domains.length)) {
             return jsonToolResult(
               jobSummary(
-                startMarketBulk(
+                await startMarketBulk(
                   domains.map((name) => ({ accountId: id, name })),
                   { kind: 'pushAskingPrices' },
                 ),
@@ -984,7 +984,7 @@ export function registerMarketWriteTools(
         if (asJob(id, changes.length)) {
           return jsonToolResult(
             jobSummary(
-              startMarketBulk(
+              await startMarketBulk(
                 changes.map(({ name, ...c }) => ({
                   accountId: id,
                   name,
@@ -1022,7 +1022,7 @@ export function registerMarketWriteTools(
         asJob(id, domains.length)
           ? jsonToolResult(
               jobSummary(
-                startMarketBulk(
+                await startMarketBulk(
                   domains.map((name) => ({ accountId: id, name })),
                   { kind: 'delete' },
                 ),

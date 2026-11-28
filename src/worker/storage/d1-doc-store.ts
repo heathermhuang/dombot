@@ -1,4 +1,5 @@
 import { EncryptedDocStore } from '../../core/storage/encrypted';
+import { sha256Hex } from '../../shared/sha256';
 import { tenantDataCipher } from '../keys';
 import type {
   DocChange,
@@ -278,6 +279,12 @@ export class D1DocStore implements DocStore {
     };
     return {
       isCurrent,
+      fingerprint: async (ns, key) => {
+        const value = originals.find(
+          (row) => row?.ns === ns && row.key === key,
+        )?.value;
+        return value == null ? null : sha256Hex(value);
+      },
       commit,
       update: (ns, key, transform) =>
         this.updateDocument(ns, key, transform, versions),

@@ -977,3 +977,15 @@ provider results survive local cache faults and superseded connections.
 Later batches are marked unsent when the connection changes. Optional
 readback and relisting use the original condition too. The queued-job
 boundary is tracked separately from a command already in progress.
+
+## A94. A queued market job binds dispatch to its original credentials
+
+Enqueue persists one opaque connection version per market account. It
+combines the account identity and registrar link with a fingerprint of the
+sealed credential version. D1 fingerprints the same row its publication
+condition captured. The encrypted desktop store can read the fingerprint
+from the stored envelope. Dispatch checks the queued version on the
+adapter's captured connection, so retries and restarts use the original
+authorization. A rename leaves that version usable. Pending legacy
+targets without a version are recorded as unsent. Interrupted targets
+retain their unknown outcome. The public job snapshot omits the versions.

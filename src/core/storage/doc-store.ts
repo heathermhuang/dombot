@@ -45,6 +45,7 @@ export interface DocUpdateResult {
 /** A captured document version that can admit a dependent write. */
 export interface DocWriteCondition {
   isCurrent(): Promise<boolean>;
+  fingerprint(ns: string, key: string): Promise<string | null>;
   commit(
     changes: readonly DocChange[],
     collection?: DocCollectionCheck,
@@ -80,6 +81,8 @@ export interface DocStore {
   captureWriteCondition?(
     checks: readonly DocWriteCheck[],
   ): Promise<DocWriteCondition | null>;
+  /** Opaque identity of the checked stored version, without exposing its value. */
+  readCheckedFingerprint?(check: DocWriteCheck): Promise<string | null>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;
   /** Remove all durable keys with this literal, nonempty prefix where supported. */
@@ -100,6 +103,7 @@ export interface DocStore {
 /** In-memory store: tests, and the default before a host configures one. */
 export class MemoryDocStore implements DocStore {
   private readonly data = new Map<string, Map<string, unknown>>();
+  private readonly versions = new WeakMap<object, string>();
 
   private ns(ns: string): Map<string, unknown> {
     let m = this.data.get(ns);
@@ -112,6 +116,26 @@ export class MemoryDocStore implements DocStore {
 
   async get(ns: string, key: string): Promise<unknown | null> {
     return structuredClone(this.ns(ns).get(key) ?? null);
+  }
+
+  async readCheckedFingerprint({
+    ns,
+    key,
+    matches,
+  }: DocWriteCheck): Promise<string | null> {
+    const current = this.ns(ns).get(key);
+    if (
+      !current ||
+      typeof current !== 'object' ||
+      !(await matches(structuredClone(current)))
+    )
+      return null;
+    let fingerprint = this.versions.get(current);
+    if (!fingerprint) {
+      fingerprint = crypto.randomUUID();
+      this.versions.set(current, fingerprint);
+    }
+    return fingerprint;
   }
 
   async put(ns: string, key: string, value: unknown): Promise<void> {

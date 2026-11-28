@@ -1284,3 +1284,24 @@
   passed. All packaged Web hashes match `.98`; the two migration streams
   have an empty diff. The graph reports 713 sources, 3,075 import edges
   and zero cycles including types.
+
+## Queued market connection authorization
+
+- A recorded two-Worker regression resumed an old queued target with the
+  replacement credential on the previous source. A second case changed
+  the market label and kept the credential version. Rotation now records
+  an unsent failure. The rename still sends one provider command.
+- The queued checkpoint stores an opaque version derived from sealed
+  credentials. The public result omits it. Legacy pending targets are
+  recorded as unsent if their original connection cannot be verified;
+  the interrupted outcome for a previously claimed target is retained.
+- A separate step probe released two Workers after each hydrated one
+  pending target. The fake provider observed two writes and the
+  persisted job had one successful result. Dispatch claims are the
+  next durability scope.
+- Final local verification passed 1,009 Node 22 tests across 50 files,
+  with one default skip. Engine `.100` provenance, typecheck, lint,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. The packaged Web hashes match `.99`; both migration streams
+  have an empty diff. The graph reports 713 sources, 3,078 import edges
+  and zero cycles including types.

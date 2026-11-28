@@ -38,6 +38,28 @@ describe('aesGcmCipher', () => {
 });
 
 describe('EncryptedDocStore', () => {
+  it('reuses an opaque fingerprint across store reopen and changes it on reseal', async () => {
+    const inner = new MemoryDocStore();
+    const cipher = await aesGcmCipher(key());
+    const first = new EncryptedDocStore(inner, cipher);
+    const credential = { apiKey: 'synthetic-test-key' };
+    const check = {
+      ns: 'credentials',
+      key: 'account',
+      matches: async (value: unknown) =>
+        (value as { apiKey?: string })?.apiKey === credential.apiKey,
+    };
+    await first.put(check.ns, check.key, credential);
+    const version = await first.readCheckedFingerprint(check);
+    expect(version).toMatch(/^[0-9a-f]{64}$/);
+    const reopened = new EncryptedDocStore(inner, cipher);
+    expect(await reopened.readCheckedFingerprint(check)).toBe(version);
+    await reopened.put(check.ns, check.key, credential);
+    expect(await reopened.readCheckedFingerprint(check)).not.toBe(version);
+    await inner.put(check.ns, check.key, credential);
+    expect(await reopened.get(check.ns, check.key)).toEqual(credential);
+    expect(await reopened.readCheckedFingerprint(check)).toBeNull();
+  });
   it('stores ciphertext in the inner store and opens it on read', async () => {
     const inner = new MemoryDocStore();
     const store = new EncryptedDocStore(inner, await aesGcmCipher(key()));

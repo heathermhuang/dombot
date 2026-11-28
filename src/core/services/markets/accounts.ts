@@ -13,6 +13,7 @@ import {
 import {
   captureNamespaceCondition,
   commitNamespaceChangesIf,
+  readNamespaceFingerprint,
   Namespace,
   type NamespaceChange,
 } from '../../storage/namespace';
@@ -25,6 +26,7 @@ import { accountProxyRoute, setMarketProxyUsers } from '../proxies';
 import { pinnedProxyFetch } from '../proxy-transport';
 import { DEFAULT_PROXY_ID } from '../../../shared/proxy';
 import { serialByKey } from '../serial-by-key';
+import { sha256Hex } from '../../../shared/sha256';
 import {
   buildAdapter,
   isMarketId,
@@ -199,6 +201,7 @@ export function prepareMarketSyncState(id: string, state: MarketSyncState) {
 
 export interface MarketObservation {
   isCurrent(): Promise<boolean>;
+  connectionVersion(): Promise<string | null>;
   publish(
     changes: readonly NamespaceChange[],
     onFailure?: (error: unknown) => void,
@@ -216,14 +219,15 @@ export async function captureMarketObservation(
       : credentials.get(id);
   const originalSecret = currentSecret();
   const originalValue = JSON.stringify(originalSecret ?? null);
+  const credentialCheck = registrarAccountId
+    ? registrarConnectionWriteCheck(registrarAccountId)
+    : credentials.writeCheck(
+        id,
+        (current) => JSON.stringify(current) === originalValue,
+      );
   const pending = captureNamespaceCondition(
     marketAccountWriteCheck(id, account),
-    registrarAccountId
-      ? registrarConnectionWriteCheck(registrarAccountId)
-      : credentials.writeCheck(
-          id,
-          (current) => JSON.stringify(current) === originalValue,
-        ),
+    credentialCheck,
   );
   const condition = pending && (await pending);
   if (condition === null) return null;
@@ -234,6 +238,21 @@ export async function captureMarketObservation(
     localCurrent() && (!condition || (await condition.isCurrent()));
   return {
     isCurrent,
+    async connectionVersion() {
+      const credentialVersion = condition
+        ? await condition.fingerprint(credentialCheck.ns, credentialCheck.key)
+        : await readNamespaceFingerprint(credentialCheck);
+      return credentialVersion
+        ? sha256Hex(
+            JSON.stringify([
+              id,
+              account.market,
+              registrarAccountId ?? null,
+              credentialVersion,
+            ]),
+          )
+        : null;
+    },
     async publish(changes, onFailure) {
       const reportFailure = !onFailure;
       try {
@@ -265,6 +284,19 @@ export async function captureMarketObservation(
       }
     },
   };
+}
+
+/** Capture the effective credential version before a market job is queued. */
+export async function getMarketConnectionVersion(
+  accountId: string,
+): Promise<string> {
+  const observation = await captureMarketObservation(marketAccount(accountId));
+  const version = await observation?.connectionVersion();
+  if (!version || !observation || !(await observation.isCurrent()))
+    throw new Error(
+      'Could not verify the market connection. Check or re-save its credentials before queuing this job.',
+    );
+  return version;
 }
 
 function cleanCredentials(market: MarketId, raw: Credentials): Credentials {

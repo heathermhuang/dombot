@@ -117,6 +117,10 @@ export function captureNamespaceCondition(...checks: DocWriteCheck[]) {
   return store.captureWriteCondition?.(checks);
 }
 
+export function readNamespaceFingerprint(check: DocWriteCheck) {
+  return store.readCheckedFingerprint?.(check);
+}
+
 export function supportsNamespaceBatches(): boolean {
   return typeof store.putBatch === 'function';
 }
