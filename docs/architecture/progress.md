@@ -2757,3 +2757,19 @@
   writes to both ledgers. It omits the quota checks that
   read both finite table names in a composed fragment. The
   work queue records that audit gap.
+
+## D1 lineage traces finite table reads inside composed fragments
+
+- The analyzer follows const aliases and supported synchronous
+  array fragments into prepared SQL. Real lineage adds 29
+  possible reads across quota, renewal lease and maintenance
+  code. Existing literal references, migrations, trigger
+  ownership and all 78 computed holds remain the same.
+- Regression fixtures cover a readonly array with finite table
+  names, custom methods, async callbacks and unused templates.
+  The fixtures are modules so their declarations stay isolated.
+  All seven lineage and architecture tests passed. The
+  architecture check and pinned engine verification passed.
+- SQLite executed a separate literal and comment fixture without
+  writes. The report recorded both strings as writers. That
+  lexical boundary is in the work queue.

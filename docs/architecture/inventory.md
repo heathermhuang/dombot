@@ -597,3 +597,7 @@ quota sets against their existing ledgers.
 
 The same quota owner supplies hourly retention for both ledgers
 and protects the non-resetting campaign keys.
+
+The D1 lineage analyzer traces finite table reads in the shared
+quota guard's composed fragments and attributes them to the
+prepared statement owner.

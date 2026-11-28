@@ -1982,3 +1982,13 @@ email ledgers. The hourly gateway batch deletes rows past the
 same cutoff. Live rows remain available for admission.
 Campaign lifetime keys retain their usage even when an older
 import stored a finite expiry.
+
+## A161. D1 lineage follows bounded composed SQL fragments
+
+The analyzer follows const aliases, concatenation and template
+substitutions in prepared SQL. A typed array map joined with a
+literal separator contributes possible table references from its
+single synchronous return expression. The caller owns those
+possible references. Custom methods, async callbacks and unused
+templates outside prepare arguments stay outside that inference.
+Computed statements remain visible for review.

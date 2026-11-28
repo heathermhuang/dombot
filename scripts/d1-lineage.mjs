@@ -117,14 +117,73 @@ function* tableReferences(sql) {
     ];
 }
 
-/** Infer only finite table names at SQL template positions. Keep them separate
- * from literal references because this does not execute the statement. */
-function* possibleTableReferences(node, checker) {
+function mappedSqlBody(expression, checker) {
+  if (
+    !ts.isCallExpression(expression) ||
+    !ts.isPropertyAccessExpression(expression.expression) ||
+    expression.expression.name.text !== 'join' ||
+    expression.arguments.length !== 1 ||
+    !ts.isStringLiteralLike(expression.arguments[0])
+  )
+    return;
+  const mapped = ts.skipOuterExpressions(expression.expression.expression);
+  if (
+    !ts.isCallExpression(mapped) ||
+    !ts.isPropertyAccessExpression(mapped.expression) ||
+    mapped.expression.name.text !== 'map' ||
+    mapped.arguments.length !== 1
+  )
+    return;
+  const source = checker.getTypeAtLocation(mapped.expression.expression);
+  if (!checker.isArrayType(source) && !checker.isTupleType(source)) return;
+  const callback = ts.skipOuterExpressions(mapped.arguments[0]);
+  if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback))
+    return;
+  if (
+    callback.asteriskToken ||
+    callback.modifiers?.some(
+      (modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword,
+    )
+  )
+    return;
+  if (!ts.isBlock(callback.body)) return callback.body;
+  const statements = callback.body.statements;
+  if (statements.length === 1 && ts.isReturnStatement(statements[0]))
+    return statements[0].expression;
+}
+
+/** Follow finite SQL template slots and the fragments composed into a prepare. */
+function* possibleTableReferences(node, checker, resolving = new Set()) {
   const template = ts.skipOuterExpressions(node);
-  if (!ts.isTemplateExpression(template)) return;
+  if (ts.isIdentifier(template)) {
+    const initializer = constInitializer(checker, template);
+    if (initializer && !resolving.has(initializer)) {
+      resolving.add(initializer);
+      yield* possibleTableReferences(initializer, checker, resolving);
+      resolving.delete(initializer);
+    }
+    return;
+  }
+  if (
+    ts.isBinaryExpression(template) &&
+    template.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    yield* possibleTableReferences(template.left, checker, resolving);
+    yield* possibleTableReferences(template.right, checker, resolving);
+    return;
+  }
+  if (!ts.isTemplateExpression(template)) {
+    const body = mappedSqlBody(template, checker);
+    if (body) {
+      yield* tableReferences(sqlText(body, checker)?.text ?? '');
+      yield* possibleTableReferences(body, checker, resolving);
+    }
+    return;
+  }
   const marker = 'd1_audit_table_slot';
   let prefix = template.head.text;
   for (const span of template.templateSpans) {
+    yield* possibleTableReferences(span.expression, checker, resolving);
     const part = sqlText(span.expression, checker);
     const nextCharacter = span.literal.text[0];
     const completeIdentifier = nextCharacter

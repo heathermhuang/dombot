@@ -34,6 +34,12 @@ it(
     expect(tenant.some(({ name }) => name.endsWith('_with_unlisted'))).toBe(
       false,
     );
+    expect(
+      tenant.find(({ name }) => name === 'docs').possibleReaders,
+    ).toContain('src/worker/renewal-pricing-lease.ts');
+    expect(
+      tenant.find(({ name }) => name === 'sales_outbox').possibleReaders,
+    ).toContain('src/worker/maintenance.ts');
 
     const generation = tenant.find(
       ({ name }) => name === 'publication_dependencies',
@@ -53,6 +59,10 @@ it(
     expect(
       control.find(({ name }) => name === 'agent_catalog_search_data').type,
     ).toBe('shadow');
+    for (const ledger of ['email_budgets', 'sales_email_budgets'])
+      expect(
+        control.find(({ name }) => name === ledger).possibleReaders,
+      ).toContain('src/hosted/email-campaign.ts');
   },
   lineageTestTimeoutMs,
 );
@@ -112,6 +122,28 @@ it(
         'declare const db: { prepare(sql: string): void };\n' +
           "export const change = (table: 'fixture') => db.prepare(`UPDATE ${table}_archive SET id=0`);\n",
       );
+      await write(
+        'src/hosted/quota.ts',
+        [
+          'declare const db: { prepare(sql: string): void };',
+          "declare const buckets: readonly { ledger: 'fixture' | 'audit_fixture' }[];",
+          "const availability = buckets.map(({ ledger }) => { return `COALESCE((SELECT id FROM ${ledger}),0)<?`; }).join(' AND ');",
+          'db.prepare(`UPDATE audit_fixture SET id=1 WHERE ${availability}`);',
+          'export {};',
+        ].join('\n'),
+      );
+      await write(
+        'src/hosted/opaque-quota.ts',
+        [
+          'declare const db: { prepare(sql: string): void };',
+          "declare const custom: { map(cb: (row: { ledger: 'fixture' }) => string): { join(separator: string): string } };",
+          "db.prepare(`SELECT 1 WHERE ${custom.map(({ ledger }) => `(SELECT id FROM ${ledger})`).join(' AND ')}`);",
+          "const unused = (ledger: 'fixture') => `(SELECT id FROM ${ledger})`;",
+          "declare const buckets: readonly { ledger: 'fixture' }[];",
+          "db.prepare(`SELECT 1 WHERE ${buckets.map(async ({ ledger }) => `(SELECT id FROM ${ledger})`).join(' AND ')}`);",
+          'export {};',
+        ].join('\n'),
+      );
       execFileSync('git', ['add', 'src', 'hosted'], { cwd: directory });
       const report = await readLineage(directory);
       expect(report.databases.migrations.tables[0].readers).toEqual([
@@ -125,7 +157,16 @@ it(
       expect(
         report.databases['hosted/migrations'].tables[0].possibleWriters,
       ).toEqual(['src/worker/fixture.ts']);
+      expect(report.databases.migrations.tables[0].possibleReaders).toEqual([
+        'src/hosted/quota.ts',
+      ]);
+      expect(
+        report.databases['hosted/migrations'].tables[0].possibleReaders,
+      ).toEqual(['src/hosted/quota.ts']);
       expect(report.computedPrepareSites).toEqual([
+        'src/hosted/opaque-quota.ts:3',
+        'src/hosted/opaque-quota.ts:6',
+        'src/hosted/quota.ts:4',
         'src/worker/fixture.ts:4',
         'src/worker/fixture.ts:5',
         'src/worker/suffix.ts:2',
