@@ -1425,3 +1425,15 @@ D1 issues item leases and evaluates their deadlines at each guarded
 checkpoint. The initial ready state, digest and sealed plan are stored
 together. An expired step cannot arm a DNS intent or change the
 recovery checkpoint.
+
+## A124. Discovery and execution share the Lander item lease
+
+The worker claims an item before resolving its preparation listing
+or discovering DNS. Both a successful checkpoint and a discovery
+hold require the live lease and current preparation phase. The
+release matches its own token. An older discovery cannot publish a
+result into the checkpoint of its successor.
+
+The work response is a hint using the existing step reference. It
+checks the observed phase, sealed checkpoint, schedule and available
+lease after opening or preparing the evidence.

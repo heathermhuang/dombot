@@ -298,6 +298,161 @@ describe('durable exact lander manifests and recovery', () => {
     expect((await jobs.get(id)).total).toBe(521);
     expect((await jobs.get(id, 499)).items).toHaveLength(21);
   }, 30000);
+  it.each(['live discovery', 'expired reply', 'expired failure'] as const)(
+    'preserves the preparation checkpoint during %s',
+    async (action) => {
+      const id = crypto.randomUUID();
+      await jobs.create(
+        { kind: 'domains', domains: [domain] },
+        id,
+        async () => [domain],
+      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stepEntered = Promise.withResolvers<void>();
+      const releaseStep = Promise.withResolvers<void>();
+      const discovery = new LanderJobs(
+        store,
+        observation,
+        async (input, init) => {
+          const response = await fetcher(input, init);
+          if (String(input).endsWith('/settings/cname_flattening')) {
+            entered.resolve();
+            await release.promise;
+            if (action === 'expired failure')
+              throw new Error('The old DNS read failed.');
+          }
+          return response;
+        },
+      );
+      const old = discovery.work();
+      let active: Promise<void> | undefined;
+      const checkpoint = () =>
+        db
+          .prepare(
+            'SELECT ordinal,generation,sealed,lease,state FROM lander_items WHERE job_id=?',
+          )
+          .bind(id)
+          .first<{
+            ordinal: number;
+            generation: string;
+            sealed: string;
+            lease: string | null;
+            state: string;
+          }>();
+      try {
+        await Promise.race([
+          entered.promise,
+          old.then(() => {
+            throw new Error('Expected discovery to pause.');
+          }),
+        ]);
+        const held = (await checkpoint())!;
+        expect(held.lease).toBeTruthy();
+        const contender = new LanderJobs(store, observation, fetcher);
+        if (action === 'live discovery') {
+          expect(await contender.work()).toBeNull();
+          await contender.step(
+            { job: id, ordinal: held.ordinal, generation: held.generation },
+            hosts(),
+          );
+          expect(await checkpoint()).toEqual(held);
+          release.resolve();
+          const current = await old;
+          expect(current?.job).toBe(id);
+          expect((await checkpoint())!.lease).toBeNull();
+          expect(
+            JSON.parse(await store.cipher.open((await checkpoint())!.sealed))
+              .snapshot,
+          ).toBeDefined();
+          return;
+        }
+
+        const extra = {
+          id: 'e'.repeat(32),
+          type: 'TXT',
+          name: 'later.fixture.example',
+          content: 'new observation',
+          ttl: 1800,
+        };
+        records.push(extra);
+        await db
+          .prepare('UPDATE lander_items SET lease_until=1 WHERE job_id=?')
+          .bind(id)
+          .run();
+        const current = await contender.work();
+        expect(current?.job).toBe(id);
+        const step = new LanderJobs(
+          store,
+          async () => {
+            stepEntered.resolve();
+            await releaseStep.promise;
+            return observation();
+          },
+          fetcher,
+        );
+        active = step.step(current!, hosts());
+        await Promise.race([
+          stepEntered.promise,
+          active.then(() => {
+            throw new Error('Expected the new step to pause.');
+          }),
+        ]);
+        const owned = (await checkpoint())!;
+        expect(owned.lease).toBeTruthy();
+        expect(
+          JSON.parse(await store.cipher.open(owned.sealed)).snapshot.records,
+        ).toContainEqual(extra);
+        release.resolve();
+        expect(await old).toBeNull();
+        expect(await checkpoint()).toEqual(owned);
+        releaseStep.resolve();
+        await active;
+        expect((await contender.get(id)).state).toBe('awaiting-review');
+      } finally {
+        release.resolve();
+        releaseStep.resolve();
+        await Promise.allSettled([old, active]);
+      }
+    },
+    12000,
+  );
+
+  it('drops a prepared work hint when the job is cancelled while its snapshot is opening', async () => {
+    const id = crypto.randomUUID();
+    await jobs.create({ kind: 'domains', domains: [domain] }, id, async () => [
+      domain,
+    ]);
+    expect((await jobs.work())?.job).toBe(id);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const open = store.open.bind(store);
+    const pause = vi
+      .spyOn(store, 'open')
+      .mockImplementationOnce(async (sealed, schema) => {
+        const payload = await open(sealed, schema);
+        entered.resolve();
+        await release.promise;
+        return payload;
+      });
+    const pending = jobs.work();
+    try {
+      await Promise.race([
+        entered.promise,
+        pending.then(() => {
+          throw new Error('Expected the work hint to wait.');
+        }),
+      ]);
+      expect((await jobs.cancel(id)).state).toBe('cancelled');
+      release.resolve();
+      expect(await pending).toBeNull();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+      pause.mockRestore();
+    }
+  });
+
   it.each(['expires in queue', 'remains current'] as const)(
     'checks the stored Lander confirmation deadline when it %s',
     async (action) => {

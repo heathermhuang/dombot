@@ -425,3 +425,7 @@ and dependency-generation predicates. Lander owns its job approval.
 Lander uses the Worker SQLite clock for confirmation, lease selection,
 lease issuance and durable item checkpoints. The step stores its ready
 state, manifest digest and encrypted plan together.
+
+The Lander worker owns discovery checkpoints through the same item
+lease as execution. The work reader verifies that the observed
+checkpoint is still available before returning its reference.

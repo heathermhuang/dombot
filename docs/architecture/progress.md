@@ -1969,3 +1969,24 @@
   Worker dry-runs passed. All four Web assets match `.135`, both
   migration streams are unchanged, and the graph has 718 sources,
   3,108 edges and no runtime or type-inclusive cycles.
+
+## Leased Lander discovery and work hints
+
+- Active discovery now prevents a second read or execution from
+  claiming the same item. Once the original lease expires, an older
+  success or failure leaves the newer leased checkpoint and state
+  intact.
+- A cancelled job no longer returns a preparation hint after an
+  asynchronous snapshot read. The response shape and later step
+  reference remain unchanged.
+- A separate hosted scheduler fixture issued a valid work hint and
+  then cancelled the simulated tenant item. The workspace fence
+  still admitted hosted preparation. Tenant revalidation at that
+  handoff is next.
+- Final targeted Node 22 verification passed all 340 tests across
+  21 files, including 116 native DNS tests and the related hosted,
+  publication and D1 suites. Engine `.137` provenance, architecture,
+  lint, typecheck, D1 lineage, security, Relay, Demo, site and seven
+  Worker dry-runs passed. All four Web assets match `.136`, both
+  migration streams are unchanged, and the graph has 718 sources,
+  3,108 import edges and no runtime or type-inclusive cycles.

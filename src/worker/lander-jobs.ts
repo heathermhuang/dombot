@@ -64,6 +64,16 @@ interface Item {
   due_at: number;
   reason: string | null;
 }
+interface ItemRef {
+  job: string;
+  ordinal: number;
+  generation: string;
+}
+type ClaimedItem = Item & { lease: string };
+const ownsItem = `job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>${SQLITE_NOW_MS}`;
+const preparingJob =
+  "EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=lander_items.job_id AND j.state='preparing')";
+
 interface Job {
   id: string;
   selection_hash: string;
@@ -283,6 +293,109 @@ export class LanderJobs {
       cursor: rows.results.length > 100 ? rows.results[99].ordinal : null,
     };
   }
+  private async claimItem(
+    ref: ItemRef,
+    phase: 'discovery' | 'step',
+  ): Promise<ClaimedItem | null> {
+    const selection =
+      phase === 'discovery'
+        ? `state='preparing' AND ${preparingJob}`
+        : "state NOT IN ('held','ready','live','cancelled','restored','conflict') AND EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=job_id AND j.state IN ('preparing','running','restoring'))";
+    return this.store.db
+      .prepare(
+        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND ${selection} RETURNING *`,
+      )
+      .bind(crypto.randomUUID(), 120000, ref.job, ref.ordinal, ref.generation)
+      .first<ClaimedItem>();
+  }
+
+  private async releaseItem(item: ClaimedItem): Promise<void> {
+    await this.store.db
+      .prepare(
+        'UPDATE lander_items SET lease=NULL,lease_until=0 WHERE job_id=? AND ordinal=? AND lease=?',
+      )
+      .bind(item.job_id, item.ordinal, item.lease)
+      .run();
+  }
+
+  private async prepareItem(ref: ItemRef) {
+    const item = await this.claimItem(ref, 'discovery');
+    if (!item) return null;
+    const itemArgs = [item.job_id, item.ordinal, item.generation, item.lease];
+    const checkpoint = `${ownsItem} AND state='preparing' AND ${preparingJob}`;
+    try {
+      const p = await this.store.open(item.sealed, payloadSchema);
+      let sealed = item.sealed;
+      let listing = item.listing_id;
+      if (!listing) {
+        const saved = await this.store.db
+          .prepare('SELECT id FROM sale_drafts WHERE domain_hash=?')
+          .bind(item.domain_hash)
+          .first<{ id: string }>();
+        if (saved) listing = saved.id;
+        else {
+          const draft = emptySale(p.domain, 'unreviewed');
+          draft.priceSource = null;
+          await this.store.save(draft, null);
+          listing = draft.id;
+        }
+        const attached = await this.store.db
+          .prepare(`UPDATE lander_items SET listing_id=? WHERE ${checkpoint}`)
+          .bind(listing, ...itemArgs)
+          .run();
+        if (attached.meta.changes !== 1) return null;
+      }
+      if (!p.snapshot) {
+        try {
+          const saved = await this.store.get(listing);
+          const observation = await this.observe(saved.draft);
+          if (
+            !observation.available ||
+            observation.transactionState ||
+            observation.controlExpiresAt <= Date.now() ||
+            ['sold', 'sale-pending', 'control-lost'].includes(
+              saved.availability,
+            )
+          )
+            throw new SalesError(
+              'CONTROL_UNCERTAIN',
+              observation.reason ??
+                'Refresh exact domain ownership before preparing hosting.',
+              409,
+            );
+          p.snapshot = await discoverLanderZone(
+            p.domain,
+            this.fetcher,
+            this.providersFor(p.domain),
+          );
+          sealed = await this.store.seal(p);
+          const savedSnapshot = await this.store.db
+            .prepare(`UPDATE lander_items SET sealed=? WHERE ${checkpoint}`)
+            .bind(sealed, ...itemArgs)
+            .run();
+          if (savedSnapshot.meta.changes !== 1) return null;
+        } catch (error) {
+          const held = await this.store.db
+            .prepare(
+              `UPDATE lander_items SET state='held',reason=? WHERE ${checkpoint}`,
+            )
+            .bind(
+              error instanceof SalesError || error instanceof LanderDnsError
+                ? error.message
+                : 'The DNS account or provider could not be qualified.',
+              ...itemArgs,
+            )
+            .run();
+          if (held.meta.changes === 1) await this.finalize(item.job_id);
+          return null;
+        }
+      }
+      return { listing, payload: p, sealed };
+    } finally {
+      await this.releaseItem(item);
+    }
+  }
+
   async work() {
     const r = await this.store.db
       .prepare(
@@ -290,88 +403,45 @@ export class LanderJobs {
       )
       .first<Item & { job_state: string }>();
     if (!r) return null;
-    const p = await this.store.open(r.sealed, payloadSchema);
+    let p = await this.store.open(r.sealed, payloadSchema);
     let listing = r.listing_id;
-    if (!listing) {
-      const saved = await this.store.db
-        .prepare('SELECT id FROM sale_drafts WHERE domain_hash=?')
-        .bind(r.domain_hash)
-        .first<{ id: string }>();
-      if (saved) listing = saved.id;
-      else {
-        const draft = emptySale(p.domain, 'unreviewed');
-        draft.priceSource = null;
-        await this.store.save(draft, null);
-        listing = draft.id;
-      }
-      await this.store.db
-        .prepare(
-          'UPDATE lander_items SET listing_id=? WHERE job_id=? AND ordinal=? AND generation=?',
-        )
-        .bind(listing, r.job_id, r.ordinal, r.generation)
-        .run();
+    let sealed = r.sealed;
+    const ref = { job: r.job_id, ordinal: r.ordinal, generation: r.generation };
+    if (r.job_state === 'preparing' && (!listing || !p.snapshot)) {
+      const prepared = await this.prepareItem(ref);
+      if (!prepared) return null;
+      ({ listing, payload: p, sealed } = prepared);
     }
-    if (r.state === 'preparing' && !p.snapshot) {
-      try {
-        const saved = await this.store.get(listing),
-          observation = await this.observe(saved.draft);
-        if (
-          !observation.available ||
-          observation.transactionState ||
-          observation.controlExpiresAt <= Date.now() ||
-          ['sold', 'sale-pending', 'control-lost'].includes(saved.availability)
-        )
-          throw new SalesError(
-            'CONTROL_UNCERTAIN',
-            observation.reason ??
-              'Refresh exact domain ownership before preparing hosting.',
-            409,
-          );
-        p.snapshot = await discoverLanderZone(
-          p.domain,
-          this.fetcher,
-          this.providersFor(p.domain),
-        );
-        await this.store.db
-          .prepare(
-            "UPDATE lander_items SET sealed=? WHERE job_id=? AND ordinal=? AND generation=? AND state='preparing'",
-          )
-          .bind(await this.store.seal(p), r.job_id, r.ordinal, r.generation)
-          .run();
-      } catch (error) {
-        await this.store.db
-          .prepare(
-            "UPDATE lander_items SET state='held',reason=? WHERE job_id=? AND ordinal=? AND generation=? AND state='preparing'",
-          )
-          .bind(
-            error instanceof SalesError || error instanceof LanderDnsError
-              ? error.message
-              : 'The DNS account or provider could not be qualified.',
-            r.job_id,
-            r.ordinal,
-            r.generation,
-          )
-          .run();
-        await this.finalize(r.job_id);
-        return null;
-      }
-    }
+    if (!listing) return null;
+    const checkpoint = `job_id=? AND ordinal=? AND generation=? AND state=? AND sealed=? AND listing_id=? AND due_at<=${SQLITE_NOW_MS} AND lease_until<=${SQLITE_NOW_MS} AND EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)`;
+    const checkpointArgs = [
+      r.job_id,
+      r.ordinal,
+      r.generation,
+      r.state,
+      sealed,
+      listing,
+      r.job_state,
+    ];
     const snapshot = p.plan?.snapshot ?? p.snapshot;
     if (r.job_state !== 'restoring' && snapshot && !this.dnsAllowed(snapshot)) {
-      await this.store.db
+      const held = await this.store.db
         .prepare(
-          `UPDATE lander_items SET state='held',reason=? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS}`,
+          `UPDATE lander_items SET state='held',reason=? WHERE ${checkpoint}`,
         )
         .bind(
           'This DNS provider is not qualified for automatic connections on this portfolio.',
-          r.job_id,
-          r.ordinal,
-          r.generation,
+          ...checkpointArgs,
         )
         .run();
-      await this.finalize(r.job_id);
+      if (held.meta.changes === 1) await this.finalize(r.job_id);
       return null;
     }
+    const current = await this.store.db
+      .prepare(`SELECT 1 FROM lander_items WHERE ${checkpoint}`)
+      .bind(...checkpointArgs)
+      .first();
+    if (!current) return null;
     return {
       job: r.job_id,
       ordinal: r.ordinal,
@@ -533,19 +603,10 @@ export class LanderJobs {
     await this.finalize(id);
     return this.get(id);
   }
-  async step(
-    ref: { job: string; ordinal: number; generation: string },
-    hosts?: LanderHostingPlan[],
-    hostingState?: string,
-  ) {
-    const lease = crypto.randomUUID();
-    const r = await this.store.db
-      .prepare(
-        `UPDATE lander_items SET lease=?,lease_until=${SQLITE_NOW_MS}+? WHERE job_id=? AND ordinal=? AND generation=? AND lease_until<=${SQLITE_NOW_MS} AND state NOT IN ('held','ready','live','cancelled','restored','conflict') AND EXISTS(SELECT 1 FROM lander_jobs j WHERE j.id=job_id AND j.state IN ('preparing','running','restoring')) RETURNING *`,
-      )
-      .bind(lease, 120000, ref.job, ref.ordinal, ref.generation)
-      .first<Item>();
+  async step(ref: ItemRef, hosts?: LanderHostingPlan[], hostingState?: string) {
+    const r = await this.claimItem(ref, 'step');
     if (!r) return;
+    const lease = r.lease;
     const p = await this.store.open(r.sealed, payloadSchema),
       j = await this.job(r.job_id);
     const leaseQuery = `SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>${SQLITE_NOW_MS} AND j.state IN ('preparing','running','restoring') AND j.state=?`;
@@ -554,7 +615,6 @@ export class LanderJobs {
       this.store.db.prepare(leaseQuery).bind(...leaseArgs);
     const leaseIsLive = () => r.lease_until > Date.now();
     const leaseGuard = new D1ReadGuard(this.store.db, readLease, leaseIsLive);
-    const ownsItem = `job_id=? AND ordinal=? AND generation=? AND lease=? AND lease_until>${SQLITE_NOW_MS}`;
     const itemArgs = [r.job_id, r.ordinal, r.generation, lease];
     const samePhase =
       'EXISTS(SELECT 1 FROM lander_jobs WHERE id=lander_items.job_id AND state=?)';
@@ -1103,12 +1163,7 @@ export class LanderJobs {
         retry || uncertain ? Date.now() + 120000 : 0,
       );
     } finally {
-      await this.store.db
-        .prepare(
-          'UPDATE lander_items SET lease=NULL,lease_until=0 WHERE job_id=? AND ordinal=? AND lease=?',
-        )
-        .bind(r.job_id, r.ordinal, lease)
-        .run();
+      await this.releaseItem(r);
       await this.finalize(r.job_id);
     }
   }
