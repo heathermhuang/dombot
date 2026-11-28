@@ -31,6 +31,21 @@ export async function isRegistrarEnabledForDispatch(
   );
 }
 
+/** Reevaluate the selected account at publication, using the latest list. */
+export function registrarEnablementCheck(accountId: string) {
+  return store.collectionCheck((values) =>
+    isEnabled(
+      Object.hasOwn(values, DISABLED_KEY) ? values[DISABLED_KEY] : null,
+      accountId,
+    ),
+  );
+}
+
+/** Refresh the projection after observing a concurrent toggle. */
+export function refreshRegistrarEnablement(): Promise<void> {
+  return store.load();
+}
+
 /** Change only this account, preserving concurrent changes to other accounts. */
 export function setRegistrarEnabled(
   accountId: string,

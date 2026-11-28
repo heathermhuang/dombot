@@ -330,7 +330,7 @@ describe('inventory recovery', () => {
     list.mockImplementationOnce(() => new Promise((r) => (finish = r)));
     const first = syncRegistrar('dynadot');
     const second = getPortfolio(true, 'scheduled');
-    expect(list).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
     finish([]);
     await Promise.all([first, second]);
   });

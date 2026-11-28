@@ -305,3 +305,9 @@ membership rule. Registrar control uses the committed state to admit
 provider requests. The settings toggle awaits the namespace merge before
 invalidating local state and returning the portfolio. Inventory history
 orders overlapping observations through the account tracking commit.
+
+Registrar observations now use the enablement owner for inventory,
+ownership follow-ups, and scheduled renewal quotes. The credential
+condition and current account eligibility jointly control cache writes.
+Self-hosted quote writes also keep their lease and inventory snapshot
+guard in the same D1 transaction.

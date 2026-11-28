@@ -346,6 +346,7 @@ describe('multi-account storage, routing and portable migration', () => {
           }),
       );
       const syncing = syncRegistrar('dynadot', company.id);
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
       if (action === 'disable')
         await setRegistrarEnabledCached('dynadot', false, company.id);
       if (action === 'remove') await removeRegistrarAccount(company.id);
@@ -669,6 +670,7 @@ describe('multi-account storage, routing and portable migration', () => {
         }),
     );
     const oldSync = syncRegistrar('dynadot', company.id);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     await saveRegistrarCredentials(
       'dynadot',
       { apiKey: 'company', apiSecret: 'test-secret' },

@@ -70,7 +70,7 @@ describe('Dynadot inventory recovery', () => {
     );
     const manual = syncRegistrar('dynadot');
     const scheduled = syncAll();
-    expect(list).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
     finish(held());
     await Promise.all([manual, scheduled]);
     expect(list).toHaveBeenCalledTimes(1);
@@ -223,6 +223,7 @@ describe('Dynadot inventory recovery', () => {
         }),
     );
     const old = syncRegistrar('dynadot');
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     await saveRegistrarCredentials('dynadot', {
       apiKey: 'replacement',
       apiSecret: 'secret',

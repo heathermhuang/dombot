@@ -113,6 +113,8 @@ it.each([
   'refreshed before late quote',
   'refreshed while another account quotes',
   'queue write failed',
+  'disabled before late quote',
+  'unrelated disable before late quote',
 ])(
   'fences self-hosted renewal steps across isolates while %s',
   async (scenario) => {
@@ -233,6 +235,44 @@ it.each([
           data: { renewalQuote: { renewal: 70, currency: 'USD' } },
         });
         expect(quoteRequests).toEqual(['first.ai', 'first.ai']);
+        return;
+      }
+      if (
+        scenario === 'disabled before late quote' ||
+        scenario === 'unrelated disable before late quote'
+      ) {
+        const disabledId =
+          scenario === 'disabled before late quote' ? id : 'gandi';
+        const disabled = disabledId === id;
+        const { store } = await openTenantDocuments(db, root);
+        const pending = await store.get('renewal-pricing-jobs', id);
+        await api(two, 'setRegistrarEnabled', [
+          disabled ? 'dynadot' : 'gandi',
+          false,
+          disabledId,
+        ]);
+        expect(await store.get('registrars', 'disabled')).toEqual([disabledId]);
+        finishSuccess.resolve(quote());
+        const response = await first;
+        expect(response.status).toBe(200);
+        expect(
+          (await response.json<{ result: unknown }>()).result,
+        ).toMatchObject({
+          remaining: disabled ? 0 : 1,
+          failed: 0,
+        });
+        const job = await store.get('renewal-pricing-jobs', id);
+        const detail = await store.get('registrar-details', id + ':first.ai');
+        if (disabled) {
+          expect(job).toEqual(pending);
+          expect(detail).toBeNull();
+        } else {
+          expect(job).toMatchObject({ pending: ['second.ai'] });
+          expect(detail).toMatchObject({
+            data: { renewalQuote: { renewal: 70, currency: 'USD' } },
+          });
+        }
+        expect(quoteRequests).toEqual(['first.ai']);
         return;
       }
       if (scenario.startsWith('refreshed')) {

@@ -69,6 +69,7 @@ async function withFixture<T>(
   pauseMutation: (count: number) => Promise<void> = async () => {},
   beforeFollowup: (
     read:
+      | 'inventory'
       | 'ownership'
       | 'quote'
       | 'shopper rate'
@@ -157,7 +158,8 @@ async function withFixture<T>(
                 nameservers: ['ns1.fixture.example'],
               });
             }
-            if (url.pathname === '/core/v1/domains')
+            if (url.pathname === '/core/v1/domains') {
+              await beforeFollowup('inventory');
               return Response.json({
                 domains: [
                   {
@@ -167,6 +169,7 @@ async function withFixture<T>(
                   },
                 ],
               });
+            }
             if (url.pathname === '/core/v1/transfers/eligibility/fixture.ai') {
               await beforeFollowup('ownership');
               return Response.json({ domainName: 'fixture.ai', atName: false });
@@ -2601,6 +2604,85 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
       undefined,
       async (read) => {
         if (read === 'domain control') writes++;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each(['before send', 'before response', 'unrelated account'] as const)(
+  'admits inventory and follow-ups against current enablement when disable is %s',
+  async (timing) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let inventoryRequests = 0;
+    let quotes = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const sync = api(
+          'one',
+          'syncRegistrar',
+          ['namecom', 'namecom'],
+          timing === 'before send',
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            sync.then(() => {
+              throw Error('Expected the inventory refresh to pause');
+            }),
+          ]);
+          const id = timing === 'unrelated account' ? 'gandi' : 'namecom';
+          const disabled = await api('two', 'setRegistrarEnabled', [
+            id,
+            false,
+            id,
+          ]);
+          expect(disabled.status).toBe(200);
+          await disabled.body?.cancel();
+          release.resolve();
+          const response = await sync;
+          expect(response.status).toBe(200);
+          await response.body?.cancel();
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          expect(inventoryRequests).toBe(timing === 'before send' ? 0 : 1);
+          const allowed = timing === 'unrelated account';
+          expect(quotes).toBe(allowed ? 1 : 0);
+          for (const ns of ['registrar-domains', 'registrar-last-sync'])
+            expect((await store.get(ns, 'namecom')) !== null).toBe(allowed);
+          expect(
+            (await store.get('registrar-details', 'namecom:fixture.ai')) !==
+              null,
+          ).toBe(allowed);
+        } finally {
+          release.resolve();
+          await Promise.allSettled([sync]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      async (read) => {
+        if (read === 'inventory') {
+          inventoryRequests++;
+          if (timing !== 'before send') {
+            entered.resolve();
+            await release.promise;
+          }
+        }
+        if (read === 'quote') quotes++;
       },
     );
   },

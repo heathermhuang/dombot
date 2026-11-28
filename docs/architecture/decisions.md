@@ -1055,3 +1055,20 @@ The same staged publication rule applies on concurrent-writer stores.
 Inventory history serializes comparisons and waits for first-sync tracking
 markers to commit before the next observation. Direct optimistic writes
 keep their existing behavior.
+
+## A99. Inventory and scheduled quote writes require current enablement
+
+The registrar observation checks credential and account authority before
+inventory and follow-up calls. Its cache writes conditionally publish the
+original credential version against the enabled account predicate.
+Publication checks the current disabled list, so a prior toggle of a
+different account does not discard this account's in-flight result.
+History checks the same observation when accepting inventory changes.
+
+Scheduled renewal pricing uses that publication boundary. Disabling
+suspends the queue and leaves the last confirmed quote visible when the
+account is re-enabled. Conditional D1 batches compose with the existing
+self-hosted lease and inventory snapshot guard. The guard advances its
+local snapshot only when the conditional batch actually wrote. The
+hosted coordinator, provider pacing, retries and cooldowns retain their
+existing authority.

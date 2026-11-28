@@ -114,6 +114,7 @@ export class D1DocStore implements DocStore {
   private async guardedBatch<T>(
     statements: D1PreparedStatement[],
     changes: D1DocumentVersion[],
+    committed: (results: D1Result<T>[]) => boolean = () => true,
   ): Promise<D1Result<T>[]> {
     const scope = this.guardedScope;
     if (!scope) return this.db.batch<T>(statements);
@@ -130,13 +131,17 @@ export class D1DocStore implements DocStore {
         })),
       ),
     );
-    const result = await this.db.batch<T>([...checks, ...statements]);
-    for (const change of changes) {
-      const id = documentId(change);
-      if (change.value === null) snapshot.delete(id);
-      else snapshot.set(id, change.value);
+    const result = (await this.db.batch<T>([...checks, ...statements])).slice(
+      checks.length,
+    );
+    if (committed(result)) {
+      for (const change of changes) {
+        const id = documentId(change);
+        if (change.value === null) snapshot.delete(id);
+        else snapshot.set(id, change.value);
+      }
     }
-    return result.slice(checks.length);
+    return result;
   }
 
   private async write<T>(
@@ -178,8 +183,15 @@ export class D1DocStore implements DocStore {
     const admission = () => this.versionAdmission(versions);
     const isCurrent = async () => Boolean(await admission().first());
     const commit: DocWriteCondition['commit'] = async (changes, collection) => {
-      if (this.guardedScope || this.collectionScope)
-        throw new Error('Conditional publication requires an unguarded store.');
+      if (this.collectionScope)
+        throw new Error(
+          'Conditional publication cannot replace the collection snapshot.',
+        );
+      if (
+        this.guardedScope &&
+        changes.some((change) => 'delete' in change && change.prefix)
+      )
+        throw new Error('A guarded document write cannot delete by prefix.');
 
       let expected = versions;
       if (collection) {
@@ -274,7 +286,15 @@ export class D1DocStore implements DocStore {
             .bind(JSON.stringify(rows), expected, now),
         );
       }
-      const [result] = await this.db.batch([check(), ...writes]);
+      const [result] = await this.guardedBatch(
+        [check(), ...writes],
+        changes.map(({ ns, key, ...change }) => ({
+          ns,
+          key,
+          value: 'delete' in change ? null : JSON.stringify(change.value),
+        })),
+        ([admission]) => admission.results.length > 0,
+      );
       return result.results.length > 0;
     };
     return {

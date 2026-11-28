@@ -1403,3 +1403,27 @@
   dry-runs passed. All four Web assets match `.106`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,080
   import edges and no runtime or type-inclusive cycles.
+
+## Durable registrar inventory and pricing admission
+
+- The two-Worker baseline sent an inventory request after disablement,
+  performed a follow-up quote after a late inventory response, and
+  advanced a scheduled renewal job with a late quote. The final
+  fixtures stop an unsent refresh, discard late unauthorized data and
+  preserve the pending quote. A separate account's toggle still permits
+  the current inventory and quote to publish.
+- One registrar observation owns dispatch, conditional cache writes, and
+  admission to inventory history. The conditional D1 commit retains the
+  existing lease and snapshot checks, including rollback on a failed
+  quote queue write. In-process race fixtures now wait for the actual
+  provider dispatch before changing credentials.
+- A separate authenticated two-Worker probe confirmed that the live
+  held-name quote still sent one synthetic Name.com request and returned
+  the quote after the account was disabled. Direct quote admission is
+  the next scope.
+- Final Node 22 verification passed 1,076 tests across 54 files with
+  one default skip. Engine `.110` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.109`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,080
+  import edges and no runtime or type-inclusive cycles.
