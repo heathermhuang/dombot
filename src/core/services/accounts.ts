@@ -210,7 +210,9 @@ export function markAccountsTracked(ids: string[], now: number): void {
 export async function removeAccountRecord(id: string): Promise<void> {
   const account = accountById(id);
   // Tombstones prevent default IDs (and old queued work) from being reused.
-  await store.set(id, { ...account, removed: true });
+  await store.update(id, (current) =>
+    current?.removed ? undefined : { ...(current ?? account), removed: true },
+  );
 }
 
 /** Validate account routing metadata before replacing any live store on import. */

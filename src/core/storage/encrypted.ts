@@ -55,6 +55,7 @@ export class EncryptedDocStore implements DocStore {
   ) {
     // Advertise loadAll only when the inner store can do it.
     if (inner.loadAll) this.loadAll = () => this.loadAllImpl();
+    this.deletePrefix = inner.deletePrefix?.bind(inner);
     const putBatch = inner.putBatch?.bind(inner);
     if (putBatch)
       this.putBatch = async (puts) => putBatch(await this.sealPuts(puts));
@@ -94,6 +95,7 @@ export class EncryptedDocStore implements DocStore {
   putBatch?: (puts: readonly DocPut[]) => Promise<void>;
   loadAll?: () => Promise<Record<string, Record<string, unknown>>>;
   captureWriteCondition?: DocStore['captureWriteCondition'];
+  deletePrefix?: DocStore['deletePrefix'];
 
   private sealPuts(puts: readonly DocPut[]): Promise<DocPut[]> {
     return Promise.all(

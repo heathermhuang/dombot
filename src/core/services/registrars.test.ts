@@ -46,9 +46,6 @@ const patchEntryData = (
   if (!entry) return;
   store[ns][key] = { ...entry, data: update(entry.data) };
 };
-const clearEntry = (ns: string, key: string) => {
-  delete store[ns][key];
-};
 vi.mock('./cache', () => ({
   readEntry: (ns: string, key: string) => readEntry(ns, key),
   readAll: (ns: string) => readAll(ns),
@@ -66,7 +63,12 @@ vi.mock('./cache', () => ({
   }),
   patchEntryData: (ns: string, key: string, u: (d: unknown) => unknown) =>
     patchEntryData(ns, key, u),
-  clearEntry: (ns: string, key: string) => clearEntry(ns, key),
+  clearRegistrarAccountCache: async (accountId: string) => {
+    delete store.portfolio[accountId];
+    for (const key of Object.keys(store.detail)) {
+      if (key.startsWith(`${accountId}:`)) delete store.detail[key];
+    }
+  },
   isStale: () => false,
 }));
 
@@ -154,7 +156,7 @@ vi.mock('./registrar-state', () => ({
 const setTldRate = vi.fn();
 const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
-  clearPortalQuotesForAccount: vi.fn(),
+  clearRegistrarPricesForAccount: vi.fn(),
   usesPerNameQuote: () => false,
   prepareTldRate: (...a: unknown[]) => ({
     write: async () => {

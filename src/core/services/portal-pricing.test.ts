@@ -70,7 +70,9 @@ it('clears only the reset account snapshots while preserving user overrides', as
   await seed({ renewal: 45.5, currency: 'USD', observedAt }, 'account-a');
   await seed({ renewal: 46, currency: 'USD', observedAt }, 'account-b');
   pricing.setManualPrice('unrelated.io', { amount: '80', currency: 'USD' });
-  pricing.clearPortalQuotesForAccount('account-a');
+  pricing.setTldRate('godaddy', 'work', 50, 'account-a');
+  pricing.setTldRate('godaddy', 'work', 55, 'account-b');
+  await pricing.clearRegistrarPricesForAccount('account-a', 'durable');
   expect(
     pricing.resolvePricing('godaddy', 'premium.work', undefined, 'account-a')
       .source,
@@ -79,5 +81,8 @@ it('clears only the reset account snapshots while preserving user overrides', as
     pricing.resolvePricing('godaddy', 'premium.work', undefined, 'account-b')
       .source,
   ).toBe('portal');
+  expect(await storage.getStore().list('registrar-tld-rates')).toEqual({
+    'account-b:work': 55,
+  });
   expect(pricing.getManualPrices()).toHaveProperty('unrelated.io');
 });

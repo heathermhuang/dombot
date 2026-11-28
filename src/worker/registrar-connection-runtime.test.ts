@@ -762,3 +762,179 @@ it.each(['rename', 'remove'] as const)(
   },
   30_000,
 );
+
+it('removes account quotes admitted after the removal request hydrated', async () => {
+  const quote = Promise.withResolvers<void>();
+  const releaseQuote = Promise.withResolvers<void>();
+  const removal = Promise.withResolvers<void>();
+  const releaseRemoval = Promise.withResolvers<void>();
+  await withFixture(
+    async ({ db, api }) => {
+      const creds = await api('one', 'saveRegistrarCredentials', [
+        'namecom',
+        { username: 'synthetic', apiToken: 'synthetic' },
+        'namecom',
+      ]);
+      expect(creds.status).toBe(200);
+      await creds.body?.cancel();
+      const sync = api('one', 'syncRegistrar', ['namecom', 'namecom']);
+      let retire: Promise<Response> | undefined;
+      try {
+        await Promise.race([
+          quote.promise,
+          sync.then(() => {
+            throw Error('Expected the Name.com quote');
+          }),
+        ]);
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const key = 'namecom:fixture.ai';
+        expect(await store.get('registrar-details', key)).toBeNull();
+        retire = api('two', 'removeRegistrarAccount', ['namecom'], true);
+        await Promise.race([
+          removal.promise,
+          retire.then(() => {
+            throw Error('Expected a hydrated removal');
+          }),
+        ]);
+        const sibling = {
+          data: { renewalQuote: { renewal: 42, currency: 'USD' } },
+        };
+        const manualPrice = { amount: '31', currency: 'USD' };
+        await store.put(
+          'registrar-details',
+          'namecom-sibling:fixture.ai',
+          sibling,
+        );
+        await store.put('domain-prices', 'fixture.ai', manualPrice);
+        await store.put('registrar-portal-quotes', key, {
+          renewal: 60,
+          currency: 'USD',
+        });
+        releaseQuote.resolve();
+        const synced = await sync;
+        expect(synced.status).toBe(200);
+        await synced.body?.cancel();
+        expect(await store.get('registrar-details', key)).toMatchObject({
+          data: { renewalQuote: { renewal: 80, currency: 'USD' } },
+        });
+        const baseline = await store.get('registrar-last-sync', 'namecom');
+        expect(baseline).not.toBeNull();
+        releaseRemoval.resolve();
+        const removed = await retire;
+        expect(removed.status).toBe(200);
+        await removed.body?.cancel();
+        expect(await store.get('registrar-details', key)).toBeNull();
+        expect(await store.get('registrar-domains', 'namecom')).toBeNull();
+        expect(await store.get('registrar-portal-quotes', key)).toBeNull();
+        expect(await store.get('registrar-credentials', 'namecom')).toBeNull();
+        expect(await store.get('registrar-last-sync', 'namecom')).toEqual(
+          baseline,
+        );
+        expect(
+          await store.get('registrar-details', 'namecom-sibling:fixture.ai'),
+        ).toEqual(sibling);
+        expect(await store.get('domain-prices', 'fixture.ai')).toEqual(
+          manualPrice,
+        );
+      } finally {
+        releaseQuote.resolve();
+        releaseRemoval.resolve();
+        await Promise.allSettled(retire ? [sync, retire] : [sync]);
+      }
+    },
+    undefined,
+    async () => {
+      removal.resolve();
+      await releaseRemoval.promise;
+    },
+    async (read) => {
+      if (read === 'quote') {
+        quote.resolve();
+        await releaseQuote.promise;
+      }
+    },
+  );
+}, 20000);
+
+it.each(['remove', 'unconfigured sync'] as const)(
+  'handles %s after a default account gains credentials and inventory after hydration',
+  async (operation) => {
+    const removalReady = Promise.withResolvers<void>();
+    const releaseRemoval = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api }) => {
+        const remove = operation === 'remove';
+        const action = remove
+          ? api('two', 'removeRegistrarAccount', ['dynadot'], true)
+          : api('two', 'syncRegistrar', ['dynadot', 'dynadot'], true);
+        try {
+          await Promise.race([
+            removalReady.promise,
+            action.then(() => {
+              throw Error('Expected a hydrated operation');
+            }),
+          ]);
+          const creds = await api('one', 'saveRegistrarCredentials', [
+            'dynadot',
+            { apiKey: 'synthetic', apiSecret: 'synthetic' },
+            'dynadot',
+          ]);
+          expect(creds.status).toBe(200);
+          await creds.body?.cancel();
+          const sync = await api('one', 'syncRegistrar', [
+            'dynadot',
+            'dynadot',
+          ]);
+          expect(sync.status).toBe(200);
+          await sync.body?.cancel();
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          const tracked = await store.get('registrar-accounts', 'dynadot');
+          expect(tracked).toMatchObject({ trackedSince: expect.any(Number) });
+          const history = await store.get('registrar-last-sync', 'dynadot');
+          expect(history).not.toBeNull();
+          expect(
+            await store.get('renewal-pricing-jobs', 'dynadot'),
+          ).not.toBeNull();
+          expect(
+            await store.get('registrar-domains', 'dynadot'),
+          ).not.toBeNull();
+
+          releaseRemoval.resolve();
+          const result = await action;
+          expect(result.status).toBe(200);
+          await result.body?.cancel();
+          expect(await store.get('registrar-accounts', 'dynadot')).toEqual(
+            remove ? { ...(tracked as object), removed: true } : tracked,
+          );
+          for (const namespace of [
+            'registrar-credentials',
+            'registrar-domains',
+            'renewal-pricing-jobs',
+          ]) {
+            expect((await store.get(namespace, 'dynadot')) === null).toBe(
+              remove,
+            );
+          }
+          expect(await store.get('registrar-last-sync', 'dynadot')).toEqual(
+            history,
+          );
+        } finally {
+          releaseRemoval.resolve();
+          await Promise.allSettled([action]);
+        }
+      },
+      undefined,
+      async () => {
+        removalReady.resolve();
+        await releaseRemoval.promise;
+      },
+    );
+  },
+  20_000,
+);

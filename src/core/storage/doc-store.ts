@@ -49,6 +49,8 @@ export interface DocStore {
   ): Promise<DocWriteCondition | null>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;
+  /** Remove all durable keys with this literal, nonempty prefix where supported. */
+  deletePrefix?(ns: string, prefix: string): Promise<void>;
   /** Atomically remove and return an entry; one caller wins across hosts. */
   take(ns: string, key: string): Promise<unknown | null>;
   /** Every key/value in a namespace (empty object when none). */

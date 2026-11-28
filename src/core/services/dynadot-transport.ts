@@ -12,7 +12,7 @@ import {
 } from '@aoxborrow/registrar-client';
 import { dynadotResponseStatus } from '../markets/dynadot/wire';
 import type { RateLimiter } from '../markets/rate-limit';
-import { Namespace } from '../storage/namespace';
+import { Namespace, type NamespaceDeleteScope } from '../storage/namespace';
 import {
   DYNADOT_RETRY_FALLBACK_SECONDS,
   dynadotRetryAfter,
@@ -45,8 +45,10 @@ export interface DynadotPricingContext {
 }
 export async function clearDynadotPricingCapabilities(
   accountId: string,
+  scope?: NamespaceDeleteScope,
 ): Promise<void> {
-  if (pricingCapabilities.loaded) await pricingCapabilities.delete(accountId);
+  if (pricingCapabilities.loaded)
+    await pricingCapabilities.delete(accountId, scope);
 }
 async function pricingRequest(
   { url, method, route }: DynadotRequest,

@@ -287,6 +287,18 @@ export class D1DocStore implements DocStore {
     );
   }
 
+  async deletePrefix(ns: string, prefix: string): Promise<void> {
+    if (this.guardedScope || this.collectionScope)
+      throw new Error('A guarded document write cannot delete by prefix.');
+    if (!prefix) throw new Error('A document key prefix must be nonempty.');
+    await this.db
+      .prepare(
+        'DELETE FROM docs WHERE ns = ?1 AND substr(key, 1, length(?2)) = ?2',
+      )
+      .bind(ns, prefix)
+      .run();
+  }
+
   async list(ns: string): Promise<Record<string, unknown>> {
     const { results } = await this.db
       .prepare('SELECT key, value FROM docs WHERE ns = ?1')

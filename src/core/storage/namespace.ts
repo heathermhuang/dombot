@@ -95,6 +95,9 @@ export interface NamespacePut {
   write(): Promise<void>;
 }
 
+/** Durable selection is required for a lifecycle change spanning Worker snapshots. */
+export type NamespaceDeleteScope = 'hydrated' | 'durable';
+
 export function supportsNamespaceBatches(): boolean {
   return typeof store.putBatch === 'function';
 }
@@ -275,11 +278,36 @@ export class Namespace<T> {
     );
   }
 
-  delete(key: string): Promise<void> {
+  delete(key: string, scope: NamespaceDeleteScope = 'hydrated'): Promise<void> {
     const pending = this.pendingPuts.delete(key);
-    if (!this.ensure().delete(key) && !pending) return Promise.resolve();
+    if (!this.ensure().delete(key) && !pending && scope === 'hydrated')
+      return Promise.resolve();
     return enqueue(`${storageLogKey(this.name, key)} delete`, () =>
       store.delete(this.name, key),
+    );
+  }
+
+  /** Remove an account partition, including entries absent from a Worker snapshot. */
+  async deletePrefix(
+    prefix: string,
+    scope: NamespaceDeleteScope,
+  ): Promise<void> {
+    if (!prefix) throw new Error('A document key prefix must be nonempty.');
+    const data = this.ensure();
+    const keys = new Set([...data.keys(), ...this.pendingPuts.keys()]);
+    const matches = [...keys].filter((key) => key.startsWith(prefix));
+    const deletePrefix =
+      scope === 'durable' ? store.deletePrefix?.bind(store) : undefined;
+    if (!deletePrefix) {
+      await Promise.all(matches.map((key) => this.delete(key)));
+      return;
+    }
+    for (const key of matches) {
+      this.pendingPuts.delete(key);
+      data.delete(key);
+    }
+    await enqueue(`${this.name} delete by prefix`, () =>
+      deletePrefix(this.name, prefix),
     );
   }
 

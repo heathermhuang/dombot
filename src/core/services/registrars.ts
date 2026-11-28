@@ -83,6 +83,7 @@ import {
   flushWrites,
   hydrateStores,
   Namespace,
+  type NamespaceDeleteScope,
   type NamespacePut,
 } from '../storage/namespace';
 import type { DocWriteCondition } from '../storage/doc-store';
@@ -107,7 +108,7 @@ import { isRateLimitMessage } from '../../shared/rate-limit';
 import { isRegistrarEnabled, setRegistrarEnabled } from './registrar-state';
 import {
   prepareCachePut,
-  clearEntry,
+  clearRegistrarAccountCache,
   isStale,
   patchEntryData,
   readAll,
@@ -116,7 +117,7 @@ import {
 } from './cache';
 import {
   resolvePricing,
-  clearPortalQuotesForAccount,
+  clearRegistrarPricesForAccount,
   prepareTldRate,
   usesPerNameQuote,
   supportsOwnedRenewalQuote,
@@ -1926,7 +1927,7 @@ export async function syncRegistrar(
     if (isRegistrarEnabled(account.id)) await syncAccounts([account], trigger);
   } else {
     // Credentials are gone — drop the stale slice so it can't reappear.
-    clearRegistrarData(account.id);
+    await clearRegistrarData(account.id);
   }
   return withParkioProjection(assemblePortfolio());
 }
@@ -1948,21 +1949,22 @@ export async function removeRegistrarAccount(accountId: string): Promise<void> {
   // A market account on this account's key (Dynadot's) goes with it.
   await removeMarketAccountsOf(accountId);
   invalidateAccount(accountId);
-  await setStoredCredentials(accountId, {});
-  await clearDynadotPricingCapabilities(accountId);
-  clearRegistrarData(accountId);
+  await setStoredCredentials(accountId, {}, 'durable');
+  await clearDynadotPricingCapabilities(accountId, 'durable');
+  await clearRegistrarData(accountId, 'durable');
   await removeAccountRecord(accountId);
 }
 
-/** Drops a registrar's cached portfolio slice and every one of its detail entries. */
-function clearRegistrarData(name: string): void {
-  clearPortalQuotesForAccount(name);
-  void renewalJobs.delete(name);
-  clearEntry('portfolio', name);
-  const prefix = `${name}:`;
-  for (const key of Object.keys(readAll<DetailRecord>('detail'))) {
-    if (key.startsWith(prefix)) clearEntry('detail', key);
-  }
+/** Drop rebuildable observations for this registrar connection. */
+async function clearRegistrarData(
+  accountId: string,
+  scope: NamespaceDeleteScope = 'hydrated',
+): Promise<void> {
+  await Promise.all([
+    clearRegistrarPricesForAccount(accountId, scope),
+    renewalJobs.delete(accountId, scope),
+    clearRegistrarAccountCache(accountId, scope),
+  ]);
 }
 
 /** The cached portfolio (revived), or null when nothing has ever synced. */
@@ -2456,7 +2458,7 @@ export async function saveRegistrarCredentials(
       account.id,
       useProxy ? (account.proxyId ?? DEFAULT_PROXY_ID) : null,
     );
-  if (!sameNamecheapAccount) clearRegistrarData(account.id);
+  if (!sameNamecheapAccount) await clearRegistrarData(account.id);
 }
 
 /**

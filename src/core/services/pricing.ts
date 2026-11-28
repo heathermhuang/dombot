@@ -1,13 +1,16 @@
 import { assertDomainName, toAscii } from '../../shared/domain-name';
 import type { RegistrarName } from '@aoxborrow/registrar-client';
 import { getBaseRenewal } from './base-pricing';
-import { Namespace } from '../storage/namespace';
+import { Namespace, type NamespaceDeleteScope } from '../storage/namespace';
 import { isUniformTld, normalizeTld, tldOf } from '../../shared/tlds';
 import type { RenewalPriceInput, RenewalPricing } from '../../shared/ipc';
 import { toCurrencyCode, toEntryCurrency } from '../../shared/currencies';
 import { parseCanonicalAmount } from '../../shared/money';
 import { toRenewalPrice, type RenewalPrice } from '../../shared/renewal-prices';
-import { RENEWAL_PRICES_NAMESPACE } from '../storage/names';
+import {
+  RENEWAL_PRICES_NAMESPACE,
+  registrarAccountKeyPrefix,
+} from '../storage/names';
 
 // Renewal-price resolver backing the Renewals dashboard and the Domains renewal
 // column. Prices come from five layers, most-accurate first:
@@ -115,14 +118,6 @@ const portalQuotes = new Namespace<PortalQuote>('registrar-portal-quotes', {
   local: true,
 });
 
-/** Account-derived snapshots must not survive an account's identity reset. */
-export function clearPortalQuotesForAccount(accountId: string): void {
-  const prefix = `${accountId}:`;
-  for (const key of Object.keys(portalQuotes.all())) {
-    if (key.startsWith(prefix)) void portalQuotes.delete(key);
-  }
-}
-
 /**
  * A renewal price read from a data bundle, re-checked; null when it doesn't
  * hold. A bundle before v7 stores a USD number, which becomes a USD amount.
@@ -137,6 +132,17 @@ export function cleanRenewalPrice(
 // Shopper annual renewal (USD) per account + TLD, keyed `${accountId ?? registrar}:${tld}`.
 // Fetched during Sync, so "Clear cache" may drop it; the next Sync refills it.
 const tldRates = new Namespace<number>('registrar-tld-rates', { cache: true });
+
+/** Invalidate the account's portal evidence and authenticated shopper rates. */
+export async function clearRegistrarPricesForAccount(
+  accountId: string,
+  scope: NamespaceDeleteScope,
+): Promise<void> {
+  const prefix = registrarAccountKeyPrefix(accountId);
+  const writes = [portalQuotes.deletePrefix(prefix, scope)];
+  if (scope === 'durable') writes.push(tldRates.deletePrefix(prefix, scope));
+  await Promise.all(writes);
+}
 
 /**
  * Assemble a domain's renewal price with provenance from local data only:
@@ -173,7 +179,7 @@ export function resolvePricing(
   }
 
   const portal = portalQuotes.get(
-    `${accountId ?? registrar}:${toAscii(domain)}`,
+    `${registrarAccountKeyPrefix(accountId ?? registrar)}${toAscii(domain)}`,
   );
   const portalCurrency =
     typeof portal?.currency === 'string'
@@ -201,8 +207,8 @@ export function resolvePricing(
 
   const tld = tldOf(domain);
   const custom =
-    tldRates.get(`${accountId ?? registrar}:${tld}`) ??
-    tldRates.get(`${registrar}:${tld}`);
+    tldRates.get(tldRateKey(registrar, tld, accountId)) ??
+    tldRates.get(tldRateKey(registrar, tld));
   if (typeof custom === 'number') {
     return {
       domain,
@@ -264,7 +270,7 @@ export function getManualPrices(): Record<string, RenewalPrice> {
 }
 
 function tldRateKey(registrar: RegistrarName, tld: string, accountId?: string) {
-  return `${accountId ?? registrar}:${normalizeTld(tld)}`;
+  return `${registrarAccountKeyPrefix(accountId ?? registrar)}${normalizeTld(tld)}`;
 }
 
 export function prepareTldRate(

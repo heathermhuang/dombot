@@ -1086,3 +1086,25 @@
   product branding. The 500-attendee case timed out before further
   failures in its shared fixture. The three files passed all 73 tests
   on an isolated rerun using the same code, engine and timeouts.
+
+## Registrar retirement cache cleanup
+
+- Moved the shared-D1 quote probe into the Worker suite. The original
+  code returned success and retained the quote. The regression also
+  checks a portal quote, a sibling with a similar key, a manual override
+  and the completed sync's history baseline.
+- Durable key deletion now covers credentials, inventory and queued
+  renewal jobs created after the removal request hydrated. Account cache
+  and pricing partitions use one literal prefix convention. The account
+  service records the tombstone against the latest persisted metadata.
+  A stale unconfigured sync keeps freshly admitted state intact.
+- Probed a credential save paused before dispatch on one Worker. The
+  other completed retirement and persisted a tombstone. The paused save
+  then returned 200 and recreated the credential row. This repro scopes
+  the next lifecycle admission change.
+- Final local verification passed 412 Node 22 tests across 27 files,
+  with one default skip. Engine `.91` provenance, typecheck, lint,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. The four packaged Web asset hashes match `.90`. Both D1
+  migration streams have an empty diff. The graph has 713 sources,
+  3,071 import edges and zero cycles including types.

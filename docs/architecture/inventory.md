@@ -237,3 +237,9 @@ connection version captured for inventory. Their owning services prepare
 the same cache records for direct or conditional publication. History
 receives only completed observations admitted by that version, including
 provider reads that produced no quote to write.
+
+Registrar retirement reaches key partitions through the existing
+namespace boundary. The account, credential, inventory, and pricing
+services own their respective keys. Retirement removes cached inventory,
+detail, prices and queued work selected from durable state. It retains
+confirmed history and user-entered prices.

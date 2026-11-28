@@ -4,6 +4,7 @@ import {
   commitNamespacePuts,
   Namespace,
   supportsNamespaceBatches,
+  type NamespaceDeleteScope,
   type NamespacePut,
 } from '../storage/namespace';
 import { serialByKey } from './serial-by-key';
@@ -77,13 +78,14 @@ export async function commitRegistrarCredentialsWithAccount(
 export async function setStoredCredentials(
   name: string,
   creds: RegistrarCredentials,
+  deleteScope?: NamespaceDeleteScope,
 ): Promise<void> {
   const next = normalizedCredentials(creds);
   return saveInOrder(name, async () => {
     const previous = store.get(name);
     try {
       if (next) await store.set(name, next);
-      else await store.delete(name);
+      else await store.delete(name, deleteScope);
     } catch (err) {
       // A failed encrypted write must not leave unsaved credentials usable in
       // memory. Do not undo a newer concurrent save or another account's edit.

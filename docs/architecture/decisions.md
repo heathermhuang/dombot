@@ -882,3 +882,14 @@ checks the original credential row in the transaction before publishing.
 Before history comparison, the sync checks the condition for every
 completed account. This also covers a provider read that produced no
 write. Account labels can change independently of the connection version.
+
+## A85. Registrar retirement clears durable account partitions
+
+Retirement revokes credentials before clearing cache partitions. Exact
+deletion covers keys missing from the hydrated request. D1 deletes the
+literal account prefix from its current rows and the encryption wrapper
+can forward key deletion directly. The cache and pricing services own
+their respective partitions. Cache refresh and credential replacement
+use hydrated selection. The account service merges the retirement marker
+into the latest record after cleanup, preserving its tracking date. Domain
+history and manual overrides keep their existing owners.

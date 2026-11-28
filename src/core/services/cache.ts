@@ -3,8 +3,13 @@ import {
   MARKET_LISTINGS_NAMESPACE,
   REGISTRAR_PORTFOLIO_NAMESPACE,
   REGISTRAR_DETAIL_NAMESPACE,
+  registrarAccountKeyPrefix,
 } from '../storage/names';
-import { Namespace, clearCacheNamespaces } from '../storage/namespace';
+import {
+  Namespace,
+  clearCacheNamespaces,
+  type NamespaceDeleteScope,
+} from '../storage/namespace';
 
 // Generic, timestamped cache for domain data (portfolio, per-domain detail).
 // Every entry carries a `fetchedAt` so the UI can show when data was last
@@ -103,6 +108,16 @@ export function isStale(
 /** Drops a single entry from a namespace. No-op if absent. */
 export function clearEntry(ns: CacheNamespace, key: string): void {
   void stores[ns].delete(key);
+}
+
+export async function clearRegistrarAccountCache(
+  accountId: string,
+  scope: NamespaceDeleteScope,
+): Promise<void> {
+  await Promise.all([
+    stores.portfolio.delete(accountId, scope),
+    stores.detail.deletePrefix(registrarAccountKeyPrefix(accountId), scope),
+  ]);
 }
 
 /** Drops one namespace's cache. */

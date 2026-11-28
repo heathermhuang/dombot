@@ -15,8 +15,11 @@ export const REGISTRAR_PORTFOLIO_NAMESPACE = 'registrar-domains';
 export const REGISTRAR_DETAIL_NAMESPACE = 'registrar-details';
 export const RENEWAL_PRICING_JOBS_NAMESPACE = 'renewal-pricing-jobs';
 
+export const registrarAccountKeyPrefix = (accountId: string): string =>
+  `${accountId}:`;
+
 export const registrarDetailKey = (accountId: string, domain: string): string =>
-  `${accountId}:${domain}`;
+  `${registrarAccountKeyPrefix(accountId)}${domain}`;
 
 export function registrarDetailAccountId(key: string): string | undefined {
   const delimiter = key.lastIndexOf(':');
