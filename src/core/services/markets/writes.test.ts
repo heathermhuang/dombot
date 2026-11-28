@@ -223,7 +223,14 @@ beforeEach(async () => {
 it('does not send a queued command when its claim has been withdrawn', async () => {
   await expect(
     writes.writeMarketListings(ID, [{ name: 'a.com', price: '2500' }], {
-      beforeSend: async () => false,
+      claim: {
+        isLive: () => true,
+        check: {
+          ns: 'bulk-jobs',
+          key: 'market-job',
+          matches: async () => false,
+        },
+      },
     }),
   ).rejects.toThrow('No request was sent');
   expect(fake.written).toEqual([]);

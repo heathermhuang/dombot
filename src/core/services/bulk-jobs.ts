@@ -18,6 +18,7 @@ import {
   broadcastPortfolioChanged,
 } from '../events';
 import { Namespace } from '../storage/namespace';
+import type { DispatchClaim } from './request-admission';
 import { applyDomainOp } from './domain-ops';
 import { recordRenewals, type ConfirmedRenewal } from './domain-history';
 import { putEvents } from './domain-events';
@@ -206,19 +207,30 @@ function clearClaim<T>(j: { claim?: BulkClaim; inFlight: T[] }): T[] {
   return targets;
 }
 
-async function mayDispatchClaim(
+function bulkDispatchClaim<T extends StoredJob | StoredMarketJob>(
   key: string,
-  id: string,
-  owner: string,
-): Promise<boolean> {
-  const latest = await store.readPersistedKey(key);
-  return Boolean(
-    latest?.id === id &&
-    latest.status === 'running' &&
-    latest.claim?.id === owner &&
-    hasLiveClaim(latest, Date.now()) &&
-    !latest.cancelRequested,
-  );
+  jobId: string,
+  { id: owner, expiresAt }: BulkClaim,
+  ownsTarget: (job: T) => boolean,
+  signal?: AbortSignal,
+): DispatchClaim {
+  const isLive = () => !signal?.aborted && expiresAt > Date.now();
+  return {
+    isLive,
+    check: store.writeCheck(key, (value) => {
+      const job = value as T | null | undefined;
+      return Boolean(
+        job?.id === jobId &&
+        job.status === 'running' &&
+        job.claim?.id === owner &&
+        job.claim.expiresAt === expiresAt &&
+        !job.cancelRequested &&
+        Array.isArray(job.inFlight) &&
+        isLive() &&
+        ownsTarget(job),
+      );
+    }),
+  };
 }
 
 // A hydrated job snapshot and its session-only result data. The abort
@@ -537,6 +549,7 @@ async function runStep(id: string): Promise<BulkStep> {
   }
   if (j.id !== id || j.claim?.id !== owner) return registrarStepSnapshot(j);
 
+  const claim = j.claim;
   const controller = new AbortController();
   stepController = controller;
   const renewals: ConfirmedRenewal[] = [];
@@ -546,9 +559,13 @@ async function runStep(id: string): Promise<BulkStep> {
       j.inFlight.map(async (target) => {
         const credentialVersion =
           j.connections?.[target.accountId ?? target.registrar];
-        const ownsClaim = async () =>
-          !controller.signal.aborted &&
-          (await mayDispatchClaim(JOB_KEY, id, owner));
+        const dispatch = bulkDispatchClaim<StoredJob>(
+          JOB_KEY,
+          id,
+          claim,
+          (job) => job.inFlight.some((entry) => sameTarget(entry, target)),
+          controller.signal,
+        );
         const result: DomainOpResult = controller.signal.aborted
           ? {
               target,
@@ -558,7 +575,7 @@ async function runStep(id: string): Promise<BulkStep> {
           : credentialVersion
             ? await applyDomainOp(target, j.op, {
                 signal: controller.signal,
-                admission: { credentialVersion, ownsClaim },
+                admission: { credentialVersion, claim: dispatch },
                 silent: true,
                 renewals,
                 changes,
@@ -933,7 +950,7 @@ async function applyMarket(
   target: MarketBulkTarget,
   op: MarketBulkOp,
   connectionVersion: string | undefined,
-  beforeSend: () => Promise<boolean>,
+  claim: DispatchClaim,
 ): Promise<MarketBulkResult> {
   if (!connectionVersion)
     return marketResult(
@@ -946,7 +963,7 @@ async function applyMarket(
     silent: true,
     skipUnchanged: true,
     connectionVersion,
-    beforeSend,
+    claim,
   };
   try {
     switch (op.kind) {
@@ -970,7 +987,7 @@ async function applyMarket(
         const [r] = await deleteMarketListings(
           target.accountId,
           [target.name],
-          { silent: true, connectionVersion, beforeSend },
+          { silent: true, connectionVersion, claim },
         );
         return fromWrite(target, r);
       }
@@ -1104,7 +1121,7 @@ async function runMarketStep(id: string): Promise<MarketBulkStep> {
     return marketStepSnapshot(j);
   }
 
-  const beforeSend = () => mayDispatchClaim(MARKET_JOB_KEY, id, owner);
+  const claim = j.claim;
   const results = await Promise.all(
     j.inFlight.map(async (target) => ({
       target,
@@ -1112,7 +1129,9 @@ async function runMarketStep(id: string): Promise<MarketBulkStep> {
         target,
         j.op,
         j.connections?.[target.accountId],
-        beforeSend,
+        bulkDispatchClaim<StoredMarketJob>(MARKET_JOB_KEY, id, claim, (job) =>
+          job.inFlight.some((entry) => marketKey(entry) === marketKey(target)),
+        ),
       ),
     })),
   );

@@ -215,7 +215,10 @@ describe('applyDomainOp — happy paths and patches', () => {
   it('passes queued credential and claim authority to registrar control', async () => {
     const admission = {
       credentialVersion: 'fixture-version',
-      ownsClaim: async () => true,
+      claim: {
+        isLive: () => true,
+        check: { ns: 'bulk-jobs', key: 'job', matches: async () => true },
+      },
     };
     setAutoRenewCached.mockResolvedValue(ok());
     const result = await applyDomainOp(

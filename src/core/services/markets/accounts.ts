@@ -19,6 +19,7 @@ import {
   Namespace,
   type NamespaceChange,
 } from '../../storage/namespace';
+import type { DocWriteCheck } from '../../storage/doc-store';
 import {
   accountById,
   isSavedAccount,
@@ -36,7 +37,11 @@ import {
   withProxyProfileChange,
 } from '../proxy-profiles';
 import { pinnedProxyFetch } from '../proxy-transport';
-import { withRequestAdmission } from '../request-admission';
+import {
+  checkDispatchAuthority,
+  withRequestAdmission,
+  type DispatchClaim,
+} from '../request-admission';
 import { DEFAULT_PROXY_ID } from '../../../shared/proxy';
 import { serialByKey } from '../serial-by-key';
 import { sha256Hex } from '../../../shared/sha256';
@@ -229,7 +234,8 @@ export function prepareMarketSyncState(id: string, state: MarketSyncState) {
 }
 
 export interface MarketObservation {
-  adapter(beforeSend?: () => Promise<boolean>): AnyMarketAdapter;
+  adapter(claim?: DispatchClaim): AnyMarketAdapter;
+  canDispatch(claim?: DispatchClaim): Promise<boolean>;
   isCurrent(): Promise<boolean>;
   connectionVersion(): Promise<string | null>;
   publish(
@@ -281,12 +287,18 @@ export async function captureMarketObservation(
     selectionMatches(accounts.get(id)) &&
     currentSecret() === originalSecret &&
     route.isHostCurrent();
-  const isCurrent = async () =>
+  const isCurrent = async (checks: readonly DocWriteCheck[] = []) =>
     localCurrent() &&
     (condition
-      ? await condition.isCurrent(projected)
-      : await matchPersistedDocuments(projected)) &&
+      ? await condition.isCurrent([...projected, ...checks])
+      : await matchPersistedDocuments([
+          ...projected,
+          ...checks,
+          ...(originalSecret ? [credentialCheck] : []),
+        ])) &&
     localCurrent();
+  const canDispatch = (claim?: DispatchClaim) =>
+    checkDispatchAuthority(isCurrent, claim);
   // An observation can refresh the saved verification ID. Replacing that
   // metadata row must preserve a concurrent rename or a manual edit.
   const writesMetadata = (changes: readonly NamespaceChange[]) =>
@@ -297,14 +309,15 @@ export async function captureMarketObservation(
   const metadata = marketAccountWriteCheck(id, account);
   return {
     isCurrent,
-    adapter(beforeSend) {
-      const admit = async () =>
-        (await isCurrent()) && (!beforeSend || (await beforeSend()));
+    canDispatch,
+    adapter(claim) {
       return buildAdapter(
         account.market,
         id,
         originalSecret ?? {},
-        contextOf(account, originalSecret ?? {}, route, admit),
+        contextOf(account, originalSecret ?? {}, route, () =>
+          canDispatch(claim),
+        ),
       );
     },
     async connectionVersion() {

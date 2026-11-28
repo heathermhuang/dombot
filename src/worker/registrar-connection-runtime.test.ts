@@ -79,6 +79,8 @@ beforeAll(async () => {
                       `
                 if (ns === 'registrars' && key === 'disabled')
                   await fetch('https://publication.fixture/registrar-enablement');
+                if (ns === 'bulk-jobs' && key === 'market-job')
+                  await fetch('https://publication.fixture/market-claim');
               `,
                   ),
                 loader: 'ts',
@@ -118,6 +120,7 @@ async function withFixture<T>(
       | 'inventory'
       | 'candidate batch'
       | 'registrar enablement'
+      | 'market claim'
       | 'ownership'
       | 'quote'
       | 'shopper rate'
@@ -160,6 +163,10 @@ async function withFixture<T>(
             }
             if (url.pathname === '/registrar-enablement') {
               await beforeFollowup('registrar enablement');
+              return new Response(null);
+            }
+            if (url.pathname === '/market-claim') {
+              await beforeFollowup('market claim');
               return new Response(null);
             }
             await pauseMutation(++mutations);
@@ -3978,6 +3985,191 @@ it.each(['rotate credentials', 'disable account', 'disable sibling'] as const)(
       async (read) => {
         if (read === 'inventory') inventoryCalls++;
         if (read !== 'registrar enablement' || ++enablementReads !== 2) return;
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each([
+  ['registrar', 'recover expired claim'],
+  ['market', 'recover expired claim'],
+  ['market', 'cancel before send'],
+  ['market', 'rotate linked credentials'],
+] as const)(
+  'checks %s ownership and connection together when a second Worker must %s',
+  async (kind, action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const market = kind === 'market';
+    const registrar = market ? 'dynadot' : 'namecom';
+    const credentials = market
+      ? { apiKey: 'synthetic-original', apiSecret: 'fixture-secret' }
+      : { username: 'fixture', apiToken: 'synthetic-original' };
+    const key = market ? 'market-job' : 'job';
+    const step = market ? 'advanceMarketBulk' : 'stepBulk';
+    const selectedCheck = market ? 'market claim' : 'registrar enablement';
+    let armed = false;
+    let checks = 0;
+    let providerCalls = 0;
+
+    await withFixture(
+      async ({ db, api }) => {
+        const consume = async (response: Response) => {
+          expect(response.status, await response.clone().text()).toBe(200);
+          return response;
+        };
+        await consume(
+          await api('one', 'saveRegistrarCredentials', [
+            registrar,
+            credentials,
+            registrar,
+          ]),
+        );
+        let start: Response;
+        if (market) {
+          const connected = await consume(
+            await api('one', 'connectMarketAccount', [
+              registrar,
+              {},
+              'Fixture',
+              registrar,
+            ]),
+          );
+          const {
+            result: [{ id: accountId }],
+          } = await connected.json<{ result: { id: string }[] }>();
+          start = await consume(
+            await api('one', 'startMarketBulk', [
+              [
+                {
+                  accountId,
+                  name: 'fixture.ai',
+                  change: {
+                    name: 'fixture.ai',
+                    price: '57',
+                    buyNow: true,
+                    forSale: true,
+                    currency: 'USD',
+                  },
+                },
+              ],
+              { kind: 'write' },
+            ]),
+          );
+        } else {
+          await consume(
+            await api('one', 'syncRegistrar', [registrar, registrar]),
+          );
+          start = await consume(
+            await api('one', 'startBulk', [
+              [{ registrar, accountId: registrar, domainName: 'fixture.ai' }],
+              { kind: 'autoRenew', enabled: true },
+            ]),
+          );
+        }
+        const {
+          result: { id },
+        } = await start.json<{ result: { id: string } }>();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const args = market ? [] : [id];
+        armed = true;
+        const pending = api('one', step, args);
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw new Error(
+                'Expected the last admission before the provider to pause.',
+              );
+            }),
+          ]);
+          expect(providerCalls).toBe(0);
+          if (action === 'recover expired claim') {
+            const held = (await store.get('bulk-jobs', key)) as {
+              claim: { id: string; expiresAt: number };
+            };
+            expect(held.claim.expiresAt).toBeGreaterThan(Date.now());
+            await store.put('bulk-jobs', key, {
+              ...held,
+              claim: { ...held.claim, expiresAt: 1 },
+            });
+            const response = await consume(await api('two', step, args));
+            const recovered = await response.json();
+            expect(recovered).toMatchObject(
+              market
+                ? {
+                    result: {
+                      status: 'done',
+                      results: [
+                        {
+                          status: 'cancelled',
+                          message: expect.stringContaining('outcome unknown'),
+                        },
+                      ],
+                    },
+                  }
+                : {
+                    result: {
+                      job: {
+                        status: 'done',
+                        results: [
+                          {
+                            status: 'cancelled',
+                            message: expect.stringContaining('outcome unknown'),
+                          },
+                        ],
+                      },
+                    },
+                  },
+            );
+          } else if (action === 'cancel before send') {
+            await consume(await api('two', 'cancelMarketBulk', [id]));
+          } else {
+            await consume(
+              await api('two', 'saveRegistrarCredentials', [
+                registrar,
+                { ...credentials, apiKey: 'synthetic-replacement' },
+                registrar,
+              ]),
+            );
+          }
+          release.resolve();
+          await consume(await pending);
+          expect(providerCalls).toBe(0);
+          const finished = await store.get('bulk-jobs', key);
+          expect(finished).toMatchObject({ counts: { ok: 0 } });
+          if (action === 'recover expired claim')
+            expect(finished).toMatchObject({
+              results: [
+                {
+                  status: 'cancelled',
+                  message: expect.stringContaining('outcome unknown'),
+                },
+              ],
+            });
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (!armed) return;
+        if (
+          read === 'domain control' ||
+          read === 'market listing' ||
+          read === 'market write' ||
+          read === 'account listings'
+        )
+          providerCalls++;
+        if (read !== selectedCheck || ++checks !== 2) return;
         entered.resolve();
         await release.promise;
       },

@@ -119,7 +119,7 @@ describe('market jobs', () => {
       silent: true,
       skipUnchanged: true,
       connectionVersion: 'version-for-a1',
-      beforeSend: expect.any(Function),
+      claim: expect.objectContaining({ isLive: expect.any(Function) }),
     });
     // Lanes are spaced a second apart (no published rate).
     expect(first.nextAt).toBe(Date.now() + 1000);
@@ -214,7 +214,7 @@ describe('market jobs', () => {
         silent: true,
         skipUnchanged: true,
         connectionVersion: 'version-for-a1',
-        beforeSend: expect.any(Function),
+        claim: expect.objectContaining({ isLive: expect.any(Function) }),
       },
     );
   });

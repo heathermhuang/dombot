@@ -22,6 +22,11 @@ import {
   MarketConnectionChangedError,
   MARKET_CONNECTION_CHANGED,
 } from './accounts';
+import { matchPersistedDocuments } from '../../storage/namespace';
+import {
+  checkDispatchAuthority,
+  type DispatchClaim,
+} from '../request-admission';
 import { errorSummary } from '../error-summary';
 import { marketInfo, type AnyMarketAdapter } from './registry';
 import {
@@ -52,7 +57,7 @@ export interface WriteOptions {
   /** Bind a deferred command to its originally authorized connection. */
   connectionVersion?: string;
   /** Durable admission for a queued command, checked immediately before sending. */
-  beforeSend?: () => Promise<boolean>;
+  claim?: DispatchClaim;
 }
 
 function enabledAccount(accountId: string) {
@@ -66,7 +71,7 @@ function enabledAccount(accountId: string) {
 interface MarketWriteConnection {
   adapter: AnyMarketAdapter;
   observation: MarketObservation;
-  beforeSend?: () => Promise<boolean>;
+  claim?: DispatchClaim;
 }
 
 export class MarketWriteNotSentError extends Error {
@@ -78,29 +83,33 @@ export class MarketWriteNotSentError extends Error {
 async function beginMarketWrite(
   accountId: string,
   expectedVersion?: string,
-  beforeSend?: () => Promise<boolean>,
+  claim?: DispatchClaim,
 ): Promise<MarketWriteConnection> {
   const account = enabledAccount(accountId);
   const observation = await captureMarketObservation(account);
   if (
     !observation ||
     (expectedVersion !== undefined &&
-      (await observation.connectionVersion()) !== expectedVersion) ||
-    !(await observation.isCurrent())
+      (await observation.connectionVersion()) !== expectedVersion)
   )
     throw new MarketConnectionChangedError();
-  if (beforeSend && !(await beforeSend())) throw new MarketWriteNotSentError();
-  return { adapter: observation.adapter(beforeSend), observation, beforeSend };
+  if (!(await observation.canDispatch(claim))) {
+    if (
+      claim &&
+      !(await checkDispatchAuthority(matchPersistedDocuments, claim))
+    )
+      throw new MarketWriteNotSentError();
+    throw new MarketConnectionChangedError();
+  }
+  return { adapter: observation.adapter(claim), observation, claim };
 }
 
 async function canSend({
   observation,
-  beforeSend,
+  claim,
 }: MarketWriteConnection): Promise<boolean> {
   try {
-    return (
-      (await canContinue(observation)) && (!beforeSend || (await beforeSend()))
-    );
+    return await observation.canDispatch(claim);
   } catch (error) {
     console.warn(
       '[markets] could not verify the queued write claim:',
@@ -180,11 +189,7 @@ export async function writeMarketListings(
     accountId,
     asked,
     options,
-    await beginMarketWrite(
-      accountId,
-      options.connectionVersion,
-      options.beforeSend,
-    ),
+    await beginMarketWrite(accountId, options.connectionVersion, options.claim),
   );
 }
 
@@ -338,7 +343,7 @@ export async function pushAskingPrices(
   const connection = await beginMarketWrite(
     accountId,
     options.connectionVersion,
-    options.beforeSend,
+    options.claim,
   );
   const { adapter } = connection;
   const prices = getListPrices();
@@ -410,15 +415,12 @@ export async function pushAskingPrices(
 export async function deleteMarketListings(
   accountId: string,
   names: readonly string[],
-  options: Pick<
-    WriteOptions,
-    'silent' | 'connectionVersion' | 'beforeSend'
-  > = {},
+  options: Pick<WriteOptions, 'silent' | 'connectionVersion' | 'claim'> = {},
 ): Promise<MarketWriteResult[]> {
   const connection = await beginMarketWrite(
     accountId,
     options.connectionVersion,
-    options.beforeSend,
+    options.claim,
   );
   const { adapter, observation } = connection;
   const results = await inBatches(connection, names, (batch) =>

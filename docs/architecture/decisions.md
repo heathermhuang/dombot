@@ -1325,3 +1325,19 @@ Auto-renew, transfer lock, privacy, nameservers, forwarding and
 transfer approvals use the existing scoped mutation sender. The
 optional default-nameserver readback uses the scoped reader and
 preserves the provider's confirmed reset when the read is interrupted.
+
+## A117. Bulk claims participate in the dispatch predicate
+
+The bulk runner owns the projected job check. It matches the job, claim
+owner, original deadline, target membership and cancellation state.
+Registrar and market dispatch combine that projection with their existing
+connection checks. Both recheck the captured deadline after storage
+admission. Registrar dispatch also checks its local abort signal.
+
+D1 observes the job and connection together using the same document
+version predicate. The desktop uses its existing serialized namespace
+read path. A denial can inspect ownership separately to classify the
+error. That inspection never permits a send. Cache projection and
+confirmed receipts retain their connection checks after a claim is
+lost. Expired targets remain eligible for existing reconciliation
+without replaying the provider operation.

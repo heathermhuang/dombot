@@ -1,9 +1,26 @@
+import type { DocWriteCheck } from '../storage/doc-store';
+
 export type RequestAdmission = () => Promise<void>;
 export type FetchScope = (admit: RequestAdmission) => typeof globalThis.fetch;
 
 export type AdmissionAwareFetch = typeof globalThis.fetch & {
   withAdmission?: FetchScope;
 };
+
+export interface DispatchClaim {
+  check: DocWriteCheck;
+  /** The pinned deadline and any local cancellation, checked again after storage. */
+  isLive(): boolean;
+}
+
+/** Check persisted ownership in the connection predicate, then recheck time. */
+export async function checkDispatchAuthority(
+  current: (checks: readonly DocWriteCheck[]) => Promise<boolean>,
+  claim?: DispatchClaim,
+): Promise<boolean> {
+  if (!claim) return current([]);
+  return claim.isLive() && (await current([claim.check])) && claim.isLive();
+}
 
 /** Bind a permit to this request without putting it in headers or RequestInit. */
 export function scopedRequestFetch(

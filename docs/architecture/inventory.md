@@ -395,3 +395,7 @@ used to build the candidate adapter.
 Saved registrar authority is checked jointly before SDK sends. Owner
 helpers use the scoped read and mutation services for forwarding,
 privacy and nameserver updates as well as paid operations.
+
+The bulk runner supplies one durable claim projection to registrar and
+market dispatch. The claim stays outside the post-response publication
+condition so an already confirmed provider result can still be recorded.

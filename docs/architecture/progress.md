@@ -1821,3 +1821,23 @@
   Web assets match `.128`, both migration streams are unchanged
   and the dependency graph has 717 sources, 3,092 edges and no
   runtime or type-inclusive cycles.
+
+## Bulk ownership in the dispatch predicate
+
+- Two authenticated Workers sharing D1 blocked unsent registrar and
+  market requests when a competing Worker recovered the expired claim.
+  The recovered job retained its conservative unknown-outcome state.
+- Market cancellation and linked credential rotation both stopped a
+  pending send. The deadline test rejects a claim that expires during
+  storage admission, even when the durable row still matches.
+- Existing late-receipt fixtures pass for both registrar and market
+  operations.
+- A separate synthetic D1 Cloudflare DNS probe released its lease
+  while connection admission was waiting. The previous owner sent
+  the write after the release. Native DNS lease admission is next.
+- Final serial Node 22 verification passed 1,581 tests across 82 files
+  with one default skip. Engine `.130` provenance, architecture, lint,
+  typecheck, D1 lineage, security, Relay, Demo, site and seven Worker
+  dry-runs passed. All four Web assets match `.129`, both migration
+  streams are unchanged and the graph has 717 sources, 3,098 edges
+  and no runtime or type-inclusive cycles.

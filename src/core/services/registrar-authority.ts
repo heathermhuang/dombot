@@ -1,3 +1,4 @@
+import type { DocWriteCheck } from '../storage/doc-store';
 import type { registrarRouteSnapshot } from './accounts';
 import { captureRegistrarConnection } from './credentials';
 import { registrarEnablementWriteCheck } from './registrar-state';
@@ -17,12 +18,13 @@ export async function captureRoutedRegistrarAuthority(
   return {
     ...authority,
     routeIsCurrent: authority.isCurrent,
-    async isCurrent() {
-      if (await authority.isCurrent([enablement])) return true;
+    async isCurrent(checks: readonly DocWriteCheck[] = []) {
+      const projected = [enablement, ...checks];
+      if (await authority.isCurrent(projected)) return true;
       // A sibling toggle can replace the shared enablement row while the
       // predicates are being assembled. Refresh the projections once, with
       // the original credential version still pinned.
-      return authority.condition ? authority.isCurrent([enablement]) : false;
+      return authority.condition ? authority.isCurrent(projected) : false;
     },
     async version(): Promise<string | null> {
       const credentials = await authority.version();

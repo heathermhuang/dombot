@@ -70,7 +70,9 @@ import { getStoredCredentials } from './credentials';
 import { captureRoutedRegistrarAuthority } from './registrar-authority';
 import { createProxiedRegistrar, proxyFailureMessage } from './proxy-transport';
 import {
+  checkDispatchAuthority,
   withRequestAdmission,
+  type DispatchClaim,
   type AdmissionAwareFetch,
   type FetchScope,
 } from './request-admission';
@@ -89,6 +91,7 @@ import {
   commitNamespaceChangesIf,
   flushWrites,
   hydrateStores,
+  matchPersistedDocuments,
   Namespace,
   type NamespaceDeleteScope,
   type NamespacePut,
@@ -3017,7 +3020,7 @@ export function getMergedPortfolio(): {
 
 export interface DomainControlAdmission {
   credentialVersion: string;
-  ownsClaim(): Promise<boolean>;
+  claim: DispatchClaim;
 }
 
 export interface DomainControlConnection {
@@ -3078,11 +3081,15 @@ async function authorizeRegistrarClient(
     scopedFetch,
     isCurrent: authority.isCurrent,
     async forDispatch() {
-      if (admission && !(await admission.ownsClaim()))
-        throw new AbortError(
-          'The bulk job no longer owns this target. No operation was sent.',
-        );
-      if (!(await authority.isCurrent())) {
+      const claim = admission?.claim;
+      if (!(await checkDispatchAuthority(authority.isCurrent, claim))) {
+        if (
+          claim &&
+          !(await checkDispatchAuthority(matchPersistedDocuments, claim))
+        )
+          throw new AbortError(
+            'The bulk job no longer owns this target. No operation was sent.',
+          );
         if (!(await authority.routeIsCurrent())) throw changed();
         throw new Error(
           'The registrar account is disabled or its status could not be verified. No operation was sent.',
