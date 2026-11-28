@@ -6,7 +6,11 @@ import {
   readCloudflareCustomHostnameFailure,
 } from './cloudflare-custom-hostname-outcomes';
 import { portfolioZoneCredentials } from './cloudflare-zone-credentials';
-import { readCloudflareWorkerRouteReceipt } from './cloudflare-worker-route-receipt';
+import {
+  readCloudflareWorkerRouteReceipt,
+  readCloudflareWorkerRoutes,
+  removeCloudflareWorkerRoute,
+} from './cloudflare-worker-route-receipt';
 
 export interface DnsInstruction {
   type: 'TXT' | 'CNAME';
@@ -102,7 +106,6 @@ export class PortfolioDomainProvider {
         throw new DomainServiceError('provider-not-found');
       throw new DomainServiceError('provider-unavailable');
     }
-    if (method === 'DELETE' && response.status === 404) return { result: null };
     if (response.status === 404)
       throw new DomainServiceError('provider-not-found');
     if (!response.ok)
@@ -176,17 +179,11 @@ export class PortfolioDomainProvider {
     }
   }
   async routes() {
-    const value = (await this.call('/workers/routes')).result;
-    return z
-      .array(
-        z.object({
-          id: z.string(),
-          pattern: z.string(),
-          script: z.string().nullable().optional(),
-        }),
-      )
-      .max(2000)
-      .parse(value);
+    const routes = await readCloudflareWorkerRoutes(
+      await this.send('/workers/routes', 'GET'),
+    );
+    if (!routes) throw new DomainServiceError('provider-unavailable');
+    return routes;
   }
   async createRoute(hostname: string, authorizeCreate: () => Promise<void>) {
     const pattern = hostname + '/*';
@@ -205,14 +202,17 @@ export class PortfolioDomainProvider {
     return route;
   }
   async deleteRoute(id: string, hostname: string) {
-    const found = (await this.routes()).find((r) => r.id === id);
-    if (!found) return;
-    if (
-      found.pattern !== hostname + '/*' ||
-      found.script !== this.env.PORTFOLIO_EDGE_WORKER
-    )
+    const script = this.env.PORTFOLIO_EDGE_WORKER;
+    if (!script) throw new DomainServiceError('not-ready');
+    const outcome = await removeCloudflareWorkerRoute(
+      { id, pattern: hostname + '/*', script },
+      () => this.routes(),
+      (path) => this.send(path, 'DELETE'),
+    );
+    if (outcome === 'mismatch')
       throw new DomainServiceError('provider-mismatch');
-    await this.call('/workers/routes/' + encodeURIComponent(id), 'DELETE');
+    if (outcome === 'unknown')
+      throw new DomainServiceError('provider-unavailable', true);
   }
   async deleteCertificate(id: string, hostname: string) {
     const read = () =>

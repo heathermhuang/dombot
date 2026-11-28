@@ -199,7 +199,7 @@ const fetcher: typeof fetch = async (input, init) => {
     request.method === 'DELETE'
   ) {
     routes = [];
-    return ok(null);
+    return ok({ id: 'route-fixture' });
   }
   throw new Error('Unexpected network request in custom-domain fixture');
 };
@@ -424,6 +424,78 @@ describe('portfolio custom domains', () => {
     expect(state.domain!.status).toBe('blocked');
     expect(state.domain!.verificationUrl).toBeNull();
   });
+  it.each([
+    'unstructured 404',
+    'ID-less reply while present',
+    'ID-less reply with verified absence',
+    'complete list confirms absence',
+  ] as const)('qualifies Portfolio route cleanup for %s', async (mode) => {
+    const configured = env();
+    let removing = false,
+      deletes = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        removing &&
+        request.method === 'DELETE' &&
+        new URL(request.url).pathname.endsWith('/workers/routes/route-fixture')
+      ) {
+        deletes++;
+        if (mode === 'unstructured 404')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'ID-less reply with verified absence')
+          await fetcher(request);
+        return Response.json({ success: true, result: null });
+      }
+      return fetcher(request);
+    };
+    const { controller, plan } = await planned(
+      new PortfolioDomains(configured, transport),
+    );
+    proof = true;
+    await controller.verify(workspace, hostname, plan.revision);
+    providerReady = tlsReady = true;
+    const original = await controller.verify(
+      workspace,
+      hostname,
+      plan.revision,
+    );
+    removing = true;
+    if (mode === 'complete list confirms absence') routes = [];
+    await controller.detach(workspace, hostname, original.domain!.epoch);
+    const read = () =>
+      db
+        .prepare(
+          'SELECT h.status,h.route_id,c.held FROM portfolio_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname WHERE h.hostname=?',
+        )
+        .bind(hostname)
+        .first();
+    const confirmed = [
+      'ID-less reply with verified absence',
+      'complete list confirms absence',
+    ].includes(mode);
+    if (!confirmed) {
+      expect(await read()).toEqual({
+        status: 'detaching',
+        route_id: 'route-fixture',
+        held: 1,
+      });
+      expect(routes).toHaveLength(1);
+      expect(certificateExists).toBe(true);
+      removing = false;
+      await controller.detach(workspace, hostname, original.domain!.epoch);
+    }
+    expect(deletes).toBe(mode === 'complete list confirms absence' ? 0 : 1);
+    expect(await read()).toEqual({
+      status: 'detached',
+      route_id: null,
+      held: 0,
+    });
+    expect(routes).toHaveLength(0);
+    expect(certificateExists).toBe(false);
+  });
+
   it('treats an already-deleted certificate as successful cleanup', async () => {
     const { controller, domain } = await active();
     certificateExists = false;

@@ -170,8 +170,9 @@ const fetcher: typeof fetch = async (input, init) => {
     return result(route);
   }
   if (path.includes('/workers/routes/') && request.method === 'DELETE') {
-    routes = routes.filter((r) => r.id !== path.split('/').at(-1));
-    return result(null);
+    const id = path.split('/').at(-1);
+    routes = routes.filter((r) => r.id !== id);
+    return result({ id });
   }
   throw Error('Unexpected fixture request');
 };
@@ -551,6 +552,98 @@ it.each(['released Sales claim', 'new Portfolio claim'] as const)(
       expect(deletes).toBe(2);
       expect(providers.size).toBe(1);
     }
+  },
+);
+
+it.each([
+  'partial delete',
+  'unstructured 404',
+  'wrong delete ID',
+  'ID-less reply while present',
+  'ID-less reply with verified absence',
+  'partial list',
+  'incomplete list',
+] as const)(
+  'requires exact Lander route removal evidence for %s',
+  async (mode) => {
+    let retainedId = '',
+      deletes = 0;
+    const port = new LanderHosting(environment(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (
+        retainedId &&
+        request.method === 'GET' &&
+        path.endsWith('/workers/routes')
+      ) {
+        if (mode === 'partial list')
+          return Response.json({ success: true, result: [] }, { status: 206 });
+        if (mode === 'incomplete list')
+          return Response.json({
+            success: true,
+            result: [],
+            result_info: { page: 1, total_pages: 2, total_count: 2 },
+          });
+      }
+      if (
+        retainedId &&
+        request.method === 'DELETE' &&
+        path.endsWith('/workers/routes/' + retainedId)
+      ) {
+        deletes++;
+        if (mode === 'partial delete')
+          return Response.json(
+            { success: true, result: { id: retainedId } },
+            { status: 206 },
+          );
+        if (mode === 'unstructured 404')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'wrong delete ID')
+          return Response.json({
+            success: true,
+            result: { id: 'another-route' },
+          });
+        if (mode === 'ID-less reply with verified absence')
+          await fetcher(request);
+        return Response.json({ success: true, result: null });
+      }
+      return fetcher(request);
+    });
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    retainedId = routes.find((route) => route.pattern === domain + '/*')!.id;
+    const restore = () =>
+      port.finishRestore(workspace, listing, generation, plans);
+    const read = () =>
+      db
+        .prepare(
+          'SELECT h.status,h.connection_route_id,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname WHERE h.hostname=?',
+        )
+        .bind(domain)
+        .first();
+    if (mode === 'ID-less reply with verified absence') {
+      await expect(restore()).resolves.toBe('detached');
+      expect(deletes).toBe(1);
+    } else {
+      await expect(restore()).rejects.toThrow();
+      expect(await read()).toEqual({
+        status: 'detaching',
+        connection_route_id: retainedId,
+        held: 1,
+      });
+      expect(routes.some(({ id }) => id === retainedId)).toBe(true);
+      expect(providers.size).toBe(2);
+      expect(deletes).toBe(mode.endsWith('list') ? 0 : 1);
+      retainedId = '';
+      await expect(restore()).resolves.toBe('detached');
+    }
+    expect(await read()).toEqual({
+      status: 'detached',
+      connection_route_id: null,
+      held: 0,
+    });
+    expect(routes).toEqual([]);
+    expect(providers.size).toBe(0);
   },
 );
 

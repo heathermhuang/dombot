@@ -28,12 +28,20 @@ import {
   readCloudflareCustomHostnameDeletion,
   readCloudflareCustomHostnameFailure,
 } from './cloudflare-custom-hostname-outcomes';
-import { readCloudflareWorkerRouteReceipt } from './cloudflare-worker-route-receipt';
+import {
+  readCloudflareWorkerRouteReceipt,
+  readCloudflareWorkerRoutes,
+  removeCloudflareWorkerRoute,
+} from './cloudflare-worker-route-receipt';
 
 interface ConnectionHost extends HostBinding {
   connection_key: string | null;
   connection_route_id: string | null;
   connection_intent: string | null;
+}
+interface ZoneOperation {
+  releaseIntent?: () => Promise<unknown>;
+  authorize?: () => Promise<void>;
 }
 const providerSchema = z
   .object({
@@ -130,19 +138,12 @@ export class LanderHosting {
       );
     canonicalDomain(this.env.LANDER_QUALIFIED_CNAME_TARGET);
   }
-  async zoneCall(
+  private async sendZoneRequest(
     path: string,
-    method = 'GET',
+    method: string,
     body?: unknown,
-    operation?: {
-      releaseIntent?: () => Promise<unknown>;
-      authorize?: () => Promise<void>;
-    },
-  ): Promise<{
-    result: unknown;
-    result_info?: { total_count: number };
-    responseStatus: number;
-  }> {
+    operation?: ZoneOperation,
+  ) {
     const provider = salesHostingProvider(this.env);
     if (method !== 'GET') {
       try {
@@ -153,13 +154,21 @@ export class LanderHosting {
         throw error;
       }
     }
-    const r = await sendCloudflareZoneRequest(
-      this.fetcher,
-      provider,
-      path,
-      method,
-      { body },
-    );
+    return sendCloudflareZoneRequest(this.fetcher, provider, path, method, {
+      body,
+    });
+  }
+  async zoneCall(
+    path: string,
+    method = 'GET',
+    body?: unknown,
+    operation?: ZoneOperation,
+  ): Promise<{
+    result: unknown;
+    result_info?: { total_count: number };
+    responseStatus: number;
+  }> {
+    const r = await this.sendZoneRequest(path, method, body, operation);
     if (method === 'POST' && path === '/custom_hostnames' && !r.ok) {
       if ((await readCloudflareCustomHostnameFailure(r)) === 'rejected')
         await operation?.releaseIntent?.();
@@ -214,6 +223,12 @@ export class LanderHosting {
     if (retainedId && method === 'GET' && value.data.result == null)
       throw new HostingProviderReplyError(r.status);
     return { ...value.data, responseStatus: r.status };
+  }
+  private async workerRoutes() {
+    const response = await this.sendZoneRequest('/workers/routes', 'GET');
+    const routes = await readCloudflareWorkerRoutes(response);
+    if (!routes) throw new HostingProviderReplyError(response.status);
+    return routes;
   }
   /** Fixed current-fixture inspection only; no credentials, IDs, proofs or mutations. */
   async inspectQualification() {
@@ -581,15 +596,7 @@ export class LanderHosting {
       // already belong to this retained intent; never adopt foreign resources.
       let routeId = row.connection_route_id;
       if (!routeId) {
-        const routes = z
-          .array(
-            z.object({
-              id: z.string(),
-              pattern: z.string(),
-              script: z.string().nullable().optional(),
-            }),
-          )
-          .parse((await this.zoneCall('/workers/routes')).result);
+        const routes = await this.workerRoutes();
         if (routes.some((r) => r.pattern === hostname + '/*'))
           throw Error('An existing edge route needs ownership reconciliation.');
         await this.fence();
@@ -918,29 +925,19 @@ export class LanderHosting {
         authorize: () => requireLanderCleanupClaim(db, workspace, retained),
       };
       if (retained.connection_route_id) {
-        const routes = z
-            .array(
-              z.object({
-                id: z.string(),
-                pattern: z.string(),
-                script: z.string().nullable().optional(),
-              }),
-            )
-            .parse((await this.zoneCall('/workers/routes')).result),
-          route = routes.find((r) => r.id === retained.connection_route_id);
-        if (route) {
-          if (
-            route.pattern !== host.hostname + '/*' ||
-            route.script !== 'domains-sales-lander'
-          )
-            throw Error('Restore route identity changed.');
-          await this.zoneCall(
-            '/workers/routes/' + encodeURIComponent(route.id),
-            'DELETE',
-            undefined,
-            cleanup,
-          );
-        }
+        const outcome = await removeCloudflareWorkerRoute(
+          {
+            id: retained.connection_route_id,
+            pattern: host.hostname + '/*',
+            script: 'domains-sales-lander',
+          },
+          () => this.workerRoutes(),
+          (path) => this.sendZoneRequest(path, 'DELETE', undefined, cleanup),
+        );
+        if (outcome === 'mismatch')
+          throw Error('Restore route identity changed.');
+        if (outcome === 'unknown')
+          throw Error('Restore route deletion awaits provider confirmation.');
       }
       if (retained.provider_id) {
         const value = (

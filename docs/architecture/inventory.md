@@ -498,3 +498,7 @@ state.
 Lander restore owns the provider cleanup handoff after tenant
 routing revocation. It retains the exact hostname claim until
 the shared detach completion transaction records the cleanup.
+
+The Cloudflare Worker route adapter interprets complete route
+lists and deletion receipts for Portfolio and Lander. It confirms
+only the exact stored route or its absence from the zone list.

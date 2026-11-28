@@ -2287,3 +2287,23 @@
   success envelope while preserving the route. The provider
   adapter accepted it under the existing route deletion rules.
   Exact Worker route deletion evidence is the next boundary.
+
+## Exact Worker route deletion evidence
+
+- Portfolio and Lander share a complete route-list reader and
+  exact deletion receipt handling. A response with the retained
+  route ID or a complete list proving its absence can complete
+  cleanup. An ID-less success requires follow-up readback.
+- Workerd fixtures keep the binding, route ID and hostname
+  claim while partial, contradictory and unstructured replies
+  leave the outcome unconfirmed. A later confirmed reply or
+  list completes the retained operation.
+- All 199 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 723 sources, 3,126 edges and
+  no cycles.
+- A separate tenant restore probe deleted the Sales listing
+  after a submitted DNS write. Restore held on the missing
+  listing and kept the domain lock and submitted change.
+  Exact recovery authority for that lifecycle is next.

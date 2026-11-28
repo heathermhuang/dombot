@@ -1668,3 +1668,16 @@ Legacy detached rows with resource IDs can recover their earlier
 claim only when the registry still identifies the same Sales
 lineage. A later Portfolio or Sales owner keeps its claim and
 resources.
+
+## A139. Worker route removal uses exact receipts or a complete zone list
+
+Portfolio and Lander read the same documented single-page
+Worker route list. The existing route must match the retained
+ID, pattern and Worker before either controller sends a delete.
+A documented HTTP 200 receipt with the exact route ID confirms
+the delete. An ID-less success requires another complete list
+showing absence of that ID. A complete initial list can also
+confirm an earlier removal without sending again.
+
+Partial responses, contradictory list metadata, unstructured
+errors and mismatched receipts retain the cleanup state. [Cloudflare Delete Worker Route](https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/delete/) · [Cloudflare List Worker Routes](https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/list/)
