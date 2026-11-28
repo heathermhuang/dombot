@@ -3,6 +3,7 @@ import { CREDENTIALS_NAMESPACE } from '../storage/names';
 import {
   commitNamespacePuts,
   captureNamespaceCondition,
+  readNamespaceFingerprint,
   Namespace,
   supportsNamespaceBatches,
   type NamespaceChange,
@@ -23,6 +24,7 @@ import { serialByKey } from './serial-by-key';
 
 const store = new Namespace<RegistrarCredentials>(CREDENTIALS_NAMESPACE);
 const saveInOrder = serialByKey();
+const localVersions = new WeakMap<RegistrarCredentials, string>();
 
 /** Credentials the user has saved for a registrar (empty object if none). */
 export function getStoredCredentials(name: string): RegistrarCredentials {
@@ -32,6 +34,51 @@ export function getStoredCredentials(name: string): RegistrarCredentials {
 /** Fence publications made using the currently hydrated connection. */
 export function captureRegistrarCredentialCondition(id: string) {
   return captureNamespaceCondition(registrarConnectionWriteCheck(id));
+}
+
+/** Keep the hydrated credentials tied to the checked storage row. */
+export async function captureRegistrarConnection(id: string) {
+  const credentials = store.get(id);
+  const check = registrarConnectionWriteCheck(id);
+  const pending = captureNamespaceCondition(check);
+  const condition = pending && (await pending);
+  const localCurrent = () => store.get(id) === credentials;
+  if (condition === null || !localCurrent()) return null;
+  return {
+    condition,
+    isCurrent: async () =>
+      (!condition || (await condition.isCurrent())) && localCurrent(),
+    async version(): Promise<string | null> {
+      const version = await readNamespaceFingerprint(check, condition);
+      if (version || condition || !credentials) return version ?? null;
+      // A single-writer desktop with plaintext credentials can verify its
+      // current session without persisting a digest of the credentials.
+      if (
+        !(await check.matches(await store.readPersistedKey(id))) ||
+        !localCurrent()
+      )
+        return null;
+      let local = localVersions.get(credentials);
+      if (!local) {
+        local = crypto.randomUUID();
+        localVersions.set(credentials, local);
+      }
+      return local;
+    },
+  };
+}
+
+/** Capture the credential version authorized when the registrar job is queued. */
+export async function getRegistrarConnectionVersion(
+  id: string,
+): Promise<string> {
+  const snapshot = await captureRegistrarConnection(id);
+  const version = await snapshot?.version();
+  if (!version || !(await snapshot?.isCurrent()))
+    throw new Error(
+      'Could not verify the registrar connection. Check or re-save its credentials before queuing this job.',
+    );
+  return version;
 }
 
 export function registrarConnectionWriteCheck(id: string) {

@@ -2504,6 +2504,109 @@ it.each(['cancel while active', 'recover after expiry'] as const)(
   20_000,
 );
 
+it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
+  'uses the credential version authorized by a queued registrar job after %s',
+  async (action) => {
+    let writes = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          { username: 'fixture', apiToken: 'synthetic' },
+          'namecom',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const { raw, store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        if (action === 'legacy credentials')
+          await raw.put('registrar-credentials', 'namecom', {
+            username: 'fixture',
+            apiToken: 'synthetic',
+          });
+        const synced = await api('one', 'syncRegistrar', [
+          'namecom',
+          'namecom',
+        ]);
+        expect(synced.status).toBe(200);
+        await synced.body?.cancel();
+        const started = await api('one', 'startBulk', [
+          [
+            {
+              registrar: 'namecom',
+              accountId: 'namecom',
+              domainName: 'fixture.ai',
+            },
+          ],
+          { kind: 'autoRenew', enabled: true },
+        ]);
+        expect(started.status).toBe(200);
+        const { result: job } = await started.json<{
+          result: { id: string };
+        }>();
+        expect(job).not.toHaveProperty('connections');
+        const saved = (await store.get('bulk-jobs', 'job')) as Record<
+          string,
+          unknown
+        >;
+        expect(saved.connections).toEqual({ namecom: expect.any(String) });
+        if (action === 'legacy job') {
+          delete saved.connections;
+          await store.put('bulk-jobs', 'job', saved);
+        } else if (action !== 'legacy credentials') {
+          const changed =
+            action === 'rotate'
+              ? await api('two', 'saveRegistrarCredentials', [
+                  'namecom',
+                  { username: 'fixture', apiToken: 'replacement' },
+                  'namecom',
+                ])
+              : await api('two', 'renameRegistrarAccount', [
+                  'namecom',
+                  'Renamed',
+                ]);
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+        }
+        const stepped = await api('two', 'stepBulk', [job.id]);
+        expect(stepped.status).toBe(200);
+        const { result } = await stepped.json<{ result: { job: unknown } }>();
+        const shouldSend =
+          action === 'rename' || action === 'legacy credentials';
+        expect(writes).toBe(shouldSend ? 1 : 0);
+        expect(result.job).not.toHaveProperty('connections');
+        expect(result.job).toMatchObject({
+          status: 'done',
+          results: [
+            shouldSend
+              ? { status: 'ok' }
+              : {
+                  status: 'failed',
+                  message: expect.stringMatching(
+                    /No (request|operation) was sent/,
+                  ),
+                },
+          ],
+        });
+        expect(await store.get('bulk-jobs', 'job')).toMatchObject({
+          status: 'done',
+          results: [
+            expect.objectContaining({ status: shouldSend ? 'ok' : 'failed' }),
+          ],
+        });
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read === 'domain control') writes++;
+      },
+    );
+  },
+  20_000,
+);
+
 it('claims a queued registrar target once across concurrent Workers', async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

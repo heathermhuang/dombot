@@ -7,6 +7,11 @@ import { migrateLegacyCredentials, migrateLegacyMcpTokens } from './migrate';
 import { createHash } from 'node:crypto';
 import { runMigrations } from '../../core/storage/migrations';
 import { MemoryDocStore } from '../../core/storage/doc-store';
+import { configureStore, hydrateStores } from '../../core/storage/namespace';
+import {
+  getRegistrarConnectionVersion,
+  setStoredCredentials,
+} from '../../core/services/credentials';
 
 let dir: string;
 beforeEach(() => {
@@ -17,6 +22,23 @@ afterEach(() => {
 });
 
 describe('FsDocStore', () => {
+  it('binds plaintext desktop credential versions to the local session', async () => {
+    configureStore(new FsDocStore(dir));
+    try {
+      await hydrateStores();
+      const credentials = { apiToken: 'synthetic-test-key' };
+      await setStoredCredentials('namecom', credentials);
+      const first = await getRegistrarConnectionVersion('namecom');
+      expect(first).toMatch(/^[0-9a-f-]{36}$/);
+      await setStoredCredentials('another', { apiToken: 'another-test-key' });
+      expect(await getRegistrarConnectionVersion('namecom')).toBe(first);
+      await setStoredCredentials('namecom', credentials);
+      expect(await getRegistrarConnectionVersion('namecom')).not.toBe(first);
+    } finally {
+      configureStore(new MemoryDocStore());
+    }
+  });
+
   it("renames an old install's namespace files in place", async () => {
     const store = new FsDocStore(dir);
     await store.put('cache-portfolio', 'dynadot', { fetchedAt: 1 });

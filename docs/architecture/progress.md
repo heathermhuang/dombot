@@ -1358,3 +1358,24 @@
   and all four Web assets match `.102`. Both D1 migration streams have
   an empty diff. The graph has 713 source files, 3,078 import edges and
   zero runtime or type-inclusive cycles.
+
+## Queued registrar connection authorization
+
+- Two Workers reproduced a queued Name.com operation using replacement
+  credentials. A legacy pending job also sent a command without a binding.
+  The final regression observes zero sends for both cases, one send after
+  a label-only rename, and one send with an unchanged legacy credential row.
+- One captured registrar client supplies the mutation and readback. A DNS
+  test changes credential authority after the read and observes no write.
+  The plaintext desktop fixture keeps its version after editing a different
+  account and changes it when the original credential is saved again.
+- A separate two-Worker fixture paused the queued step after hydration.
+  A second Worker disabled the Name.com account and the persisted state
+  confirmed the change. The resumed step still sent one synthetic
+  command and recorded success. Persisted enablement admission is next.
+- Final Node 22 verification passed 1,022 tests across 50 files with one
+  default skip. Engine `.106` provenance, architecture, lint, typecheck,
+  security, Relay, Demo, site, changelog and seven Worker dry-runs passed.
+  All four Web assets match `.105` and both D1 migration streams have an
+  empty diff. The graph has 713 source files, 3,079 import edges and zero
+  runtime or type-inclusive cycles.

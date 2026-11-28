@@ -51,7 +51,19 @@ export async function salesIndexer(
   root: Uint8Array,
   purpose: string,
 ): Promise<(value: string) => Promise<string>> {
-  const raw = await deriveRootKey(root, `dombot/sales/index/${purpose}/v1`);
+  return rootIndexer(root, `dombot/sales/index/${purpose}/v1`);
+}
+
+/** Opaque versions for legacy tenant rows that still lack a sealed envelope. */
+export function tenantLegacyFingerprint(root: Uint8Array) {
+  return rootIndexer(root, 'dombot/legacy-document-fingerprint/v1');
+}
+
+async function rootIndexer(
+  root: Uint8Array,
+  info: string,
+): Promise<(value: string) => Promise<string>> {
+  const raw = await deriveRootKey(root, info);
   const key = await crypto.subtle.importKey(
     'raw',
     raw,

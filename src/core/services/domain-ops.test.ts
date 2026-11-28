@@ -38,6 +38,7 @@ const getCachedDomainDetail = vi.fn<() => Record<string, unknown> | null>(
 );
 const getDomainDetail = vi.fn();
 const patchCachedDomain = vi.fn();
+const isConnectionCurrent = vi.fn(async () => true);
 const getRegistrarClient = vi.fn((name: string) => {
   void name;
   return {
@@ -70,9 +71,11 @@ vi.mock('./registrars', () => ({
   getCachedDomainDetail: () => getCachedDomainDetail(),
   getDomainDetail: (...a: unknown[]) => getDomainDetail(...a),
   patchCachedDomain: (...a: unknown[]) => patchCachedDomain(...a),
-  prepareDomainControlConnection: async (accountId: string) => ({
+  prepareDomainControlConnection: async (name: string, accountId: string) => ({
     accountId,
-    isCurrent: async () => true,
+    client: getRegistrarClient(name),
+    version: async () => 'fixture-version',
+    isCurrent: isConnectionCurrent,
   }),
 }));
 
@@ -205,13 +208,42 @@ describe('applyDomainOp — happy paths and patches', () => {
     const result = await applyDomainOp(
       target,
       { kind: 'autoRenew', enabled: true },
-      { beforeSend },
+      {
+        admission: {
+          credentialVersion: 'fixture-version',
+          ownsClaim: beforeSend,
+        },
+      },
     );
     expect(result).toMatchObject({
       status: 'cancelled',
-      message: expect.stringContaining('No request was sent'),
+      message: expect.stringContaining('No operation was sent'),
     });
     expect(setAutoRenewCached).not.toHaveBeenCalled();
+  });
+
+  it('stops a bulk DNS write when the credential changes during readback', async () => {
+    getNameservers.mockResolvedValue(['ns1.dyna-ns.net', 'ns2.dyna-ns.net']);
+    getDnsRecords.mockResolvedValue([]);
+    isConnectionCurrent
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const result = await applyDomainOp(
+      target,
+      { kind: 'txtRecords', values: ['fixture-verification'] },
+      {
+        admission: {
+          credentialVersion: 'fixture-version',
+          ownsClaim: async () => true,
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      status: 'failed',
+      message: expect.stringContaining('No operation was sent'),
+    });
+    expect(getDnsRecords).toHaveBeenCalledOnce();
+    expect(setDnsRecords).not.toHaveBeenCalled();
   });
 
   it('privacy: ok with {privacy} patch', async () => {

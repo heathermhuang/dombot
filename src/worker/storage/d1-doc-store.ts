@@ -1,6 +1,6 @@
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import { sha256Hex } from '../../shared/sha256';
-import { tenantDataCipher } from '../keys';
+import { tenantDataCipher, tenantLegacyFingerprint } from '../keys';
 import type {
   DocChange,
   DocPut,
@@ -496,6 +496,15 @@ export class D1DocStore implements DocStore {
 /** The raw view is used for schema migrations that must preserve ciphertext. */
 export async function openTenantDocuments(db: D1Database, root: Uint8Array) {
   const raw = new D1DocStore(db);
-  const store = new EncryptedDocStore(raw, await tenantDataCipher(root));
+  const [cipher, fingerprintLegacy] = await Promise.all([
+    tenantDataCipher(root),
+    tenantLegacyFingerprint(root),
+  ]);
+  const store = new EncryptedDocStore(
+    raw,
+    cipher,
+    undefined,
+    fingerprintLegacy,
+  );
   return { raw, store };
 }

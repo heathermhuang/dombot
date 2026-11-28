@@ -1014,3 +1014,22 @@ A late confirmed response can still contribute domain history while the
 recovered job receipt stays fixed. Authorization codes and other
 session-only result data never enter the job document. Desktop startup
 continues to close interrupted registrar jobs and resume eligible market work.
+
+## A97. A queued registrar operation uses the original credential version
+
+Both bulk runners capture credential versions per account before enqueue.
+Registrar control captures one client and checks its credential version
+and current claim before sending. Operations that read before writing
+check again at the mutation. Unknown-result readback stays on the
+captured client and checks whether the credential is current.
+
+The version follows the credential row, so a label change leaves the job
+authorized. Encrypted rows use their existing fingerprint. Legacy
+unsealed Worker rows use a root-derived keyed fingerprint of the checked
+row. A plaintext desktop uses a random session identifier associated
+with the current credential object. The existing Desktop startup policy
+closes interrupted registrar jobs.
+
+The public job snapshot omits version metadata. An older pending target
+without a binding receives an unsent failure. An interrupted in-flight
+target retains the existing unknown-outcome handling.

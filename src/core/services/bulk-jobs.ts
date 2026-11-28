@@ -16,6 +16,7 @@ import {
 } from '../events';
 import { Namespace } from '../storage/namespace';
 import { applyDomainOp } from './domain-ops';
+import { getRegistrarConnectionVersion } from './credentials';
 import { recordRenewals, type ConfirmedRenewal } from './domain-history';
 import { putEvents } from './domain-events';
 import type {
@@ -120,6 +121,8 @@ interface StoredJob extends Omit<BulkJob, 'outstandingTargets'> {
   cancelRequested: boolean;
   /** Per-registrar lane: the earliest time its next request may start. */
   notBefore: Partial<Record<RegistrarName, number>>;
+  /** The authorized credential version for each account. Older jobs lack this. */
+  connections?: Record<string, string>;
 }
 
 const sameTarget = (a: DomainTarget, b: DomainTarget): boolean =>
@@ -141,6 +144,17 @@ interface BulkClaim {
 // unknown. An expired target is never requeued.
 const BULK_CLAIM_MS = 5 * 60_000;
 const BULK_CLAIM_RECHECK_MS = 5_000;
+
+async function captureBulkConnections(
+  accountIds: readonly string[],
+  getVersion: (accountId: string) => Promise<string>,
+): Promise<Record<string, string>> {
+  return Object.fromEntries(
+    await Promise.all(
+      [...new Set(accountIds)].map(async (id) => [id, await getVersion(id)]),
+    ),
+  );
+}
 
 function claimRecheckAt(claim: BulkClaim | undefined): number | undefined {
   // Reattaching clients can observe progress before the owner's window ends.
@@ -299,7 +313,7 @@ export async function startBulk(
   if (registrarStarting || isBulkRunning())
     throw new Error('A bulk job is already running.');
   if (targets.length === 0) throw new Error('No domains selected.');
-  targets = targets.map((t) => ({
+  const pending = targets.map((t) => ({
     ...t,
     accountId: resolveDomainAccount(t.registrar, t.domainName, t.accountId).id,
   }));
@@ -317,10 +331,14 @@ export async function startBulk(
       ) as BulkJob['counts'],
       startedAt: Date.now(),
       finishedAt: null,
-      pending: [...targets],
+      pending,
       inFlight: [],
       cancelRequested: false,
       notBefore: {},
+      connections: await captureBulkConnections(
+        pending.map((target) => target.accountId),
+        getRegistrarConnectionVersion,
+      ),
     };
     await store.update(JOB_KEY, (current) => {
       if (current?.status === 'running')
@@ -521,24 +539,33 @@ async function runStep(id: string): Promise<BulkStep> {
   try {
     const dispatched = await Promise.allSettled(
       j.inFlight.map(async (target) => {
-        const beforeSend = async () =>
+        const credentialVersion =
+          j.connections?.[target.accountId ?? target.registrar];
+        const ownsClaim = async () =>
           !controller.signal.aborted &&
           (await mayDispatchClaim(JOB_KEY, id, owner));
-        const result = controller.signal.aborted
+        const result: DomainOpResult = controller.signal.aborted
           ? {
               target,
-              status: 'cancelled' as const,
+              status: 'cancelled',
               message: 'Cancelled before sending',
             }
-          : await applyDomainOp(target, j.op, {
-              signal: controller.signal,
-              beforeSend,
-              silent: true,
-              renewals,
-              changes,
-              source: DomainEventSource.Bulk,
-            });
-        const { data, ...persisted } = result as DomainOpResult;
+          : credentialVersion
+            ? await applyDomainOp(target, j.op, {
+                signal: controller.signal,
+                admission: { credentialVersion, ownsClaim },
+                silent: true,
+                renewals,
+                changes,
+                source: DomainEventSource.Bulk,
+              })
+            : {
+                target,
+                status: 'failed',
+                message:
+                  'The queued registrar connection could not be verified. No request was sent.',
+              };
+        const { data, ...persisted } = result;
         const recorded = await updateRegistrarJob(id, (draft) => {
           if (draft.status !== 'running' || draft.claim?.id !== owner)
             return false;
@@ -806,13 +833,9 @@ export async function startMarketBulk(
   marketStarting = true;
   try {
     const pending = [...unique.values()];
-    const accountIds = new Set(pending.map((target) => target.accountId));
-    const connections = Object.fromEntries(
-      await Promise.all(
-        [...accountIds].map(
-          async (id) => [id, await getMarketConnectionVersion(id)] as const,
-        ),
-      ),
+    const connections = await captureBulkConnections(
+      pending.map((target) => target.accountId),
+      getMarketConnectionVersion,
     );
     const queued: StoredMarketJob = {
       id: crypto.randomUUID(),

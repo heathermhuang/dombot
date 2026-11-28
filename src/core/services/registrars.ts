@@ -63,6 +63,7 @@ import { expiryDay, type AccountHoldings } from '../../shared/sync-diff';
 import { recordSync } from './domain-history';
 import { serialByKey } from './serial-by-key';
 import {
+  captureRegistrarConnection,
   captureRegistrarCredentialCondition,
   getStoredCredentials,
 } from './credentials';
@@ -2508,7 +2509,8 @@ export async function getDomainDetail(
   originalConnection?: DomainControlConnection,
 ): Promise<Partial<Domain> | null> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  const client = getRegistrarClient(name, accountId);
+  const client =
+    originalConnection?.client ?? getRegistrarClient(name, accountId);
   const generation = generations.get(accountId) ?? 0;
   const key = detailKey(accountId, domainName);
   const requireCurrent = (admitted = true) => {
@@ -2752,28 +2754,30 @@ export function getMergedPortfolio(): {
 
 export interface DomainControlConnection {
   accountId: string;
+  client: RegistrarClient;
   condition?: DocWriteCondition;
   isCurrent(): Promise<boolean>;
+  version(): Promise<string | null>;
   authorize?: () => Promise<void>;
 }
 
-/** Keep the connection used by a registrar operation through any later readback. */
+/** Keep the client and credential version together through all requests for an operation. */
 export async function prepareDomainControlConnection(
+  registrar: RegistrarName,
   accountId: string,
 ): Promise<DomainControlConnection> {
-  const credentials = getStoredCredentials(accountId);
-  const pending = captureRegistrarCredentialCondition(accountId);
-  const condition = pending && (await pending);
-  if (condition === null || getStoredCredentials(accountId) !== credentials)
+  const client = getRegistrarClient(registrar, accountId);
+  const authority = await captureRegistrarConnection(accountId);
+  if (!authority)
     throw new Error(
-      'Account changed before starting the registrar operation. Refresh the portfolio.',
+      'The registrar connection changed. No operation was sent. Refresh the portfolio.',
     );
   return {
+    ...authority,
     accountId,
-    condition,
+    client,
     isCurrent: async () =>
-      getStoredCredentials(accountId) === credentials &&
-      (!condition || (await condition.isCurrent())),
+      (await authority.isCurrent()) && isRegistrarEnabled(accountId),
   };
 }
 
@@ -2839,8 +2843,8 @@ export async function setAutoRenewCached(
   connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  connection ??= await prepareDomainControlConnection(accountId);
-  const result = await getRegistrarClient(name, accountId).setAutoRenew(
+  connection ??= await prepareDomainControlConnection(name, accountId);
+  const result = await connection.client.setAutoRenew(
     domainName,
     enabled,
     opts,
@@ -2861,8 +2865,8 @@ export async function setLockCached(
   connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  connection ??= await prepareDomainControlConnection(accountId);
-  const client = getRegistrarClient(name, accountId);
+  connection ??= await prepareDomainControlConnection(name, accountId);
+  const client = connection.client;
   const result = await (locked
     ? client.lockDomain(domainName, opts)
     : client.unlockDomain(domainName, opts));
@@ -2882,7 +2886,7 @@ export async function setPrivacyCached(
   connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  connection ??= await prepareDomainControlConnection(accountId);
+  connection ??= await prepareDomainControlConnection(name, accountId);
   let request: SetPrivacyOptions | undefined = opts;
   // Turning privacy off is the user's agreement to show their contact details,
   // which some registrars record with their IP address.
@@ -2897,7 +2901,7 @@ export async function setPrivacyCached(
     }
     await connection.authorize?.();
   }
-  const result = await getRegistrarClient(name, accountId).setPrivacy(
+  const result = await connection.client.setPrivacy(
     domainName,
     enabled,
     request,
@@ -2918,8 +2922,8 @@ export async function setNameserversCached(
   connection?: DomainControlConnection,
 ): Promise<OperationResult> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  connection ??= await prepareDomainControlConnection(accountId);
-  const result = await getRegistrarClient(name, accountId).updateNameservers(
+  connection ??= await prepareDomainControlConnection(name, accountId);
+  const result = await connection.client.updateNameservers(
     domainName,
     nameservers,
     opts,
@@ -2944,8 +2948,8 @@ export async function resetNameserversCached(
   connection?: DomainControlConnection,
 ): Promise<{ result: OperationResult; nameservers: string[] | null }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  connection ??= await prepareDomainControlConnection(accountId);
-  const client = getRegistrarClient(name, accountId);
+  connection ??= await prepareDomainControlConnection(name, accountId);
+  const client = connection.client;
   const result = await client.resetNameservers(domainName, opts);
   if (!result.success || result.pending) return { result, nameservers: null };
   let nameservers: string[] | null = null;
@@ -2983,12 +2987,8 @@ export async function renewDomainCached(
   connection?: DomainControlConnection,
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
-  connection ??= await prepareDomainControlConnection(accountId);
-  const result = await getRegistrarClient(name, accountId).renewDomain(
-    domainName,
-    years,
-    opts,
-  );
+  connection ??= await prepareDomainControlConnection(name, accountId);
+  const result = await connection.client.renewDomain(domainName, years, opts);
   const patch: Partial<Domain> = {};
   if (result.success) {
     try {

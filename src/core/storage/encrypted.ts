@@ -53,6 +53,7 @@ export class EncryptedDocStore implements DocStore {
     private readonly inner: DocStore,
     private readonly cipher: Cipher,
     private readonly namespaces?: ReadonlySet<string>,
+    private readonly fingerprintLegacy?: (identity: string) => Promise<string>,
   ) {
     // Advertise loadAll only when the inner store can do it.
     if (inner.loadAll) this.loadAll = () => this.loadAllImpl();
@@ -77,13 +78,18 @@ export class EncryptedDocStore implements DocStore {
         return (
           condition && {
             isCurrent: () => condition.isCurrent(),
-            fingerprint: async (ns, key) =>
-              checks.some(
-                (check) =>
-                  check.ns === ns && check.key === key && sealed.has(check),
-              )
-                ? condition.fingerprint(ns, key)
-                : null,
+            fingerprint: async (ns, key) => {
+              const check = checks.find(
+                (candidate) => candidate.ns === ns && candidate.key === key,
+              );
+              if (!check) return null;
+              if (sealed.has(check)) return condition.fingerprint(ns, key);
+              if (!this.fingerprintLegacy) return null;
+              const version = await condition.fingerprint(ns, key);
+              return version
+                ? this.fingerprintLegacy(JSON.stringify([ns, key, version]))
+                : null;
+            },
             commit: async (changes, collection) =>
               condition.commit(
                 await Promise.all(

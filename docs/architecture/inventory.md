@@ -293,3 +293,9 @@ check as market bulk. Its runner owns provider pacing, per-occurrence
 settlement and session-only result data. The domain operation service
 checks the claim after its asynchronous preflight, and domain history owns
 confirmed operation facts even when a job receipt has already been recovered.
+
+Registrar and market jobs capture authorized credential versions through the
+storage fingerprint boundary. The registrar credential owner supplies the
+storage condition and desktop session fallback. Registrar domain control
+retains the client paired with that version through dispatch and readback.
+The tenant store gives legacy unsealed rows a keyed fingerprint.

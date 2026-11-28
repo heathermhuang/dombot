@@ -239,9 +239,10 @@ export async function captureMarketObservation(
   return {
     isCurrent,
     async connectionVersion() {
-      const credentialVersion = condition
-        ? await condition.fingerprint(credentialCheck.ns, credentialCheck.key)
-        : await readNamespaceFingerprint(credentialCheck);
+      const credentialVersion = await readNamespaceFingerprint(
+        credentialCheck,
+        condition,
+      );
       return credentialVersion
         ? sha256Hex(
             JSON.stringify([
