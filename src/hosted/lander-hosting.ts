@@ -21,6 +21,7 @@ import {
 } from '../shared/dynadot-dns-setup';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
+import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
 
 interface ConnectionHost extends HostBinding {
   connection_key: string | null;
@@ -126,14 +127,14 @@ export class LanderHosting {
     path: string,
     method = 'GET',
     body?: unknown,
-    clearUnsentIntent?: () => Promise<unknown>,
+    releaseIntent?: () => Promise<unknown>,
   ) {
     const provider = salesHostingProvider(this.env);
     if (method !== 'GET') {
       try {
         await this.fence();
       } catch (error) {
-        await clearUnsentIntent?.();
+        await releaseIntent?.();
         throw error;
       }
     }
@@ -144,6 +145,11 @@ export class LanderHosting {
       method,
       { body },
     );
+    if (method === 'POST' && path === '/custom_hostnames' && !r.ok) {
+      if ((await readCloudflareCustomHostnameFailure(r)) === 'rejected')
+        await releaseIntent?.();
+      throw new HostingProviderReplyError(r.status);
+    }
     if (
       r.status === 404 &&
       /^\/custom_hostnames\/[a-f0-9-]+$/.test(path) &&

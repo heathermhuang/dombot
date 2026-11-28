@@ -1597,3 +1597,14 @@ D1. Subsequent claim receipts, certificate attempts, routing
 admission and activation checkpoints also match the provider ID.
 Lander-owned bindings continue through their qualified
 preparation and recovery workflow.
+
+## A134. Custom hostname creation uses one provider rejection contract
+
+Sales, Lander and Portfolio use the same documented HTTP status
+and API code pairs. A structured response can release a create
+intent when every error establishes an input, authentication or
+entitlement rejection and the response carries no resource
+receipt. The next normal attempt still checks its authority,
+provider discovery and capacity. Duplicate, malformed, conflicting
+and uncertain results retain their existing recovery state.
+[Cloudflare custom hostname status codes](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/reference/status-codes/custom-hostnames/)

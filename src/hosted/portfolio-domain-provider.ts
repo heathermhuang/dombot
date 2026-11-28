@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
 import { portfolioZoneCredentials } from './cloudflare-zone-credentials';
 
 export interface DnsInstruction {
@@ -75,6 +76,13 @@ export class PortfolioDomainProvider {
       );
     } catch {
       throw new DomainServiceError('provider-unavailable', method !== 'GET');
+    }
+    if (method === 'POST' && path === '/custom_hostnames' && !response.ok) {
+      const outcome = await readCloudflareCustomHostnameFailure(response);
+      throw new DomainServiceError(
+        'provider-unavailable',
+        outcome !== 'rejected',
+      );
     }
     if (method === 'DELETE' && response.status === 404) return { result: null };
     if (response.status === 404)

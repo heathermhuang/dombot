@@ -476,3 +476,8 @@ also governs Portfolio admission for unresolved Sales rows.
 The Sales controller owns exact hostname discovery and validates
 the retained provider ID before replacing it. Provider receipts,
 certificate attempts and routing updates use that current ID.
+
+The Cloudflare custom hostname outcome reader owns the evidence
+for definitive create rejection across Sales, Lander and
+Portfolio. Each controller still owns its exact durable intent
+and its normal retry or reconciliation path.

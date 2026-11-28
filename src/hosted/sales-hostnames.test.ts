@@ -1148,6 +1148,83 @@ it('keeps the fresh-plan path after detaching a previously active binding', asyn
 });
 
 it.each([
+  { label: 'quota refusal', status: 403, codes: [1405], retry: true },
+  { label: 'authentication refusal', status: 401, codes: [1005], retry: true },
+  { label: 'input refusal', status: 400, codes: [1407], retry: true },
+  { label: 'duplicate resource', status: 409, codes: [1406], retry: false },
+  {
+    label: 'mixed error codes',
+    status: 403,
+    codes: [1405, 1406],
+    retry: false,
+  },
+  { label: 'mismatched status', status: 429, codes: [1405], retry: false },
+  { label: 'upstream failure', status: 500, codes: [1405], retry: false },
+  {
+    label: 'contradictory receipt',
+    status: 403,
+    codes: [1405],
+    receipt: true,
+    retry: false,
+  },
+  { label: 'unstructured refusal', status: 403, codes: [], retry: false },
+])(
+  'allows exactly the safe Sales create retry after $label',
+  async ({ status, codes, receipt, retry }) => {
+    const hostname = 'fixture.example';
+    let attempts = 0;
+    const controller = new SalesHostnames(env(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        new URL(request.url).hostname === 'api.cloudflare.com' &&
+        request.method === 'POST' &&
+        ++attempts === 1
+      ) {
+        if (!codes.length)
+          return new Response('<html>access denied</html>', { status });
+        return Response.json(
+          {
+            success: false,
+            errors: codes.map((code) => ({ code })),
+            result: receipt ? { id: 'possibly-created' } : null,
+          },
+          { status },
+        );
+      }
+      return fetcher(request);
+    });
+    const plan = await controller.plan(workspace, listing, hostname, hostname);
+    challenge = plan.challenge;
+    const activate = () =>
+      controller.activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+        plan.challenge,
+        'published-fixture-revision',
+      );
+    await expect(activate()).rejects.toThrow('provider refused');
+    expect(
+      await db
+        .prepare(
+          "SELECT json_type(plan,'$.hostnameCreateIntent') AS intent FROM sales_hostnames WHERE hostname=?",
+        )
+        .bind(hostname)
+        .first(),
+    ).toEqual({ intent: retry ? null : 'text' });
+    if (retry)
+      await expect(activate()).resolves.toMatchObject({ status: 'active' });
+    else
+      await expect(activate()).rejects.toThrow(
+        'awaiting provider reconciliation',
+      );
+    expect(attempts).toBe(retry ? 2 : 1);
+  },
+);
+
+it.each([
   'confirmed absent',
   'unique replacement',
   'unqualified 404',

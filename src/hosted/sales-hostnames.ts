@@ -20,7 +20,7 @@ import {
   salesHostingTarget,
 } from './sales-hosting-provider';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
-import { readBoundedUtf8 } from '../shared/bounded-utf8';
+import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
 
 export interface HostBinding {
   hostname: string;
@@ -57,10 +57,6 @@ const pendingHostnameCreation =
   'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.';
 const detachedCreateReadbackKey = 'hostnameCreateDetachedReadback';
 const detachedCreateReadbackPath = '$.' + detachedCreateReadbackKey;
-const missingSalesHostnameReplySchema = z.object({
-  success: z.literal(false),
-  errors: z.tuple([z.object({ code: z.literal(1436) })]),
-});
 class SalesHostnameMissing extends Error {}
 
 function storedCreateIntent(plan: Record<string, unknown> | null) {
@@ -591,7 +587,7 @@ export class SalesHostnames {
       body: { ssl },
       // Keep normal polling if the request might have reached the provider.
       allowUnknownOutcome: true,
-      clearUnsentIntent: () =>
+      releaseIntent: () =>
         this.env.CONTROL_DB.prepare(
           "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND json_extract(plan,'$.dcvRecheckAt')=?",
         )
@@ -605,7 +601,7 @@ export class SalesHostnames {
     mutation?: {
       row: HostBinding;
       body: unknown;
-      clearUnsentIntent: () => Promise<unknown>;
+      releaseIntent: () => Promise<unknown>;
     } & (
       | { method: 'POST'; createIntent: string }
       | { method: 'PATCH'; allowUnknownOutcome: true }
@@ -620,7 +616,7 @@ export class SalesHostnames {
           mutation.method === 'POST' ? mutation.createIntent : undefined,
         );
     } catch (error) {
-      await mutation?.clearUnsentIntent();
+      await mutation?.releaseIntent();
       throw error;
     }
     try {
@@ -631,21 +627,19 @@ export class SalesHostnames {
         mutation?.method ?? 'GET',
         { body: mutation?.body },
       );
-      if (r.status === 404 && !mutation) {
-        const missing = await readBoundedUtf8(r.body, 8192)
-          .then(
-            (body) =>
-              missingSalesHostnameReplySchema.safeParse(JSON.parse(body))
-                .success,
-          )
-          .catch(() => false);
-        if (missing)
+      if (!r.ok || (!mutation && r.status !== 200)) {
+        const creation = mutation?.method === 'POST' && path === '';
+        const outcome =
+          creation || (r.status === 404 && !mutation)
+            ? await readCloudflareCustomHostnameFailure(r)
+            : 'unknown';
+        if (!mutation && outcome === 'missing')
           throw new SalesHostnameMissing(
             'Custom hostname provider no longer has the retained ID.',
           );
-      }
-      if (!r.ok || (!mutation && r.status !== 200))
+        if (creation && outcome === 'rejected') await mutation.releaseIntent();
         throw new Error('Custom hostname provider refused the request.');
+      }
       const result = (await r.json()) as {
         success?: boolean;
         result?: unknown;
@@ -734,7 +728,7 @@ export class SalesHostnames {
           settings: { min_tls_version: '1.2' },
         },
       },
-      clearUnsentIntent: () =>
+      releaseIntent: () =>
         db
           .prepare(
             `

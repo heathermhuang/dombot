@@ -526,6 +526,42 @@ describe('portfolio custom domains', () => {
     await controller.verify(workspace, hostname, plan.revision);
     expect(certificatePosts).toBe(1);
   });
+  it.each([
+    { status: 403, code: 1405, retry: true },
+    { status: 409, code: 1406, retry: false },
+  ])(
+    'uses hostname create evidence $status/$code for Portfolio retry',
+    async ({ status, code, retry }) => {
+      let attempts = 0;
+      const { controller, plan } = await planned(
+        new PortfolioDomains(env(), async (input, init) => {
+          const request =
+            input instanceof Request ? input : new Request(input, init);
+          if (
+            new URL(request.url).pathname.endsWith('/custom_hostnames') &&
+            request.method === 'POST' &&
+            ++attempts === 1
+          )
+            return Response.json(
+              { success: false, errors: [{ code }], result: null },
+              { status },
+            );
+          return fetcher(request);
+        }),
+      );
+      proof = true;
+      await expect(
+        controller.verify(workspace, hostname, plan.revision),
+      ).rejects.toBeInstanceOf(DomainServiceError);
+      expect((await controller.state(workspace)).domain!.status).toBe(
+        retry ? 'blocked' : 'needs-review',
+      );
+      await controller.verify(workspace, hostname, plan.revision);
+      expect(attempts).toBe(retry ? 2 : 1);
+      expect(certificatePosts).toBe(retry ? 1 : 0);
+    },
+  );
+
   it('only connects after the successful HTTPS visit, and removes the verification token from the URL', async () => {
     const { controller, domain } = await checking();
     expect(

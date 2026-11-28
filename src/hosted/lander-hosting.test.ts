@@ -237,6 +237,44 @@ it('reconciles its own uncertain provider creation by exact metadata instead of 
   await port.prepare(workspace, listing, domain, generation);
   expect(creates).toBe(2);
 });
+it.each([
+  { status: 403, code: 1405, retry: true },
+  { status: 409, code: 1406, retry: false },
+])(
+  'handles a Lander create response $status/$code without replaying uncertainty',
+  async ({ status, code, retry }) => {
+    let attempts = 0;
+    const port = new LanderHosting(environment(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        new URL(request.url).pathname.endsWith('/custom_hostnames') &&
+        request.method === 'POST' &&
+        ++attempts === 1
+      )
+        return Response.json(
+          { success: false, errors: [{ code }], result: null },
+          { status },
+        );
+      return fetcher(request);
+    });
+    const prepare = () => port.prepare(workspace, listing, domain, generation);
+    await expect(prepare()).rejects.toThrow();
+    expect(
+      await db
+        .prepare(
+          'SELECT connection_intent FROM sales_hostnames WHERE hostname=?',
+        )
+        .bind(domain)
+        .first(),
+    ).toEqual({ connection_intent: retry ? null : 'create-hostname' });
+    if (retry) await expect(prepare()).resolves.toHaveLength(2);
+    else await expect(prepare()).rejects.toThrow('unknown outcome');
+    expect(attempts).toBe(retry ? 3 : 1);
+    expect(creates).toBe(retry ? 2 : 0);
+  },
+);
+
 it('does not require unqualified premium metadata and holds uncorrelated unknown creates', async () => {
   const env = environment();
   env.LANDER_CUSTOM_METADATA_QUALIFIED = 'false';

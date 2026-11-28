@@ -2186,3 +2186,23 @@
   rejection and then restored quota. The same binding stayed
   held during empty readback. Definite rejection handling is
   the next boundary.
+
+## Definitive custom hostname creation rejection
+
+- Sales, Lander and Portfolio now classify Cloudflare custom
+  hostname failures through one bounded reader. Documented
+  input, authentication and entitlement rejection releases the
+  caller's exact creation intent or operation.
+- Workerd fixtures cover normal retry after quota, auth and
+  input refusal. Duplicate, malformed, conflicting, mismatched
+  status and uncertain upstream responses retain their
+  original readback or review path.
+- All 160 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 722 sources, 3,123 edges and
+  no cycles.
+- A separate Portfolio route probe received an unstructured
+  403, then verified that the controller sent a second route
+  create while the first outcome was unconfirmed. The route
+  endpoint contract is the next boundary.
