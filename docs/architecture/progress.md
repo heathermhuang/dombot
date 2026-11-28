@@ -1885,3 +1885,23 @@
   assets match `.131`, both migration streams are unchanged, and
   the graph has 717 sources, 3,101 edges and no runtime or type-inclusive
   cycles.
+
+## Active Lander approval in the publication transaction
+
+- A D1 fixture paused automatic publication while the job was moved
+  to restore. The previous implementation published anyway. Restore,
+  cancellation and lease expiry now stop the publication and preserve
+  the review, listing state and publication events.
+- An active approved job can still use the matching Sales review
+  after its original manual expiry. The job leaves that expiry intact,
+  and a different reviewed publication cannot use its authorization.
+- A separate local D1 probe held an ordinary publication in preparation
+  until its review expired. The commit still used its early timestamp
+  and published. Checking ordinary review expiry at commit is next.
+- Final Node 22 verification covered 93 files with 1,759 passes and one
+  default skip, including 109 native DNS tests and the expanded Sales
+  and publication matrix. Engine `.133` provenance, architecture,
+  lint, typecheck, D1 lineage, security, Relay, Demo, site and seven
+  Worker dry-runs passed. All four Web assets match `.132`. Both
+  migration streams are unchanged, and the graph has 717 sources,
+  3,101 import edges and no runtime or type-inclusive cycles.

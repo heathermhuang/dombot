@@ -540,6 +540,160 @@ describe('durable exact lander manifests and recovery', () => {
     },
     12000,
   );
+  it.each([
+    'restore during observation',
+    'cancel before commit',
+    'expire the lease before commit',
+  ] as const)(
+    'keeps an automatic publication uncommitted if another request can %s',
+    async (action) => {
+      const { id, work, review } = await prepared();
+      await jobs.approve(id, review.digest!);
+      const reviewRow = () =>
+        db
+          .prepare(
+            'SELECT r.id,r.consumed_at,r.receipt,r.expires_at FROM sales_reviews r JOIN sales_review_items i ON i.review_id=r.id WHERE i.listing_id=?',
+          )
+          .bind(work.listing)
+          .first();
+      const original = await reviewRow();
+      const originalListing = await store.get(work.listing);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const stop = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      let observations = 0;
+      let batches = 0;
+      const publicationDb = new Proxy(db, {
+        get(target, property) {
+          if (property === 'batch')
+            return async (statements: D1PreparedStatement[]) => {
+              if (action !== 'restore during observation' && ++batches === 1)
+                await stop();
+              return target.batch(statements);
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const reserve = vi.fn(async () => {});
+      const publicationStore = new SalesStore(
+        publicationDb,
+        store.cipher,
+        store.root,
+        reserve,
+      );
+      jobs = new LanderJobs(
+        publicationStore,
+        async () => {
+          if (action === 'restore during observation' && ++observations === 2)
+            await stop();
+          return observation();
+        },
+        fetcher,
+      );
+      const execution = tick();
+      try {
+        await Promise.race([
+          entered.promise,
+          execution.then(() => {
+            throw new Error(
+              'Expected publication preparation or commit to pause.',
+            );
+          }),
+        ]);
+        expect((await store.get(work.listing)).published).toBeNull();
+        const competitor = new LanderJobs(store, observation, fetcher);
+        if (action === 'restore during observation')
+          await competitor.restore(id);
+        else if (action === 'cancel before commit') await competitor.cancel(id);
+        else
+          await db
+            .prepare('UPDATE lander_items SET lease_until=1 WHERE job_id=?')
+            .bind(id)
+            .run();
+        release.resolve();
+        await execution;
+        expect(writes).toBe(0);
+        expect(await reviewRow()).toEqual(original);
+        expect(await store.get(work.listing)).toMatchObject({
+          published: null,
+          availability: originalListing.availability,
+          operationalRevision: originalListing.operationalRevision,
+        });
+        expect(
+          await db
+            .prepare(
+              "SELECT count(*) AS n FROM sales_events WHERE listing_id=? AND kind='publication'",
+            )
+            .bind(work.listing)
+            .first(),
+        ).toEqual({ n: 0 });
+        expect(reserve).toHaveBeenCalledTimes(
+          action === 'restore during observation' ? 0 : 1,
+        );
+        if (action === 'restore during observation')
+          expect((await competitor.get(id)).state).toBe('restoring');
+        if (action === 'cancel before commit')
+          expect((await competitor.get(id)).state).toBe('cancelled');
+      } finally {
+        release.resolve();
+        await Promise.allSettled([execution]);
+      }
+    },
+    12000,
+  );
+
+  it('uses the exact expired review for an active Lander approval without renewing its manual expiry', async () => {
+    const { id, work, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    const row = await db
+      .prepare('SELECT review_id FROM sales_review_items WHERE listing_id=?')
+      .bind(work.listing)
+      .first<{ review_id: string }>();
+    await db
+      .prepare('UPDATE sales_reviews SET expires_at=1 WHERE id=?')
+      .bind(row!.review_id)
+      .run();
+    await expect(store.publish(row!.review_id, observation)).rejects.toThrow(
+      /review expired/i,
+    );
+    await tick();
+    expect(writes).toBe(1);
+    expect((await store.get(work.listing)).published?.revision).toBe(
+      review.items[0].publication?.revision,
+    );
+    expect(
+      await db
+        .prepare('SELECT expires_at,consumed_at FROM sales_reviews WHERE id=?')
+        .bind(row!.review_id)
+        .first(),
+    ).toMatchObject({ expires_at: 1, consumed_at: expect.any(Number) });
+  });
+
+  it('rejects a Sales review for a different approved publication', async () => {
+    const { work } = await prepared();
+    const listing = await store.get(work.listing);
+    const row = await db
+      .prepare('SELECT review_id FROM sales_review_items WHERE listing_id=?')
+      .bind(work.listing)
+      .first<{ review_id: string }>();
+    const guard = vi.fn(() => []);
+    await expect(
+      store.publish(row!.review_id, observation, {
+        listingId: work.listing,
+        draftRevision: listing.revision,
+        publicationRevision: crypto.randomUUID(),
+        isCurrent: async () => true,
+        guard,
+      }),
+    ).rejects.toThrow(/review does not match Lander approval/i);
+    expect(guard).not.toHaveBeenCalled();
+    expect((await store.get(work.listing)).published).toBeNull();
+  });
+
   it('reconciles a timeout after submission without duplicate writes', async () => {
     const { id, review } = await prepared();
     await jobs.approve(id, review.digest!);

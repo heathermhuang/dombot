@@ -550,12 +550,11 @@ export class LanderJobs {
     if (!r) return;
     const p = await this.store.open(r.sealed, payloadSchema),
       j = await this.job(r.job_id);
+    const leaseQuery =
+      "SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND j.state IN ('preparing','running','restoring') AND j.state=?";
+    const leaseArgs = [r.job_id, r.ordinal, r.generation, lease, j.state];
     const readLease = () =>
-      this.store.db
-        .prepare(
-          'SELECT 1 FROM lander_items i JOIN lander_jobs j ON j.id=i.job_id JOIN lander_domain_locks l ON l.domain_hash=i.domain_hash AND l.job_id=i.job_id AND l.ordinal=i.ordinal AND l.generation=i.generation WHERE i.job_id=? AND i.ordinal=? AND i.generation=? AND i.lease=? AND i.lease_until>? AND j.state=?',
-        )
-        .bind(r.job_id, r.ordinal, r.generation, lease, Date.now(), j.state);
+      this.store.db.prepare(leaseQuery).bind(...leaseArgs);
     const leaseIsLive = () => r.lease_until > Date.now();
     const leaseGuard = new D1ReadGuard(this.store.db, readLease, leaseIsLive);
     const save = async (
@@ -1010,16 +1009,23 @@ export class LanderJobs {
           return;
         }
         if (plan.publicationReview && !saved.published) {
-          await fence();
-          // Durable approval leases only this exact parent-bound review.
-          // Publication still rechecks the projection, source and CAS guards.
-          await this.store.db
-            .prepare(
-              'UPDATE sales_reviews SET expires_at=? WHERE id=? AND consumed_at IS NULL',
-            )
-            .bind(Date.now() + 120000, plan.publicationReview)
-            .run();
-          await this.store.publish(plan.publicationReview, this.observe);
+          // Check the active parent and item approval in the Sales transaction.
+          const approvalQuery =
+            leaseQuery + ' AND i.listing_id=? AND i.digest=? AND j.digest=?';
+          const approvalArgs = [...leaseArgs, plan.listing, r.digest, j.digest];
+          const approval = new D1ReadGuard(
+            this.store.db,
+            () => this.store.db.prepare(approvalQuery).bind(...approvalArgs),
+            leaseIsLive,
+          );
+          await this.store.publish(plan.publicationReview, this.observe, {
+            listingId: plan.listing,
+            draftRevision: plan.revision,
+            publicationRevision: plan.publication.revision,
+            isCurrent: () => approval.isCurrent(),
+            guard: () =>
+              this.store.guard(`EXISTS(${approvalQuery})`, approvalArgs),
+          });
           saved = await this.store.get(plan.listing);
         }
         if (

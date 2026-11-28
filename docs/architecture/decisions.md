@@ -1372,3 +1372,16 @@ deadline still applies at handoff.
 Restore uses its existing retained plan and recovery authorization.
 Editing or pausing a page during forward admission stops the write
 with a publication diagnostic and clears its definitely unsent intent.
+
+## A120. Automatic publication commits under the active Lander approval
+
+The Lander job supplies its approved draft and publication revisions,
+item and parent digest, generation, phase and live lease to
+Sales publication. The Sales transaction checks that authority before
+updating the page, review receipt and dependent projections. The
+same authority is checked before handing a route reservation to the
+gateway.
+
+The running job can consume only its matching review. The manual
+review's expiry remains as originally stored. Existing Sales jobs and
+ordinary Sales publication retain their approval paths.

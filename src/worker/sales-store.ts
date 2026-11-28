@@ -52,6 +52,15 @@ export type SaleObserver = (
   draft: SaleDraft,
 ) => SaleObservation | Promise<SaleObservation>;
 export type SavedSale = SalesListing;
+export interface LanderPublicationApproval {
+  listingId: string;
+  draftRevision: string;
+  publicationRevision: string;
+  isCurrent(): Promise<boolean>;
+  guard(): D1PreparedStatement[];
+}
+type SalePublicationJob = string | LanderPublicationApproval;
+
 export class SalesStore {
   constructor(
     readonly db: D1Database,
@@ -471,21 +480,39 @@ export class SalesStore {
   async preparePublication(
     id: string,
     observe: SaleObserver,
-    jobId?: string,
+    job?: SalePublicationJob,
   ): Promise<{
     statements: D1PreparedStatement[];
     receipt: { id: string; revision: string; domain: string }[];
   }> {
+    const jobId = typeof job === 'string' ? job : undefined;
+    const approval = typeof job === 'object' ? job : undefined;
+    const requireApproval = async () => {
+      if (approval && !(await approval.isCurrent()))
+        throw conflict('The Lander approval changed. No page was published.');
+    };
     const row = await this.db
-      .prepare('SELECT receipt,expires_at FROM sales_reviews WHERE id=?')
+      .prepare('SELECT sealed,receipt,expires_at FROM sales_reviews WHERE id=?')
       .bind(id)
-      .first<{ receipt: string | null; expires_at: number }>();
+      .first<{ sealed: string; receipt: string | null; expires_at: number }>();
     if (row?.receipt) {
       const receipt = JSON.parse(row.receipt) as {
         id: string;
         revision: string;
         domain: string;
       }[];
+      if (approval) {
+        await requireApproval();
+        if (
+          receipt.length !== 1 ||
+          receipt[0].id !== approval.listingId ||
+          receipt[0].revision !== approval.publicationRevision
+        )
+          throw conflict(
+            'The publication receipt does not match Lander approval.',
+          );
+        return { statements: [], receipt };
+      }
       // Retry only repairs the exact currently committed revision; an old
       // receipt must never move a locator back from a newer publication.
       for (const item of receipt) {
@@ -499,9 +526,21 @@ export class SalesStore {
       }
       return { statements: [], receipt };
     }
-    const review = await this.review(id);
-    if (!row || row.expires_at <= Date.now())
+    if (!row) throw new SalesError('MISSING', 'Review not found.', 404);
+    const review = await this.open(row.sealed, salesReviewSchema);
+    if (approval) {
+      const [item] = review.items;
+      if (
+        review.items.length !== 1 ||
+        item.id !== approval.listingId ||
+        item.revision !== approval.draftRevision ||
+        item.after.revision !== approval.publicationRevision
+      )
+        throw conflict('The review does not match Lander approval.');
+      await requireApproval();
+    } else if (row.expires_at <= Date.now()) {
       throw conflict('This review expired. Review the latest changes.');
+    }
     const statements: D1PreparedStatement[] = [];
     const receipt = review.items.map((i) => ({
       id: i.id,
@@ -544,8 +583,10 @@ export class SalesStore {
       throw conflict('The shop changed. Review again.');
     statements.push(
       ...this.guard(
-        'EXISTS(SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND expires_at>?)',
-        [id, Date.now()],
+        approval
+          ? 'EXISTS(SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND sealed=?)'
+          : 'EXISTS(SELECT 1 FROM sales_reviews WHERE id=? AND consumed_at IS NULL AND expires_at>?)',
+        [id, approval ? row.sealed : Date.now()],
       ),
     );
     statements.push(
@@ -582,11 +623,14 @@ export class SalesStore {
       );
       if (JSON.stringify(current) !== JSON.stringify(item.after))
         throw conflict();
-      await this.reserveRoute?.({
-        domain: item.after.domain,
-        listing: item.id,
-        revision: item.after.revision,
-      });
+      if (this.reserveRoute) {
+        await requireApproval();
+        await this.reserveRoute({
+          domain: item.after.domain,
+          listing: item.id,
+          revision: item.after.revision,
+        });
+      }
       statements.push(
         ...this.guard(
           'EXISTS(SELECT 1 FROM sale_drafts WHERE id=? AND revision=? AND operational_revision=?)',
@@ -675,14 +719,17 @@ export class SalesStore {
         .prepare('UPDATE sales_reviews SET consumed_at=?,receipt=? WHERE id=?')
         .bind(Date.now(), JSON.stringify(receipt), id),
     );
-    return { statements, receipt };
+    return {
+      statements: approval ? [...approval.guard(), ...statements] : statements,
+      receipt,
+    };
   }
   async publish(
     id: string,
     observe: SaleObserver,
-    jobId?: string,
+    job?: SalePublicationJob,
   ): Promise<{ id: string; revision: string; domain: string }[]> {
-    const prepared = await this.preparePublication(id, observe, jobId);
+    const prepared = await this.preparePublication(id, observe, job);
     if (prepared.statements.length) await this.atomic(prepared.statements);
     return prepared.receipt;
   }

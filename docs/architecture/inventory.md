@@ -409,3 +409,7 @@ Forward Lander dispatch includes an approved Sales draft and publication
 projection. The Sales store owns the D1 listing predicate. The DNS
 storage adapter combines it with the job lease and connection checks.
 Restore continues to use the retained recovery record.
+
+Automatic Lander publication supplies its active approval to the Sales
+commit. The Lander job owns the evidence for its lease, phase and
+digests. Sales owns review matching, publication and receipt storage.
