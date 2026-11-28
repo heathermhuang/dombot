@@ -9,6 +9,7 @@ export const RENEWAL_DECISIONS_NAMESPACE = 'renewal-decisions';
 export const SYNC_MONITOR_NAMESPACE = 'sync-monitor';
 export const SYNC_DIAGNOSTICS_KEY = 'diagnostics';
 export const CREDENTIALS_NAMESPACE = 'registrar-credentials';
+export const REGISTRAR_ACCOUNTS_NAMESPACE = 'registrar-accounts';
 export const RENEWAL_PRICES_NAMESPACE = 'domain-prices';
 export const REGISTRAR_PORTFOLIO_NAMESPACE = 'registrar-domains';
 export const REGISTRAR_DETAIL_NAMESPACE = 'registrar-details';

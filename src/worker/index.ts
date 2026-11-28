@@ -1,3 +1,4 @@
+import { publishSelfHostedRegistrar } from './registrar-publication';
 import { acquireRenewalPricingLease } from './renewal-pricing-lease';
 import { configureNamecomTransferEvidence } from '../core/services/namecom-transfer-evidence';
 import { hasParkio } from './parkio-backup';
@@ -20,7 +21,7 @@ import {
 } from './login-rate-limit';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { delegatedMcpAuth } from '../shared/gateway-proof';
-import { ApiValidationError, invoke } from '../core/api';
+import { ApiValidationError, invoke, type ApiMethod } from '../core/api';
 import { MCP_PUBLIC_PATHS, createMcpRoutes } from '../core/mcp/routes';
 import { setAppIdentity } from '../core/app-info';
 import { stepRenewalPricing, syncAll } from '../core/services/auto-sync';
@@ -28,6 +29,7 @@ import { enableRateFetch } from '../core/services/exchange-rates';
 import { configureSyncDiagnostics } from '../core/services/sync-diagnostics';
 import {
   configureIncrementalRenewalPricing,
+  connectRegistrarAccount,
   getRenewalPricingStatus,
   getCachedPortfolio,
   getRegistrarMetadata,
@@ -519,6 +521,20 @@ app.post(
     } | null;
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
     try {
+      if (
+        name === 'connectRegistrarAccount' &&
+        c.env.DOMBOT_AUTH !== 'gateway'
+      ) {
+        const { raw } = await bootOnce(c.env);
+        const checked: ApiMethod<'connectRegistrarAccount'> = {
+          ...webApi.connectRegistrarAccount,
+          handler: (...args) =>
+            connectRegistrarAccount(...args, (publish) =>
+              publishSelfHostedRegistrar(raw, publish),
+            ),
+        };
+        entry = checked;
+      }
       if (name === 'exportData' || name === 'importData') {
         const cipher = await tenantDataCipher(
           parseRootSecret(c.env.DOMBOT_SECRET),

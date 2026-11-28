@@ -36,10 +36,31 @@ const UPSERT =
 /** Statements per `db.batch` call in `putMany`. */
 const PUT_BATCH_SIZE = 100;
 
+export class DocumentCollectionChanged extends Error {
+  constructor() {
+    super('The document collection changed before the batch was saved.');
+  }
+}
+
 export class D1DocStore implements DocStore {
   constructor(private readonly db: D1Database) {}
 
   private guardedScope?: { guard: WriteGuard; snapshot?: Map<string, string> };
+
+  private collectionScope?: { namespaces: ReadonlySet<string>; rows?: Row[] };
+
+  /** Compare collection membership and values from the next hydration. */
+  async withCollectionSnapshot<T>(
+    namespaces: readonly string[],
+    work: () => Promise<T>,
+  ): Promise<T> {
+    this.collectionScope = { namespaces: new Set(namespaces) };
+    try {
+      return await work();
+    } finally {
+      this.collectionScope = undefined;
+    }
+  }
 
   /** The Worker holds its request lock until this scope has drained writes. */
   async withWriteGuard<T>(
@@ -118,6 +139,45 @@ export class D1DocStore implements DocStore {
       key,
       value: JSON.stringify(value),
     }));
+    const collection = this.collectionScope;
+    if (collection) {
+      if (!collection.rows)
+        throw new Error('Collection writes require hydration.');
+      // Decide from one pre-write snapshot, including absent and added keys.
+      const result = await this.db
+        .prepare(
+          `WITH admission AS MATERIALIZED (
+          SELECT
+            (SELECT COUNT(*) FROM docs WHERE ns IN (SELECT value FROM json_each(?2)))
+              = json_array_length(?3)
+            AND NOT EXISTS (
+              SELECT 1 FROM json_each(?3) AS expected
+              WHERE (
+                SELECT value FROM docs
+                WHERE ns = json_extract(expected.value, '$.ns')
+                  AND key = json_extract(expected.value, '$.key')
+              ) IS NOT json_extract(expected.value, '$.value')
+            ) AS allowed
+        )
+        INSERT INTO docs (ns, key, value, updated_at)
+        SELECT json_extract(put.value, '$.ns'), json_extract(put.value, '$.key'),
+          json_extract(put.value, '$.value'), ?4
+        FROM json_each(?1) AS put, admission
+        WHERE admission.allowed
+        ON CONFLICT(ns, key) DO UPDATE SET
+          value = excluded.value, updated_at = excluded.updated_at
+        RETURNING key`,
+        )
+        .bind(
+          JSON.stringify(changes),
+          JSON.stringify([...collection.namespaces]),
+          JSON.stringify(collection.rows),
+          updatedAt,
+        )
+        .all();
+      if (!result.results.length) throw new DocumentCollectionChanged();
+      return;
+    }
     await this.guardedBatch(
       changes.map(({ ns, key, value }) => stmt.bind(ns, key, value, updatedAt)),
       changes,
@@ -188,6 +248,10 @@ export class D1DocStore implements DocStore {
     for (const r of results) {
       (out[r.ns] ??= {})[r.key] = JSON.parse(r.value) as unknown;
       snapshot?.set(documentId(r), r.value);
+    }
+    if (this.collectionScope) {
+      const scope = this.collectionScope;
+      scope.rows = results.filter(({ ns }) => scope.namespaces.has(ns));
     }
     if (this.guardedScope) this.guardedScope.snapshot = snapshot;
     return out;

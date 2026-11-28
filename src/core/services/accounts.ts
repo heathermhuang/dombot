@@ -4,6 +4,7 @@ import {
   type RegistrarCredentials,
 } from '@aoxborrow/registrar-client';
 import type { RegistrarAccount } from '../../shared/ipc';
+import { REGISTRAR_ACCOUNTS_NAMESPACE } from '../storage/names';
 import { Namespace } from '../storage/namespace';
 import {
   commitRegistrarCredentialsWithAccount,
@@ -19,7 +20,7 @@ import {
 // Default IDs deliberately equal legacy storage keys: no credential rewrite or
 // loss of cached domains, folders, manual prices, or disabled state on upgrade.
 const store = new Namespace<RegistrarAccount & { removed?: boolean }>(
-  'registrar-accounts',
+  REGISTRAR_ACCOUNTS_NAMESPACE,
 );
 
 export function listAccounts(): RegistrarAccount[] {

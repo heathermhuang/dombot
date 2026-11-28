@@ -209,3 +209,9 @@ The [registrar credential service](../../src/core/services/credentials.ts)
 owns normalization and ordering for both individual edits and the verified
 account publication batch. On atomic stores, account and credential
 visibility follows their shared durable commit.
+
+The [self-hosted registrar publisher](../../src/worker/registrar-publication.ts)
+uses the [D1 document store](../../src/worker/storage/d1-doc-store.ts)
+collection snapshot to enforce verified connection admission across
+isolates. The core owns displayed-label and credential identity rules.
+The Worker retains the API argument and result contracts.

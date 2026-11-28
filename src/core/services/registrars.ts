@@ -2167,6 +2167,9 @@ export async function connectRegistrarAccount(
   credentials: RegistrarCredentials,
   label?: string,
   useProxy = false,
+  publishChecked?: (
+    publish: () => Promise<RegistrarAccount>,
+  ) => Promise<RegistrarAccount>,
 ): Promise<ConnectRegistrarResult> {
   const provider = getRegistrarCatalog().find((r) => r.name === name);
   if (!provider) throw new Error('Unknown registrar.');
@@ -2238,7 +2241,7 @@ export async function connectRegistrarAccount(
   if (optionalFailure) return { success: false, message: optionalFailure };
   // Concurrent tests may both pass before either account exists. Recheck and
   // publish serially, while keeping network tests outside this short queue.
-  const account = await publishConnection(name, async () => {
+  const publish = () => {
     assertNotDuplicate();
     return createAccount(
       name,
@@ -2246,7 +2249,10 @@ export async function connectRegistrarAccount(
       clean,
       useProxy ? DEFAULT_PROXY_ID : undefined,
     );
-  });
+  };
+  const account = await publishConnection(name, () =>
+    publishChecked ? publishChecked(publish) : publish(),
+  );
   return { success: true, account };
 }
 

@@ -75,3 +75,27 @@ it('opens an existing tenant envelope and preserves its raw migration view', asy
   expect(await raw.get('settings', 'mcpEnabled')).not.toBe(true);
   expect(await store.get('settings', 'mcpEnabled')).toBe(true);
 });
+
+it('rejects a collection publication after a same-key change', async () => {
+  const reader = new D1DocStore(db);
+  const writer = new D1DocStore(db);
+  await writer.put('registrar-accounts', 'existing', { label: 'before' });
+
+  await expect(
+    reader.withCollectionSnapshot(['registrar-accounts'], async () => {
+      await reader.loadAll();
+      await writer.put('registrar-accounts', 'existing', { label: 'after' });
+      await reader.putBatch([
+        { ns: 'registrar-accounts', key: 'new', value: { label: 'Fixture' } },
+        { ns: 'registrar-credentials', key: 'new', value: { fixture: true } },
+      ]);
+    }),
+  ).rejects.toThrow(
+    'The document collection changed before the batch was saved.',
+  );
+
+  expect(await reader.list('registrar-accounts')).toEqual({
+    existing: { label: 'after' },
+  });
+  expect(await reader.list('registrar-credentials')).toEqual({});
+});

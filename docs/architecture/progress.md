@@ -952,3 +952,28 @@
   pairs. Two distinct connections also produced two pairs as expected.
   The next decision must preserve both admission predicates and the
   distinct-connection behavior.
+
+## Verified registrar connection admission across self-hosted Workers
+
+- Pinned credential identity, normalized display name and distinct
+  connection behavior at the authenticated API route. Both duplicate
+  cases passed through on the baseline. The D1 publication checks
+  durable account and credential collections and retries against a
+  fresh hydrate when another isolate commits first. Both duplicates
+  are rejected, and both distinct connections commit. Each provider
+  validates exactly once. A storage test verifies that a changed row
+  with the same key also rejects publication. The 128 targeted tests
+  passed with one default skip.
+- Broader Node 22 verification passed 292 tests with one default skip.
+  Typecheck, lint, architecture, changelog, security, Relay, Web, Demo,
+  site and seven Worker dry-runs passed with engine `.85`. All four
+  Web assets match `.84`. Both D1 migration streams have an empty diff.
+- The final default full regression passed 3,739 tests in 342 files
+  with two skips. The architecture graph reports zero static cycles
+  across 713 source files and 3,070 import edges. D1 lineage still
+  reports 41 computed preparation sites.
+- Probed the two separate manual label writers with a fixture barrier
+  after both Workers hydrated from shared D1. Concurrent blank-account
+  create and concurrent rename each returned two successes and stored
+  `Fixture` and `fixture`. This scopes the next mutation paths that
+  need the same durable display-name admission.

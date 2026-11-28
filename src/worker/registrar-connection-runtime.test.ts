@@ -1,15 +1,17 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
-import { expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import {
   CONNECTION_RESULT_CONTRACT,
   CONNECTION_RESULT_HEADER,
 } from '../shared/connection-contract';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
-it('publishes a verified connection and its credentials as one D1 write', async () => {
-  const origin = 'https://selfhost.example';
-  const password = 'synthetic-registrar-runtime-password';
+const origin = 'https://selfhost.example';
+const password = 'synthetic-registrar-runtime-password';
+let script: string;
+
+beforeAll(async () => {
   const bundled = await build({
     entryPoints: ['src/worker/index.ts'],
     bundle: true,
@@ -19,39 +21,53 @@ it('publishes a verified connection and its credentials as one D1 write', async 
     target: 'es2022',
     external: ['cloudflare:sockets'],
   });
+  script = bundled.outputFiles[0].text;
+}, 30_000);
+
+async function withFixture<T>(
+  exercise: (fixture: {
+    db: D1Database;
+    connect(
+      worker: 'one' | 'two',
+      key: string,
+      label: string,
+    ): Promise<Response>;
+    rows(): Promise<D1Result<{ ns: string; key: string }>>;
+    validations(): number;
+  }) => Promise<T>,
+  validate: (count: number) => Promise<void> = async () => {},
+): Promise<T> {
   let validations = 0;
   const runtime = new Miniflare(
     convertV4MiniflareOptions({
       cf: false,
-      workers: [
-        {
-          name: 'selfhost',
-          modules: true,
-          script: bundled.outputFiles[0].text,
-          d1Databases: { DB: 'registrar-connection-runtime' },
-          bindings: {
-            DOMBOT_AUTH: 'password',
-            DOMBOT_PASSWORD: password,
-            DOMBOT_SECRET: btoa(
-              String.fromCharCode(...new Uint8Array(32).fill(10)),
-            ),
-          },
-          serviceBindings: { ASSETS: () => new Response('synthetic assets') },
-          outboundService: (request: Request) => {
-            const url = new URL(request.url);
-            expect(url.origin).toBe('https://api.dynadot.com');
-            expect(url.pathname).toBe('/restful/v2/accounts/info');
-            expect(request.method).toBe('GET');
-            validations++;
-            return Response.json({ code: 200, data: { account_info: {} } });
-          },
+      workers: ['one', 'two'].map((name) => ({
+        name,
+        modules: true,
+        script,
+        d1Databases: { DB: 'registrar-connection-runtime' },
+        bindings: {
+          DOMBOT_AUTH: 'password',
+          DOMBOT_PASSWORD: password,
+          DOMBOT_SECRET: btoa(
+            String.fromCharCode(...new Uint8Array(32).fill(10)),
+          ),
         },
-      ],
+        serviceBindings: { ASSETS: () => new Response('synthetic assets') },
+        outboundService: async (request: Request) => {
+          const url = new URL(request.url);
+          expect(url.origin).toBe('https://api.dynadot.com');
+          expect(url.pathname).toBe('/restful/v2/accounts/info');
+          expect(request.method).toBe('GET');
+          await validate(++validations);
+          return Response.json({ code: 200, data: { account_info: {} } });
+        },
+      })),
     }),
   );
 
   try {
-    const db = await runtime.getD1Database('DB', 'selfhost');
+    const db = await runtime.getD1Database('DB', 'one');
     for (const name of readdirSync('migrations')
       .filter((file) => file.endsWith('.sql'))
       .sort())
@@ -60,9 +76,13 @@ it('publishes a verified connection and its credentials as one D1 write', async 
           .replace(/^--.*$/gm, '')
           .replace(/\n/g, ' '),
       );
-    const worker = await runtime.getWorker('selfhost');
-    const call = (path: string, body: unknown, cookie?: string) =>
-      worker.fetch(origin + path, {
+    const call = async (
+      name: 'one' | 'two',
+      path: string,
+      body: unknown,
+      cookie?: string,
+    ) =>
+      (await runtime.getWorker(name)).fetch(origin + path, {
         method: 'POST',
         headers: {
           Referer: origin + '/',
@@ -75,17 +95,18 @@ it('publishes a verified connection and its credentials as one D1 write', async 
         },
         body: JSON.stringify(body),
       });
-    const login = await call('/auth/login', { password });
+    const login = await call('one', '/auth/login', { password });
     expect(login.status, await login.clone().text()).toBe(200);
     const cookie = login.headers.get('set-cookie')!.split(';')[0];
-    const connect = () =>
+    const connect = (worker: 'one' | 'two', key: string, label: string) =>
       call(
+        worker,
         '/api/connectRegistrarAccount',
         {
           args: [
             'dynadot',
-            { apiKey: 'synthetic-key', apiSecret: 'synthetic-secret' },
-            'Fixture',
+            { apiKey: key, apiSecret: 'synthetic-secret' },
+            label,
           ],
         },
         cookie,
@@ -97,19 +118,32 @@ it('publishes a verified connection and its credentials as one D1 write', async 
         )
         .all<{ ns: string; key: string }>();
 
+    return await exercise({
+      db,
+      connect,
+      rows,
+      validations: () => validations,
+    });
+  } finally {
+    await runtime.dispose();
+  }
+}
+
+it('publishes a verified connection and its credentials as one D1 write', async () => {
+  await withFixture(async ({ db, connect, rows, validations }) => {
     await db.exec(
       "CREATE TRIGGER fixture_block_account BEFORE INSERT ON docs WHEN NEW.ns = 'registrar-accounts' BEGIN SELECT RAISE(ABORT, 'synthetic account failure'); END;",
     );
     await db.exec(
       "CREATE TRIGGER fixture_block_compensation BEFORE DELETE ON docs WHEN OLD.ns = 'registrar-credentials' BEGIN SELECT RAISE(ABORT, 'synthetic compensation failure'); END;",
     );
-    const failure = await connect();
+    const failure = await connect('one', 'synthetic-key', 'Fixture');
     expect(failure.status).toBe(500);
     await failure.body?.cancel();
     expect((await rows()).results).toEqual([]);
 
     await db.exec('DROP TRIGGER fixture_block_account');
-    const success = await connect();
+    const success = await connect('one', 'synthetic-key', 'Fixture');
     expect(success.status, await success.clone().text()).toBe(200);
     const { result } = await success.json<{
       result: { success: boolean; account: { id: string; label: string } };
@@ -122,8 +156,73 @@ it('publishes a verified connection and its credentials as one D1 write', async 
       { ns: 'registrar-accounts', key: result.account.id },
       { ns: 'registrar-credentials', key: result.account.id },
     ]);
-    expect(validations).toBe(2);
-  } finally {
-    await runtime.dispose();
-  }
+    expect(validations()).toBe(2);
+  });
 }, 30_000);
+
+it.each([
+  [
+    'credential identity',
+    'first-key',
+    'Distinct',
+    /credentials are already connected/,
+  ],
+  ['normalized label', 'second-key', 'fixture', /already named/],
+  ['distinct accounts', 'second-key', 'Distinct', null],
+] as const)(
+  'publishes concurrent verified connections with %s',
+  async (_fixture, otherKey, otherLabel, duplicate) => {
+    const firstValidation = Promise.withResolvers<void>();
+    const secondValidation = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ connect, rows, validations }) => {
+        const first = connect('one', 'first-key', 'Fixture');
+        let second: Promise<Response> | undefined;
+        try {
+          await Promise.race([
+            firstValidation.promise,
+            first.then(() => {
+              throw Error('first did not validate');
+            }),
+          ]);
+          second = connect('two', otherKey, otherLabel);
+          await Promise.race([
+            secondValidation.promise,
+            second.then(() => {
+              throw Error('second did not validate');
+            }),
+          ]);
+          finish.resolve();
+          const responses = await Promise.all([first, second]);
+          const statuses = responses.map((response) => response.status).sort();
+          expect(statuses).toEqual(duplicate ? [200, 500] : [200, 200]);
+          if (duplicate)
+            expect(
+              await responses
+                .find((response) => response.status === 500)!
+                .text(),
+            ).toMatch(duplicate);
+          const persisted = (await rows()).results;
+          const accounts = persisted
+            .filter(({ ns }) => ns === 'registrar-accounts')
+            .map(({ key }) => key);
+          const credentials = persisted
+            .filter(({ ns }) => ns === 'registrar-credentials')
+            .map(({ key }) => key);
+          expect(accounts).toHaveLength(duplicate ? 1 : 2);
+          expect(credentials.sort()).toEqual(accounts.sort());
+          expect(validations()).toBe(2);
+        } finally {
+          finish.resolve();
+          await Promise.allSettled(second ? [first, second] : [first]);
+        }
+      },
+      async (count) => {
+        (count === 1 ? firstValidation : secondValidation).resolve();
+        await finish.promise;
+      },
+    );
+  },
+  30_000,
+);

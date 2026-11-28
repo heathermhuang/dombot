@@ -830,3 +830,12 @@ per-account ordering and the encrypted layer seals before committing.
 The account ID comes from the prepared account write. Desktop storage
 retains the existing compensation path. Provider validation and label
 checks still precede publication.
+
+## A80. Verified self-hosted connections check durable collection membership
+
+Provider validation completes before publication. The publisher reloads
+the account and credential state and runs the existing duplicate
+predicates. D1 checks exact collection membership and persisted values
+in the same statement as the account and credential writes. A conflict
+retries the short publication phase against a newer snapshot. Hosted
+publication continues through the existing workspace coordinator.
