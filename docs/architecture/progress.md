@@ -1262,3 +1262,25 @@
   passed. The four packaged Web hashes match `.97`. Both migration
   streams have an empty diff. The graph has 713 sources, 3,074 import
   edges and zero cycles including types.
+
+## Confirmed market command cache projection
+
+- Shared-D1 regressions covered a listing after retirement, a listing and
+  delisting after credential replacement, and a local insert fault. All
+  four failed on the previous source. The confirmed provider results now
+  survive and the cache stays with its current connection. A second
+  batch after retirement is marked unsent.
+- Listing changes, asking-price pushes and relists, discounts and DNS
+  verification share the connection used for their provider calls.
+  Optional cache faults are handled by the projection and do not replace
+  confirmed outcomes. Required storage writes keep their flush behavior.
+- A synthetic market bulk job was queued before linked credentials
+  rotated. Advancing it began a provider write with the replacement key
+  and marked the job successful. The next scope is admission of queued
+  targets at dispatch, before a provider call begins.
+- Final local verification passed 978 Node 22 tests across 48 files,
+  with one default skip. Engine `.99` provenance, typecheck, lint,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. All packaged Web hashes match `.98`; the two migration streams
+  have an empty diff. The graph reports 713 sources, 3,075 import edges
+  and zero cycles including types.

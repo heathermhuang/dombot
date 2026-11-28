@@ -105,7 +105,7 @@ export interface NamespaceChange<Document extends DocChange = DocChange> {
   document: Document;
   stage(): (committed: boolean) => void;
   /** Uses ordinary optimistic namespace publication on single-writer hosts. */
-  write(): Promise<void>;
+  write(reportFailure?: boolean): Promise<void>;
 }
 
 export type NamespacePut = NamespaceChange<DocPut>;
@@ -138,18 +138,23 @@ export async function commitNamespacePuts(
 export async function commitNamespaceChangesIf<Document extends DocChange>(
   changes: readonly NamespaceChange<Document>[],
   commit: (documents: readonly Document[]) => Promise<boolean>,
+  reportFailure = true,
 ): Promise<boolean> {
   if (!changes.length) return true;
   const publications = changes.map((change) => change.stage());
-  return enqueue('document batch', async () => {
-    let committed = false;
-    try {
-      committed = await commit(changes.map((change) => change.document));
-      return committed;
-    } finally {
-      for (const publish of publications) publish(committed);
-    }
-  });
+  return enqueue(
+    'document batch',
+    async () => {
+      let committed = false;
+      try {
+        committed = await commit(changes.map((change) => change.document));
+        return committed;
+      } finally {
+        for (const publish of publications) publish(committed);
+      }
+    },
+    reportFailure,
+  );
 }
 
 export class Namespace<T> {
@@ -251,7 +256,7 @@ export class Namespace<T> {
   prepareSet(key: string, value: T): NamespacePut {
     return {
       document: { ns: this.name, key, value },
-      write: () => this.set(key, value),
+      write: (reportFailure) => this.scheduleSet(key, value, reportFailure),
       stage: () => {
         const finish = this.stagePublication(key);
         return (committed) =>
@@ -266,7 +271,7 @@ export class Namespace<T> {
   ): NamespaceChange<DocDelete> {
     return {
       document: { ns: this.name, key, delete: true },
-      write: () => this.delete(key, scope),
+      write: (reportFailure) => this.delete(key, scope, reportFailure),
       stage: () => {
         const finish = this.stagePublication(key);
         return (committed) =>
@@ -281,7 +286,7 @@ export class Namespace<T> {
   ): NamespaceChange<DocDelete> {
     return {
       document: { ns: this.name, key: prefix, delete: true, prefix: true },
-      write: () => this.deletePrefix(prefix, scope),
+      write: (reportFailure) => this.deletePrefix(prefix, scope, reportFailure),
       stage: () => {
         const entries = this.keysWithPrefix(prefix).map((key) => ({
           key,
@@ -393,12 +398,18 @@ export class Namespace<T> {
     );
   }
 
-  delete(key: string, scope: NamespaceDeleteScope = 'hydrated'): Promise<void> {
+  delete(
+    key: string,
+    scope: NamespaceDeleteScope = 'hydrated',
+    reportFailure?: boolean,
+  ): Promise<void> {
     const pending = this.pendingPuts.delete(key);
     if (!this.ensure().delete(key) && !pending && scope === 'hydrated')
       return Promise.resolve();
-    return enqueue(`${storageLogKey(this.name, key)} delete`, () =>
-      store.delete(this.name, key),
+    return enqueue(
+      `${storageLogKey(this.name, key)} delete`,
+      () => store.delete(this.name, key),
+      reportFailure,
     );
   }
 
@@ -406,21 +417,26 @@ export class Namespace<T> {
   async deletePrefix(
     prefix: string,
     scope: NamespaceDeleteScope,
+    reportFailure?: boolean,
   ): Promise<void> {
     const data = this.ensure();
     const matches = this.keysWithPrefix(prefix);
     const deletePrefix =
       scope === 'durable' ? store.deletePrefix?.bind(store) : undefined;
     if (!deletePrefix) {
-      await Promise.all(matches.map((key) => this.delete(key)));
+      await Promise.all(
+        matches.map((key) => this.delete(key, 'hydrated', reportFailure)),
+      );
       return;
     }
     for (const key of matches) {
       this.pendingPuts.delete(key);
       data.delete(key);
     }
-    await enqueue(`${this.name} delete by prefix`, () =>
-      deletePrefix(this.name, prefix),
+    await enqueue(
+      `${this.name} delete by prefix`,
+      () => deletePrefix(this.name, prefix),
+      reportFailure,
     );
   }
 

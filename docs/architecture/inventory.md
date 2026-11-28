@@ -275,3 +275,7 @@ rule in addition to the registrar and market account version checks.
 Full market sync and targeted listing refresh publish current caches
 through the market observation boundary. Sales and their domain events
 retain the history contract for responses already requested.
+
+Market listing commands also use the market observation boundary for
+their cache projection and follow-ups. The provider results retain their
+own outcome contract.

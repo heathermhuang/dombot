@@ -967,3 +967,13 @@ state share the publication rule. Verification metadata commits with the
 final state. Already requested sales can complete historical recording.
 Sale deduplication treats the current operation's account as the source of
 the new observation even if that account retired during the request.
+
+## A93. Market commands retain their starting connection for cache publication
+
+Listing writes, deletions and follow-ups capture one market connection
+before sending their first provider command. Cache puts and deletes use
+that same condition, with optional write-failure reporting. Confirmed
+provider results survive local cache faults and superseded connections.
+Later batches are marked unsent when the connection changes. Optional
+readback and relisting use the original condition too. The queued-job
+boundary is tracked separately from a command already in progress.

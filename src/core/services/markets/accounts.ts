@@ -199,7 +199,10 @@ export function prepareMarketSyncState(id: string, state: MarketSyncState) {
 
 export interface MarketObservation {
   isCurrent(): Promise<boolean>;
-  publish(changes: readonly NamespaceChange[]): Promise<boolean>;
+  publish(
+    changes: readonly NamespaceChange[],
+    onFailure?: (error: unknown) => void,
+  ): Promise<boolean>;
 }
 
 /** Fence cache observations with the account and the credentials that fetched them. */
@@ -231,25 +234,35 @@ export async function captureMarketObservation(
     localCurrent() && (!condition || (await condition.isCurrent()));
   return {
     isCurrent,
-    async publish(changes) {
-      if (!changes.length) return isCurrent();
-      if (!condition) {
-        if (!localCurrent()) return false;
-        await Promise.all(changes.map((change) => change.write()));
+    async publish(changes, onFailure) {
+      const reportFailure = !onFailure;
+      try {
+        if (!changes.length) return await isCurrent();
+        if (!condition) {
+          if (!localCurrent()) return false;
+          await Promise.all(
+            changes.map((change) => change.write(reportFailure)),
+          );
+          return true;
+        }
+        // A large portfolio publishes bounded batches. Every batch rechecks the connection.
+        for (let offset = 0; offset < changes.length; offset += 50) {
+          if (
+            !localCurrent() ||
+            !(await commitNamespaceChangesIf(
+              changes.slice(offset, offset + 50),
+              condition.commit,
+              reportFailure,
+            ))
+          )
+            return false;
+        }
         return true;
+      } catch (error) {
+        if (!onFailure) throw error;
+        onFailure(error);
+        return false;
       }
-      // A large portfolio publishes bounded batches. Every batch rechecks the connection.
-      for (let offset = 0; offset < changes.length; offset += 50) {
-        if (
-          !localCurrent() ||
-          !(await commitNamespaceChangesIf(
-            changes.slice(offset, offset + 50),
-            condition.commit,
-          ))
-        )
-          return false;
-      }
-      return true;
     },
   };
 }

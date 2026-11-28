@@ -77,7 +77,8 @@ async function withFixture<T>(
       | 'registry'
       | 'domain control'
       | 'account listings'
-      | 'market listing',
+      | 'market listing'
+      | 'market write',
   ) => Promise<boolean | void> = async () => {},
 ): Promise<T> {
   let validations = 0;
@@ -203,6 +204,19 @@ async function withFixture<T>(
             });
           }
           expect(url.origin).toBe('https://api.dynadot.com');
+          if (url.pathname === '/restful/v2/domains/fixture.ai')
+            return Response.json({
+              code: 200,
+              data: { domain_name: 'fixture.ai' },
+            });
+          if (
+            url.pathname ===
+            '/restful/v2/aftermarkets/domains/fixture.ai/for_sales'
+          ) {
+            expect(request.method).toBe('PUT');
+            await beforeFollowup('market write');
+            return Response.json({ code: 200, data: {} });
+          }
           if (url.pathname === '/restful/v2/domains') {
             await validate(++validations);
             const forSale = (await beforeFollowup('account listings')) === true;
@@ -2047,4 +2061,137 @@ it.each([
     );
   },
   20000,
+);
+
+it.each([
+  'retire after list',
+  'rotate after list',
+  'rotate after delist',
+  'cache write fault',
+] as const)(
+  'preserves the confirmed market result without stale cache changes during %s',
+  async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sends = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const creds = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          'dynadot',
+        ]);
+        expect(creds.status).toBe(200);
+        await creds.body?.cancel();
+        const started = await api('one', 'connectMarketAccount', [
+          'dynadot',
+          {},
+          'Fixture',
+          'dynadot',
+        ]);
+        expect(started.status).toBe(200);
+        const {
+          result: [account],
+        } = await started.json<{ result: { id: string }[] }>();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const key = account.id + ':fixture.ai';
+        const newerListing = {
+          accountId: account.id,
+          market: 'dynadot',
+          name: 'fixture.ai',
+          status: 'active',
+          forSale: true,
+          price: '98',
+          currency: 'USD',
+        };
+        if (action === 'rotate after delist') {
+          await store.put('market-listings', key, {
+            ...newerListing,
+            price: '57',
+          });
+        }
+        const listingChange = {
+          name: 'fixture.ai',
+          price: '57',
+          buyNow: true,
+          forSale: true,
+          currency: 'USD',
+        };
+        const write =
+          action === 'rotate after delist'
+            ? api('one', 'deleteMarketListings', [account.id, ['fixture.ai']])
+            : api('one', 'writeMarketListings', [
+                account.id,
+                action === 'retire after list'
+                  ? [listingChange, { ...listingChange, name: 'later.ai' }]
+                  : [listingChange],
+              ]);
+        let cacheFault = false;
+        try {
+          await Promise.race([
+            entered.promise,
+            write.then(async (response) => {
+              throw Error(
+                'Expected a fake provider write: ' +
+                  (await response.clone().text()).slice(0, 250),
+              );
+            }),
+          ]);
+          if (action === 'retire after list') {
+            const retired = await api('two', 'removeRegistrarAccount', [
+              'dynadot',
+            ]);
+            expect(retired.status).toBe(200);
+            await retired.body?.cancel();
+          } else if (action.startsWith('rotate')) {
+            const saved = await api('two', 'saveRegistrarCredentials', [
+              'dynadot',
+              { apiKey: 'next-synthetic', apiSecret: 'synthetic' },
+              'dynadot',
+            ]);
+            expect(saved.status).toBe(200);
+            await saved.body?.cancel();
+            await store.put('market-listings', key, newerListing);
+          } else {
+            await db.exec(
+              "CREATE TRIGGER fail_market_cache BEFORE INSERT ON docs WHEN NEW.ns='market-listings' BEGIN SELECT RAISE(ABORT, 'synthetic cache write fault'); END",
+            );
+            cacheFault = true;
+          }
+          release.resolve();
+          const completed = await write;
+          expect(completed.status).toBe(200);
+          const { result } = await completed.json<{ result: unknown[] }>();
+          expect(result).toMatchObject(
+            action === 'retire after list'
+              ? [
+                  { ok: true },
+                  { name: 'later.ai', ok: false, error: { code: 'NOT_SENT' } },
+                ]
+              : [{ ok: true }],
+          );
+          expect(sends).toBe(1);
+          expect(await store.get('market-listings', key)).toEqual(
+            action.startsWith('rotate') ? newerListing : null,
+          );
+        } finally {
+          release.resolve();
+          await Promise.allSettled([write]);
+          if (cacheFault) await db.exec('DROP TRIGGER fail_market_cache');
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read !== 'market write') return;
+        sends++;
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20_000,
 );

@@ -127,9 +127,17 @@ export function putMarketListings(
   accountId: string,
   saved: readonly MarketListing[],
 ): void {
-  if (saved.length) {
-    void listings.setMany(saved.map((l) => [`${accountId}:${l.name}`, l]));
-  }
+  for (const change of prepareMarketListingWrites(accountId, saved))
+    void change.write();
+}
+
+export function prepareMarketListingWrites(
+  accountId: string,
+  saved: readonly MarketListing[],
+) {
+  return saved.map((listing) =>
+    listings.prepareSet(`${accountId}:${listing.name}`, listing),
+  );
 }
 
 /**
@@ -187,11 +195,11 @@ export async function refreshMarketListings(
 }
 
 /** Drop listings a market confirmed it delisted. */
-export function dropMarketListings(
+export function prepareMarketListingRemoval(
   accountId: string,
   names: readonly string[],
-): void {
-  for (const name of names) void listings.delete(`${accountId}:${name}`);
+) {
+  return names.map((name) => listings.prepareDelete(`${accountId}:${name}`));
 }
 
 /** One stored sale by account and id. */
