@@ -526,3 +526,8 @@ predicate used at approval, hosted work and DNS dispatch. The
 sealed Sales review owns the operation revision for first
 publication. A shared matcher ties it to the reviewed listing,
 draft and publication for both the D1 lookup and publication.
+
+The Sales store owns reconciliation of the approved source with
+current provider evidence. The D1 write compares the observed
+listing state and control expiry. Legacy rows without an approved
+source compare the fallback draft revision as well.

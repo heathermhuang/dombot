@@ -1761,3 +1761,18 @@ reading each approval page as a batch.
 The forward rules also apply to certificate re-review and the
 private publication transaction. Restore keeps its existing
 authority and can run before migration `0017` is installed.
+
+## A145. Sales reconciliation commits against its observed state
+
+Reconciliation reads the approved source revision, availability,
+operational revision and control expiry before observing a listing.
+It writes the result only while those values still match. Publishing
+rotates the operational revision, and a control renewal can advance
+the expiry while keeping the revision stable. The same comparison
+therefore protects both writers.
+
+When the listing has no retained approved source, reconciliation
+uses the legacy draft and also checks its revision. Private edits
+still leave the approved source authoritative when it exists.
+A displaced observation is dropped without replaying its request-local
+provider evidence.

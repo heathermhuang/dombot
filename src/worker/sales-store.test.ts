@@ -2362,6 +2362,118 @@ describe('source maintenance, transactions and honest measurements', () => {
     await store.reconcile(observe, [draft.domain]);
     expect(await readPublicSale(db, draft.domain)).toBeNull();
   });
+  it('leaves a replacement publication available when observation of its predecessor finishes later', async () => {
+    const page = await live();
+    const initial = await store.get(page.id);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reconciling = store.reconcile(async () => {
+      entered.resolve();
+      await release.promise;
+      return { ...observation(), available: false };
+    }, [page.domain]);
+    try {
+      await entered.promise;
+      const revision = await store.save(
+        { ...initial.draft, description: 'Replacement terms' },
+        initial.revision,
+      );
+      const review = await store.prepare(
+        [{ id: page.id, revision }],
+        observation,
+      );
+      const [receipt] = await store.publish(review.id, observation);
+      const replacement = await store.get(page.id);
+      expect(replacement.published?.revision).toBe(receipt.revision);
+      expect(replacement.published?.revision).not.toBe(page.revision);
+      expect(replacement.availability).toBe('available');
+      release.resolve();
+      await reconciling;
+      expect(await store.get(page.id)).toEqual(replacement);
+      expect((await readPublicSale(db, page.domain))?.revision).toBe(
+        receipt.revision,
+      );
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reconciling]);
+    }
+  });
+  it('keeps a newer control renewal when an earlier renewal finishes later', async () => {
+    const page = await live();
+    const readControl = () =>
+      db
+        .prepare(
+          'SELECT control_expires_at,operational_revision FROM sale_drafts WHERE id=?',
+        )
+        .bind(page.id)
+        .first<{ control_expires_at: number; operational_revision: string }>();
+    const initial = (await readControl())!;
+    const earlier = initial.control_expires_at + 1000;
+    const newer = earlier + 1000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reconciling = store.reconcile(async () => {
+      entered.resolve();
+      await release.promise;
+      return { ...observation(), controlExpiresAt: earlier };
+    }, [page.domain]);
+    try {
+      await entered.promise;
+      await store.reconcile(
+        () => ({ ...observation(), controlExpiresAt: newer }),
+        [page.domain],
+      );
+      const renewed = { ...initial, control_expires_at: newer };
+      expect(await readControl()).toEqual(renewed);
+      release.resolve();
+      await reconciling;
+      expect(await readControl()).toEqual(renewed);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reconciling]);
+    }
+  });
+  it.each(['approved source', 'legacy draft fallback'] as const)(
+    'keeps the reconciliation tied to the %s when a draft is edited',
+    async (source) => {
+      const page = await live();
+      const initial = await store.get(page.id);
+      if (source === 'legacy draft fallback')
+        await db
+          .prepare('DELETE FROM sale_public_sources WHERE listing_id=?')
+          .bind(page.id)
+          .run();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const reconciling = store.reconcile(
+        async (observed) => {
+          expect(observed.description).toBe(initial.draft.description);
+          entered.resolve();
+          await release.promise;
+          return { ...observation(), available: false };
+        },
+        [page.domain],
+      );
+      try {
+        await Promise.race([entered.promise, reconciling]);
+        const revision = await store.save(
+          { ...initial.draft, description: 'Private edit' },
+          initial.revision,
+        );
+        release.resolve();
+        await reconciling;
+        const current = await store.get(page.id);
+        expect(current.revision).toBe(revision);
+        expect(current.published?.revision).toBe(page.revision);
+        expect(current.availability).toBe(
+          source === 'approved source' ? 'ownership-uncertain' : 'available',
+        );
+      } finally {
+        release.resolve();
+        await Promise.allSettled([reconciling]);
+      }
+    },
+  );
   it('does not enable an unapproved inquiry when stale offer-only terms have no provider destination', async () => {
     const draft = {
       ...emptySale('offer-only.io', sourcePriceFingerprint(price)),

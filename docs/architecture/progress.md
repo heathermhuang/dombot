@@ -2418,3 +2418,24 @@
   reconciliation writes after a replacement publication and
   after a newer control renewal. Both follow the same runtime
   reconciliation owner and are in the work queue.
+
+## Sales reconciliation compares the state it observed
+
+- The D1 update matches the approved source, availability,
+  operational revision and control expiry captured before the
+  provider observation. A legacy row without an approved
+  source also matches its draft revision. A stale observation
+  leaves the newer state intact.
+- All 68 Sales tests passed. They cover replacement publication,
+  delayed renewal, private editing with a separate approved
+  source, and private editing with a legacy draft fallback.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.145` provenance, seven Worker dry-runs, Demo and
+  site passed. The four packaged Web assets match `.144`.
+  The graph has 723 sources, 3,128 edges and no cycles. The
+  full Node 22 matrix passed 4,110 tests in 347 files with
+  two skips.
+- Two signed tenant fixtures accepted a control renewal and a
+  revocation for a stale-price page. The public page retained
+  the preceding expiry in both cases, including after revocation.
+  The work queue records that separate control-state issue.

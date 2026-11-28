@@ -923,21 +923,25 @@ export class SalesStore {
       if (!hashes.length) continue;
       const rows = await this.db
         .prepare(
-          `SELECT d.id,d.sealed,d.availability,s.sealed AS source FROM sale_drafts d LEFT JOIN sale_public_sources s ON s.listing_id=d.id WHERE d.availability IN ('available','source-stale') AND d.domain_hash IN (${hashes.map(() => '?').join(',')})`,
+          `SELECT d.id,d.revision,d.availability,d.operational_revision,d.control_expires_at,
+             s.revision AS source_revision,COALESCE(s.sealed,d.sealed) AS source
+           FROM sale_drafts d LEFT JOIN sale_public_sources s ON s.listing_id=d.id
+           WHERE d.availability IN ('available','source-stale')
+             AND d.domain_hash IN (${hashes.map(() => '?').join(',')})`,
         )
         .bind(...hashes)
         .all<{
           id: string;
-          sealed: string;
+          revision: string;
           availability: string;
-          source: string | null;
+          operational_revision: string;
+          control_expires_at: number;
+          source_revision: string | null;
+          source: string;
         }>();
       for (const row of rows.results) {
         // Editing an unpublished draft cannot replace the approved source contract.
-        const approved = await this.open(
-            row.source ?? row.sealed,
-            saleDraftSchema,
-          ),
+        const approved = await this.open(row.source, saleDraftSchema),
           o = await observe(approved);
         let state = row.availability;
         if (o.transactionState === 'completed') state = 'sold';
@@ -960,9 +964,15 @@ export class SalesStore {
           approved.priceSource.fingerprint !== sourcePriceFingerprint(o.price)
         )
           state = 'source-stale';
+        // Observation may await provider evidence. A newer publication or
+        // control renewal owns its state even when the availability matches.
         await this.db
           .prepare(
-            'UPDATE sale_drafts SET availability=?,control_expires_at=?,operational_revision=CASE WHEN availability=? THEN operational_revision ELSE ? END WHERE id=? AND availability=?',
+            `UPDATE sale_drafts SET availability=?,control_expires_at=?,
+               operational_revision=CASE WHEN availability=? THEN operational_revision ELSE ? END
+             WHERE id=? AND availability=? AND operational_revision=? AND control_expires_at=?
+               AND (SELECT revision FROM sale_public_sources WHERE listing_id=sale_drafts.id) IS ?
+               AND (? IS NOT NULL OR revision=?)`,
           )
           .bind(
             state,
@@ -971,6 +981,11 @@ export class SalesStore {
             crypto.randomUUID(),
             row.id,
             row.availability,
+            row.operational_revision,
+            row.control_expires_at,
+            row.source_revision,
+            row.source_revision,
+            row.revision,
           )
           .run();
       }
