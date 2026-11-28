@@ -158,11 +158,15 @@ export function createDynadotFetch(
   send: typeof globalThis.fetch,
   pricingContext?: DynadotPricingContext,
   limiter?: RateLimiter,
-): typeof globalThis.fetch {
+) {
   let pending: Promise<Response> | null = null;
   let nextAt = 0;
   let limitedUntil = 0;
-  return (input, init) => {
+  const dispatch = (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+    admit?: () => Promise<void>,
+  ): Promise<Response> => {
     const run = async (): Promise<Response> => {
       const signal = init?.signal;
       signal?.throwIfAborted();
@@ -192,6 +196,8 @@ export function createDynadotFetch(
           },
         });
       await pause(nextAt - Date.now(), signal);
+      if (admit) await admit();
+      signal?.throwIfAborted();
       nextAt = Date.now() + SPACING_MS;
       const response = await send(input, init);
       const headers = new Headers(response.headers);
@@ -334,4 +340,10 @@ export function createDynadotFetch(
     void result.then(clear, clear);
     return result;
   };
+  const fetch: typeof globalThis.fetch = (input, init) => dispatch(input, init);
+  return Object.assign(fetch, {
+    withAdmission(admit: () => Promise<void>): typeof globalThis.fetch {
+      return (input, init) => dispatch(input, init, admit);
+    },
+  });
 }

@@ -25,6 +25,7 @@ import {
   checkRegistrarAvailability,
   getRegistrarMetadata,
   registerDomainCached,
+  transferDomainIn,
   registrarNames,
   setRegistrarEnabledCached,
   getRenewalPriceLive,
@@ -1292,12 +1293,7 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain, input }) =>
         cachedWrite(() =>
-          registerDomainCached(
-            registrar,
-            domain,
-            input,
-            resolveAccount(registrar, accountId).id,
-          ),
+          registerDomainCached(registrar, domain, input, accountId),
         ),
     );
 
@@ -1317,10 +1313,7 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain, input }) =>
         jsonToolResult(
-          await getRegistrarClient(registrar, accountId).transferIn(
-            domain,
-            input,
-          ),
+          await transferDomainIn(registrar, domain, input, accountId),
         ),
     );
 

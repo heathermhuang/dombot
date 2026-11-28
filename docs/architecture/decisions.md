@@ -1125,3 +1125,18 @@ currency-specific decimal and preserves the no-fee response. MCP retains
 the provider pricing shape and the existing batch bound. Revoked reads
 return errors. This keeps provider responses distinct from missing
 pricing or an empty availability result.
+
+## A104. Paid operations authorize each SDK send on the captured connection
+
+Registration, transfer-in and renewal share one sender. It checks
+the selected and enabled connection at invocation and again before
+each SDK request leaves the tenant transport. A connection change
+also stops the remainder of a multi-request provider call, including
+a paid request after a successful pricing preflight.
+
+The request uses the original direct or fixed-proxy transport. The
+Dynadot scoped fetch shares the existing lane and runs its check after
+pacing. Provider retry classification stays with the SDK. A confirmed
+receipt stays valid after a later account change. Registration's
+optional inventory refresh uses the original connection and drains
+its writes without changing the registrar receipt if storage fails.

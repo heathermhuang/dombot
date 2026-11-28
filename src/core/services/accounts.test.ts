@@ -425,7 +425,10 @@ describe('multi-account storage, routing and portable migration', () => {
     expect(fakes.providers.get('company')!.renewDomain).toHaveBeenCalledWith(
       'company.com',
       2,
-      expect.objectContaining({ signal: undefined }),
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        fetch: expect.any(Function),
+      }),
     );
     expect(fakes.providers.get('personal')!.renewDomain).not.toHaveBeenCalled();
     expect(

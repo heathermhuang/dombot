@@ -1516,3 +1516,26 @@
   dry-runs passed. All four Web assets match `.114`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,077
   import edges and no runtime or type-inclusive cycles.
+
+## Durable dispatch admission for paid registrar operations
+
+- The MCP spend-permission route and real Name.com SDK were
+  exercised with synthetic transport. A durable disable before the
+  request stops it; a disable or credential rotation during preflight
+  prevents the paid send. This includes renewal, which also has a
+  pricing preflight.
+- Payment acceptance after disablement remains visible. Synthetic
+  ambiguous registrar replies made one paid request and returned
+  an outcome-unknown message. A failed inventory write after acceptance
+  preserves the receipt. The Dynadot scoped fetch checks authority
+  after waiting in the original pacing lane.
+- A separate MCP fixture ran the direct DNS tool with a stale hydrated
+  account view. The synthetic provider received one write after the
+  disable and one history event was recorded. DNS and contact
+  control admission remain next.
+- Final Node 22 verification passed 1,163 tests across 59 files with
+  one default skip. Engine `.116` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.115`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,077
+  import edges and no runtime or type-inclusive cycles.

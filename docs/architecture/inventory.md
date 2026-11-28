@@ -330,3 +330,8 @@ preflight and authorization codes use the same response check.
 The registrar service owns the connection reader for domain controls,
 registration quotes, MCP pricing and availability. The MCP transport
 keeps input bounds and the registration quote owner keeps fee formatting.
+
+The registrar service owns the paid sender for registration, transfer-in
+and renewal. The cached connection keeps routing, scoped send admission
+and pacing together. The registrar receipt is authoritative while
+optional post-registration inventory refresh uses the captured connection.

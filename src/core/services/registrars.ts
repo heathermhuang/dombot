@@ -26,6 +26,7 @@ import { getImportedDomains } from './imported-domains';
 import {
   AbortError,
   NotImplementedError,
+  OutcomeUnknownError,
   RateLimitError,
   RegistrarError,
   RegistrarClient,
@@ -39,6 +40,7 @@ import {
   type RegistrarName,
   type RequestOptions,
   type SetPrivacyOptions,
+  type TransferDomainInput,
 } from '@aoxborrow/registrar-client';
 import {
   accountById,
@@ -309,7 +311,13 @@ function qualifiedDomainDates<T extends Partial<Domain>>(
 }
 
 // Cache one client per account so we don't rebuild it on every call.
-const clients = new Map<string, RegistrarClient>();
+type RegistrarFetchScope = (admit: () => Promise<void>) => typeof fetch;
+interface ConnectedRegistrarClient {
+  client: RegistrarClient;
+  fingerprint: string;
+  scopedFetch?: RegistrarFetchScope;
+}
+const clients = new Map<string, ConnectedRegistrarClient>();
 type InventorySyncOutcome = 'discarded' | RegistrarObservation | undefined;
 const inventoryInFlight = new Map<string, Promise<InventorySyncOutcome>>();
 
@@ -616,36 +624,45 @@ function buildProvider(
   credentials: RegistrarCredentials,
   accountId: string,
   proxy: ProxyRoute | null,
-): Registrar {
-  if (factory) return factory(name, credentials, accountId);
-  const wrapFetch =
-    name === 'dynadot'
-      ? (send: typeof globalThis.fetch) =>
-          createDynadotFetch(
-            send,
-            {
-              accountId,
-              apiKey: credentials.apiKey ?? '',
-              routeKey: JSON.stringify(proxy),
-            },
-            dynadotLimiter(accountId),
-          )
-      : undefined;
-  return proxy
+): { provider: Registrar; scopedFetch?: RegistrarFetchScope } {
+  if (factory) return { provider: factory(name, credentials, accountId) };
+  let scopedFetch: RegistrarFetchScope | undefined;
+  const wrapFetch = (send: typeof globalThis.fetch) => {
+    if (name === 'dynadot') {
+      const paced = createDynadotFetch(
+        send,
+        {
+          accountId,
+          apiKey: credentials.apiKey ?? '',
+          routeKey: JSON.stringify(proxy),
+        },
+        dynadotLimiter(accountId),
+      );
+      scopedFetch = paced.withAdmission;
+      return paced;
+    }
+    scopedFetch = (admit) => async (input, init) => {
+      await admit();
+      init?.signal?.throwIfAborted();
+      return send(input, init);
+    };
+    return send;
+  };
+  const directFetch = proxy
+    ? undefined
+    : wrapFetch((input, init) => globalThis.fetch(input, init));
+  const provider = proxy
     ? createProxiedRegistrar(name, credentials, proxy, wrapFetch)
     : createRegistrationAwareRegistrar(name, credentials, {
         timeout: API_TIMEOUT_MS,
-        ...(wrapFetch
-          ? { fetch: wrapFetch(globalThis.fetch.bind(globalThis)) }
-          : {}),
+        ...(name === 'dynadot' ? { fetch: directFetch } : {}),
       });
+  return { provider, scopedFetch };
 }
-const clientCredentials = new Map<string, string>();
 const generations = new Map<string, number>();
 function invalidateAccount(id: string): void {
   inventoryInFlight.delete(id);
   clients.delete(id);
-  clientCredentials.delete(id);
   generations.set(id, (generations.get(id) ?? 0) + 1);
 }
 
@@ -915,6 +932,13 @@ export function getRegistrarClient(
   name: RegistrarName,
   accountId?: string,
 ): RegistrarClient {
+  return connectedRegistrar(name, accountId).client;
+}
+
+function connectedRegistrar(
+  name: RegistrarName,
+  accountId?: string,
+): ConnectedRegistrarClient {
   const account = resolveAccount(name, accountId);
   requireActive(account);
   const credentials = resolveCredentials(name, account.id);
@@ -925,21 +949,21 @@ export function getRegistrarClient(
   const fingerprint =
     JSON.stringify(credentials) +
     (proxy ? `|proxy:${proxy.url}|${proxy.ip}` : '');
-  const previousFingerprint = clientCredentials.get(account.id);
-  if (previousFingerprint !== undefined && previousFingerprint !== fingerprint)
-    invalidateAccount(account.id);
-  let client = clients.get(account.id);
-  if (!client) {
-    client = new RegistrarClient(
-      protectRegistrar(
-        buildProvider(name, credentials, account.id, proxy),
-        accountSecrets(account.id, proxy),
-      ),
-    );
-    clients.set(account.id, client);
-    clientCredentials.set(account.id, fingerprint);
-  }
-  return client;
+  const previous = clients.get(account.id);
+  if (previous?.fingerprint === fingerprint) return previous;
+  if (previous) invalidateAccount(account.id);
+  const { provider, scopedFetch } = buildProvider(
+    name,
+    credentials,
+    account.id,
+    proxy,
+  );
+  const client = new RegistrarClient(
+    protectRegistrar(provider, accountSecrets(account.id, proxy)),
+  );
+  const connected = { client, fingerprint, scopedFetch };
+  clients.set(account.id, connected);
+  return connected;
 }
 
 /** Verify the host-managed route without changing a saved customer override,
@@ -963,7 +987,7 @@ export async function testRegistrarAccount(
         resolveCredentials(name, account.id),
         account.id,
         proxy,
-      ),
+      ).provider,
       accountSecrets(account.id, proxy),
     ),
   );
@@ -1155,6 +1179,7 @@ function dynadotInventorySyncHeld(
 async function performInventorySync(
   account: RegistrarAccount,
   trigger: SyncTrigger,
+  originalConnection?: DomainControlConnection,
 ): Promise<InventorySyncOutcome> {
   const startedAt = Date.now();
   let syncError: unknown;
@@ -1167,13 +1192,16 @@ async function performInventorySync(
     dynadotInventorySyncHeld(prev.recovery, trigger, Date.now())
   )
     return;
-  const pendingCondition = captureRegistrarCredentialCondition(accountId);
+  const pendingCondition = originalConnection
+    ? originalConnection.condition
+    : captureRegistrarCredentialCondition(accountId);
   const condition = pendingCondition && (await pendingCondition);
   if (condition === null) return 'discarded';
   const publication = registrarObservation(
     accountId,
     () => generation,
     condition,
+    originalConnection && (() => originalConnection.isCurrent()),
   );
   if (!(await publication.isCurrent())) return 'discarded';
   const previousByName = new Map(
@@ -1181,7 +1209,8 @@ async function performInventorySync(
   );
   let entry: RegistrarPortfolioEntry;
   try {
-    const client = getRegistrarClient(name, accountId);
+    const client =
+      originalConnection?.client ?? getRegistrarClient(name, accountId);
     generation = (generations.get(accountId) ?? 0) + 1;
     generations.set(accountId, generation);
     const { domains, errors } = await listPortfolio(
@@ -1392,10 +1421,11 @@ async function performInventorySync(
 function syncRegistrarInto(
   account: RegistrarAccount,
   trigger: SyncTrigger,
+  originalConnection?: DomainControlConnection,
 ): Promise<InventorySyncOutcome> {
   const running = inventoryInFlight.get(account.id);
   if (running) return running;
-  const work = performInventorySync(account, trigger);
+  const work = performInventorySync(account, trigger, originalConnection);
   inventoryInFlight.set(account.id, work);
   const clear = () => {
     if (inventoryInFlight.get(account.id) === work)
@@ -1930,9 +1960,18 @@ async function reconcileNamecomRegistrations(
 async function syncAccounts(
   accounts: RegistrarAccount[],
   trigger: SyncTrigger = 'manual',
+  originalConnection?: DomainControlConnection,
 ): Promise<void> {
   const outcomes = await Promise.all(
-    accounts.map((account) => syncRegistrarInto(account, trigger)),
+    accounts.map((account) =>
+      syncRegistrarInto(
+        account,
+        trigger,
+        account.id === originalConnection?.accountId
+          ? originalConnection
+          : undefined,
+      ),
+    ),
   );
   const completed = accounts.flatMap((account, index): CompletedInventory[] => {
     const publication = outcomes[index];
@@ -2463,7 +2502,7 @@ export async function connectRegistrarAccount(
   proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
   // (The account doesn't exist yet, so the id here is a placeholder.)
   const registrar = protectRegistrar(
-    buildProvider(name, clean, name, proxy),
+    buildProvider(name, clean, name, proxy).provider,
     secrets,
   );
   const client = new RegistrarClient(registrar);
@@ -2565,7 +2604,10 @@ export async function saveRegistrarCredentials(
     proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
     const failure = await checkOptionalSettings(
       name,
-      protectRegistrar(buildProvider(name, creds, account.id, proxy), secrets),
+      protectRegistrar(
+        buildProvider(name, creds, account.id, proxy).provider,
+        secrets,
+      ),
       creds,
     );
     if (failure) throw new Error(failure);
@@ -2897,6 +2939,7 @@ export interface DomainControlConnection {
   condition?: DocWriteCondition;
   isCurrent(): Promise<boolean>;
   forDispatch(): Promise<RegistrarClient>;
+  scopedFetch?: RegistrarFetchScope;
 }
 
 /** Keep one client through dispatch and readback, with authorization at each send. */
@@ -2905,7 +2948,7 @@ export async function prepareDomainControlConnection(
   accountId: string,
   admission?: DomainControlAdmission,
 ): Promise<DomainControlConnection> {
-  const client = getRegistrarClient(registrar, accountId);
+  const { client, scopedFetch } = connectedRegistrar(registrar, accountId);
   const authority = await captureRegistrarConnection(accountId);
   const changed = () =>
     new Error(
@@ -2920,6 +2963,7 @@ export async function prepareDomainControlConnection(
     accountId,
     condition: authority.condition,
     client,
+    scopedFetch,
     isCurrent: async () =>
       (await authority.isCurrent()) &&
       (await isRegistrarEnabledForDispatch(accountId)),
@@ -3156,8 +3200,11 @@ export async function renewDomainCached(
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const client = await connection.forDispatch();
-  const result = await client.renewDomain(domainName, years, opts);
+  const result = await sendRegistrarPurchase(
+    connection,
+    (client, options) => client.renewDomain(domainName, years, options),
+    opts,
+  );
   const patch: Partial<Domain> = {};
   if (result.success) {
     try {
@@ -3182,25 +3229,93 @@ export async function renewDomainCached(
   return { result, patch };
 }
 
-/**
- * Registers a new domain and, on success, syncs that registrar's slice so the
- * new name enters the portfolio cache (the registrar's `OperationResult` doesn't
- * return a full `Domain` to append). Returns the raw result (no throw).
- */
+/** Authorize the SDK invocation and every request it issues after preflight. */
+async function sendRegistrarPurchase(
+  connection: DomainControlConnection,
+  send: (
+    client: RegistrarClient,
+    options?: RequestOptions,
+  ) => Promise<OperationResult>,
+  options?: RequestOptions,
+): Promise<OperationResult> {
+  const client = await connection.forDispatch();
+  if (!connection.scopedFetch) return send(client, options);
+
+  const controller = new AbortController();
+  let interrupted: Error | undefined;
+  const fetch = connection.scopedFetch(async () => {
+    if (!interrupted) {
+      try {
+        await connection.forDispatch();
+        return;
+      } catch {
+        interrupted = new Error(
+          'The registrar connection changed. No further registrar request was sent. Check the order status before retrying.',
+        );
+        controller.abort();
+      }
+    }
+    throw controller.signal.reason;
+  });
+
+  let result: OperationResult;
+  try {
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, controller.signal])
+      : controller.signal;
+    result = await send(client, { ...options, fetch, signal });
+  } catch (error) {
+    if (error instanceof OutcomeUnknownError) throw error;
+    throw interrupted ?? error;
+  }
+  if (interrupted && !result.success && result.outcome !== 'unknown')
+    throw interrupted;
+  return result;
+}
+
+/** Preserve the registrar receipt even when the optional inventory refresh fails. */
 export async function registerDomainCached(
   name: RegistrarName,
   domainName: string,
   input: RegisterDomainInput,
   accountId?: string,
 ): Promise<OperationResult> {
-  accountId = resolveAccount(name, accountId).id;
-  const result = await getRegistrarClient(name, accountId).registerDomain(
-    domainName,
-    input,
+  const account = resolveAccount(name, accountId);
+  const connection = await prepareDomainControlConnection(name, account.id);
+  const result = await sendRegistrarPurchase(connection, (client, options) =>
+    client.registerDomain(domainName, input, options),
   );
-  // Through syncAccounts so the new name is recorded as an arrival.
-  if (result.success) await syncAccounts([accountById(accountId)]);
+  if (result.success) {
+    try {
+      if (await connection.isCurrent()) {
+        try {
+          await syncAccounts([account], 'manual', connection);
+        } finally {
+          await flushWrites();
+        }
+      }
+    } catch (error) {
+      console.warn(
+        '[registrars] confirmed registration inventory refresh failed:',
+        errorSummary(error),
+      );
+    }
+  }
   return result;
+}
+
+/** Submit a transfer-in and return the original registrar result. */
+export async function transferDomainIn(
+  name: RegistrarName,
+  domainName: string,
+  input: TransferDomainInput,
+  accountId?: string,
+): Promise<OperationResult> {
+  const account = resolveAccount(name, accountId);
+  const connection = await prepareDomainControlConnection(name, account.id);
+  return sendRegistrarPurchase(connection, (client, options) =>
+    client.transferIn(domainName, input, options),
+  );
 }
 
 /**

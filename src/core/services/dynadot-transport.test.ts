@@ -64,6 +64,27 @@ describe('Dynadot request pacing', () => {
     expect(starts[1] - starts[0]).toBe(1100);
   });
 
+  it('checks scoped admission after waiting in the same pacing lane', async () => {
+    const send = vi.fn(async () => listed());
+    const fetch = createDynadotFetch(send);
+    const url = 'https://api.dynadot.com/restful/v2/domains';
+    await fetch(url);
+    let current = true;
+    const admit = vi.fn(async () => {
+      if (!current) throw new Error('Registrar account disabled');
+    });
+    const pending = fetch.withAdmission(admit)(url);
+    const rejected = expect(pending).rejects.toThrow(
+      'Registrar account disabled',
+    );
+    await vi.advanceTimersByTimeAsync(1099);
+    expect(admit).not.toHaveBeenCalled();
+    current = false;
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['readable', 'failed'] as const)(
     'shares the original HTTP cooldown when the registrar body is %s',
     async (body) => {
