@@ -1023,3 +1023,36 @@
   inventory response recreated the account's cached inventory,
   pricing job and history baseline. This establishes the next
   account-lifecycle check for inventory publication.
+
+## Registrar inventory publication by credential version
+
+- The two-Worker regression failed against the previous engine when a
+  removed account's delayed provider reply recreated its inventory. The
+  credential service now captures a condition before the provider pull.
+  The D1 transaction verifies the exact encrypted credential row when
+  publishing the inventory and incremental pricing job. Account labels
+  can change while the pull is in flight. Cached date changes reuse the
+  same condition. A rejected pull refreshes the response view and is
+  excluded from history comparison.
+- The first implementation detected writes using D1 change counts.
+  The real migrations install a trigger on inventory, so a successful
+  write can change more than one row. The adapter uses the returned key
+  to acknowledge successful publication.
+- The final Node 22 selection passed all 171 tests. The shared-D1
+  cases verify rename, removal, credential replacement and removal
+  after a prior successful sync. The new connection can sync after an
+  old result is rejected, and prior history survives retirement.
+  The pinned engine `.89` passed provenance checks and seven Worker
+  dry-runs. Both D1 migration streams have an empty diff.
+- Two synthetic follow-up probes paused Name.com after its primary
+  inventory committed, then removed the account in another Worker.
+  The delayed ownership check recreated the portfolio and a history
+  baseline. A delayed inline quote also recreated detail. The two
+  write paths are recorded as the next lifecycle scope.
+- The full default run passed 3,747 tests, skipped two and timed out
+  in one Lander fixture while seeding 521 local listings. The entire
+  Lander file passed all 33 tests when run alone on the same source
+  and engine, with no fixture or timeout changes. Typecheck, lint,
+  changelog, D1 lineage, security, Relay, Web, Demo and site checks
+  passed. All four packaged Web asset hashes match `.87`. The graph
+  has 713 sources, 3,070 import edges and zero cycles including types.

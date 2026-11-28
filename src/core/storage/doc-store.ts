@@ -16,6 +16,9 @@ export interface DocPut {
 /** Return undefined to retain the latest value. Implementations may retry this function. */
 export type DocUpdate = (current: unknown | null) => Promise<unknown>;
 
+/** Publishes a batch only while a captured document version is current. */
+export type DocWriteCondition = (puts: readonly DocPut[]) => Promise<boolean>;
+
 export interface DocStore {
   /** The value stored under `ns`/`key`, or null when absent. */
   get(ns: string, key: string): Promise<unknown | null>;
@@ -35,6 +38,12 @@ export interface DocStore {
     key: string,
     transform: DocUpdate,
   ): Promise<unknown | null>;
+  /** Capture a validated version for a later conditional batch. */
+  captureWriteCondition?(
+    ns: string,
+    key: string,
+    matches: (value: unknown) => Promise<boolean>,
+  ): Promise<DocWriteCondition | null>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;
   /** Atomically remove and return an entry; one caller wins across hosts. */

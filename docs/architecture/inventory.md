@@ -225,3 +225,9 @@ First-sync tracking uses the [namespace update path](../../src/core/storage/name
 to merge one account field. The [D1 adapter](../../src/worker/storage/d1-doc-store.ts)
 owns row comparison and retry. The account service owns tombstone and
 legacy default handling.
+
+The [credential service](../../src/core/services/credentials.ts) validates
+the connection version used by the provider pull. The [D1 document store](../../src/worker/storage/d1-doc-store.ts)
+admits the inventory, incremental pricing job and cached date changes
+against that version. The [inventory orchestration](../../src/core/services/registrars.ts)
+supplies accepted results to the history owner.

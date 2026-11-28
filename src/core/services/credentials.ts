@@ -26,6 +26,15 @@ export function getStoredCredentials(name: string): RegistrarCredentials {
   return store.get(name) ?? {};
 }
 
+/** Fence publications made using the currently hydrated connection. */
+export function captureRegistrarCredentialCondition(id: string) {
+  const expected = JSON.stringify(store.get(id));
+  return store.captureWriteCondition(
+    id,
+    (value) => value != null && JSON.stringify(value) === expected,
+  );
+}
+
 /** Every value saved for every registrar account, for scrubbing diagnostics
  *  (see stored-secrets.ts). Empty until storage is hydrated. */
 export function storedCredentialValues(): string[] {

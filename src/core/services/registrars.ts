@@ -62,7 +62,11 @@ import { currencyInfo } from '../../shared/money';
 import { expiryDay, type AccountHoldings } from '../../shared/sync-diff';
 import { recordSync } from './domain-history';
 import { serialByKey } from './serial-by-key';
-import { getStoredCredentials, setStoredCredentials } from './credentials';
+import {
+  captureRegistrarCredentialCondition,
+  getStoredCredentials,
+  setStoredCredentials,
+} from './credentials';
 import { createProxiedRegistrar, proxyFailureMessage } from './proxy-transport';
 import {
   createRegistrationAwareRegistrar,
@@ -73,7 +77,14 @@ import {
   createDynadotFetch,
   clearDynadotPricingCapabilities,
 } from './dynadot-transport';
-import { commitNamespacePuts, Namespace } from '../storage/namespace';
+import {
+  commitNamespacePuts,
+  commitNamespacePutsIf,
+  flushWrites,
+  hydrateStores,
+  Namespace,
+  type NamespacePut,
+} from '../storage/namespace';
 import { recordSyncAttempt } from './sync-diagnostics';
 import type { SyncTrigger } from '../../shared/sync-monitor';
 import { broadcastPortfolioChanged } from '../events';
@@ -287,7 +298,8 @@ function qualifiedDomainDates<T extends Partial<Domain>>(
 
 // Cache one client per account so we don't rebuild it on every call.
 const clients = new Map<string, RegistrarClient>();
-const inventoryInFlight = new Map<string, Promise<void>>();
+type InventorySyncOutcome = 'discarded' | void;
+const inventoryInFlight = new Map<string, Promise<InventorySyncOutcome>>();
 
 const RENEWAL_QUOTE_STRATEGY = 'rest-single-search-v1';
 interface RenewalPricingJob {
@@ -856,7 +868,8 @@ export function getRegistrarClient(
   const fingerprint =
     JSON.stringify(credentials) +
     (proxy ? `|proxy:${proxy.url}|${proxy.ip}` : '');
-  if (clientCredentials.get(account.id) !== fingerprint)
+  const previousFingerprint = clientCredentials.get(account.id);
+  if (previousFingerprint !== undefined && previousFingerprint !== fingerprint)
     invalidateAccount(account.id);
   let client = clients.get(account.id);
   if (!client) {
@@ -1085,7 +1098,7 @@ function dynadotInventorySyncHeld(
 async function performInventorySync(
   account: RegistrarAccount,
   trigger: SyncTrigger,
-): Promise<void> {
+): Promise<InventorySyncOutcome> {
   const startedAt = Date.now();
   let syncError: unknown;
   const { registrar: name, id: accountId } = account;
@@ -1097,6 +1110,10 @@ async function performInventorySync(
     dynadotInventorySyncHeld(prev.recovery, trigger, Date.now())
   )
     return;
+  const pendingCondition = captureRegistrarCredentialCondition(accountId);
+  const condition = pendingCondition && (await pendingCondition);
+  if (condition === null || (generations.get(accountId) ?? 0) !== generation)
+    return 'discarded';
   const previousByName = new Map(
     (prev?.domains ?? []).map((d) => [d.domainName.toLowerCase(), d]),
   );
@@ -1206,6 +1223,19 @@ async function performInventorySync(
       };
     }
   }
+  const successful = !entry.lastError && entry.lastSyncedAt != null;
+  const job =
+    successful && incrementalRenewalPricing && name === 'dynadot'
+      ? currentRenewalJob(accountId, entry)
+      : null;
+  if (condition) {
+    const puts = [prepareCachePut('portfolio', accountId, entry)];
+    if (job) puts.push(renewalJobs.prepareSet(accountId, job));
+    if (!(await commitNamespacePutsIf(puts, condition))) return 'discarded';
+  } else {
+    writeEntry('portfolio', accountId, entry);
+  }
+
   // A shared cooldown is a deferral, not another request/failure at Dynadot.
   if (name === 'dynadot' && !queueCooldown)
     recordSyncAttempt(
@@ -1235,9 +1265,8 @@ async function performInventorySync(
     );
   }
 
-  writeEntry('portfolio', accountId, entry);
-  // Refresh renewal quotes as part of the sync (see syncRenewalQuotes).
-  if (!entry.lastError && entry.lastSyncedAt != null) {
+  if (successful) {
+    const detailPuts: NamespacePut[] = [];
     // Older detail is overlaid on list rows by both the UI and MCP. Carry
     // reported expiry dates into that cache so an external renewal survives
     // the overlay. Keep detail-only fields, quotes and their age intact; a
@@ -1249,44 +1278,52 @@ async function performInventorySync(
         domain.renewalDate == null
       )
         continue;
-      const cached = readEntry<DetailRecord>(
-        'detail',
-        detailKey(accountId, domain.domainName),
-      )?.data;
+      const key = detailKey(accountId, domain.domainName);
+      const cachedEntry = readEntry<DetailRecord>('detail', key);
+      if (!cachedEntry) continue;
+      const cached = cachedEntry.data;
       // Inventory dates do not turn a pricing-only cache entry into a detail read.
-      const reconcileCreation =
-        cached != null && hasDetail(cached) && domain.createdDate != null;
+      const reconcileCreation = hasDetail(cached) && domain.createdDate != null;
       if (
-        !cached ||
-        ((!reconcileCreation ||
+        (!reconcileCreation ||
           sameDate(domain.createdDate, cached.createdDate)) &&
-          sameDate(domain.expirationDate, cached.expirationDate) &&
-          sameDate(domain.renewalDate, cached.renewalDate))
+        sameDate(domain.expirationDate, cached.expirationDate) &&
+        sameDate(domain.renewalDate, cached.renewalDate)
       )
         continue;
-      patchEntryData<DetailRecord>(
-        'detail',
-        detailKey(accountId, domain.domainName),
-        (detail) => ({
-          ...detail,
-          ...(reconcileCreation
-            ? {
-                createdDate: domain.createdDate,
-                createdDateIssue: undefined,
-                createdDateSource: domain.createdDateSource,
-              }
-            : {}),
-          ...(domain.expirationDate != null
-            ? { expirationDate: domain.expirationDate }
-            : {}),
-          ...(domain.renewalDate != null
-            ? { renewalDate: domain.renewalDate }
-            : {}),
-        }),
-      );
+      const detail: DetailRecord = {
+        ...cached,
+        ...(reconcileCreation
+          ? {
+              createdDate: domain.createdDate,
+              createdDateIssue: undefined,
+              createdDateSource: domain.createdDateSource,
+            }
+          : {}),
+        ...(domain.expirationDate != null
+          ? { expirationDate: domain.expirationDate }
+          : {}),
+        ...(domain.renewalDate != null
+          ? { renewalDate: domain.renewalDate }
+          : {}),
+      };
+      if (condition)
+        detailPuts.push(
+          prepareCachePut('detail', key, detail, cachedEntry.fetchedAt),
+        );
+      else patchEntryData<DetailRecord>('detail', key, () => detail);
     }
-    if (incrementalRenewalPricing && name === 'dynadot') {
-      await renewalJobs.set(accountId, currentRenewalJob(accountId, entry)!);
+    if (condition) {
+      for (let i = 0; i < detailPuts.length; i += 50) {
+        if (
+          !(await commitNamespacePutsIf(detailPuts.slice(i, i + 50), condition))
+        )
+          return 'discarded';
+      }
+    }
+    // Refresh renewal quotes as part of the sync when the host has no job.
+    if (job) {
+      if (!condition) await renewalJobs.set(accountId, job);
     } else {
       await syncRenewalQuotes(
         name,
@@ -1302,7 +1339,7 @@ async function performInventorySync(
 function syncRegistrarInto(
   account: RegistrarAccount,
   trigger: SyncTrigger,
-): Promise<void> {
+): Promise<InventorySyncOutcome> {
   const running = inventoryInFlight.get(account.id);
   if (running) return running;
   const work = performInventorySync(account, trigger);
@@ -1763,11 +1800,17 @@ async function syncAccounts(
   accounts: RegistrarAccount[],
   trigger: SyncTrigger = 'manual',
 ): Promise<void> {
-  await Promise.all(
+  const outcomes = await Promise.all(
     accounts.map((account) => syncRegistrarInto(account, trigger)),
   );
-  await reconcileNamecomRegistrations(accounts);
-  const attempted = new Set(accounts.map((account) => account.id));
+  const accepted = accounts.filter((_, i) => outcomes[i] !== 'discarded');
+  if (accepted.length !== accounts.length) {
+    // A concurrent connection edit owns the current portfolio and credentials.
+    await flushWrites();
+    await hydrateStores();
+  }
+  await reconcileNamecomRegistrations(accepted);
+  const attempted = new Set(accepted.map((account) => account.id));
   const after = getActiveAccounts().map((account) =>
     holdingsOf(account, attempted.has(account.id)),
   );

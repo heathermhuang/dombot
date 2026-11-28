@@ -1,6 +1,11 @@
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import { tenantDataCipher } from '../keys';
-import type { DocPut, DocStore, DocUpdate } from '../../core/storage/doc-store';
+import type {
+  DocPut,
+  DocStore,
+  DocUpdate,
+  DocWriteCondition,
+} from '../../core/storage/doc-store';
 
 // DocStore over a D1 database: one `docs` table (migrations/0001_docs.sql).
 // Strongly consistent, and the same table works on any SQL database if
@@ -29,9 +34,15 @@ function documentId({ ns, key }: D1DocumentKey): string {
   return JSON.stringify([ns, key]);
 }
 
-const UPSERT =
-  'INSERT INTO docs (ns, key, value, updated_at) VALUES (?1, ?2, ?3, ?4) ' +
+const UPSERT_PREFIX = 'INSERT INTO docs (ns, key, value, updated_at) ';
+const UPSERT_SUFFIX =
   'ON CONFLICT (ns, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at';
+const UPSERT = UPSERT_PREFIX + 'VALUES (?1, ?2, ?3, ?4) ' + UPSERT_SUFFIX;
+const UPSERT_IF_CURRENT =
+  UPSERT_PREFIX +
+  'SELECT ?1, ?2, ?3, ?4 WHERE (SELECT value FROM docs WHERE ns = ?5 AND key = ?6) IS ?7 ' +
+  UPSERT_SUFFIX +
+  ' RETURNING key';
 
 /** Statements per `db.batch` call in `putMany`. */
 const PUT_BATCH_SIZE = 100;
@@ -124,6 +135,40 @@ export class D1DocStore implements DocStore {
     return row ? (JSON.parse(row.value) as unknown) : null;
   }
 
+  async captureWriteCondition(
+    ns: string,
+    key: string,
+    matches: (value: unknown) => Promise<boolean>,
+  ): Promise<DocWriteCondition | null> {
+    const original = await this.readRow(ns, key);
+    if (!original || !(await matches(JSON.parse(original.value)))) return null;
+    return async (puts) => {
+      if (this.guardedScope || this.collectionScope)
+        throw new Error('Conditional publication requires an unguarded store.');
+      if (puts.some((put) => put.ns === ns && put.key === key))
+        throw new Error('A conditional batch cannot change its own condition.');
+      if (!puts.length) return true;
+      const statement = this.db.prepare(UPSERT_IF_CURRENT);
+      const now = Date.now();
+      // Every statement sees the same dependency version in the D1 transaction.
+      const results = await this.db.batch(
+        puts.map((put) =>
+          statement.bind(
+            put.ns,
+            put.key,
+            JSON.stringify(put.value),
+            now,
+            ns,
+            key,
+            original.value,
+          ),
+        ),
+      );
+      // Publication triggers may also change rows. Only count the returned key.
+      return results[0].results.length > 0;
+    };
+  }
+
   async update(
     ns: string,
     key: string,
@@ -138,14 +183,16 @@ export class D1DocStore implements DocStore {
       const next = await transform(current);
       if (next === undefined) return current;
       const changed = await this.db
-        .prepare(
-          `INSERT INTO docs (ns, key, value, updated_at)
-           SELECT ?1, ?2, ?3, ?4
-           WHERE (SELECT value FROM docs WHERE ns = ?1 AND key = ?2) IS ?5
-           ON CONFLICT(ns, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-           RETURNING key`,
+        .prepare(UPSERT_IF_CURRENT)
+        .bind(
+          ns,
+          key,
+          JSON.stringify(next),
+          Date.now(),
+          ns,
+          key,
+          row?.value ?? null,
         )
-        .bind(ns, key, JSON.stringify(next), Date.now(), row?.value ?? null)
         .first();
       if (changed) return next;
     }

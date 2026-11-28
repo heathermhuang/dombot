@@ -57,16 +57,18 @@ export class EncryptedDocStore implements DocStore {
     if (inner.loadAll) this.loadAll = () => this.loadAllImpl();
     const putBatch = inner.putBatch?.bind(inner);
     if (putBatch)
-      this.putBatch = async (puts) =>
-        putBatch(
-          await Promise.all(
-            puts.map(async ({ ns, key, value }) => ({
-              ns,
-              key,
-              value: this.sealed(ns) ? await this.seal(value) : value,
-            })),
-          ),
-        );
+      this.putBatch = async (puts) => putBatch(await this.sealPuts(puts));
+    const capture = inner.captureWriteCondition?.bind(inner);
+    if (capture)
+      this.captureWriteCondition = async (ns, key, matches) => {
+        const commit = await capture(ns, key, async (raw) => {
+          const opened = await this.open(ns, key, raw);
+          return opened !== undefined && matches(opened);
+        });
+        return commit
+          ? async (puts) => commit(await this.sealPuts(puts))
+          : null;
+      };
     const update = inner.update?.bind(inner);
     if (update)
       this.update = async (ns, key, transform) => {
@@ -88,6 +90,17 @@ export class EncryptedDocStore implements DocStore {
   ) => Promise<unknown | null>;
   putBatch?: (puts: readonly DocPut[]) => Promise<void>;
   loadAll?: () => Promise<Record<string, Record<string, unknown>>>;
+  captureWriteCondition?: DocStore['captureWriteCondition'];
+
+  private sealPuts(puts: readonly DocPut[]): Promise<DocPut[]> {
+    return Promise.all(
+      puts.map(async ({ ns, key, value }) => ({
+        ns,
+        key,
+        value: this.sealed(ns) ? await this.seal(value) : value,
+      })),
+    );
+  }
 
   private sealed(ns: string): boolean {
     return this.namespaces ? this.namespaces.has(ns) : true;

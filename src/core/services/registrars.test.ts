@@ -127,7 +127,8 @@ vi.mock('@aoxborrow/registrar-client', async (importOriginal) => {
 });
 
 const storedCredentials: Record<string, Record<string, string>> = {};
-vi.mock('./credentials', () => ({
+vi.mock('./credentials', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./credentials')>()),
   getStoredCredentials: (name: string) => storedCredentials[name] ?? {},
   setStoredCredentials: vi.fn(),
 }));

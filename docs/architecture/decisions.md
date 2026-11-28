@@ -858,3 +858,16 @@ The encrypted adapter retains unreadable records. Namespace
 publication follows the durable update and respects newer local
 optimistic writes. Tracking skips a tombstone and changes only
 the tracking timestamp on an active account.
+
+## A83. Registrar inventory publication uses its connection version
+
+The credential service validates the connection held by the inventory
+request. The D1 document store captures the exact durable version and
+checks it inside the write transaction. The version is independent of
+account labels. The primary inventory and incremental pricing job publish
+together. Date changes to cached details use the same condition. An
+expired outcome refreshes the request's view and is excluded from the
+history diff. Retirement retains established history. The adapter
+acknowledges conditional writes using the SQL-returned key because
+publication triggers also change rows. Desktop uses its serialized
+namespace writes.

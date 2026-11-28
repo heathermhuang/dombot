@@ -1,5 +1,10 @@
 import { storageLogKey } from './names';
-import { MemoryDocStore, type DocPut, type DocStore } from './doc-store';
+import {
+  MemoryDocStore,
+  type DocPut,
+  type DocStore,
+  type DocWriteCondition,
+} from './doc-store';
 import { sanitizeBundleDiagnostics } from './sanitize-diagnostics';
 
 // The synchronous façade services use over the (async) DocStore.
@@ -100,16 +105,27 @@ export async function commitNamespacePuts(
   const putBatch = store.putBatch?.bind(store);
   if (!putBatch)
     throw new Error('The document store does not support atomic batches.');
+  await commitNamespacePutsIf(puts, async (documents) => {
+    await putBatch(documents);
+    return true;
+  });
+}
+
+export async function commitNamespacePutsIf(
+  puts: readonly NamespacePut[],
+  commit: DocWriteCondition,
+): Promise<boolean> {
+  if (!puts.length) return true;
   const publications = puts.map((put) => put.stage());
-  return enqueue('document batch', async () => {
-    let committed = false;
+  let committed = false;
+  await enqueue('document batch', async () => {
     try {
-      await putBatch(puts.map((put) => put.document));
-      committed = true;
+      committed = await commit(puts.map((put) => put.document));
     } finally {
       for (const publish of publications) publish(committed);
     }
   });
+  return committed;
 }
 
 export class Namespace<T> {
@@ -155,6 +171,15 @@ export class Namespace<T> {
 
   get(key: string): T | undefined {
     return this.ensure().get(key);
+  }
+
+  captureWriteCondition(
+    key: string,
+    matches: (value: unknown) => boolean,
+  ): Promise<DocWriteCondition | null> | undefined {
+    return store.captureWriteCondition?.(this.name, key, async (value) =>
+      matches(value),
+    );
   }
 
   has(key: string): boolean {

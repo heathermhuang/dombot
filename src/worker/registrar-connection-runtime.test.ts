@@ -376,8 +376,13 @@ it.each(['create', 'rename', 'automatic rename'] as const)(
   30_000,
 );
 
-it.each(['rename', 'remove'] as const)(
-  'preserves a concurrent account %s during first inventory tracking',
+it.each([
+  'rename',
+  'remove',
+  'replace credentials',
+  'remove after prior sync',
+] as const)(
+  'preserves a concurrent account %s during inventory sync',
   async (operation) => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -397,6 +402,18 @@ it.each(['rename', 'remove'] as const)(
         ]);
         expect(creds.status).toBe(200);
         await creds.body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const afterPriorSync = operation === 'remove after prior sync';
+        if (afterPriorSync) {
+          const previous = await api('one', 'syncRegistrar', ['dynadot', id]);
+          expect(previous.status).toBe(200);
+          await previous.body?.cancel();
+        }
+        const previousBaseline = await store.get('registrar-last-sync', id);
+        expect(previousBaseline !== null).toBe(afterPriorSync);
         const sync = api('one', 'syncRegistrar', ['dynadot', id]);
         try {
           await Promise.race([
@@ -405,39 +422,75 @@ it.each(['rename', 'remove'] as const)(
               throw Error('Expected the inventory fetch');
             }),
           ]);
+          const removed = operation === 'remove' || afterPriorSync;
           const mutation =
             operation === 'rename'
               ? await api('two', 'renameRegistrarAccount', [id, 'After'])
-              : await api('two', 'removeRegistrarAccount', [id]);
+              : removed
+                ? await api('two', 'removeRegistrarAccount', [id])
+                : await api('two', 'saveRegistrarCredentials', [
+                    'dynadot',
+                    { apiKey: 'new-synthetic', apiSecret: 'synthetic' },
+                    id,
+                  ]);
           expect(mutation.status).toBe(200);
           await mutation.body?.cancel();
-          const { store } = await openTenantDocuments(
-            db,
-            new Uint8Array(32).fill(10),
-          );
           const changed = await store.get('registrar-accounts', id);
           expect(changed).toMatchObject(
-            operation === 'rename' ? { label: 'After' } : { removed: true },
+            operation === 'rename'
+              ? { label: 'After' }
+              : removed
+                ? { removed: true }
+                : { label: 'Before' },
           );
           release.resolve();
           const response = await sync;
           expect(response.status).toBe(200);
-          await response.body?.cancel();
+          const { result } = await response.json<{
+            result: { domains: { domainName: string }[] };
+          }>();
           const after = await store.get('registrar-accounts', id);
           if (operation === 'rename') {
             expect(after).toMatchObject({
               label: 'After',
               trackedSince: expect.any(Number),
             });
+            expect(result.domains.map(({ domainName }) => domainName)).toEqual([
+              'fixture.ai',
+            ]);
+            expect(await store.get('registrar-domains', id)).not.toBeNull();
+            expect(await store.get('renewal-pricing-jobs', id)).not.toBeNull();
+            expect(await store.get('registrar-last-sync', id)).not.toBeNull();
           } else {
+            expect(result.domains).toEqual([]);
             expect(after).toEqual(changed);
+            expect(await store.get('registrar-domains', id)).toBeNull();
+            expect(await store.get('renewal-pricing-jobs', id)).toBeNull();
+            expect(await store.get('registrar-last-sync', id)).toEqual(
+              previousBaseline,
+            );
+            expect(await store.get('registrar-credentials', id)).toEqual(
+              removed
+                ? null
+                : { apiKey: 'new-synthetic', apiSecret: 'synthetic' },
+            );
+            if (!removed) {
+              const next = await api('two', 'syncRegistrar', ['dynadot', id]);
+              expect(next.status).toBe(200);
+              const { result } = await next.json<{
+                result: { domains: unknown[] };
+              }>();
+              expect(result.domains).toHaveLength(1);
+              expect(await store.get('registrar-last-sync', id)).not.toBeNull();
+            }
           }
         } finally {
           release.resolve();
           await Promise.allSettled([sync]);
         }
       },
-      async () => {
+      async (count) => {
+        if (operation === 'remove after prior sync' && count === 1) return;
         entered.resolve();
         await release.promise;
       },
