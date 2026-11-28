@@ -586,3 +586,7 @@ known unsent results.
 Sales expiry distinguishes an unclaimed reservation from
 a claimed send. The same tenant statement drives leasing
 and cleanup.
+
+The Sales outbox owns attempt accounting at claim. The
+stamp bound to a lease identifies claims that charge the
+attempt at that boundary and preserves in-flight older leases.

@@ -105,6 +105,7 @@ beforeAll(async () => {
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
     '0006_sales_control_leases.sql',
+    '0018_sales_claim_attempts.sql',
   ])
     await tenant.exec(
       readFileSync('migrations/' + file, 'utf8')

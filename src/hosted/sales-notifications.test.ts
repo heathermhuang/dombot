@@ -119,6 +119,7 @@ beforeAll(async () => {
     '0004_sales.sql',
     '0005_sales_inquiries.sql',
     '0009_sales_lifecycle.sql',
+    '0018_sales_claim_attempts.sql',
   ])
     await tenantDb.exec(
       readFileSync('migrations/' + file, 'utf8')
@@ -309,8 +310,9 @@ it.each([
   ['failed', 'E_VALIDATION_ERROR', 'reconcile-terminal'],
   ['suppressed', null, 'reconcile-terminal'],
   ['suppressed', null, 'ack'],
+  ['retryable', null, 'quota'],
 ] as const)(
-  'recovers Sales %s with receipt %s through %s after acknowledgement loss and lease expiry',
+  'handles Sales %s with receipt %s through %s',
   async (state, providerReceipt, recoveryPath) => {
     const e = await verified();
     await tenantDb.batch(
@@ -318,9 +320,11 @@ it.each([
         (table) => tenantDb.prepare(`DELETE FROM ${table}`),
       ),
     );
-    const gatewaySuppression = providerReceipt === null;
+    const gatewaySuppression =
+      state === 'suppressed' && providerReceipt === null;
     const beforeClaim = recoveryPath === 'ack';
-    if (state !== 'accepted' && !gatewaySuppression)
+    const quotaDeferral = recoveryPath === 'quota';
+    if (state !== 'accepted' && providerReceipt !== null)
       e.SALES_EMAIL = {
         send: async () => {
           sends++;
@@ -330,6 +334,18 @@ it.each([
         },
       } as SendEmail;
     const base = e.CANONICAL_ORIGIN + '/w/' + workspace;
+    if (quotaDeferral) {
+      e.SALES_MAIL_DAILY_LIMIT = '1';
+      await db
+        .prepare(
+          'INSERT INTO sales_email_budgets(bucket,count,expires_at) VALUES(?,1,?)',
+        )
+        .bind(
+          'global:day:' + new Date().toISOString().slice(0, 10),
+          Date.now() + 86400_000,
+        )
+        .run();
+    }
     const tenantEnv = {
       DB: tenantDb,
       DOMBOT_SECRET: Buffer.alloc(32, 9).toString('base64'),
@@ -409,7 +425,7 @@ it.each([
         const path = new URL(request.url).pathname.split('/').at(-1)!;
         requests.push(path);
         if (gatewaySuppression && path === 'claim') await optOut();
-        if (path === 'ack' && !lostAck) {
+        if (path === 'ack' && !lostAck && !quotaDeferral) {
           lostAck = true;
           return new Response(null, { status: 503 });
         }
@@ -435,6 +451,42 @@ it.each([
         .prepare('SELECT state,provider_receipt FROM sales_outbox WHERE id=?')
         .bind(mailId)
         .first();
+    if (quotaDeferral) {
+      const ready = () =>
+        tenantDb
+          .prepare('UPDATE sales_outbox SET due_at=0 WHERE id=?')
+          .bind(mailId)
+          .run();
+      const read = () =>
+        tenantDb
+          .prepare(
+            'SELECT state,attempts,claimed_at FROM sales_outbox WHERE id=?',
+          )
+          .bind(mailId)
+          .first();
+      for (let i = 0; i < 6; i++) {
+        expect(await read()).toEqual({
+          state: 'retryable',
+          attempts: 0,
+          claimed_at: null,
+        });
+        if (i < 5) {
+          await ready();
+          await drainSalesWorkspace(e, workspace);
+        }
+      }
+      expect(sends).toBe(0);
+      expect(requests).toEqual(
+        Array.from({ length: 6 }, () => ['due', 'lease', 'ack']).flat(),
+      );
+      expect(await control()).toBeNull();
+      await db.prepare('DELETE FROM sales_email_budgets').run();
+      await ready();
+      await drainSalesWorkspace(e, workspace);
+      expect(await read()).toMatchObject({ state: 'accepted', attempts: 1 });
+      expect(sends).toBe(1);
+      return;
+    }
     if (beforeClaim) {
       expect(await control()).toBeNull();
       expect(await delivery()).toEqual({
@@ -455,7 +507,7 @@ it.each([
           .prepare('SELECT claimed_at,attempts FROM sales_outbox WHERE id=?')
           .bind(mailId)
           .first(),
-      ).toEqual({ claimed_at: null, attempts: 1 });
+      ).toEqual({ claimed_at: null, attempts: 0 });
       expect(await control()).toBeNull();
       expect(sends).toBe(0);
       expect(requests).toEqual(['due', 'lease', 'ack', 'due', 'lease', 'ack']);

@@ -90,6 +90,7 @@ beforeAll(async () => {
     '0004_sales.sql',
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
+    '0018_sales_claim_attempts.sql',
   ])
     await db.exec(
       readFileSync(`migrations/${file}`, 'utf8')
@@ -266,6 +267,7 @@ describe('role-scoped email relay grants', () => {
   });
   it('registers only one role grant when two send claims race', async () => {
     const f = await relayFixture(false);
+    expect(f.notification.attempts).toBe(0);
     const results = await Promise.all([
       inbox.claim(f.notification.id, f.notification.lease, f.grant),
       inbox.claim(f.notification.id, f.notification.lease, {
@@ -274,6 +276,12 @@ describe('role-scoped email relay grants', () => {
       }),
     ]);
     expect(results.sort()).toEqual([false, true]);
+    expect(
+      await db
+        .prepare('SELECT attempts FROM sales_outbox WHERE id=?')
+        .bind(f.notification.id)
+        .first('attempts'),
+    ).toBe(1);
     expect(
       (
         await db
@@ -1158,7 +1166,7 @@ describe('durable inquiry and outbox', () => {
     const page = await live();
     await inbox.intake({ ...input(), observedRevision: page.revision }, page);
     const [original] = await inbox.lease();
-    expect(original.attempts).toBe(1);
+    expect(original.attempts).toBe(0);
     await db
       .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
       .bind(original.id)
@@ -1179,13 +1187,80 @@ describe('durable inquiry and outbox', () => {
       lease_expires_at: null,
     });
     const [retry] = await inbox.lease();
-    expect(retry).toMatchObject({ id: original.id, attempts: 1 });
+    expect(retry).toMatchObject({ id: original.id, attempts: 0 });
     expect(retry.lease).not.toBe(original.lease);
     expect(await inbox.claim(original.id, original.lease)).toBe(false);
     await expect(
       inbox.ack(original.id, original.lease, 'suppressed', null),
     ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
     expect(await inbox.claim(retry.id, retry.lease)).toBe(true);
+    expect(
+      await db
+        .prepare('SELECT attempts FROM sales_outbox WHERE id=?')
+        .bind(retry.id)
+        .first('attempts'),
+    ).toBe(1);
+  });
+  it.each([
+    ['claim', 'leased', 1],
+    ['defer', 'retryable', 0],
+    ['expire', 'retryable', 0],
+  ] as const)(
+    'accounts for a pre-upgrade Sales lease on %s',
+    async (action, state, attempts) => {
+      const page = await live();
+      await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+      const [mail] = await inbox.lease();
+      await db
+        .prepare(
+          'UPDATE sales_outbox SET attempts=1,claim_attempt_lease=NULL WHERE id=?',
+        )
+        .bind(mail.id)
+        .run();
+      if (action === 'claim')
+        expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      else if (action === 'defer')
+        await inbox.ack(mail.id, mail.lease, 'retryable', null);
+      else {
+        await db
+          .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+          .bind(mail.id)
+          .run();
+        await inbox.cleanup();
+      }
+      expect(
+        await db
+          .prepare('SELECT state,attempts FROM sales_outbox WHERE id=?')
+          .bind(mail.id)
+          .first(),
+      ).toEqual({ state, attempts });
+    },
+  );
+  it('stops retrying after five claimed sends', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    for (let attempts = 1; attempts <= 5; attempts++) {
+      const [mail] = await inbox.lease();
+      expect(mail.attempts).toBe(attempts - 1);
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      await inbox.ack(
+        mail.id,
+        mail.lease,
+        'retryable',
+        'E_RATE_LIMIT_EXCEEDED',
+      );
+      expect(
+        await db
+          .prepare('SELECT state,attempts FROM sales_outbox WHERE id=?')
+          .bind(mail.id)
+          .first(),
+      ).toEqual({ state: attempts === 5 ? 'failed' : 'retryable', attempts });
+      await db
+        .prepare('UPDATE sales_outbox SET due_at=0 WHERE id=?')
+        .bind(mail.id)
+        .run();
+    }
+    expect(await inbox.lease()).toEqual([]);
   });
   it('claims each send once and rejects cached leases after spam, deletion or expiry', async () => {
     const p = await live();

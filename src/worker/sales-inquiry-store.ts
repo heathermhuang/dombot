@@ -89,6 +89,11 @@ const inquiryScope = (input: InquiryInput, listing: string | null) =>
 const liveOutboxLease = `sales_outbox.id=? AND sales_outbox.state='leased' AND sales_outbox.lease_token=? AND sales_outbox.lease_expires_at>${SQLITE_NOW_MS}`;
 const claimedOutboxAttempt =
   'id=? AND lease_token=? AND claimed_at IS NOT NULL';
+const salesAttemptLimit = 5;
+const recordOutboxClaim = `claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS},
+  attempts=attempts+CASE WHEN claim_attempt_lease=lease_token THEN 1 ELSE 0 END`;
+const releaseUnclaimedReservation =
+  'CASE WHEN claimed_at IS NULL AND claim_attempt_lease IS NOT lease_token THEN MAX(attempts-1,0) ELSE attempts END';
 const salesOutboxSendAuthorization = `EXISTS(
     SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam'
       AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired'))
@@ -992,7 +997,7 @@ export class SalesInquiryStore {
     // Provider dispatch requires a claim. Only a claimed expiry has an unknown outcome.
     return this.db.prepare(
       `UPDATE sales_outbox SET state=CASE WHEN claimed_at IS NULL THEN 'retryable' ELSE 'unknown' END,
-         attempts=CASE WHEN claimed_at IS NULL THEN MAX(attempts-1,0) ELSE attempts END,
+         attempts=${releaseUnclaimedReservation},claim_attempt_lease=NULL,
          lease_token=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_token END,
          lease_expires_at=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_expires_at END,
          updated_at=${SQLITE_NOW_MS}
@@ -1004,12 +1009,12 @@ export class SalesInquiryStore {
     const lease = crypto.randomUUID();
     const r = await this.db
       .prepare(
-        `UPDATE sales_outbox SET state='leased',lease_token=?,lease_expires_at=${SQLITE_NOW_MS}+?,
-           claimed_at=NULL,attempts=attempts+1,updated_at=${SQLITE_NOW_MS}
+        `UPDATE sales_outbox SET state='leased',lease_token=?,claim_attempt_lease=?,lease_expires_at=${SQLITE_NOW_MS}+?,
+           claimed_at=NULL,updated_at=${SQLITE_NOW_MS}
          WHERE id IN (SELECT id FROM sales_outbox WHERE state IN ('queued','retryable') AND due_at<=${SQLITE_NOW_MS} ORDER BY due_at,id LIMIT ?)
            AND state IN ('queued','retryable') RETURNING id,kind,sealed,attempts,lead_id,message_id`,
       )
-      .bind(lease, 60_000, Math.min(limit, 10))
+      .bind(lease, lease, 60_000, Math.min(limit, 10))
       .all<{
         id: string;
         kind: string;
@@ -1122,9 +1127,7 @@ export class SalesInquiryStore {
             ],
           ),
           this.db
-            .prepare(
-              `UPDATE sales_outbox SET claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS} WHERE id=?`,
-            )
+            .prepare(`UPDATE sales_outbox SET ${recordOutboxClaim} WHERE id=?`)
             .bind(id),
           this.db
             .prepare(
@@ -1151,7 +1154,7 @@ export class SalesInquiryStore {
     }
     const granted = await this.db
       .prepare(
-        `UPDATE sales_outbox SET claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS}
+        `UPDATE sales_outbox SET ${recordOutboxClaim}
          WHERE ${liveOutboxLease} AND claimed_at IS NULL
            AND ${salesOutboxSendAuthorization}
          RETURNING id`,
@@ -1292,7 +1295,8 @@ export class SalesInquiryStore {
       salesRecoverableOutcomeSchema.safeParse({ state, receipt }).success;
     const r = await this.db
       .prepare(
-        `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,
+        `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND claimed_at IS NOT NULL AND attempts>=${salesAttemptLimit} THEN 'failed' ELSE ? END,
+           attempts=${releaseUnclaimedReservation},claim_attempt_lease=NULL,
            lease_token=CASE WHEN ?=1 AND claimed_at IS NOT NULL THEN lease_token ELSE NULL END,
            lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
          WHERE ${liveOutboxLease} RETURNING id`,
@@ -1330,7 +1334,7 @@ export class SalesInquiryStore {
     if (retry && !row) return false;
     const identity = row && (await this.outboxSendIdentity(row.sealed));
     const updateState = identity
-      ? `CASE WHEN attempts>=5 THEN 'failed'
+      ? `CASE WHEN attempts>=${salesAttemptLimit} THEN 'failed'
            WHEN ${salesOutboxSendAuthorization} THEN 'retryable' ELSE 'suppressed' END`
       : '?';
     const stateArgs = identity
@@ -1339,7 +1343,7 @@ export class SalesInquiryStore {
     const [recorded, existing] = await this.db.batch<{ id: string }>([
       this.db
         .prepare(
-          `UPDATE sales_outbox SET state=${updateState},lease_expires_at=NULL,
+          `UPDATE sales_outbox SET state=${updateState},lease_expires_at=NULL,claim_attempt_lease=NULL,
            provider_receipt=?,updated_at=${SQLITE_NOW_MS}
            ${row ? `,due_at=${SQLITE_NOW_MS}+?` : ''}
          WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown')

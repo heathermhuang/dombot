@@ -1945,3 +1945,17 @@ reservations to retryable, releases one unused attempt and
 invalidates the old lease identity. Claimed work retains its
 unknown outcome and original recovery identity. Historical
 unknown rows remain evidence holds.
+
+## A158. Sales charges attempts at the durable send claim
+
+Ordinary and reply-address claims increment attempts in the
+same write that records the claim. Pre-claim deferrals leave
+new lease counts intact and preserve their retry delay. The
+fifth claimed attempt still caps retry. A158 replaces the
+new-lease reservation accounting documented in A157.
+
+Tenant migration `0018` adds the lease identity that is
+counted at claim. A pre-upgrade lease already reserved an
+attempt, so claiming it does not charge again. Deferral or
+expiry releases its existing reservation. Historical counts
+are retained.

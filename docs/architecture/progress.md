@@ -2700,3 +2700,25 @@
 - A separate fixture confirmed that five quota deferrals
   can mark a message failed without a claim or any provider
   call. The work queue records the remaining attempt issue.
+
+## Sales counts attempts on the successful send claim
+
+- Both claim paths increment attempts in the same D1 write.
+  New leases and pre-claim deferrals preserve the count.
+  A fifth claimed provider retry reaches the existing cap.
+- Tenant migration `0018` binds claim-time accounting to the
+  exact lease. A pre-upgrade reservation is charged once.
+  A deferral or expiry returns its unused reservation.
+- The 140 Sales tests passed. A gateway fixture deferred six
+  times under quota without a claim, then sent once after
+  quota became available. Its final attempt count was one.
+- The `.155` migration and integration suites passed 82 tests
+  with one skip. The historical migration fixture now applies
+  migrations chronologically and verifies an in-flight lease
+  retains its old charge across `0018`. Architecture,
+  typecheck, lint, D1 lineage and seven Worker dry-runs passed.
+  The four packaged Web assets match `.154`.
+- Two local quota fixtures exercised a workspace-cap denial
+  and a shared-campaign denial. Each denied delivery while
+  incrementing the Sales global bucket. The work queue
+  records the remaining reservation issue.

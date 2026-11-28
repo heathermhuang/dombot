@@ -102,6 +102,12 @@ that never received a send claim. A new lease makes them
 available for current admission checks. Claimed expiries
 and historical unknown outcomes retain their recovery rules.
 
+Apply tenant migration `0018_sales_claim_attempts.sql` before
+rolling out engine `.155`. This version counts Sales attempts
+at successful claim. Quota deferrals still wait for their
+retry deadline. Let active `.155` reservations settle before
+rolling back to an engine that charges attempts at lease issuance.
+
 Optional sending needs explicit daily/monthly allowance and shared-campaign
 headroom. Existing campaign IDs/counters, provider ceilings and authentication/
 conversation controls are retained. A denied atomic budget reservation does not

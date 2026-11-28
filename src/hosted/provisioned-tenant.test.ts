@@ -208,10 +208,11 @@ describe('new tenant schema bootstrap', () => {
           db.prepare(sql),
         ),
       );
-    for (const file of readdirSync('migrations')
-      .filter((file) => file.endsWith('.sql') && !file.startsWith('0013'))
-      .sort())
-      await apply(file);
+    const unlisted = '0013_unlisted_domain_inquiries.sql';
+    const migrations = readdirSync('migrations')
+      .filter((file) => file.endsWith('.sql'))
+      .sort();
+    for (const file of migrations) if (file < unlisted) await apply(file);
     await db.batch([
       db.prepare(
         "INSERT INTO sale_drafts(id,domain_hash,revision,operational_revision,availability,updated_at,sealed) VALUES('listing','digest','revision','operational','available',1,'draft')",
@@ -228,6 +229,9 @@ describe('new tenant schema bootstrap', () => {
       db.prepare(
         "INSERT INTO sales_outbox(id,dedupe_key,lead_id,kind,state,due_at,sealed,updated_at) VALUES('mail','dedupe','case','buyer-reply','accepted',1,'mail cipher',1)",
       ),
+      db.prepare(
+        "INSERT INTO sales_outbox(id,dedupe_key,lead_id,kind,state,attempts,lease_token,lease_expires_at,due_at,sealed,updated_at) VALUES('live-mail','live-dedupe','case','buyer-reply','leased',1,'legacy-lease',2,1,'live mail cipher',1)",
+      ),
     ]);
     const tables = [
       'sales_leads',
@@ -242,7 +246,7 @@ describe('new tenant schema bootstrap', () => {
         )
       ).map(({ results }) => results);
     const before = await read();
-    await apply('0013_unlisted_domain_inquiries.sql');
+    await apply(unlisted);
     expect(await read()).toEqual(before);
     expect(
       (
@@ -253,6 +257,11 @@ describe('new tenant schema bootstrap', () => {
           .first()
       ).required,
     ).toBe(0);
+    for (const file of migrations) if (file > unlisted) await apply(file);
+    expect(await read()).toEqual([
+      ...before.slice(0, 3),
+      before[3].map((row) => ({ ...row, claim_attempt_lease: null })),
+    ]);
     await db.prepare("DELETE FROM sale_drafts WHERE id='listing'").run();
     expect(await read()).toEqual([[], [], [], []]);
   });

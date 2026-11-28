@@ -42,6 +42,7 @@ beforeAll(async () => {
     '0004_sales.sql',
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
+    '0018_sales_claim_attempts.sql',
   ])
     await db.exec(
       readFileSync('migrations/' + f, 'utf8')
