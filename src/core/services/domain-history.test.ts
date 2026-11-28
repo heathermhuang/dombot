@@ -226,7 +226,7 @@ describe('domain history', () => {
       'a.com',
       createFolder({ name: 'Keep', description: '', color: 'gray' }).id,
     );
-    expect(deleteDomains(['A.com'], new Set())).toBe(1);
+    expect(deleteDomains(['A.com'], new Set())).toEqual(['a.com']);
     expect(listEvents()).toEqual([]);
     expect(nameNote('a.com')).toBeUndefined();
     expect(getFolders().assignments['a.com']).toBeUndefined();
@@ -236,7 +236,9 @@ describe('domain history', () => {
 
   it('Delete skips names an account holds', () => {
     markSold([{ domainName: 'a.com' }, { domainName: 'b.com' }]);
-    expect(deleteDomains(['a.com', 'b.com'], new Set(['a.com']))).toBe(1);
+    expect(
+      deleteDomains(['a.com', 'B.com.', 'b.com'], new Set(['a.com'])),
+    ).toEqual(['b.com']);
     expect(listEvents().map((e) => e.domain)).toEqual(['a.com']);
     expect(() => deleteDomains(['a.com'], new Set(['a.com']))).toThrow(
       /auto-renew/,

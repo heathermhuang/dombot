@@ -1479,3 +1479,21 @@ the same disable for recovery. The bounded maintenance query
 resumes new pending rows even if their host leaves the activation
 allowlist. A gateway rollback can leave pending rows for the
 updated maintenance controller to resume.
+
+## A127. The deletion operation owns the exact removed domain set
+
+The core domain deletion returns its unique canonical names.
+The Worker passes them to Sales and notifications and can
+acknowledge them to the gateway in a negotiated internal header.
+The header has one position per validated request name and is
+bounded by the existing bulk deletion limit. The public response
+keeps streaming the existing event history.
+
+The gateway records the listing and hostname epochs it observed
+before dispatch. Only a successful response with a valid receipt
+can detach rows that still match that observation. Retained names,
+newer epochs and pending revocations keep their current states.
+Older tenants continue to serve deletion and event history. The
+updated gateway skips immediate hostname updates until a tenant
+supplies the receipt. Ship the gateway first to stop the former
+request-based detachment during a mixed-version rollout.

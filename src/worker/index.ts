@@ -7,8 +7,6 @@ import { ParkioSync } from './parkio-sync';
 import { configureParkioProjection } from '../core/services/parkio-projection';
 import { parkioRows, parkioCacheStatus } from '../shared/parkio';
 import { parkioStore } from './parkio-runtime';
-import { heldNames } from '../core/services/domain-import';
-import { toAscii } from '../shared/domain-name';
 import { connectionResponse } from './connection-response';
 import { CONNECTION_RESULT_HEADER } from '../shared/connection-contract';
 import type { ApiMethodName, ConnectRegistrarResult } from '../shared/ipc';
@@ -21,7 +19,17 @@ import {
 } from './login-rate-limit';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { delegatedMcpAuth } from '../shared/gateway-proof';
-import { ApiValidationError, invoke, type ApiMethod } from '../core/api';
+import {
+  ApiValidationError,
+  deleteDomainsMethod,
+  invoke,
+  type ApiMethod,
+} from '../core/api';
+import {
+  DOMAIN_DELETION_RECEIPT_HEADER,
+  DOMAIN_DELETION_RECEIPT_VERSION,
+  domainDeletionReceipt,
+} from '../shared/domain-deletion';
 import { MCP_PUBLIC_PATHS, createMcpRoutes } from '../core/mcp/routes';
 import { setAppIdentity } from '../core/app-info';
 import { stepRenewalPricing, syncAll } from '../core/services/auto-sync';
@@ -521,6 +529,34 @@ app.post(
     } | null;
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
     try {
+      if (name === 'deleteDomains') {
+        const sendReceipt =
+          c.env.DOMBOT_AUTH === 'gateway' &&
+          c.req.header(DOMAIN_DELETION_RECEIPT_HEADER) ===
+            DOMAIN_DELETION_RECEIPT_VERSION;
+        let receipt: string | undefined;
+        const result = await invoke(
+          name,
+          deleteDomainsMethod(async (removed, requested) => {
+            if (await hasSales(c.env.DB))
+              await (await SalesStore.from(c.env)).removeNames(removed);
+            if (
+              await c.env.DB.prepare(
+                "SELECT 1 FROM sqlite_master WHERE name='notification_outbox'",
+              ).first()
+            )
+              await (await NotificationStore.from(c.env)).forgetNames(removed);
+            if (sendReceipt)
+              receipt = domainDeletionReceipt(requested, removed);
+          }),
+          args,
+        );
+        return c.json(
+          { result },
+          200,
+          receipt ? { [DOMAIN_DELETION_RECEIPT_HEADER]: receipt } : undefined,
+        );
+      }
       if (
         name === 'connectRegistrarAccount' &&
         c.env.DOMBOT_AUTH !== 'gateway'
@@ -566,20 +602,6 @@ app.post(
           result as ConnectRegistrarResult,
           c.req.header(CONNECTION_RESULT_HEADER),
         );
-      if (name === 'deleteDomains') {
-        const held = heldNames();
-        const removed = (args[0] as string[])
-          .map(toAscii)
-          .filter((n) => !held.has(n));
-        if (await hasSales(c.env.DB))
-          await (await SalesStore.from(c.env)).removeNames(removed);
-        if (
-          await c.env.DB.prepare(
-            "SELECT 1 FROM sqlite_master WHERE name='notification_outbox'",
-          ).first()
-        )
-          await (await NotificationStore.from(c.env)).forgetNames(removed);
-      }
       return c.json({ result: result === undefined ? null : result });
     } catch (err) {
       if (err instanceof ApiValidationError || err instanceof BundleError) {

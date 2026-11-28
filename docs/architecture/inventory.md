@@ -442,3 +442,8 @@ tenant disable handoff and release of the previous Sales claim.
 The account button, maintenance loop and Lander cleanup resume
 that operation. The tenant remains the owner of its exact binding
 epoch and the hosting adapter owns the retained provider resources.
+
+The core deletion operation owns the list of domains removed.
+Sales and notifications consume that result inside the Worker.
+The hosted gateway narrows its control update to the matching
+listing and hostname epochs through the tenant deletion receipt.

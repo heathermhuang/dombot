@@ -166,6 +166,14 @@ import { drainSales, drainSalesWorkspace } from './sales-notifications';
 import { recipientStatus } from './verified-recipient';
 import { salesHostRequest } from './sales-host-routes';
 import { refreshSalesHostnames } from './sales-hostnames';
+import {
+  consumeDeletionReceipt,
+  observeDeletionBindings,
+} from './domain-deletion';
+import {
+  DOMAIN_DELETION_RECEIPT_HEADER,
+  DOMAIN_DELETION_RECEIPT_VERSION,
+} from '../shared/domain-deletion';
 import { landerRequest, drainLanderConnections } from './lander-connections';
 import {
   legacySalesFormScript,
@@ -2071,9 +2079,12 @@ app.all('/w/:workspace/*', async (c) => {
     c.header('Set-Cookie', sessionCookie(c.req.url, ''));
     return c.json({ ok: true });
   }
-  const deletedSalesNames =
-    apiMethod === 'deleteDomains' && c.env.SALES_CUSTOM_HOSTS_ENABLED === 'true'
-      ? ((await c.req.raw.clone().json()) as { args?: unknown[] }).args?.[0]
+  const deletionBindings =
+    owner &&
+    apiMethod === 'deleteDomains' &&
+    c.req.method === 'POST' &&
+    c.env.SALES_CUSTOM_HOSTS_ENABLED === 'true'
+      ? await observeDeletionBindings(c.env.CONTROL_DB, id, c.req.raw)
       : null;
   if (apiMethod === 'revokeMcpClient' && c.req.method === 'POST' && user) {
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
@@ -2124,6 +2135,11 @@ app.all('/w/:workspace/*', async (c) => {
       key.toLowerCase() === 'cookie'
     )
       headers.delete(key);
+  if (deletionBindings)
+    headers.set(
+      DOMAIN_DELETION_RECEIPT_HEADER,
+      DOMAIN_DELETION_RECEIPT_VERSION,
+    );
   url.pathname = path;
   const request = new Request(url, {
     method: c.req.method,
@@ -2167,6 +2183,13 @@ app.all('/w/:workspace/*', async (c) => {
   const response = await workspaceService(c.env, configured.binding).fetch(
     request,
   );
+  if (deletionBindings)
+    await consumeDeletionReceipt(
+      c.env.CONTROL_DB,
+      id,
+      deletionBindings,
+      response,
+    );
   if (
     response.ok &&
     user &&
@@ -2218,18 +2241,6 @@ app.all('/w/:workspace/*', async (c) => {
       ];
     return c.json(json);
   }
-  if (response.ok && Array.isArray(deletedSalesNames))
-    await c.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='detached',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE workspace_id=? AND domain IN (SELECT value FROM json_each(?))",
-    )
-      .bind(
-        Date.now(),
-        id,
-        JSON.stringify(
-          deletedSalesNames.map((value) => canonicalDomain(String(value))),
-        ),
-      )
-      .run();
   if (
     response.ok &&
     user &&
@@ -2269,6 +2280,7 @@ app.all('/w/:workspace/*', async (c) => {
     }
   }
   resultHeaders.delete('set-cookie');
+  resultHeaders.delete(DOMAIN_DELETION_RECEIPT_HEADER);
   const location = resultHeaders.get('location');
   if (
     location?.startsWith('/') &&

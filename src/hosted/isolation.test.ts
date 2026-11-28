@@ -4,6 +4,9 @@ import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
 import { tokenHash } from './crypto';
 import { signGatewayRequest } from '../shared/gateway-proof';
+import { openTenantDocuments } from '../worker/storage/d1-doc-store';
+import { LAST_SYNC_NAMESPACE } from '../core/services/domain-history';
+import { DOMAIN_DELETION_RECEIPT_HEADER } from '../shared/domain-deletion';
 
 const ids = [
   '11111111-1111-4111-8111-111111111111',
@@ -812,6 +815,57 @@ describe('real gateway and isolated Worker instances', () => {
         .run();
     }
   });
+  it('detaches only names the tenant removed from a mixed bulk deletion', async () => {
+    const control = await mf.getD1Database('CONTROL_DB', 'gateway');
+    const db = await mf.getD1Database('DB', 'tenant0');
+    const { store } = await openTenantDocuments(db, new Uint8Array(32).fill(1));
+    const retained = 'retain-on-delete.example',
+      removed = 'actual-removal.example';
+    await store.put(LAST_SYNC_NAMESPACE, 'dynadot', {
+      names: [retained],
+      syncedAt: Date.now(),
+    });
+    const rows = () =>
+      control
+        .prepare(
+          'SELECT hostname,status,epoch FROM sales_hostnames WHERE workspace_id=? AND domain IN (?,?) ORDER BY hostname',
+        )
+        .bind(ids[0], retained, removed)
+        .all();
+    for (const name of [retained, removed])
+      for (const hostname of [name, 'www.' + name])
+        await control
+          .prepare(
+            "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,7,'active','fixture','{}',1,9999999999999)",
+          )
+          .bind(hostname, ids[0], crypto.randomUUID(), name)
+          .run();
+    try {
+      const result = await api(0, 'deleteDomains', [
+        [retained, 'Actual-Removal.example.'],
+      ]);
+      expect(result.status, await result.clone().text()).toBe(200);
+      expect(result.headers.get(DOMAIN_DELETION_RECEIPT_HEADER)).toBeNull();
+      expect(await result.json()).toEqual({ result: expect.any(Array) });
+      expect((await rows()).results).toEqual(
+        [removed, retained, 'www.' + removed, 'www.' + retained].map(
+          (hostname) =>
+            hostname.endsWith(removed)
+              ? { hostname, status: 'detached', epoch: 8 }
+              : { hostname, status: 'active', epoch: 7 },
+        ),
+      );
+    } finally {
+      await control
+        .prepare(
+          'DELETE FROM sales_hostnames WHERE workspace_id=? AND domain IN (?,?)',
+        )
+        .bind(ids[0], retained, removed)
+        .run();
+      await store.delete(LAST_SYNC_NAMESPACE, 'dynadot');
+    }
+  });
+
   it('gates bulk steps/results and hostname detachment on fresh authentication in the Workers runtime', async () => {
     const control = await mf.getD1Database('CONTROL_DB', 'gateway');
     await control

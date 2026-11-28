@@ -99,6 +99,7 @@ import {
   revokeMcpClient,
 } from '../mcp/oauth';
 import * as s from './schemas';
+import { domainDeletionArgsSchema } from '../../shared/domain-deletion';
 import { createAccount, renameAccount } from '../services/accounts';
 import {
   deleteMarketListings,
@@ -216,6 +217,16 @@ export async function invoke<K extends ApiMethodName>(
 }
 
 const none = z.tuple([]);
+
+export const deleteDomainsMethod = (
+  afterDeletion?: (removed: string[], requested: string[]) => Promise<void>,
+) =>
+  method<'deleteDomains'>(domainDeletionArgsSchema, async (names) => {
+    const removed = deleteDomains(names, new Set(heldNames().keys()));
+    await afterDeletion?.(removed, names);
+    return listEvents();
+  });
+
 // Shape only; the service validates scheme, host and address ranges.
 const proxyInput = z.object({
   url: z.string().max(2048),
@@ -689,13 +700,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     deleteUserEvent(id);
     return listEvents();
   }),
-  deleteDomains: method(
-    z.tuple([s.domainNameList.min(1)]),
-    async (domainNames) => {
-      deleteDomains(domainNames, new Set(heldNames().keys()));
-      return listEvents();
-    },
-  ),
+  deleteDomains: deleteDomainsMethod(),
 
   // ── Events (polling) ──────────────────────────────────────────────────────
   getRevisions: method(none, async () => ({

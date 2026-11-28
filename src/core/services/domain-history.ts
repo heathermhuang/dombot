@@ -333,12 +333,12 @@ export function deleteUserEvent(id: string): void {
  * Delete: removes everything DomBot holds about each name (events, notes,
  * folder, prices, its imported row). Only for names no
  * connected account holds (`held`, `toAscii` names): imported names and
- * Archive names. Held names are skipped; returns how many were removed.
+ * Archive names. Returns the canonical names removed from the requested set.
  */
 export function deleteDomains(
   domainNames: string[],
   held: ReadonlySet<string>,
-): number {
+): string[] {
   const connected = new Set(
     parkioProjection().map((d) => toAscii(d.domainName)),
   );
@@ -347,9 +347,9 @@ export function deleteDomains(
       'Park.io observations are managed by their connected source. Open Settings → Registrars to manage that source.',
     );
 
-  const removable = domainNames
-    .map((name) => assertDomainName(name))
-    .filter((domain) => !held.has(domain));
+  const removable = [...new Set(domainNames.map(assertDomainName))].filter(
+    (domain) => !held.has(domain),
+  );
   if (removable.length === 0 && domainNames.length > 0) {
     throw new Error(
       domainNames.length === 1
@@ -368,5 +368,5 @@ export function deleteDomains(
     deleteListPrices([domain]);
     removeImportedDomains([domain]);
   }
-  return removable.length;
+  return removable;
 }

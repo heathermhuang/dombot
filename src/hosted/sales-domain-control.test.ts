@@ -27,6 +27,14 @@ import { sourcePriceFingerprint } from '../core/publication/sales';
 import { Hono } from 'hono';
 import { publicDomainEligibility } from './public-domain-reader';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
+import {
+  observeDeletionBindings,
+  consumeDeletionReceipt,
+} from './domain-deletion';
+import {
+  DOMAIN_DELETION_RECEIPT_HEADER,
+  domainDeletionReceipt,
+} from '../shared/domain-deletion';
 
 let mf: Miniflare, control: D1Database, tenant: D1Database, store: SalesStore;
 const workspace = '11111111-1111-4111-8111-111111111111',
@@ -202,6 +210,72 @@ async function publish(saved: Awaited<ReturnType<typeof draft>>) {
   );
   await store.publish(review.id, observe);
 }
+it('uses a tenant deletion receipt only for the observed hostname epochs', async () => {
+  const removed = 'removed.fixture.example';
+  const retained = 'retained.fixture.example';
+  for (const hostname of [removed, 'www.' + removed, retained])
+    await control
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,1,'active','fixture','{}',1,9999999999999)",
+      )
+      .bind(
+        hostname,
+        workspace,
+        crypto.randomUUID(),
+        hostname === retained ? retained : removed,
+      )
+      .run();
+  const observed = await observeDeletionBindings(
+    control,
+    workspace,
+    new Request('https://accounts.example/api/deleteDomains', {
+      method: 'POST',
+      body: JSON.stringify({ args: [[retained, removed]] }),
+    }),
+  );
+  if (!observed) throw Error('Missing fixture hostname observation');
+  const read = () =>
+    control
+      .prepare(
+        'SELECT hostname,status,epoch FROM sales_hostnames ORDER BY hostname',
+      )
+      .all();
+  const previous = await read();
+  const oldTenant = Response.json({ result: [] });
+  await consumeDeletionReceipt(control, workspace, observed, oldTenant);
+  const malformed = Response.json(
+    { result: [] },
+    {
+      headers: { [DOMAIN_DELETION_RECEIPT_HEADER]: '1:1' },
+    },
+  );
+  await consumeDeletionReceipt(control, workspace, observed, malformed);
+  expect((await read()).results).toEqual(previous.results);
+  await control
+    .prepare('UPDATE sales_hostnames SET epoch=2 WHERE hostname=?')
+    .bind(removed)
+    .run();
+  const receipt = domainDeletionReceipt(
+    [retained, 'REMOVED.fixture.example.'],
+    [removed],
+  );
+  expect(receipt).toBe('1:01');
+  const response = Response.json(
+    { result: [] },
+    {
+      headers: { [DOMAIN_DELETION_RECEIPT_HEADER]: receipt },
+    },
+  );
+  await consumeDeletionReceipt(control, workspace, observed, response);
+  expect(response.bodyUsed).toBe(false);
+  expect(await response.json()).toEqual({ result: [] });
+  expect((await read()).results).toEqual([
+    { hostname: removed, status: 'active', epoch: 2 },
+    { hostname: retained, status: 'active', epoch: 1 },
+    { hostname: 'www.' + removed, status: 'detached', epoch: 2 },
+  ]);
+});
+
 it('keeps a prepared record private and grants no authority without DNS proof', async () => {
   const saved = await draft();
   await controller.plan(workspace, saved.value.id, domain);

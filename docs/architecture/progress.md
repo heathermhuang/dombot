@@ -2033,3 +2033,26 @@
   tenant D1. The control update detached both hostnames, even
   though tenant D1 still had the retained domain's enabled binding.
   The actual deletion result is the next authority to align.
+
+## Tenant deletion results drive hosted detachment
+
+- Domain history returns the exact canonical names removed.
+  The tenant uses them for Sales and notification cleanup. The
+  gateway applies its hosted update only to names acknowledged
+  by the tenant and to the listing and hostname epochs it read
+  before dispatch.
+- Native mixed deletion covers a registrar-held name and a
+  removable name with both root and www bindings. The retained
+  bindings keep their active state. D1 regressions also cover a
+  missing or malformed receipt and an epoch replaced during
+  dispatch. The negotiated header stays internal and the event
+  history body remains streamed.
+- All 347 Node 22 test files passed with 3,986 passes and two
+  skips. Architecture, lint, typecheck, D1 lineage, security,
+  Relay, engine `.139`, Demo, site and seven Worker dry-runs
+  passed. All four Web assets match `.138`, both migration
+  streams are unchanged and the graph has 721 sources, 3,118
+  import edges and no cycles.
+- A separate native probe confirmed the exact Sales claim stays
+  held even after its removed hostname is marked detached. Claim
+  recovery now has a verified handoff to address.
