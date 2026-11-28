@@ -1294,3 +1294,19 @@ Vendor outcome reporting applies to attempts handed to the tunnel.
 Body and socket cleanup still precede release after a send. Desktop
 checks after framing the request body and before opening the connection.
 The scheduler command and cooldown contracts are retained.
+
+## A115. Candidate validation uses the captured route before each send
+
+First connections check the proposed physical route through the existing
+scoped SDK fetch, including a GoDaddy Optional lookup after the main
+connection test. Updating Optional settings also verifies that the saved
+account is still active. A retained assignment includes its persisted
+selection in the check. The scoped SDK cancellation preserves the
+local stale-route error. Stable provider failures retain their existing
+connection and Optional messages.
+
+Market connect, credential replacement and registrar linking share one
+candidate validation path. It checks the captured market record, route
+and linked registrar credential before dispatch and at publication. The
+existing uniqueness, label and transactional publication contracts
+remain in place.

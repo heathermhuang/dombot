@@ -42,18 +42,18 @@ namespaces, including two with both flags.
 | `rdap-authorities`               | [core/services/rdap-authority.ts](../../src/core/services/rdap-authority.ts#L3)            | Yes   | —     |
 | `rdap-creation-retries`          | [core/services/registry-creation.ts](../../src/core/services/registry-creation.ts#L9)      | Yes   | —     |
 | `rdap-lookups`                   | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L15) | Yes   | —     |
-| `registrar-accounts`             | [core/services/accounts.ts](../../src/core/services/accounts.ts#L43)                       | —     | —     |
+| `registrar-accounts`             | [core/services/accounts.ts](../../src/core/services/accounts.ts#L45)                       | —     | —     |
 | `registrar-credentials`          | [core/services/credentials.ts](../../src/core/services/credentials.ts#L32)                 | —     | —     |
 | `registrar-details`              | [core/services/cache.ts](../../src/core/services/cache.ts#L34)                             | Yes   | —     |
 | `registrar-domains`              | [core/services/cache.ts](../../src/core/services/cache.ts#L33)                             | Yes   | —     |
 | `registrar-last-sync`            | [core/services/domain-history.ts](../../src/core/services/domain-history.ts#L75)           | —     | —     |
 | `registrar-portal-quotes`        | [core/services/pricing.ts](../../src/core/services/pricing.ts#L113)                        | Yes   | Yes   |
-| `registrar-proxies`              | [core/services/proxy-profiles.ts](../../src/core/services/proxy-profiles.ts#L12)                         | —     | —     |
+| `registrar-proxies`              | [core/services/proxy-profiles.ts](../../src/core/services/proxy-profiles.ts#L16)                         | —     | —     |
 | `registrar-tld-rates`            | [core/services/pricing.ts](../../src/core/services/pricing.ts#L139)                        | Yes   | —     |
 | `registrars`                     | [core/services/registrar-state.ts](../../src/core/services/registrar-state.ts#L5)         | —     | —     |
 | `registry-creation-dates`        | [core/services/registration-lookup.ts](../../src/core/services/registration-lookup.ts#L18) | Yes   | —     |
 | `renewal-decisions`              | [core/services/renewal-decisions.ts](../../src/core/services/renewal-decisions.ts#L12)     | —     | —     |
-| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L344)                  | Yes   | Yes   |
+| `renewal-pricing-jobs`           | [core/services/registrars.ts](../../src/core/services/registrars.ts#L346)                  | Yes   | Yes   |
 | `settings`                       | [core/services/settings.ts](../../src/core/services/settings.ts#L28)                       | —     | —     |
 | `sync-monitor`                   | [core/services/sync-diagnostics.ts](../../src/core/services/sync-diagnostics.ts#L13)       | —     | Yes   |
 

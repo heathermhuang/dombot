@@ -105,7 +105,9 @@ import { consentIp } from './consent-ip';
 import { recordsPrivacyConsent } from '../../shared/domain-ops';
 import {
   accountProxyRoute,
+  candidateRouteChanged,
   getProxyProfile,
+  isProxyRouteCurrent,
   proxyRouteSnapshot,
 } from './proxy-profiles';
 import { managedProxyFor } from './managed-proxy';
@@ -725,14 +727,19 @@ const OPTIONAL_CONFIG_FIELDS: Partial<
 const OPTIONAL_SETTINGS_CHECKS: Partial<
   Record<
     RegistrarName,
-    { run: (provider: Registrar) => Promise<unknown>; failure: string }
+    {
+      run: (provider: Registrar, options?: RequestOptions) => Promise<unknown>;
+      failure: string;
+    }
   >
 > = {
   godaddy: {
-    run: (provider) =>
+    run: (provider, options) =>
       (
-        provider as unknown as { resolveCustomerId(): Promise<string> }
-      ).resolveCustomerId(),
+        provider as unknown as {
+          resolveCustomerId(options?: RequestOptions): Promise<string>;
+        }
+      ).resolveCustomerId(options),
     failure:
       'GoDaddy couldn’t look up the Customer Number with this API Key and API Secret. Check the Optional settings.',
   },
@@ -744,12 +751,13 @@ async function checkOptionalSettings(
   name: RegistrarName,
   provider: Registrar,
   values: RegistrarCredentials,
+  options?: RequestOptions,
 ): Promise<string | null> {
   const check = OPTIONAL_SETTINGS_CHECKS[name];
   const fields = OPTIONAL_CONFIG_FIELDS[name] ?? [];
   if (!check || !fields.every((f) => values[f.name]?.trim())) return null;
   try {
-    await check.run(provider);
+    await check.run(provider, options);
     return null;
   } catch {
     return check.failure;
@@ -1044,7 +1052,7 @@ export async function testRegistrarAccount(
     );
   const account = resolveAccount(name, accountId);
   requireActive(account);
-  const route = registrarRouteSnapshot(account, true);
+  const route = registrarRouteSnapshot(account, { managedOnly: true });
   if (!route.proxy)
     throw new Error('No managed connection is configured for this registrar.');
   const client = buildAccountClient(
@@ -2570,12 +2578,22 @@ export async function connectRegistrarAccount(
   const secrets: Record<string, string | undefined> = { ...clean };
   proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
   // (The account doesn't exist yet, so the id here is a placeholder.)
-  const registrar = protectRegistrar(
-    buildProvider(name, clean, name, proxy).provider,
-    secrets,
-  );
+  const binding = buildProvider(name, clean, name, proxy);
+  const registrar = protectRegistrar(binding.provider, secrets);
   const client = new RegistrarClient(registrar);
-  const result = await client.testConnection();
+  const { result, optionalFailure } = await readRegistrarCandidate(
+    binding.scopedFetch,
+    route,
+    async (options) => {
+      const result = await client.testConnection(options);
+      return {
+        result,
+        optionalFailure: result.success
+          ? await checkOptionalSettings(name, registrar, clean, options)
+          : null,
+      };
+    },
+  );
   if (!result.success)
     return {
       success: false,
@@ -2587,7 +2605,6 @@ export async function connectRegistrarAccount(
       ),
       ...(result.status ? { status: result.status } : {}),
     };
-  const optionalFailure = await checkOptionalSettings(name, registrar, clean);
   if (optionalFailure) return { success: false, message: optionalFailure };
   // Concurrent tests may both pass before either account exists. Recheck and
   // publish serially, while keeping network tests outside this short queue.
@@ -2661,10 +2678,7 @@ export async function saveRegistrarCredentials(
       : useProxy
         ? (account.proxyId ?? requireDefaultProxyId())
         : null;
-  const route =
-    proxyId === undefined
-      ? registrarRouteSnapshot(account)
-      : proxyRouteSnapshot({ registrar: name, proxyId });
+  const route = registrarRouteSnapshot(account, { proxyId });
   assertOptionalComplete(configFieldsFor(name), creds);
   // New or changed Optional settings are tried before they're kept, over the
   // route the account will use.
@@ -2679,13 +2693,12 @@ export async function saveRegistrarCredentials(
     const { proxy } = route;
     const secrets: Record<string, string | undefined> = { ...stored, ...creds };
     proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
-    const failure = await checkOptionalSettings(
-      name,
-      protectRegistrar(
-        buildProvider(name, creds, account.id, proxy).provider,
-        secrets,
-      ),
-      creds,
+    const binding = buildProvider(name, creds, account.id, proxy);
+    const provider = protectRegistrar(binding.provider, secrets);
+    const failure = await readRegistrarCandidate(
+      binding.scopedFetch,
+      route,
+      (options) => checkOptionalSettings(name, provider, creds, options),
     );
     if (failure) throw new Error(failure);
   }
@@ -3339,12 +3352,55 @@ export async function renewDomainCached(
   return { result, patch };
 }
 
-// Bind each SDK request to the connection after provider pacing.
+/** Keep the captured candidate route through the SDK's connection tests and retries. */
+async function readRegistrarCandidate<T>(
+  scopedFetch: FetchScope | undefined,
+  route: RegistrarRouteSnapshot,
+  read: (options?: RequestOptions) => Promise<T>,
+): Promise<T> {
+  const requireCurrent = async () => {
+    if (!(await isProxyRouteCurrent(route))) throw candidateRouteChanged();
+  };
+  await requireCurrent();
+  const scope = scopeRegistrarFetch(
+    scopedFetch,
+    requireCurrent,
+    candidateRouteChanged,
+  );
+  let result: T;
+  try {
+    result = await read(scope.options);
+  } catch (error) {
+    throw scope.interrupted() ?? error;
+  }
+  const interruption = scope.interrupted();
+  if (interruption) throw interruption;
+  await requireCurrent();
+  return result;
+}
+
+// Bind each SDK request to its authority after provider pacing.
 function scopeRegistrarRequest(
   connection: DomainControlConnection,
   options?: RequestOptions,
 ) {
-  const scopedFetch = connection.scopedFetch;
+  return scopeRegistrarFetch(
+    connection.scopedFetch,
+    () => connection.forDispatch(),
+    () =>
+      new Error(
+        'The registrar connection changed. No further registrar request was sent. Check the registrar state before retrying.',
+      ),
+    options,
+  );
+}
+
+function scopeRegistrarFetch(
+  scopedFetch: FetchScope | undefined,
+  admit: () => Promise<unknown>,
+  interrupted: () => Error,
+  options?: RequestOptions,
+) {
   if (!scopedFetch) return { options, interrupted: () => undefined };
 
   const controller = new AbortController();
@@ -3352,12 +3408,10 @@ function scopeRegistrarRequest(
   const fetch = scopedFetch(async () => {
     if (!interruption) {
       try {
-        await connection.forDispatch();
+        await admit();
         return;
       } catch {
-        interruption = new Error(
-          'The registrar connection changed. No further registrar request was sent. Check the registrar state before retrying.',
-        );
+        interruption = interrupted();
         controller.abort();
       }
     }

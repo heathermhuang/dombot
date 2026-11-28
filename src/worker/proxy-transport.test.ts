@@ -15,9 +15,18 @@ import { createRegistrar } from '@aoxborrow/registrar-client';
 
 import { createAccount } from '../core/services/accounts';
 import { LanderCloudflare } from '../core/services/lander-cloudflare';
-import { getMarketListingDefaults } from '../core/services/markets/accounts';
+import {
+  connectMarketAccount,
+  getMarketListingDefaults,
+  linkMarketAccount,
+  saveMarketCredentials,
+} from '../core/services/markets/accounts';
 import { saveProxyProfile } from '../core/services/proxies';
-import { testRegistrarAccount } from '../core/services/registrars';
+import {
+  connectRegistrarAccount,
+  saveRegistrarCredentials,
+  testRegistrarAccount,
+} from '../core/services/registrars';
 import { MemoryDocStore } from '../core/storage/doc-store';
 import { configureStore, hydrateStores } from '../core/storage/namespace';
 
@@ -916,4 +925,247 @@ describe('admission through a shared proxy lease', () => {
       clock.mockRestore();
     }
   });
+
+  it.each(['replace', 'rename'] as const)(
+    'qualifies a queued Namecheap candidate after another request can %s its proxy',
+    async (change) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      const profile = await saveProxyProfile({
+        url: proxy.url,
+        egressIp: proxy.ip,
+      });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { transport, commands } = scheduler(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      configureProxyTransport(transport);
+      mock.fetch.mockResolvedValue(
+        new Response(
+          '<ApiResponse Status="OK"><CommandResponse><DomainGetListResult></DomainGetListResult><Paging><TotalItems>0</TotalItems><CurrentPage>1</CurrentPage><PageSize>100</PageSize></Paging></CommandResponse></ApiResponse>',
+        ),
+      );
+      const pending = connectRegistrarAccount(
+        'namecheap',
+        { username: 'fixture', apiKey: 'synthetic-key' },
+        'Queued candidate',
+        true,
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected the candidate to wait for a lease.');
+          }),
+        ]);
+        if (change === 'replace')
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        else
+          await store.put('registrar-proxies', profile.id, {
+            ...profile,
+            label: 'Renamed',
+          });
+        release.resolve();
+        if (change === 'replace') {
+          await expect(pending).rejects.toThrow(
+            /route changed during validation/,
+          );
+          expect(mock.options).toHaveLength(0);
+          expect(await store.list('registrar-accounts')).toEqual({});
+          expect(await store.list('registrar-credentials')).toEqual({});
+        } else {
+          await expect(pending).resolves.toMatchObject({
+            success: true,
+            account: { proxyId: 'default' },
+          });
+          expect(mock.fetch).toHaveBeenCalledOnce();
+        }
+        expect(commands.map(({ action }) => action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it.each(['new account', 'existing account'] as const)(
+    'checks the GoDaddy Optional lookup after the queue for a %s',
+    async (kind) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const current = { apiToken: 'fixture-pat' };
+      if (kind === 'existing account')
+        await createAccount(
+          'godaddy',
+          'Existing',
+          current,
+          'default',
+          'godaddy',
+        );
+      const credentials = {
+        ...current,
+        customerId: '123456789',
+        apiKey: 'fixture-key',
+        apiSecret: 'fixture-secret',
+      };
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let acquired = 0;
+      const { transport, commands } = scheduler(async () => {
+        if (++acquired === (kind === 'new account' ? 2 : 1)) {
+          entered.resolve();
+          await release.promise;
+        }
+      });
+      configureProxyTransport(transport);
+      mock.fetch.mockImplementation(async () =>
+        Response.json({ items: [], customerId: 'synthetic-uuid' }),
+      );
+      const pending =
+        kind === 'new account'
+          ? connectRegistrarAccount('godaddy', credentials, 'Candidate', true)
+          : saveRegistrarCredentials('godaddy', credentials, 'godaddy', true);
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error(
+              'Expected the Optional lookup to wait for a lease.',
+            );
+          }),
+        ]);
+        if (kind === 'new account')
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        else
+          await store.put('registrar-accounts', 'godaddy', {
+            registrar: 'godaddy',
+            id: 'godaddy',
+            label: 'Existing',
+            removed: true,
+          });
+        release.resolve();
+        await expect(pending).rejects.toThrow(
+          /route changed during validation/,
+        );
+        expect(mock.fetch).toHaveBeenCalledTimes(
+          kind === 'new account' ? 1 : 0,
+        );
+        expect(await store.list('registrar-credentials')).toEqual(
+          kind === 'new account' ? {} : { godaddy: current },
+        );
+        expect(commands.map(({ action }) => action)).toEqual(
+          kind === 'new account'
+            ? ['acquire', 'release', 'acquire', 'release']
+            : ['acquire', 'release'],
+        );
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
+
+  it.each(['new market', 'replace credentials', 'link registrar'] as const)(
+    'checks the captured market connection after the queue for %s',
+    async (kind) => {
+      const store = new MemoryDocStore();
+      configureStore(store);
+      await hydrateStores();
+      await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
+      const existing = {
+        apiKey: 'fixture-before',
+        apiSecret: 'fixture-secret',
+      };
+      const next = { ...existing, apiKey: 'fixture-after' };
+      if (kind === 'link registrar')
+        await createAccount(
+          'dynadot',
+          'Registrar fixture',
+          existing,
+          'default',
+          'dynadot',
+        );
+      if (kind !== 'new market') {
+        await store.put('market-accounts', 'fixture', {
+          id: 'fixture',
+          market: kind === 'link registrar' ? 'dynadot' : 'afternic',
+          label: 'Synthetic',
+          proxyId: 'default',
+          createdAt: 1,
+          enabled: true,
+        });
+        await store.put('market-credentials', 'fixture', existing);
+        await hydrateStores();
+      }
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { transport, commands } = scheduler(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      configureProxyTransport(transport);
+      mock.fetch.mockImplementation(async () => Response.json({ result: [] }));
+      const pending =
+        kind === 'new market'
+          ? connectMarketAccount(
+              'afternic',
+              next,
+              'Candidate',
+              'fixture',
+              null,
+              true,
+            )
+          : kind === 'replace credentials'
+            ? saveMarketCredentials('fixture', next)
+            : linkMarketAccount('fixture', 'dynadot');
+      try {
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw new Error('Expected market validation to wait for a lease.');
+          }),
+        ]);
+        if (kind === 'link registrar')
+          await store.put('registrar-credentials', 'dynadot', next);
+        else
+          await saveProxyProfile({
+            url: 'https://replacement:fixture@1.1.1.1:8080/',
+            egressIp: '1.0.0.1',
+          });
+        release.resolve();
+        await expect(pending).rejects.toThrow(/changed during validation/i);
+        expect(mock.options).toHaveLength(0);
+        expect(await store.get('market-credentials', 'fixture')).toEqual(
+          kind === 'new market' ? null : existing,
+        );
+        expect(
+          (await store.get('market-accounts', 'fixture')) ?? {},
+        ).not.toHaveProperty('registrarAccountId');
+        expect(commands.map(({ action }) => action)).toEqual([
+          'acquire',
+          'release',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+        configureProxyTransport();
+      }
+    },
+  );
 });

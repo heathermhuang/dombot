@@ -5,7 +5,11 @@ import {
   type ProxyProfile,
   type ProxyRoute,
 } from '../../shared/proxy';
-import { Namespace } from '../storage/namespace';
+import {
+  captureNamespaceCondition,
+  matchPersistedDocuments,
+  Namespace,
+} from '../storage/namespace';
 import { managedProxyFor } from './managed-proxy';
 import { serialByKey } from './serial-by-key';
 
@@ -98,6 +102,24 @@ export function proxyRouteSnapshot(
 }
 
 export type ProxyRouteSnapshot = ReturnType<typeof proxyRouteSnapshot>;
+
+export function candidateRouteChanged(): Error {
+  return new Error(
+    'The connection route changed during validation. Try again.',
+  );
+}
+
+export async function isProxyRouteCurrent(
+  route: ProxyRouteSnapshot,
+): Promise<boolean> {
+  if (!route.isHostCurrent()) return false;
+  if (!route.checks.length) return true;
+  const pending = captureNamespaceCondition(...route.checks);
+  const matches = pending
+    ? Boolean(await (await pending)?.isCurrent())
+    : await matchPersistedDocuments(route.checks);
+  return matches && route.isHostCurrent();
+}
 
 export function withProxyProfileChange<T>(
   id: string | null | undefined,

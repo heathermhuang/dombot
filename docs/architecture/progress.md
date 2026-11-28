@@ -1772,3 +1772,27 @@
   dry-runs passed. All four Web assets match `.126`, both migration
   streams are unchanged and the graph has 717 sources, 3,092 edges
   and no runtime or type-inclusive cycles.
+
+## Candidate validation before provider dispatch
+
+- The original Namecheap candidate sent validation through a replaced
+  proxy before refusing to publish. The new Worker transport fixture
+  shows no tunnel opening and no account or credential publication.
+  Renaming the same physical proxy still allows validation and saving.
+- The GoDaddy fixture covers the Optional lookup for first connections
+  after the primary test and for existing accounts whose record is
+  retired while queued. A stale Optional request is not treated as
+  bad vendor credentials.
+- Candidate market fixtures cover initial connect, replacement credentials
+  and linking to a registrar. The captured account and linked credential
+  are checked through the existing durable publication condition.
+- A separate saved Namecheap fixture rotated the credential row after
+  route admission and while the final enablement read was waiting.
+  The transport received the old test credential. A combined
+  dispatch predicate and D1 reproduction are next.
+- Final serial Node 22 verification passed 1,570 tests across 81 files
+  with one default skip. Engine `.128` provenance, architecture, lint,
+  typecheck, D1 lineage, security, Relay, Demo, site and seven Worker
+  dry-runs passed. All four Web assets match `.127`, both migration
+  streams are unchanged and the graph has 717 sources, 3,092 edges
+  and no runtime or type-inclusive cycles.

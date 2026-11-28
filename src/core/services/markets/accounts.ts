@@ -502,13 +502,42 @@ async function prepareMarketAccountPublication(
     new Error(
       'The market account or registrar connection changed during validation. Try again.',
     );
-  const pending = captureNamespaceCondition(
+  const checks = [
     marketAccountWriteCheck(id, previous),
     ...(registrarId ? [registrarConnectionWriteCheck(registrarId)] : []),
-  );
+  ];
+  const pending = captureNamespaceCondition(...checks);
   const condition = pending && (await pending);
   if (condition === null) throw stale();
-  return async (changes: NamespaceChange[], local: () => Promise<void>) => {
+  const isCurrent = async () =>
+    route.isHostCurrent() &&
+    (condition
+      ? await condition.isCurrent(route.checks)
+      : (await matchPersistedDocuments([...checks, ...route.checks])) &&
+        JSON.stringify(accounts.get(id) ?? null) === expected &&
+        (!registrarId ||
+          getStoredCredentials(registrarId) === registrarCredentials)) &&
+    route.isHostCurrent();
+  const test = async (key: Credentials) => {
+    if (!(await isCurrent())) throw stale();
+    try {
+      const result = await buildAdapter(
+        next.market,
+        id,
+        key,
+        contextOf(next, key, route, isCurrent),
+      ).test();
+      if (!(await isCurrent())) throw stale();
+      return result;
+    } catch (error) {
+      if (error instanceof MarketRequestInterruptedError) throw stale();
+      throw error;
+    }
+  };
+  const publish = async (
+    changes: NamespaceChange[],
+    local: () => Promise<void>,
+  ) => {
     await saveInOrder(id, () =>
       withProxyProfileChange(next.proxyId, async () => {
         if (!route.isHostCurrent()) throw stale();
@@ -562,20 +591,13 @@ async function prepareMarketAccountPublication(
           }
           throw stale();
         }
-        if (
-          JSON.stringify(accounts.get(id) ?? null) !== expected ||
-          !(await matchPersistedDocuments(route.checks))
-        )
-          throw stale();
-        if (registrarId) {
-          assertLinkable(next, registrarId);
-          if (getStoredCredentials(registrarId) !== registrarCredentials)
-            throw stale();
-        }
+        if (!(await isCurrent())) throw stale();
+        if (registrarId) assertLinkable(next, registrarId);
         await local();
       }),
     );
   };
+  return { test, publish };
 }
 
 /**
@@ -616,21 +638,19 @@ export async function connectMarketAccount(
     );
   }
   const route = marketRouteSnapshot(account);
-  const publish = await prepareMarketAccountPublication(account, route);
-  const test = await buildAdapter(
-    market,
-    id,
-    key,
-    contextOf(account, key, route),
-  ).test();
+  const { test, publish } = await prepareMarketAccountPublication(
+    account,
+    route,
+  );
+  const tested = await test(key);
   const sync = lastSync.prepareSet(id, {
     at: Date.now(),
     lastError: null,
-    listings: test.listings ?? 0,
+    listings: tested.listings ?? 0,
     sales: 0,
     incomplete: false,
-    notes: test.notes,
-    status: test.status ?? [],
+    notes: tested.notes,
+    status: tested.status ?? [],
   });
   const publication = [accounts.prepareSet(id, account), sync];
   const secret = linked ? undefined : credentials.prepareSet(id, key);
@@ -659,13 +679,12 @@ export async function saveMarketCredentials(
     next.proxyId = useProxy ? DEFAULT_PROXY_ID : null;
   }
   const route = marketRouteSnapshot(next);
-  const publish = await prepareMarketAccountPublication(next, route, current);
-  await buildAdapter(
-    current.market,
-    id,
-    clean,
-    contextOf(next, clean, route),
-  ).test();
+  const { test, publish } = await prepareMarketAccountPublication(
+    next,
+    route,
+    current,
+  );
+  await test(clean);
   const secret = credentials.prepareSet(id, clean);
   const metadata =
     registrarAccountId || next.proxyId !== current.proxyId
@@ -692,13 +711,12 @@ export async function linkMarketAccount(
   const next: MarketAccount = { ...current, registrarAccountId, proxyId: null };
   const key = credentialsOf(next);
   const route = marketRouteSnapshot(next);
-  const publish = await prepareMarketAccountPublication(next, route, current);
-  await buildAdapter(
-    current.market,
-    id,
-    key,
-    contextOf(next, key, route),
-  ).test();
+  const { test, publish } = await prepareMarketAccountPublication(
+    next,
+    route,
+    current,
+  );
+  await test(key);
   const changes = [
     accounts.prepareSet(id, next),
     credentials.prepareDelete(id, 'durable'),

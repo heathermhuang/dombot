@@ -29,6 +29,8 @@ import {
 } from '../../shared/account-label';
 
 import {
+  candidateRouteChanged,
+  isProxyRouteCurrent,
   missingProxyProfile,
   prepareProxyReferenceRemoval,
   proxyProfileWriteCheck,
@@ -87,12 +89,25 @@ function registrarRouteWriteCheck(
 /** Include the registrar's durable proxy assignment alongside the physical route. */
 export function registrarRouteSnapshot(
   account: RegistrarAccount,
-  managedOnly = false,
+  {
+    managedOnly = false,
+    proxyId,
+  }: { managedOnly?: boolean; proxyId?: string | null } = {},
 ) {
-  const route = proxyRouteSnapshot(account, managedOnly);
+  const assigned = proxyId === undefined;
+  const route = proxyRouteSnapshot(
+    {
+      registrar: account.registrar,
+      proxyId: assigned ? account.proxyId : proxyId,
+    },
+    managedOnly,
+  );
   return {
     ...route,
-    checks: [registrarRouteWriteCheck(account, !managedOnly), ...route.checks],
+    checks: [
+      registrarRouteWriteCheck(account, !managedOnly && assigned),
+      ...route.checks,
+    ],
   };
 }
 
@@ -160,15 +175,14 @@ function accountRoutePublication(
 ) {
   const checks =
     route?.checks ?? (proxyId ? [proxyProfileWriteCheck(proxyId)] : []);
-  const changed = () =>
-    new Error('The connection route changed during validation. Try again.');
   return {
     checks,
-    changed,
+    changed: candidateRouteChanged,
     requireCurrent: async () => {
-      if (route && !route.isHostCurrent()) throw changed();
-      if (checks.length && !(await matchPersistedDocuments(checks))) {
-        throw route ? changed() : missingProxyProfile();
+      if (route) {
+        if (!(await isProxyRouteCurrent(route))) throw candidateRouteChanged();
+      } else if (checks.length && !(await matchPersistedDocuments(checks))) {
+        throw missingProxyProfile();
       }
     },
   };

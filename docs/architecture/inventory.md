@@ -386,3 +386,8 @@ Request admission follows the selected connection through origin pinning,
 Dynadot pacing and asynchronous transport preparation. The Worker host
 owns the final check inside the lease, and desktop owns it after body
 preparation. Local rejections preserve their caller-specific types.
+
+Registrar and market draft validation now use the same transport permit
+as saved operations. A draft first connection checks its proposed route.
+A saved market draft also checks the target metadata and linked credential
+used to build the candidate adapter.
