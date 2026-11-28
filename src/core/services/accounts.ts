@@ -189,9 +189,21 @@ export function trackedAccountIds(): Set<string> {
 /** Starts tracking changes for accounts that just synced for the first time. */
 export function markAccountsTracked(ids: string[], now: number): void {
   for (const id of ids) {
-    const account = store.get(id) ?? listAccounts().find((a) => a.id === id);
-    if (!account || typeof account.trackedSince === 'number') continue;
-    void store.set(id, { ...account, trackedSince: now });
+    // An implicit legacy account can adopt its first durable account record.
+    const legacy =
+      !store.has(id) && Object.hasOwn(registrars, id)
+        ? listAccounts().find((account) => account.id === id)
+        : undefined;
+    void store.update(id, (current) => {
+      const account = current ?? legacy;
+      if (
+        !account ||
+        ('removed' in account && account.removed) ||
+        typeof account.trackedSince === 'number'
+      )
+        return;
+      return { ...account, trackedSince: now };
+    });
   }
 }
 

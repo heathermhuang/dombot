@@ -99,3 +99,45 @@ it('rejects a collection publication after a same-key change', async () => {
   });
   expect(await reader.list('registrar-credentials')).toEqual({});
 });
+
+it('retries an encrypted document update when another store edits the same row', async () => {
+  const root = new Uint8Array(32).fill(12);
+  const reader = await openTenantDocuments(db, root);
+  const writer = await openTenantDocuments(db, root);
+  await writer.store.put('registrar-accounts', 'fixture', { label: 'Before' });
+  let calls = 0;
+  const saved = await reader.store.update!(
+    'registrar-accounts',
+    'fixture',
+    async (current) => {
+      if (++calls === 1)
+        await writer.store.put('registrar-accounts', 'fixture', {
+          label: 'After',
+        });
+      return { ...(current as { label: string }), trackedSince: 20 };
+    },
+  );
+  expect(calls).toBe(2);
+  expect(saved).toEqual({ label: 'After', trackedSince: 20 });
+  expect(await writer.store.get('registrar-accounts', 'fixture')).toEqual(
+    saved,
+  );
+  expect(await writer.raw.get('registrar-accounts', 'fixture')).toMatchObject({
+    __sealed: 1,
+  });
+});
+
+it('retains ciphertext that cannot be opened by a guarded merge', async () => {
+  const { raw, store } = await openTenantDocuments(
+    db,
+    new Uint8Array(32).fill(13),
+  );
+  const damaged = { __sealed: 1, alg: 'aes-gcm', ct: 'AAAA' };
+  await raw.put('registrar-accounts', 'fixture', damaged);
+  expect(
+    await store.update!('registrar-accounts', 'fixture', async () => {
+      throw new Error('Expected the opaque row to be retained');
+    }),
+  ).toBeNull();
+  expect(await raw.get('registrar-accounts', 'fixture')).toEqual(damaged);
+});

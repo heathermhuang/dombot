@@ -848,3 +848,13 @@ display-name and automatic-numbering rules. A conflicting publication
 refreshes the account state before applying either rule. Atomic stores
 publish the saved account to cache after durability. Desktop retains
 ordinary namespace writes.
+
+## A82. First-sync tracking merges into the current account record
+
+The account service owns the first tracking timestamp and its
+existing implicit default behavior. D1 compares the exact row read
+for an update and retries the transformation when the row changes.
+The encrypted adapter retains unreadable records. Namespace
+publication follows the durable update and respects newer local
+optimistic writes. Tracking skips a tombstone and changes only
+the tracking timestamp on an active account.

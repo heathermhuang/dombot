@@ -170,22 +170,60 @@ export class Namespace<T> {
     return this.ensure().size;
   }
 
+  private stagePublication(key: string) {
+    this.ensure();
+    const pending = this.pendingPuts.get(key) ?? { count: 0 };
+    pending.count++;
+    this.pendingPuts.set(key, pending);
+    return (publish?: (data: Map<string, T>) => void) => {
+      // A later optimistic write owns the cache after it replaces this marker.
+      if (this.pendingPuts.get(key) !== pending) return;
+      if (--pending.count === 0) this.pendingPuts.delete(key);
+      publish?.(this.ensure());
+    };
+  }
+
   prepareSet(key: string, value: T): NamespacePut {
     return {
       document: { ns: this.name, key, value },
       stage: () => {
-        this.ensure();
-        const pending = this.pendingPuts.get(key) ?? { count: 0 };
-        pending.count++;
-        this.pendingPuts.set(key, pending);
-        return (committed) => {
-          // A later optimistic write owns the cache after it replaces this marker.
-          if (this.pendingPuts.get(key) !== pending) return;
-          if (--pending.count === 0) this.pendingPuts.delete(key);
-          if (committed) this.ensure().set(key, value);
-        };
+        const finish = this.stagePublication(key);
+        return (committed) =>
+          finish(committed ? (data) => data.set(key, value) : undefined);
       },
     };
+  }
+
+  /** Merge with the latest document on hosts with concurrent-writer support. */
+  update(
+    key: string,
+    transform: (value: T | undefined) => T | undefined,
+  ): Promise<void> {
+    const update = store.update?.bind(store);
+    if (!update) {
+      const next = transform(this.get(key));
+      return next === undefined ? Promise.resolve() : this.set(key, next);
+    }
+    const finish = this.stagePublication(key);
+    return enqueue(`${storageLogKey(this.name, key)} update`, async () => {
+      let saved: unknown;
+      let committed = false;
+      try {
+        saved = await update(this.name, key, async (current) =>
+          transform((current ?? undefined) as T | undefined),
+        );
+        committed = true;
+      } finally {
+        finish(
+          committed
+            ? (data) => {
+                if (saved === null) data.delete(key);
+                else data.set(key, saved as T);
+              }
+            : undefined,
+        );
+      }
+    });
   }
 
   set(key: string, value: T): Promise<void> {

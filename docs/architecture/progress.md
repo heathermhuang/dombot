@@ -1000,3 +1000,26 @@
   changed to `After`. Completing inventory then set the tracked
   marker and restored `Before`. First-sync marker ownership is the
   next scope.
+
+## Registrar first-sync tracking ownership
+
+- The two authenticated Worker baseline cases lost a concurrent rename
+  and a concurrent removal tombstone respectively. Tracking now
+  merges the marker into the current account via an encrypted D1
+  compare-and-set. The new tests keep the rename, retain the exact
+  tombstone, retry a same-key write conflict and retain unreadable
+  ciphertext. The seven targeted files passed 98 tests with one
+  default skip. Engine `.87` admission passed.
+- Final verification passed 3,746 tests in 342 files with two default
+  skips. The solo full run took 486.92 seconds. Node 22 targeting
+  passed 318 tests with one skip. Typecheck, lint, architecture,
+  changelog, security, Relay, Web, Demo, site and seven Worker
+  dry-runs passed. The four packaged Web hashes match `.86`.
+  Both D1 migration streams have an empty diff. The graph reports
+  zero static cycles across 713 sources and 3,070 import edges.
+- A follow-up read-only probe observed the same removal interleaving
+  after this fix. The tombstone survived, credentials stayed absent
+  and the public portfolio contained zero names. The old in-flight
+  inventory response recreated the account's cached inventory,
+  pricing job and history baseline. This establishes the next
+  account-lifecycle check for inventory publication.

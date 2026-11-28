@@ -13,6 +13,9 @@ export interface DocPut {
   value: unknown;
 }
 
+/** Return undefined to retain the latest value. Implementations may retry this function. */
+export type DocUpdate = (current: unknown | null) => Promise<unknown>;
+
 export interface DocStore {
   /** The value stored under `ns`/`key`, or null when absent. */
   get(ns: string, key: string): Promise<unknown | null>;
@@ -26,6 +29,12 @@ export interface DocStore {
   putMany(ns: string, entries: [string, unknown][]): Promise<void>;
   /** Atomically stores one logical update across namespaces, where supported. */
   putBatch?(puts: readonly DocPut[]): Promise<void>;
+  /** Atomically update a current document where the adapter supports it. */
+  update?(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+  ): Promise<unknown | null>;
   /** Removes one key. No-op when absent. */
   delete(ns: string, key: string): Promise<void>;
   /** Atomically remove and return an entry; one caller wins across hosts. */

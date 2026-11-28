@@ -220,3 +220,8 @@ Self-hosted manual account creation and renaming use the same
 [registrar publisher](../../src/worker/registrar-publication.ts) as
 verified connections. The core account service applies its existing
 label choice against the hydrated records.
+
+First-sync tracking uses the [namespace update path](../../src/core/storage/namespace.ts)
+to merge one account field. The [D1 adapter](../../src/worker/storage/d1-doc-store.ts)
+owns row comparison and retry. The account service owns tombstone and
+legacy default handling.

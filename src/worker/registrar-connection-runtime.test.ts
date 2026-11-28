@@ -93,6 +93,21 @@ async function withFixture<T>(
             return new Response(null);
           }
           expect(url.origin).toBe('https://api.dynadot.com');
+          if (url.pathname === '/restful/v2/domains') {
+            await validate(++validations);
+            return Response.json({
+              code: 200,
+              data: {
+                domain_info_list: [
+                  {
+                    domain_name: 'fixture.ai',
+                    registration_date: '2024-01-01T00:00:00Z',
+                    expiration_date: '2031-01-01T00:00:00Z',
+                  },
+                ],
+              },
+            });
+          }
           expect(url.pathname).toBe('/restful/v2/accounts/info');
           expect(request.method).toBe('GET');
           await validate(++validations);
@@ -354,6 +369,76 @@ it.each(['create', 'rename', 'automatic rename'] as const)(
       undefined,
       async (count) => {
         (count === 1 ? firstReady : secondReady).resolve();
+        await release.promise;
+      },
+    );
+  },
+  30_000,
+);
+
+it.each(['rename', 'remove'] as const)(
+  'preserves a concurrent account %s during first inventory tracking',
+  async (operation) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api }) => {
+        const account = await api('one', 'createRegistrarAccount', [
+          'dynadot',
+          'Before',
+        ]);
+        expect(account.status).toBe(200);
+        const { id } = (await account.json<{ result: { id: string } }>())
+          .result;
+        const creds = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          id,
+        ]);
+        expect(creds.status).toBe(200);
+        await creds.body?.cancel();
+        const sync = api('one', 'syncRegistrar', ['dynadot', id]);
+        try {
+          await Promise.race([
+            entered.promise,
+            sync.then(() => {
+              throw Error('Expected the inventory fetch');
+            }),
+          ]);
+          const mutation =
+            operation === 'rename'
+              ? await api('two', 'renameRegistrarAccount', [id, 'After'])
+              : await api('two', 'removeRegistrarAccount', [id]);
+          expect(mutation.status).toBe(200);
+          await mutation.body?.cancel();
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          const changed = await store.get('registrar-accounts', id);
+          expect(changed).toMatchObject(
+            operation === 'rename' ? { label: 'After' } : { removed: true },
+          );
+          release.resolve();
+          const response = await sync;
+          expect(response.status).toBe(200);
+          await response.body?.cancel();
+          const after = await store.get('registrar-accounts', id);
+          if (operation === 'rename') {
+            expect(after).toMatchObject({
+              label: 'After',
+              trackedSince: expect.any(Number),
+            });
+          } else {
+            expect(after).toEqual(changed);
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([sync]);
+        }
+      },
+      async () => {
+        entered.resolve();
         await release.promise;
       },
     );

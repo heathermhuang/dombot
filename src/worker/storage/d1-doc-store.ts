@@ -1,6 +1,6 @@
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import { tenantDataCipher } from '../keys';
-import type { DocPut, DocStore } from '../../core/storage/doc-store';
+import type { DocPut, DocStore, DocUpdate } from '../../core/storage/doc-store';
 
 // DocStore over a D1 database: one `docs` table (migrations/0001_docs.sql).
 // Strongly consistent, and the same table works on any SQL database if
@@ -112,12 +112,44 @@ export class D1DocStore implements DocStore {
     return result;
   }
 
-  async get(ns: string, key: string): Promise<unknown | null> {
-    const row = await this.db
+  private readRow(ns: string, key: string) {
+    return this.db
       .prepare('SELECT value FROM docs WHERE ns = ?1 AND key = ?2')
       .bind(ns, key)
       .first<{ value: string }>();
+  }
+
+  async get(ns: string, key: string): Promise<unknown | null> {
+    const row = await this.readRow(ns, key);
     return row ? (JSON.parse(row.value) as unknown) : null;
+  }
+
+  async update(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+  ): Promise<unknown | null> {
+    if (this.guardedScope || this.collectionScope)
+      throw new Error('Guarded document changes require a batch.');
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await this.readRow(ns, key);
+      const current = row ? (JSON.parse(row.value) as unknown) : null;
+      const next = await transform(current);
+      if (next === undefined) return current;
+      const changed = await this.db
+        .prepare(
+          `INSERT INTO docs (ns, key, value, updated_at)
+           SELECT ?1, ?2, ?3, ?4
+           WHERE (SELECT value FROM docs WHERE ns = ?1 AND key = ?2) IS ?5
+           ON CONFLICT(ns, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+           RETURNING key`,
+        )
+        .bind(ns, key, JSON.stringify(next), Date.now(), row?.value ?? null)
+        .first();
+      if (changed) return next;
+    }
+    throw new DocumentCollectionChanged();
   }
 
   async put(ns: string, key: string, value: unknown): Promise<void> {
