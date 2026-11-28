@@ -140,6 +140,16 @@ it(
           "export const change = (table: 'fixture') => db.prepare(`UPDATE ${table}_archive SET id=0`);\n",
       );
       await write(
+        'src/worker/publish-prepare.ts',
+        [
+          'declare const store: { prepare(items: readonly { id: string }[]): void };',
+          'store.prepare([{ id: "sample" }]);',
+          'const tuple = [{ id: "sample" }] as const;',
+          'store.prepare(tuple);',
+          'export const publish = (items: readonly { id: string }[]) => store.prepare(items);',
+        ].join('\n'),
+      );
+      await write(
         'src/worker/sql-quoting.ts',
         [
           'declare const db: { prepare(sql: string): void };',

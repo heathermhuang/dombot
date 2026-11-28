@@ -619,6 +619,10 @@ remain visible as computed sites.
 `src/shared/html-escape.ts` owns HTML text and quoted-attribute
 entity encoding for publication, hosted views, email and MCP.
 
+The D1 lineage computed-site inventory omits known array and tuple
+arguments to `prepare`, including the Sales publication store's
+review preparation method.
+
 ## Design token owners
 
 | Surface | Authority | Scope |

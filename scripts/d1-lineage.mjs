@@ -299,16 +299,26 @@ function scanReferences(knownNames) {
         const sql = sqlText(parts);
         record(sql?.text);
         if (!sql?.complete) {
-          for (const [table, access] of possibleTableReferences(parts, checker))
-            references
-              .get(table)
-              ?.[access === 'read' ? 'possibleRead' : 'possibleWrite'].add(
-                file,
-              );
-          const line =
-            source.getLineAndCharacterOfPosition(node.getStart(source)).line +
-            1;
-          computedPrepareSites.add(`${file}:${line}`);
+          const argumentType = checker.getTypeAtLocation(node.arguments[0]);
+          // D1 accepts SQL text; publish preparation also uses this method name.
+          if (
+            !checker.isArrayType(argumentType) &&
+            !checker.isTupleType(argumentType)
+          ) {
+            for (const [table, access] of possibleTableReferences(
+              parts,
+              checker,
+            ))
+              references
+                .get(table)
+                ?.[access === 'read' ? 'possibleRead' : 'possibleWrite'].add(
+                  file,
+                );
+            const line =
+              source.getLineAndCharacterOfPosition(node.getStart(source)).line +
+              1;
+            computedPrepareSites.add(`${file}:${line}`);
+          }
         }
       } else if (
         ts.isStringLiteralLike(node) ||

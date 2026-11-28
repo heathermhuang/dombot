@@ -2054,3 +2054,11 @@ fallbacks follow the surface's current role and CSS cascade. A
 value shared by several selectors can be centralized when those
 selectors represent the same approved role. A visual unification
 across surfaces needs a reviewed palette and layout contract.
+
+## A167. Known array arguments are outside D1 prepare lineage
+
+D1 statements accept text. The Sales publication store also has
+a `prepare` method, whose first argument is an array of review
+items. The scanner uses the TypeScript argument type to omit
+known arrays and tuples from the unresolved SQL inventory.
+Unknown or otherwise opaque arguments still require review.

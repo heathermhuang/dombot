@@ -2838,3 +2838,13 @@
 - The versioned Archivo asset remains shared. A common visual role
   across surfaces requires a reviewed visual contract. This round
   updates the architecture inventory and work queue.
+
+## Publication preparation no longer appears as computed SQL
+
+- The report drops four calls to the Sales store's array-based
+  `prepare` method in Lander, publication review and Sales routes.
+  Databases and every table reference match the previous report.
+  The remaining 74 computed SQL sites are visible for review.
+- Fixtures cover a literal array, a readonly array variable and
+  a tuple. All seven lineage and architecture tests passed. The
+  architecture check and engine `.156` verification passed.
