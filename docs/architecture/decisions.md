@@ -1497,3 +1497,24 @@ Older tenants continue to serve deletion and event history. The
 updated gateway skips immediate hostname updates until a tenant
 supplies the receipt. Ship the gateway first to stop the former
 request-based detachment during a mixed-version rollout.
+
+## A128. Acknowledged Sales detach commits binding and claim in one transaction
+
+Both the tenant disable acknowledgement and the domain deletion
+receipt finish through the hostname claim owner. The exact
+hostname, workspace, listing and observed epoch select each
+eligible control row. The same selection releases held Sales
+claims through the previous epoch and commits the detached state
+in one D1 transaction. Large selections use bounded SQL
+parameters within that transaction. A failed write rolls back
+both changes across all segments.
+
+An acknowledged deletion can reconcile a retained detached row
+without advancing its epoch. A newer binding or a claim outside
+the exact workspace, listing and epoch range is preserved. The
+existing fallback for control databases without the claim table
+still commits the binding state.
+
+Sales claim acquisition matches the exact current registry
+generation in the write itself. A paused activation cannot
+acquire an old claim after detachment.

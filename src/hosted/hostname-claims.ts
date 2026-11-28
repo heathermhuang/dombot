@@ -28,6 +28,9 @@ export async function claimHostname(
     AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
     AND (?2='sales' OR (SELECT COUNT(*) FROM public_hostname_claims WHERE kind='portfolio' AND held=1)<?6
       OR EXISTS(SELECT 1 FROM public_hostname_claims WHERE hostname=?1 AND kind=?2 AND owner_key=?4 AND held=1))
+    AND (?2!='sales' OR EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1
+      AND s.workspace_id=?3 AND s.status NOT IN ('detaching','detached')
+      AND s.workspace_id||':'||s.listing_id||':'||s.epoch=?4))
     AND (?2='portfolio' OR NOT EXISTS(SELECT 1 FROM portfolio_hostnames p WHERE p.hostname=?1 AND p.status!='detached'))
     AND (?2='sales' OR NOT EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND s.status NOT IN ('detached','pending-proof')))
     ON CONFLICT(hostname) DO UPDATE SET kind=excluded.kind,workspace_id=excluded.workspace_id,
@@ -35,9 +38,7 @@ export async function claimHostname(
     WHERE public_hostname_claims.held=0 OR (public_hostname_claims.kind=excluded.kind AND public_hostname_claims.owner_key=excluded.owner_key)
       OR (excluded.kind='sales' AND public_hostname_claims.kind='sales'
         AND public_hostname_claims.workspace_id=excluded.workspace_id
-        AND substr(public_hostname_claims.owner_key,1,length(?7))=?7
-        AND EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=?1 AND s.status!='detached'
-          AND s.workspace_id||':'||s.listing_id||':'||s.epoch=excluded.owner_key))
+        AND substr(public_hostname_claims.owner_key,1,length(?7))=?7)
     RETURNING hostname
   `,
     )
@@ -84,25 +85,96 @@ export async function ownsHostname(
     .first());
 }
 
-export async function releaseSalesHostname(
-  db: D1Database,
-  hostname: string,
-  workspace: string,
-  listing: string,
-  detachedFromEpoch: number,
-) {
-  if (!(await hostnameClaimsExist(db))) return;
-  const row = await db
-    .prepare(
-      "SELECT owner_key FROM public_hostname_claims WHERE hostname=? AND kind='sales' AND workspace_id=? AND held=1",
+interface SalesHostnameEpoch {
+  hostname: string;
+  listing_id: string;
+  epoch: number;
+}
+
+export interface SalesHostnameDeletionBinding extends SalesHostnameEpoch {
+  domain: string;
+}
+
+type SalesDetachAcknowledgement =
+  | { kind: 'binding'; binding: SalesHostnameEpoch }
+  | { kind: 'deletion'; bindings: SalesHostnameDeletionBinding[] };
+
+// Reuse the same exact binding selection for both writes in the D1 transaction.
+const acknowledgedSalesHostnames = `
+  WITH targets AS (
+    SELECT h.hostname,
+      h.workspace_id||':'||h.listing_id||':' AS owner_prefix,
+      CASE WHEN ?3='deletion' AND h.status!='detached' THEN h.epoch+1 ELSE h.epoch END AS revoked_epoch
+    FROM sales_hostnames h JOIN json_each(?1) b
+      ON h.hostname=json_extract(b.value,'$.hostname')
+      AND h.listing_id=json_extract(b.value,'$.listing_id')
+      AND h.epoch=json_extract(b.value,'$.epoch')
+    WHERE h.workspace_id=?2 AND (
+      (?3='binding' AND h.status IN ('detaching','detached'))
+      OR (?3='deletion' AND h.status!='detaching' AND h.domain=json_extract(b.value,'$.domain'))
     )
-    .bind(hostname, workspace)
-    .first<{ owner_key: string }>();
-  const prefix = `${workspace}:${listing}:`;
-  if (!row?.owner_key.startsWith(prefix)) return;
-  const epoch = Number(row.owner_key.slice(prefix.length));
-  if (!Number.isSafeInteger(epoch) || epoch > detachedFromEpoch) return;
-  await releaseHostname(db, hostname, 'sales', row.owner_key);
+  )
+`;
+
+// A maximum-size deletion can include both root and www bindings.
+// Keep each encoded parameter below D1's string size limit.
+const salesDetachBindingsPerStatement = 1000;
+
+/** Complete a tenant-acknowledged revocation and its exact claim together. */
+export async function finishAcknowledgedSalesDetach(
+  db: D1Database,
+  workspace: string,
+  acknowledgement: SalesDetachAcknowledgement,
+) {
+  const { kind } = acknowledgement;
+  const bindings =
+    kind === 'binding' ? [acknowledgement.binding] : acknowledgement.bindings;
+  if (!bindings.length) return [];
+  const releaseClaims = await hostnameClaimsExist(db);
+  const now = Date.now();
+  const statements: D1PreparedStatement[] = [];
+  const detachIndexes: number[] = [];
+  for (
+    let start = 0;
+    start < bindings.length;
+    start += salesDetachBindingsPerStatement
+  ) {
+    const encoded = JSON.stringify(
+      bindings.slice(start, start + salesDetachBindingsPerStatement),
+    );
+    const args = [encoded, workspace, kind, now];
+    if (releaseClaims)
+      statements.push(
+        db
+          .prepare(
+            `
+        ${acknowledgedSalesHostnames}
+        UPDATE public_hostname_claims AS c SET held=0,updated_at=?4 FROM targets t
+        WHERE c.hostname=t.hostname AND c.kind='sales' AND c.workspace_id=?2 AND c.held=1
+          AND c.owner_key=t.owner_prefix||CAST(substr(c.owner_key,length(t.owner_prefix)+1) AS INTEGER)
+          AND CAST(substr(c.owner_key,length(t.owner_prefix)+1) AS INTEGER) BETWEEN 1 AND t.revoked_epoch-1
+      `,
+          )
+          .bind(...args),
+      );
+    detachIndexes.push(statements.length);
+    statements.push(
+      db
+        .prepare(
+          `
+      ${acknowledgedSalesHostnames}
+      UPDATE sales_hostnames AS h SET
+        status='detached',epoch=t.revoked_epoch,challenge_hash='',control_expires_at=0,
+        updated_at=CASE WHEN h.status='detached' THEN h.updated_at ELSE ?4 END
+        ${kind === 'binding' ? ',next_check_at=0' : ''}
+      FROM targets t WHERE h.hostname=t.hostname RETURNING epoch
+    `,
+        )
+        .bind(...args),
+    );
+  }
+  const committed = await db.batch<{ epoch: number }>(statements);
+  return detachIndexes.flatMap((index) => committed[index].results);
 }
 
 export async function rememberHostnameProvider(

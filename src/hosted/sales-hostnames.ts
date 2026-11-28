@@ -1,7 +1,7 @@
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import {
   claimHostname,
-  releaseSalesHostname,
+  finishAcknowledgedSalesDetach,
   rememberHostnameProvider,
 } from './hostname-claims';
 import { managedHosts, operatorHosts } from '../shared/sales-managed-control';
@@ -737,18 +737,14 @@ export class SalesHostnames {
       revoked.epoch,
       false,
     );
-    await releaseSalesHostname(
+    const [confirmed] = await finishAcknowledgedSalesDetach(
       this.env.CONTROL_DB,
-      hostname,
       workspace,
-      listing,
-      revoked.epoch - 1,
+      {
+        kind: 'binding',
+        binding: { hostname, listing_id: listing, epoch: revoked.epoch },
+      },
     );
-    const confirmed = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='detached',next_check_at=0 WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status IN ('detaching','detached') RETURNING epoch",
-    )
-      .bind(...identity, revoked.epoch)
-      .first<{ epoch: number }>();
     if (!confirmed) throw new Error('Binding changed during detachment.');
     return { status: 'detached', epoch: confirmed.epoch };
   }

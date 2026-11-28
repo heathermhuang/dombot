@@ -828,7 +828,7 @@ describe('real gateway and isolated Worker instances', () => {
     const rows = () =>
       control
         .prepare(
-          'SELECT hostname,status,epoch FROM sales_hostnames WHERE workspace_id=? AND domain IN (?,?) ORDER BY hostname',
+          'SELECT h.hostname,h.status,h.epoch,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname WHERE h.workspace_id=? AND h.domain IN (?,?) ORDER BY h.hostname',
         )
         .bind(ids[0], retained, removed)
         .all();
@@ -840,6 +840,19 @@ describe('real gateway and isolated Worker instances', () => {
           )
           .bind(hostname, ids[0], crypto.randomUUID(), name)
           .run();
+    await control
+      .prepare(
+        "INSERT INTO public_hostname_claims(hostname,kind,workspace_id,owner_key,held,updated_at) SELECT hostname,'sales',workspace_id,workspace_id||':'||listing_id||':'||epoch,1,1 FROM sales_hostnames WHERE workspace_id=? AND domain IN (?,?)",
+      )
+      .bind(ids[0], retained, removed)
+      .run();
+    // A known orphan from the earlier controller can be recovered on retry.
+    await control
+      .prepare(
+        "UPDATE sales_hostnames SET status='detached',epoch=8,control_expires_at=0 WHERE workspace_id=? AND hostname=?",
+      )
+      .bind(ids[0], 'www.' + removed)
+      .run();
     try {
       const result = await api(0, 'deleteDomains', [
         [retained, 'Actual-Removal.example.'],
@@ -851,11 +864,22 @@ describe('real gateway and isolated Worker instances', () => {
         [removed, retained, 'www.' + removed, 'www.' + retained].map(
           (hostname) =>
             hostname.endsWith(removed)
-              ? { hostname, status: 'detached', epoch: 8 }
-              : { hostname, status: 'active', epoch: 7 },
+              ? { hostname, status: 'detached', epoch: 8, held: 0 }
+              : { hostname, status: 'active', epoch: 7, held: 1 },
         ),
       );
+      const completed = (await rows()).results;
+      expect(
+        (await api(0, 'deleteDomains', [[retained, removed]])).status,
+      ).toBe(200);
+      expect((await rows()).results).toEqual(completed);
     } finally {
+      await control
+        .prepare(
+          'DELETE FROM public_hostname_claims WHERE workspace_id=? AND hostname IN (?, ?, ?, ?)',
+        )
+        .bind(ids[0], retained, removed, 'www.' + retained, 'www.' + removed)
+        .run();
       await control
         .prepare(
           'DELETE FROM sales_hostnames WHERE workspace_id=? AND domain IN (?,?)',

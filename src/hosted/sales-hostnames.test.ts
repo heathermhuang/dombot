@@ -3,7 +3,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
 import edge from './lander-edge';
-import { claimHostname } from './hostname-claims';
+import { claimHostname, HostnameClaimError } from './hostname-claims';
 import {
   signGatewayRequest,
   verifyTenantAdmission,
@@ -335,6 +335,58 @@ describe('controlled hostname lifecycle', () => {
       owner_key: `${workspace}:${listing}:${replacement.epoch}`,
       held: 1,
     });
+  });
+
+  it('does not let paused Sales activation reclaim a detached epoch', async () => {
+    const hostname = 'fixture.example',
+      configured = env();
+    const controller = new SalesHostnames(configured, fetcher);
+    const plan = await controller.plan(workspace, listing, hostname, hostname);
+    challenge = plan.challenge;
+    await claimHostname(
+      db,
+      hostname,
+      'sales',
+      workspace,
+      `${workspace}:${listing}:${plan.epoch}`,
+    );
+    const ready = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const paused = new SalesHostnames(configured, fetcher, async () => {
+      ready.resolve();
+      await resume.promise;
+    });
+    const activation = paused
+      .activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+        plan.challenge,
+        'published-fixture-revision',
+      )
+      .catch((error: unknown) => error);
+    const claim = () =>
+      db
+        .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+        .bind(hostname)
+        .first();
+    try {
+      await Promise.race([
+        ready.promise,
+        activation.then(() => {
+          throw Error('Activation did not reach its claim');
+        }),
+      ]);
+      await controller.detach(workspace, listing, hostname, plan.epoch);
+      expect(await claim()).toEqual({ held: 0 });
+      resume.resolve();
+      expect(await activation).toBeInstanceOf(HostnameClaimError);
+      expect(await claim()).toEqual({ held: 0 });
+    } finally {
+      resume.resolve();
+      await activation;
+    }
   });
 
   it('qualifies an allowlisted managed Worker host through its platform control observation and exact HTTPS revision proof', async () => {

@@ -2056,3 +2056,27 @@
 - A separate native probe confirmed the exact Sales claim stays
   held even after its removed hostname is marked detached. Claim
   recovery now has a verified handoff to address.
+
+## Atomic Sales hostname and claim detachment
+
+- Tenant-confirmed deletion and manual detach finish through
+  one D1 transaction. The same exact control row authorizes
+  both the binding change and release of the previous claim.
+  Explicit retries repair older detached rows and preserve
+  other listings and newer epochs.
+- Claim acquisition now requires the live Sales registry
+  generation in the D1 write. A paused activation leaves a
+  revoked epoch unclaimed when it resumes after detachment.
+- An injected write failure leaves the binding and claim
+  intact. The 1,001-row fixture also proves rollback of earlier
+  segments when a later segment fails.
+- The Node 22 unit matrix passed 3,987 tests in 347 files, with
+  two skips, before the final statement segmentation. The final
+  six affected suites passed all 121 tests. Architecture, lint,
+  typecheck, D1 lineage, security, Relay, engine `.139` provenance
+  and the hosted gateway and Lander Worker dry-runs passed.
+  The graph has 721 sources, 3,119 import edges and no cycles.
+- A separate paused provider lookup proved that activation can
+  still submit a provider create after its acquired claim is
+  released by detach. Provider admission at request time is
+  the next boundary.

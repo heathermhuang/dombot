@@ -31,6 +31,7 @@ import {
   observeDeletionBindings,
   consumeDeletionReceipt,
 } from './domain-deletion';
+import { finishAcknowledgedSalesDetach } from './hostname-claims';
 import {
   DOMAIN_DELETION_RECEIPT_HEADER,
   domainDeletionReceipt,
@@ -234,10 +235,16 @@ it('uses a tenant deletion receipt only for the observed hostname epochs', async
     }),
   );
   if (!observed) throw Error('Missing fixture hostname observation');
+  await control
+    .prepare(
+      "INSERT INTO public_hostname_claims(hostname,kind,workspace_id,owner_key,held,updated_at) SELECT hostname,'sales',workspace_id,workspace_id||':'||listing_id||':'||epoch,1,1 FROM sales_hostnames WHERE workspace_id=?",
+    )
+    .bind(workspace)
+    .run();
   const read = () =>
     control
       .prepare(
-        'SELECT hostname,status,epoch FROM sales_hostnames ORDER BY hostname',
+        'SELECT h.hostname,h.status,h.epoch,c.held FROM sales_hostnames h JOIN public_hostname_claims c ON c.hostname=h.hostname ORDER BY h.hostname',
       )
       .all();
   const previous = await read();
@@ -251,10 +258,17 @@ it('uses a tenant deletion receipt only for the observed hostname epochs', async
   );
   await consumeDeletionReceipt(control, workspace, observed, malformed);
   expect((await read()).results).toEqual(previous.results);
-  await control
-    .prepare('UPDATE sales_hostnames SET epoch=2 WHERE hostname=?')
-    .bind(removed)
-    .run();
+  await control.batch([
+    control
+      .prepare('UPDATE sales_hostnames SET epoch=2 WHERE hostname=?')
+      .bind(removed),
+    control
+      .prepare('UPDATE public_hostname_claims SET owner_key=? WHERE hostname=?')
+      .bind(
+        `${workspace}:${observed.bindings.find((binding) => binding.hostname === removed)!.listing_id}:2`,
+        removed,
+      ),
+  ]);
   const receipt = domainDeletionReceipt(
     [retained, 'REMOVED.fixture.example.'],
     [removed],
@@ -266,14 +280,84 @@ it('uses a tenant deletion receipt only for the observed hostname epochs', async
       headers: { [DOMAIN_DELETION_RECEIPT_HEADER]: receipt },
     },
   );
+  await control.exec(
+    "CREATE TRIGGER refuse_fixture_detach BEFORE UPDATE OF status ON sales_hostnames WHEN NEW.status='detached' BEGIN SELECT RAISE(ABORT,'fixture detach failure'); END;",
+  );
+  const beforeFailure = (await read()).results;
+  try {
+    await expect(
+      consumeDeletionReceipt(control, workspace, observed, response),
+    ).rejects.toThrow('fixture detach failure');
+    expect((await read()).results).toEqual(beforeFailure);
+  } finally {
+    await control.exec('DROP TRIGGER refuse_fixture_detach');
+  }
   await consumeDeletionReceipt(control, workspace, observed, response);
   expect(response.bodyUsed).toBe(false);
   expect(await response.json()).toEqual({ result: [] });
   expect((await read()).results).toEqual([
-    { hostname: removed, status: 'active', epoch: 2 },
-    { hostname: retained, status: 'active', epoch: 1 },
-    { hostname: 'www.' + removed, status: 'detached', epoch: 2 },
+    { hostname: removed, status: 'active', epoch: 2, held: 1 },
+    { hostname: retained, status: 'active', epoch: 1, held: 1 },
+    { hostname: 'www.' + removed, status: 'detached', epoch: 2, held: 0 },
   ]);
+});
+
+it('rolls back all segments of a large acknowledged hostname deletion', async () => {
+  const bindings = Array.from({ length: 1001 }, (_, index) => {
+    const hostname = `wide-${index}.fixture.example`;
+    return {
+      hostname,
+      domain: hostname,
+      listing_id: crypto.randomUUID(),
+      epoch: 1,
+    };
+  });
+  await control.batch([
+    control
+      .prepare(
+        `
+      INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at)
+      SELECT json_extract(value,'$.hostname'),?,json_extract(value,'$.listing_id'),json_extract(value,'$.domain'),1,'active','fixture','{}',1
+      FROM json_each(?)
+    `,
+      )
+      .bind(workspace, JSON.stringify(bindings)),
+    control
+      .prepare(
+        `
+      INSERT INTO public_hostname_claims(hostname,kind,workspace_id,owner_key,held,updated_at)
+      SELECT hostname,'sales',workspace_id,workspace_id||':'||listing_id||':'||epoch,1,1
+      FROM sales_hostnames WHERE workspace_id=?
+    `,
+      )
+      .bind(workspace),
+  ]);
+  await control.exec(
+    "CREATE TRIGGER refuse_last_fixture_detach BEFORE UPDATE OF status ON sales_hostnames WHEN NEW.hostname='wide-1000.fixture.example' BEGIN SELECT RAISE(ABORT,'late segment failed'); END;",
+  );
+  const finish = () =>
+    finishAcknowledgedSalesDetach(control, workspace, {
+      kind: 'deletion',
+      bindings,
+    });
+  const active = () =>
+    control
+      .prepare("SELECT count(*) n FROM sales_hostnames WHERE status='active'")
+      .first('n');
+  const held = () =>
+    control
+      .prepare('SELECT count(*) n FROM public_hostname_claims WHERE held=1')
+      .first('n');
+  try {
+    await expect(finish()).rejects.toThrow('late segment failed');
+    expect(await active()).toBe(bindings.length);
+    expect(await held()).toBe(bindings.length);
+  } finally {
+    await control.exec('DROP TRIGGER refuse_last_fixture_detach');
+  }
+  expect(await finish()).toHaveLength(bindings.length);
+  expect(await active()).toBe(0);
+  expect(await held()).toBe(0);
 });
 
 it('keeps a prepared record private and grants no authority without DNS proof', async () => {

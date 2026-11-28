@@ -18,7 +18,10 @@ import { publicAddressRequest, addressState } from './portfolio-addresses';
 import { publicSite } from './public-site';
 import { emptyOwnerSite, selectedSite } from '../shared/owner-site';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
-import { claimHostname, releaseSalesHostname } from './hostname-claims';
+import {
+  claimHostname,
+  finishAcknowledgedSalesDetach,
+} from './hostname-claims';
 import edge from './lander-edge';
 import { refreshPortfolioDomains } from './portfolio-domain-maintenance';
 import {
@@ -699,6 +702,12 @@ describe('portfolio custom domains', () => {
   });
   it('prevents Sales from taking over a portfolio hostname and does not release a newer Sales generation', async () => {
     await active();
+    await db
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at) VALUES(?,?,?,?,1,'pending-proof','fixture','{}',?)",
+      )
+      .bind(hostname, other, revision, hostname, Date.now())
+      .run();
     await expect(
       claimHostname(
         db,
@@ -714,7 +723,18 @@ describe('portfolio custom domains', () => {
       )
       .bind(workspace, workspace + ':' + revision + ':3', Date.now())
       .run();
-    await releaseSalesHostname(db, 'sales.example', workspace, revision, 2);
+    await db
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at) VALUES('sales.example',?,?,'sales.example',3,'detaching','','{}',?)",
+      )
+      .bind(workspace, revision, Date.now())
+      .run();
+    expect(
+      await finishAcknowledgedSalesDetach(db, workspace, {
+        kind: 'binding',
+        binding: { hostname: 'sales.example', listing_id: revision, epoch: 3 },
+      }),
+    ).toEqual([{ epoch: 3 }]);
     expect(
       (await db
         .prepare(

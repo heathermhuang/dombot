@@ -447,3 +447,8 @@ The core deletion operation owns the list of domains removed.
 Sales and notifications consume that result inside the Worker.
 The hosted gateway narrows its control update to the matching
 listing and hostname epochs through the tenant deletion receipt.
+
+The hosted hostname claim owner commits the acknowledged Sales
+revocation and eligible claim release together. Its acquisition
+write also checks the current Sales registry generation. The
+binding controller and domain deletion handoff use that owner.
