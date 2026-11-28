@@ -5,7 +5,9 @@ import {
 import { z } from 'zod';
 import {
   SALES_RATE_LIMIT_RETRY_MS,
-  salesRateLimitCodeSchema,
+  salesRecoverableOutcomeSchema,
+  salesProviderFailure,
+  type SalesRecoverableOutcome,
 } from '../shared/sales-delivery-outcome';
 import { reserveCampaignEmail } from './email-campaign';
 import { createHash } from 'node:crypto';
@@ -97,7 +99,7 @@ export async function salesInternal(
     new URL(`/sales-internal/${path}`, env.CANONICAL_ORIGIN),
     {
       method: body === undefined ? 'GET' : 'POST',
-      ...(path === 'reconcile-accepted' || path === 'reconcile-retryable'
+      ...(path.startsWith('reconcile-')
         ? { signal: AbortSignal.timeout(10_000) }
         : {}),
       ...(body === undefined
@@ -126,19 +128,9 @@ type RecoverableSalesReceipt = {
   attempt_key: string;
   workspace_id: string;
   outbox_id: string;
-  state: 'accepted' | 'retryable';
+  state: SalesRecoverableOutcome['state'];
   provider_receipt: string;
 };
-
-function recoverableSalesOutcome(
-  state: string,
-  receipt: string | null,
-): state is RecoverableSalesReceipt['state'] {
-  return state === 'accepted'
-    ? z.string().min(1).max(200).safeParse(receipt).success
-    : state === 'retryable' &&
-        salesRateLimitCodeSchema.safeParse(receipt).success;
-}
 
 async function recordSalesAcknowledgement(
   env: HostedEnv,
@@ -174,7 +166,7 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
     `SELECT a.attempt_key,a.workspace_id,a.outbox_id,a.state,a.provider_receipt
      FROM sales_delivery_receipts a INDEXED BY sales_delivery_receipts_ack_due
      JOIN workspaces w ON w.id=a.workspace_id
-     WHERE (a.state='accepted' OR a.state='retryable') AND a.provider_receipt IS NOT NULL
+     WHERE a.state IN ('accepted','retryable','failed','suppressed') AND a.provider_receipt IS NOT NULL
        AND (a.ack_state='pending' OR a.ack_state IS NULL)
        AND COALESCE(a.ack_due_at,a.updated_at)<=? AND w.enabled=1
        AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
@@ -189,23 +181,31 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
       .string()
       .uuid()
       .safeParse(row.attempt_key.slice(prefix.length));
+    const outcome = salesRecoverableOutcomeSchema.safeParse({
+      state: row.state,
+      receipt: row.provider_receipt,
+    });
     if (
       !row.attempt_key.startsWith(prefix) ||
       !lease.success ||
-      !recoverableSalesOutcome(row.state, row.provider_receipt)
+      !outcome.success
     ) {
       await recordSalesAcknowledgement(env, row, 'rejected');
       continue;
     }
     try {
+      const terminal =
+        outcome.data.state === 'failed' || outcome.data.state === 'suppressed';
       const response = await salesInternal(
         env,
         row.workspace_id,
-        row.state === 'accepted' ? 'reconcile-accepted' : 'reconcile-retryable',
+        terminal ? 'reconcile-terminal' : `reconcile-${outcome.data.state}`,
         {
           id: row.outbox_id,
           lease: lease.data,
-          receipt: row.provider_receipt,
+          ...(terminal
+            ? { outcome: outcome.data }
+            : { receipt: outcome.data.receipt }),
         },
       );
       if (!response.ok) {
@@ -410,41 +410,14 @@ export async function drainSalesWorkspace(
           state = 'accepted';
           receipt = result.messageId;
         } catch (error) {
-          const code =
-            error && typeof error === 'object' && 'code' in error
-              ? error.code
-              : null;
-          const rejected = [
-            'E_VALIDATION_ERROR',
-            'E_FIELD_MISSING',
-            'E_TOO_MANY_RECIPIENTS',
-            'E_TOO_MANY_ATTACHMENTS',
-            'E_SENDER_NOT_VERIFIED',
-            'E_RECIPIENT_NOT_ALLOWED',
-            'E_SENDER_DOMAIN_NOT_AVAILABLE',
-            'E_CONTENT_TOO_LARGE',
-            'E_HEADER_NOT_ALLOWED',
-            'E_HEADER_USE_API_FIELD',
-            'E_HEADER_VALUE_INVALID',
-            'E_HEADER_VALUE_TOO_LONG',
-            'E_HEADER_NAME_INVALID',
-            'E_HEADERS_TOO_LARGE',
-            'E_HEADERS_TOO_MANY',
-          ];
-          if (salesRateLimitCodeSchema.safeParse(code).success) {
-            state = 'retryable';
-            receipt = String(code);
-          } else if (code === 'E_RECIPIENT_SUPPRESSED') {
-            state = 'suppressed';
-            receipt = code;
-          } else if (typeof code === 'string' && rejected.includes(code)) {
-            state = 'failed';
-            receipt = code;
-          } else state = 'unknown';
+          ({ state, receipt } = salesProviderFailure(error));
         }
       }
       const now = Date.now();
-      const pending = recoverableSalesOutcome(state, receipt);
+      const pending = salesRecoverableOutcomeSchema.safeParse({
+        state,
+        receipt,
+      }).success;
       await env.CONTROL_DB.prepare(
         'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,updated_at=?,ack_state=?,ack_due_at=? WHERE attempt_key=?',
       )
@@ -465,11 +438,8 @@ export async function drainSalesWorkspace(
       receipt,
       retryAfter: state === 'retryable' ? SALES_RATE_LIMIT_RETRY_MS : 60_000,
     });
-    if (
-      receipt &&
-      recoverableSalesOutcome(state, receipt) &&
-      acknowledgement.ok
-    ) {
+    const known = salesRecoverableOutcomeSchema.safeParse({ state, receipt });
+    if (known.success && acknowledgement.ok) {
       const ok = z
         .object({ ok: z.boolean() })
         .safeParse(await acknowledgement.json());
@@ -480,8 +450,8 @@ export async function drainSalesWorkspace(
             attempt_key: attempt,
             workspace_id: workspace,
             outbox_id: item.id,
-            state,
-            provider_receipt: receipt,
+            state: known.data.state,
+            provider_receipt: known.data.receipt,
           },
           'acknowledged',
         );

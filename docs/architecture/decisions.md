@@ -1906,3 +1906,16 @@ stays unknown.
 Control migration `0032` extends the due index to retryable
 receipts. Both gateway generations can query the index during
 rollout. The new signed retry route applies the shared code contract.
+
+## A155. Sales terminal receipts resolve the original claimed send
+
+Provider classification and tenant receipt validation use one
+outcome contract. The signed recovery routes share a single
+store transition for accepted, retryable and terminal results.
+Definitive suppression or rejection matches the exact original
+claim and stays terminal. Exact replay preserves the stored
+timestamp and conflicting evidence is declined.
+
+Control migration `0033` widens the due index for known
+terminal receipts. Earlier gateway queries continue to use
+the same index within their supported outcome scope.

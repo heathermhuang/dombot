@@ -291,24 +291,25 @@ it.each([
     ).toEqual({ state: expected, provider_receipt: receipt });
   },
 );
-it.each(['accepted', 'retryable'] as const)(
+it.each([
+  ['accepted', 'mock-provider-receipt', 'reconcile-accepted'],
+  ['retryable', 'E_RATE_LIMIT_EXCEEDED', 'reconcile-retryable'],
+  ['suppressed', 'E_RECIPIENT_SUPPRESSED', 'reconcile-terminal'],
+  ['failed', 'E_VALIDATION_ERROR', 'reconcile-terminal'],
+] as const)(
   'reconciles a saved Sales %s outcome after acknowledgement loss and lease expiry',
-  async (state) => {
+  async (state, providerReceipt, recoveryPath) => {
     const e = await verified();
     await tenantDb.batch(
       ['sales_events', 'sales_leads', 'sales_reviews', 'sale_drafts'].map(
         (table) => tenantDb.prepare(`DELETE FROM ${table}`),
       ),
     );
-    const providerReceipt =
-      state === 'accepted' ? 'mock-provider-receipt' : 'E_RATE_LIMIT_EXCEEDED';
-    const recoveryPath =
-      state === 'accepted' ? 'reconcile-accepted' : 'reconcile-retryable';
-    if (state === 'retryable')
+    if (state !== 'accepted')
       e.SALES_EMAIL = {
         send: async () => {
           sends++;
-          throw Object.assign(Error('Fixture rate limit'), {
+          throw Object.assign(Error('Fixture provider rejection'), {
             code: providerReceipt,
           });
         },

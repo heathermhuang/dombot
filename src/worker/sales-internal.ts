@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { salesRateLimitCodeSchema } from '../shared/sales-delivery-outcome';
+import {
+  salesRateLimitCodeSchema,
+  salesTerminalOutcomeSchema,
+} from '../shared/sales-delivery-outcome';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { deliveryStateSchema } from '../shared/hosted-sales';
 import { SalesStore } from './sales-store';
@@ -168,7 +171,10 @@ export function createSalesInternalRoutes() {
     return c.json({
       ok: await (
         await inbox(c.env)
-      ).reconcileAccepted(v.id, v.lease, v.receipt),
+      ).reconcileDelivery(v.id, v.lease, {
+        state: 'accepted',
+        receipt: v.receipt,
+      }),
     });
   });
   app.post('/reconcile-retryable', async (c) => {
@@ -183,7 +189,24 @@ export function createSalesInternalRoutes() {
     return c.json({
       ok: await (
         await inbox(c.env)
-      ).reconcileRateLimit(v.id, v.lease, v.receipt),
+      ).reconcileDelivery(v.id, v.lease, {
+        state: 'retryable',
+        receipt: v.receipt,
+      }),
+    });
+  });
+  app.post('/reconcile-terminal', async (c) => {
+    const v = z
+      .strictObject({
+        id: z.string().uuid(),
+        lease: z.string().uuid(),
+        outcome: salesTerminalOutcomeSchema,
+      })
+      .parse(await c.req.json());
+    return c.json({
+      ok: await (
+        await inbox(c.env)
+      ).reconcileDelivery(v.id, v.lease, v.outcome),
     });
   });
   return app;

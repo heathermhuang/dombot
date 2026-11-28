@@ -2634,3 +2634,24 @@
   suppression and validation rejection still left the tenant
   unknown after acknowledgement loss. These are the next
   terminal outcomes to reconcile.
+
+## Sales terminal receipts settle the original claim
+
+- A shared contract classifies provider errors and validates
+  recovery evidence. Acceptance, retry and terminal routes
+  use one tenant transition. Definitive suppression or
+  validation rejection stays terminal on exact replay.
+- The 131 Sales tests passed, including gateway-to-tenant
+  recovery for both terminal outcomes and late and already
+  applied exact receipt replay. SQLite verified that all
+  three gateway query versions use the due index from
+  control migration `0033`.
+- The installed `.152` engine passed 31 public-route and
+  backup tests with one skip. Architecture, typecheck, lint,
+  D1 lineage, engine verification and seven Worker dry-runs
+  passed. The four Web assets match `.151`. This adds no
+  tenant migration.
+- A separate fixture lost a suppression acknowledgement
+  after an opt-out blocked provider dispatch. That known
+  unsent attempt remained unknown in the tenant. Recovery
+  needs a distinct persisted admission decision.

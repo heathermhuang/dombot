@@ -86,6 +86,11 @@ Tenant engine `.151` restores an eligible exact claim to the
 one-hour retry queue. Revoked links stay suppressed and ambiguous
 provider failures stay unknown.
 
+Control migration `0033_sales_terminal_receipt_reconciliation.sql`
+extends the queue to definitive provider suppression and rejection.
+Tenant engine `.152` recovers these outcomes on the original claim
+and preserves the terminal state.
+
 Optional sending needs explicit daily/monthly allowance and shared-campaign
 headroom. Existing campaign IDs/counters, provider ceilings and authentication/
 conversation controls are retained. A denied atomic budget reservation does not

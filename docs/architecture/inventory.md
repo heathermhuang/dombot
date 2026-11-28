@@ -572,3 +572,8 @@ The shared Sales delivery outcome contract owns recoverable
 rate-limit codes and retry delay. The tenant owns the current
 lead, recipient and exact access-link checks for both retry
 recovery and send claims.
+
+The Sales delivery outcome contract also owns definitive
+provider rejection codes. The tenant uses one exact-claim
+reconciliation transition across acceptance, retry and
+terminal receipt recovery.

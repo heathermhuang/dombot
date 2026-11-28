@@ -1283,7 +1283,10 @@ describe('durable inquiry and outbox', () => {
     await inbox.intake({ ...input(), observedRevision: page.revision }, page);
     const [mail] = await inbox.lease();
     expect(
-      await inbox.reconcileAccepted(mail.id, mail.lease, 'provider-receipt'),
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
     ).toBe(false);
     expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
     await db
@@ -1295,20 +1298,28 @@ describe('durable inquiry and outbox', () => {
     ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
     expect(await inbox.lease()).toEqual([]);
     expect(
-      await inbox.reconcileAccepted(
-        mail.id,
-        crypto.randomUUID(),
-        'provider-receipt',
-      ),
+      await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
     ).toBe(false);
     expect(
-      await inbox.reconcileAccepted(mail.id, mail.lease, 'provider-receipt'),
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
     ).toBe(true);
     expect(
-      await inbox.reconcileAccepted(mail.id, mail.lease, 'provider-receipt'),
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'provider-receipt',
+      }),
     ).toBe(true);
     expect(
-      await inbox.reconcileAccepted(mail.id, mail.lease, 'different-receipt'),
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'different-receipt',
+      }),
     ).toBe(false);
     expect(await inbox.lease()).toEqual([]);
     expect(
@@ -1339,9 +1350,12 @@ describe('durable inquiry and outbox', () => {
       );
       const [mail] = await inbox.lease();
       const code = 'E_RATE_LIMIT_EXCEEDED';
-      expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
-        false,
-      );
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(false);
       expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
       await db
         .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
@@ -1362,11 +1376,17 @@ describe('durable inquiry and outbox', () => {
           .bind(mail.id)
           .run();
       expect(
-        await inbox.reconcileRateLimit(mail.id, crypto.randomUUID(), code),
+        await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), {
+          state: 'retryable',
+          receipt: code,
+        }),
       ).toBe(false);
-      expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
-        true,
-      );
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(true);
       const read = () =>
         db
           .prepare(
@@ -1382,15 +1402,17 @@ describe('durable inquiry and outbox', () => {
       const resolved = (await read())!;
       expect(resolved).toMatchObject({ state, provider_receipt: code });
       expect(resolved.due_at - resolved.updated_at).toBe(3600_000);
-      expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
-        true,
-      );
       expect(
-        await inbox.reconcileRateLimit(
-          mail.id,
-          mail.lease,
-          'E_DAILY_LIMIT_EXCEEDED',
-        ),
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: code,
+        }),
+      ).toBe(true);
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'retryable',
+          receipt: 'E_DAILY_LIMIT_EXCEEDED',
+        }),
       ).toBe(false);
       expect(await read()).toEqual(resolved);
       if (condition === 'current link') {
@@ -1402,9 +1424,12 @@ describe('durable inquiry and outbox', () => {
         const [retry] = await inbox.lease();
         expect(retry.id).toBe(mail.id);
         expect(retry.lease).not.toBe(mail.lease);
-        expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
-          false,
-        );
+        expect(
+          await inbox.reconcileDelivery(mail.id, mail.lease, {
+            state: 'retryable',
+            receipt: code,
+          }),
+        ).toBe(false);
         await db
           .prepare(
             "UPDATE sales_tokens SET expires_at=0 WHERE lead_id=? AND purpose='verify'",
@@ -1438,14 +1463,66 @@ describe('durable inquiry and outbox', () => {
       lease_token: mail.lease,
     });
     expect(
-      await inbox.reconcileRateLimit(
-        mail.id,
-        mail.lease,
-        'E_DAILY_LIMIT_EXCEEDED',
-      ),
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'retryable',
+        receipt: 'E_DAILY_LIMIT_EXCEEDED',
+      }),
     ).toBe(true);
     expect(await read()).toEqual(previous);
   });
+  it.each([
+    ['late', { state: 'failed', receipt: 'E_VALIDATION_ERROR' }],
+    ['live', { state: 'suppressed', receipt: 'E_RECIPIENT_SUPPRESSED' }],
+  ] as const)(
+    'reconciles the exact %s terminal outcome without reopening the send',
+    async (when, outcome) => {
+      const page = await live();
+      await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+      const [mail] = await inbox.lease();
+      expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+        false,
+      );
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      if (when === 'late') {
+        await db
+          .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+          .bind(mail.id)
+          .run();
+        expect(await inbox.lease()).toEqual([]);
+      } else {
+        await inbox.ack(mail.id, mail.lease, outcome.state, outcome.receipt);
+      }
+      expect(
+        await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), outcome),
+      ).toBe(false);
+      expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+        true,
+      );
+      const read = () =>
+        db
+          .prepare(
+            'SELECT state,provider_receipt,due_at,updated_at FROM sales_outbox WHERE id=?',
+          )
+          .bind(mail.id)
+          .first();
+      const settled = await read();
+      expect(settled).toMatchObject({
+        state: outcome.state,
+        provider_receipt: outcome.receipt,
+      });
+      expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+        true,
+      );
+      expect(
+        await inbox.reconcileDelivery(mail.id, mail.lease, {
+          state: 'accepted',
+          receipt: 'different-outcome',
+        }),
+      ).toBe(false);
+      expect(await read()).toEqual(settled);
+      expect(await inbox.lease()).toEqual([]);
+    },
+  );
   it('does not infer a prior Sales claim when its legacy lease identity is absent', async () => {
     const page = await live();
     await inbox.intake({ ...input(), observedRevision: page.revision }, page);
@@ -1458,7 +1535,10 @@ describe('durable inquiry and outbox', () => {
       .bind(mail.id)
       .run();
     expect(
-      await inbox.reconcileAccepted(mail.id, mail.lease, 'unmatched-receipt'),
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'accepted',
+        receipt: 'unmatched-receipt',
+      }),
     ).toBe(false);
     expect(
       await db

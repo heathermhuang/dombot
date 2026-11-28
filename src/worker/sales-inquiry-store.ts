@@ -1,8 +1,8 @@
 import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import {
   SALES_RATE_LIMIT_RETRY_MS,
-  salesRateLimitCodeSchema,
-  type SalesRateLimitCode,
+  salesRecoverableOutcomeSchema,
+  type SalesRecoverableOutcome,
 } from '../shared/sales-delivery-outcome';
 import { encodeHex } from '../shared/hex';
 import {
@@ -1286,8 +1286,7 @@ export class SalesInquiryStore {
       );
     const retainAttempt =
       state === 'accepted' ||
-      (state === 'retryable' &&
-        salesRateLimitCodeSchema.safeParse(receipt).success);
+      salesRecoverableOutcomeSchema.safeParse({ state, receipt }).success;
     const r = await this.db
       .prepare(
         `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,
@@ -1310,66 +1309,54 @@ export class SalesInquiryStore {
         'This delivery lease expired or belongs to another worker.',
       );
   }
-  /** A saved provider acceptance can resolve only its exact prior send claim. */
-  async reconcileAccepted(
+  /** A saved provider outcome can resolve only its exact prior send claim. */
+  async reconcileDelivery(
     id: string,
     lease: string,
-    receipt: string,
+    outcome: SalesRecoverableOutcome,
   ): Promise<boolean> {
+    const retry = outcome.state === 'retryable';
+    const row = retry
+      ? await this.db
+          .prepare(
+            `SELECT sealed FROM sales_outbox WHERE ${claimedOutboxAttempt}`,
+          )
+          .bind(id, lease)
+          .first<{ sealed: string }>()
+      : null;
+    if (retry && !row) return false;
+    const identity = row && (await this.outboxSendIdentity(row.sealed));
+    const updateState = identity
+      ? `CASE WHEN attempts>=5 THEN 'failed'
+           WHEN ${salesOutboxSendAuthorization} THEN 'retryable' ELSE 'suppressed' END`
+      : '?';
+    const stateArgs = identity
+      ? [identity.recipientHash, identity.linkHash, SALES_RATE_LIMIT_RETRY_MS]
+      : [outcome.state];
     const [recorded, existing] = await this.db.batch<{ id: string }>([
       this.db
         .prepare(
-          `UPDATE sales_outbox SET state='accepted',lease_expires_at=NULL,provider_receipt=?,updated_at=${SQLITE_NOW_MS}
-         WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown') RETURNING id`,
-        )
-        .bind(receipt, id, lease),
-      this.db
-        .prepare(
-          `SELECT id FROM sales_outbox WHERE ${claimedOutboxAttempt} AND state='accepted' AND provider_receipt=?`,
-        )
-        .bind(id, lease, receipt),
-    ]);
-    return Boolean(recorded.results[0] || existing.results[0]);
-  }
-  async reconcileRateLimit(
-    id: string,
-    lease: string,
-    code: SalesRateLimitCode,
-  ): Promise<boolean> {
-    const row = await this.db
-      .prepare(`SELECT sealed FROM sales_outbox WHERE ${claimedOutboxAttempt}`)
-      .bind(id, lease)
-      .first<{ sealed: string }>();
-    if (!row) return false;
-    const { recipientHash, linkHash } = await this.outboxSendIdentity(
-      row.sealed,
-    );
-    const [recorded, existing] = await this.db.batch<{ id: string }>([
-      this.db
-        .prepare(
-          `UPDATE sales_outbox SET state=CASE
-           WHEN attempts>=5 THEN 'failed'
-           WHEN ${salesOutboxSendAuthorization} THEN 'retryable'
-           ELSE 'suppressed' END,
-           lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
-         WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown') AND sealed=? RETURNING id`,
+          `UPDATE sales_outbox SET state=${updateState},lease_expires_at=NULL,
+           provider_receipt=?,updated_at=${SQLITE_NOW_MS}
+           ${row ? `,due_at=${SQLITE_NOW_MS}+?` : ''}
+         WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown')
+           ${row ? 'AND sealed=?' : ''} RETURNING id`,
         )
         .bind(
-          recipientHash,
-          linkHash,
-          SALES_RATE_LIMIT_RETRY_MS,
-          code,
-          SALES_RATE_LIMIT_RETRY_MS,
+          ...stateArgs,
+          outcome.receipt,
+          ...(row ? [SALES_RATE_LIMIT_RETRY_MS] : []),
           id,
           lease,
-          row.sealed,
+          ...(row ? [row.sealed] : []),
         ),
       this.db
         .prepare(
           `SELECT id FROM sales_outbox WHERE ${claimedOutboxAttempt}
-         AND state IN ('retryable','failed','suppressed') AND provider_receipt=?`,
+         AND ${retry ? "state IN ('retryable','failed','suppressed')" : 'state=?'}
+         AND provider_receipt=?`,
         )
-        .bind(id, lease, code),
+        .bind(id, lease, ...(retry ? [] : [outcome.state]), outcome.receipt),
     ]);
     return Boolean(recorded.results[0] || existing.results[0]);
   }
