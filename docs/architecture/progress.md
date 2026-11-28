@@ -1056,3 +1056,33 @@
   changelog, D1 lineage, security, Relay, Web, Demo and site checks
   passed. All four packaged Web asset hashes match `.87`. The graph
   has 713 sources, 3,070 import edges and zero cycles including types.
+
+## Follow-up registrar observations
+
+- Promoted the Name.com probes to shared-D1 regressions. Four of the
+  original five cases failed before the fix. Concurrent rename was the
+  positive control. Five lifecycle variations and an unavailable quote
+  now verify Name.com ownership, domain quotes, API response and history.
+  Two GoDaddy cases verify the same rule for account-scoped TLD rates.
+- The inventory connection condition now owns dependent writes and the
+  final history admission read. Prepared namespace writes can publish
+  directly on a single-writer store or commit conditionally on D1.
+  The inline and incremental per-name pricing paths share the quote
+  record builder. Removed accounts retain prior history. A rejected
+  observation cannot advance it or alter a sibling account's baseline.
+- A follow-up probe paused an authenticated removal just after hydration.
+  A Name.com quote committed while the credentials were still valid.
+  Removal then deleted credentials and inventory, and the admitted quote
+  survived. The previous history baseline remained intact. This isolates
+  the removal path's dependence on locally hydrated detail keys.
+- Final verification passed 351 Node 22 tests with one default skip.
+  Engine `.90` provenance, typecheck, lint, changelog, security, Relay,
+  Web, Demo, site and all seven Worker dry-runs passed. All four packaged
+  Web asset hashes match `.89`. Both D1 migration streams have an empty
+  diff. The graph has 713 sources, 3,071 import edges and zero cycles
+  including types.
+- The full default run passed 3,750 tests, skipped two and recorded six
+  failures in passwordless authentication, Sales domain control and
+  product branding. The 500-attendee case timed out before further
+  failures in its shared fixture. The three files passed all 73 tests
+  on an isolated rerun using the same code, engine and timeouts.

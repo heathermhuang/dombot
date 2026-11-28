@@ -16,8 +16,11 @@ export interface DocPut {
 /** Return undefined to retain the latest value. Implementations may retry this function. */
 export type DocUpdate = (current: unknown | null) => Promise<unknown>;
 
-/** Publishes a batch only while a captured document version is current. */
-export type DocWriteCondition = (puts: readonly DocPut[]) => Promise<boolean>;
+/** A captured document version that can admit a dependent write. */
+export interface DocWriteCondition {
+  isCurrent(): Promise<boolean>;
+  commit(puts: readonly DocPut[]): Promise<boolean>;
+}
 
 export interface DocStore {
   /** The value stored under `ns`/`key`, or null when absent. */

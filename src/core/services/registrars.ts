@@ -85,6 +85,7 @@ import {
   Namespace,
   type NamespacePut,
 } from '../storage/namespace';
+import type { DocWriteCondition } from '../storage/doc-store';
 import { recordSyncAttempt } from './sync-diagnostics';
 import type { SyncTrigger } from '../../shared/sync-monitor';
 import { broadcastPortfolioChanged } from '../events';
@@ -116,7 +117,7 @@ import {
 import {
   resolvePricing,
   clearPortalQuotesForAccount,
-  setTldRate,
+  prepareTldRate,
   usesPerNameQuote,
   supportsOwnedRenewalQuote,
   type RenewalQuote,
@@ -298,7 +299,7 @@ function qualifiedDomainDates<T extends Partial<Domain>>(
 
 // Cache one client per account so we don't rebuild it on every call.
 const clients = new Map<string, RegistrarClient>();
-type InventorySyncOutcome = 'discarded' | void;
+type InventorySyncOutcome = 'discarded' | DocWriteCondition | undefined;
 const inventoryInFlight = new Map<string, Promise<InventorySyncOutcome>>();
 
 const RENEWAL_QUOTE_STRATEGY = 'rest-single-search-v1';
@@ -1231,7 +1232,8 @@ async function performInventorySync(
   if (condition) {
     const puts = [prepareCachePut('portfolio', accountId, entry)];
     if (job) puts.push(renewalJobs.prepareSet(accountId, job));
-    if (!(await commitNamespacePutsIf(puts, condition))) return 'discarded';
+    if (!(await commitNamespacePutsIf(puts, condition.commit)))
+      return 'discarded';
   } else {
     writeEntry('portfolio', accountId, entry);
   }
@@ -1316,7 +1318,10 @@ async function performInventorySync(
     if (condition) {
       for (let i = 0; i < detailPuts.length; i += 50) {
         if (
-          !(await commitNamespacePutsIf(detailPuts.slice(i, i + 50), condition))
+          !(await commitNamespacePutsIf(
+            detailPuts.slice(i, i + 50),
+            condition.commit,
+          ))
         )
           return 'discarded';
       }
@@ -1325,14 +1330,17 @@ async function performInventorySync(
     if (job) {
       if (!condition) await renewalJobs.set(accountId, job);
     } else {
+      const publication = inventoryFollowup(accountId, generation, condition);
       await syncRenewalQuotes(
         name,
         ownedRegistrarRows(entry, account),
         accountId,
-        generation,
+        publication,
       );
+      if (!publication.active()) return 'discarded';
     }
   }
+  return condition;
 }
 
 /** Coalesce overlapping reads of one account; a fleet pass can share a manual pull. */
@@ -1434,6 +1442,29 @@ async function fetchGodaddyTldRenewal(
   return null;
 }
 
+function inventoryFollowup(
+  accountId: string,
+  generation: number,
+  condition?: DocWriteCondition,
+) {
+  let discarded = false;
+  const active = () =>
+    !discarded && (generations.get(accountId) ?? 0) === generation;
+  return {
+    active,
+    async write(prepare: () => NamespacePut | null) {
+      if (!active()) return;
+      const change = prepare();
+      if (!change) return;
+      if (!condition) void change.write();
+      else if (!(await commitNamespacePutsIf([change], condition.commit)))
+        discarded = true;
+    },
+  };
+}
+
+type InventoryFollowup = ReturnType<typeof inventoryFollowup>;
+
 /**
  * During a sync, refresh renewal quotes. Gandi/Dynadot/Name.com quote per-name
  * on premium-capable TLDs. GoDaddy takes the v3 availability price, which is
@@ -1453,14 +1484,14 @@ async function syncRenewalQuotes(
   name: RegistrarName,
   domains: CachedDomain[],
   accountId: string,
-  generation: number,
+  publication: InventoryFollowup,
 ): Promise<void> {
   if (name === 'godaddy') {
-    await syncGoDaddyRenewalQuotes(domains, accountId, generation);
+    await syncGoDaddyRenewalQuotes(domains, accountId, publication);
     return;
   }
   if (name === 'namecheap') {
-    await syncNamecheapRenewalQuotes(domains, accountId, generation);
+    await syncNamecheapRenewalQuotes(domains, accountId, publication);
     return;
   }
 
@@ -1472,12 +1503,11 @@ async function syncRenewalQuotes(
   const CONCURRENCY = 4;
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < todo.length) {
+    while (publication.active() && next < todo.length) {
       const d = todo[next++];
       const quote = await fetchRenewalQuote(name, d.domainName, accountId);
-      if ((generations.get(accountId) ?? 0) !== generation) return;
-      if (!quote) continue;
-      writeRenewalQuote(accountId, d.domainName, quote);
+      if (quote)
+        await writeRenewalQuote(accountId, d.domainName, quote, publication);
     }
   };
   await Promise.all(
@@ -1490,10 +1520,9 @@ const AVAILABILITY_BATCH = 50;
 async function syncGoDaddyRenewalQuotes(
   domains: CachedDomain[],
   accountId: string,
-  generation: number,
+  publication: InventoryFollowup,
 ): Promise<void> {
   if (domains.length === 0) return;
-  const stillCurrent = () => (generations.get(accountId) ?? 0) === generation;
 
   const premiumByDomain = new Map<string, boolean | undefined>();
   const needFlags = new Set(tldsNeedingPremiumFlags(domains));
@@ -1503,7 +1532,7 @@ async function syncGoDaddyRenewalQuotes(
       .filter((d) => needFlags.has(tldOf(d.domainName)))
       .map((d) => d.domainName);
     for (let i = 0; i < names.length; i += AVAILABILITY_BATCH) {
-      if (!stillCurrent()) return;
+      if (!publication.active()) return;
       const chunk = names.slice(i, i + AVAILABILITY_BATCH);
       try {
         const results = await client.checkAvailability(chunk);
@@ -1518,14 +1547,16 @@ async function syncGoDaddyRenewalQuotes(
 
   const plan = planGoDaddyRenewalFetches(domains, premiumByDomain);
   for (const sample of plan.tldSamples) {
-    if (!stillCurrent()) return;
+    if (!publication.active()) return;
     const renewal = await fetchGodaddyTldRenewal(
       sample.tld,
       sample.domain,
       accountId,
     );
     if (renewal != null) {
-      setTldRate('godaddy', sample.tld, renewal, accountId);
+      await publication.write(() =>
+        prepareTldRate('godaddy', sample.tld, renewal, accountId),
+      );
     } else {
       // Leave any existing rate alone and let .base fill in; a failed quote is
       // not evidence the old rate is wrong.
@@ -1536,13 +1567,13 @@ async function syncGoDaddyRenewalQuotes(
   const CONCURRENCY = 4;
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < plan.premiums.length) {
+    while (publication.active() && next < plan.premiums.length) {
       const domain = plan.premiums[next++];
       const quote = await fetchRenewalQuote('godaddy', domain, accountId);
-      if (!stillCurrent()) return;
       // A priceless quote is no better than nothing: storing it would only
       // pin an empty entry over the TLD rate on the next read.
-      if (quote?.renewal != null) writeRenewalQuote(accountId, domain, quote);
+      if (quote?.renewal != null)
+        await writeRenewalQuote(accountId, domain, quote, publication);
     }
   };
   if (plan.premiums.length > 0) {
@@ -1563,10 +1594,10 @@ async function syncGoDaddyRenewalQuotes(
 async function syncNamecheapRenewalQuotes(
   domains: CachedDomain[],
   accountId: string,
-  generation: number,
+  publication: InventoryFollowup,
 ): Promise<void> {
-  if (await syncNamecheapTldRates(domains, accountId, generation)) {
-    await syncNamecheapPremiumQuotes(domains, accountId, generation);
+  if (await syncNamecheapTldRates(domains, accountId, publication)) {
+    await syncNamecheapPremiumQuotes(domains, accountId, publication);
   }
 }
 
@@ -1584,30 +1615,34 @@ async function syncNamecheapRenewalQuotes(
 async function syncNamecheapTldRates(
   domains: CachedDomain[],
   accountId: string,
-  generation: number,
+  publication: InventoryFollowup,
 ): Promise<boolean> {
   const tlds = [
     ...new Set(domains.map((d) => tldOf(d.domainName)).filter(Boolean)),
   ];
   const client = getRegistrarClient('namecheap', accountId);
   for (const tld of tlds) {
-    if ((generations.get(accountId) ?? 0) !== generation) return false;
+    if (!publication.active()) return false;
+    let pricing;
     try {
       // getPricing reads a dotted argument as a domain and keeps what follows
       // its first dot, so a bare multi-part TLD ("br.com") would be priced as
       // "com". Hand it a name instead.
-      const pricing = await client.getPricing(`example.${tld}`);
-      // TLD rates are USD; a quote in anything else would be misread.
-      const currency = (pricing.currency ?? 'USD').toUpperCase();
-      if (typeof pricing.renewal === 'number' && currency === 'USD') {
-        setTldRate('namecheap', tld, pricing.renewal, accountId);
-      }
+      pricing = await client.getPricing(`example.${tld}`);
     } catch (err) {
       console.warn(`[pricing] Namecheap getPricing(${tld}) failed`, err);
       return false;
     }
+    // TLD rates are USD; a quote in anything else would be misread.
+    const currency = (pricing.currency ?? 'USD').toUpperCase();
+    const renewal = pricing.renewal;
+    if (typeof renewal === 'number' && currency === 'USD') {
+      await publication.write(() =>
+        prepareTldRate('namecheap', tld, renewal, accountId),
+      );
+    }
   }
-  return true;
+  return publication.active();
 }
 
 /**
@@ -1621,7 +1656,7 @@ async function syncNamecheapTldRates(
 async function syncNamecheapPremiumQuotes(
   domains: CachedDomain[],
   accountId: string,
-  generation: number,
+  publication: InventoryFollowup,
 ): Promise<void> {
   const needFlags = new Set(tldsNeedingPremiumFlags(domains));
   const names = domains
@@ -1629,7 +1664,7 @@ async function syncNamecheapPremiumQuotes(
     .map((d) => d.domainName);
   const client = getRegistrarClient('namecheap', accountId);
   for (let i = 0; i < names.length; i += AVAILABILITY_BATCH) {
-    if ((generations.get(accountId) ?? 0) !== generation) return;
+    if (!publication.active()) return;
     const chunk = names.slice(i, i + AVAILABILITY_BATCH);
     let results;
     try {
@@ -1638,18 +1673,23 @@ async function syncNamecheapPremiumQuotes(
       console.warn('[pricing] Namecheap premium check failed', err);
       return;
     }
-    if ((generations.get(accountId) ?? 0) !== generation) return;
+    if (!publication.active()) return;
     const byName = new Map(results.map((r) => [r.domainName.toLowerCase(), r]));
     for (const domain of chunk) {
       const result = byName.get(domain.toLowerCase());
       if (!result) continue;
       if (result.premium && typeof result.renewalPrice === 'number') {
-        writeRenewalQuote(accountId, domain, {
-          renewal: result.renewalPrice,
-          currency: 'USD',
-        });
+        await writeRenewalQuote(
+          accountId,
+          domain,
+          {
+            renewal: result.renewalPrice,
+            currency: 'USD',
+          },
+          publication,
+        );
       } else if (result.premium === false) {
-        clearRenewalQuote(accountId, domain);
+        await clearRenewalQuote(accountId, domain, publication);
       }
     }
   }
@@ -1659,7 +1699,7 @@ async function syncNamecheapPremiumQuotes(
 // is not a fresh detail read, and stamping one kept old detail from ever going
 // stale. A new entry holds only the quote, which `hasDetail` doesn't count, so
 // the name's detail still gets read.
-function renewalQuoteEntry(
+function prepareRenewalQuote(
   accountId: string,
   domain: string,
   quote: RenewalQuote,
@@ -1671,15 +1711,6 @@ function renewalQuoteEntry(
     renewalQuote: quote,
     renewalQuoteFetchedAt: Date.now(),
   };
-  return { key, previous, data };
-}
-
-function prepareRenewalQuote(
-  accountId: string,
-  domain: string,
-  quote: RenewalQuote,
-) {
-  const { key, previous, data } = renewalQuoteEntry(accountId, domain, quote);
   return prepareCachePut('detail', key, data, previous?.fetchedAt);
 }
 
@@ -1687,21 +1718,25 @@ function writeRenewalQuote(
   accountId: string,
   domain: string,
   quote: RenewalQuote,
-): void {
-  const { key, previous, data } = renewalQuoteEntry(accountId, domain, quote);
-  if (previous) patchEntryData<DetailRecord>('detail', key, () => data);
-  else writeEntry('detail', key, data);
+  publication: InventoryFollowup,
+): Promise<void> {
+  return publication.write(() => prepareRenewalQuote(accountId, domain, quote));
 }
 
-// Patched rather than rewritten, so the domain detail keeps its fetchedAt.
-function clearRenewalQuote(accountId: string, domain: string): void {
+// Preserve the age of the cached detail when the premium quote is removed.
+async function clearRenewalQuote(
+  accountId: string,
+  domain: string,
+  publication: InventoryFollowup,
+): Promise<void> {
   const key = detailKey(accountId, domain);
-  if (!readEntry<DetailRecord>('detail', key)?.data.renewalQuote) return;
-  patchEntryData<DetailRecord>('detail', key, (data) => {
-    const rest = { ...data };
-    delete rest.renewalQuote;
-    return rest;
-  });
+  const previous = readEntry<DetailRecord>('detail', key);
+  if (!previous?.data.renewalQuote) return;
+  const data = { ...previous.data };
+  delete data.renewalQuote;
+  await publication.write(() =>
+    prepareCachePut('detail', key, data, previous.fetchedAt),
+  );
 }
 
 /** Domain names currently cached for one account. `synced` is true only after
@@ -1730,12 +1765,20 @@ function holdingsOf(
   };
 }
 
+interface CompletedInventory {
+  account: RegistrarAccount;
+  condition?: DocWriteCondition;
+}
+
 /** Preserve Name.com's raw account records, including DNS access and history.
  * Require a validated reply about the exact name before changing its status. */
 async function reconcileNamecomRegistrations(
-  accounts: RegistrarAccount[],
+  inventories: CompletedInventory[],
 ): Promise<void> {
-  if (!accounts.some((account) => account.registrar === 'namecom')) return;
+  const namecom = inventories.filter(
+    ({ account }) => account.registrar === 'namecom',
+  );
+  if (!namecom.length) return;
   const otherNames = new Set(
     getActiveAccounts()
       .filter((account) => account.registrar !== 'namecom')
@@ -1745,7 +1788,7 @@ async function reconcileNamecomRegistrations(
         ),
       ),
   );
-  for (const account of accounts.filter((row) => row.registrar === 'namecom')) {
+  for (const { account, condition } of namecom) {
     const entry = readRegistrarEntry(account.id);
     if (!entry || entry.lastError || entry.lastSyncedAt == null) continue;
     const external = new Set(entry.externalRegistrations);
@@ -1755,10 +1798,15 @@ async function reconcileNamecomRegistrations(
     const candidates = names.filter(
       (name) => otherNames.has(name) || external.has(name),
     );
-    if (!candidates.length) continue;
+    if (!candidates.length || (condition && !(await condition.isCurrent())))
+      continue;
     const provider = getRegistrarClient(account.registrar, account.id).provider;
     if (!(provider instanceof NamecomRegistrationCheck)) continue;
-    const generation = generations.get(account.id) ?? 0;
+    const publication = inventoryFollowup(
+      account.id,
+      generations.get(account.id) ?? 0,
+      condition,
+    );
     // Rotate the starting point for large overlapping inventories so each
     // refresh makes progress while provider traffic remains bounded.
     const offset =
@@ -1767,7 +1815,11 @@ async function reconcileNamecomRegistrations(
       ...candidates.slice(offset),
       ...candidates.slice(0, offset),
     ].slice(0, 24);
-    for (let start = 0; start < batch.length; start += 4) {
+    for (
+      let start = 0;
+      publication.active() && start < batch.length;
+      start += 4
+    ) {
       await Promise.all(
         batch.slice(start, start + 4).map(async (name) => {
           try {
@@ -1780,17 +1832,19 @@ async function reconcileNamecomRegistrations(
         }),
       );
     }
-    if ((generations.get(account.id) ?? 0) !== generation) continue;
-    patchEntryData<RegistrarPortfolioEntry>(
-      'portfolio',
-      account.id,
-      (current) =>
-        current.lastSyncedAt === entry.lastSyncedAt && !current.lastError
-          ? {
-              ...current,
-              externalRegistrations: names.filter((name) => external.has(name)),
-            }
-          : current,
+    const current = readEntry<RegistrarPortfolioEntry>('portfolio', account.id);
+    if (
+      !current ||
+      current.data.lastSyncedAt !== entry.lastSyncedAt ||
+      current.data.lastError
+    )
+      continue;
+    const data = {
+      ...current.data,
+      externalRegistrations: names.filter((name) => external.has(name)),
+    };
+    await publication.write(() =>
+      prepareCachePut('portfolio', account.id, data, current.fetchedAt),
     );
   }
 }
@@ -1803,14 +1857,25 @@ async function syncAccounts(
   const outcomes = await Promise.all(
     accounts.map((account) => syncRegistrarInto(account, trigger)),
   );
-  const accepted = accounts.filter((_, i) => outcomes[i] !== 'discarded');
-  if (accepted.length !== accounts.length) {
+  const completed = accounts.flatMap((account, index): CompletedInventory[] => {
+    const condition = outcomes[index];
+    return condition === 'discarded' ? [] : [{ account, condition }];
+  });
+  const refresh = async () => {
     // A concurrent connection edit owns the current portfolio and credentials.
     await flushWrites();
     await hydrateStores();
-  }
-  await reconcileNamecomRegistrations(accepted);
-  const attempted = new Set(accepted.map((account) => account.id));
+  };
+  if (completed.length !== accounts.length) await refresh();
+  await reconcileNamecomRegistrations(completed);
+  // Only a completed observation on the same connection may advance history.
+  const current = await Promise.all(
+    completed.map(({ condition }) => condition?.isCurrent() ?? true),
+  );
+  if (current.some((value) => !value)) await refresh();
+  const attempted = new Set(
+    completed.filter((_, i) => current[i]).map(({ account }) => account.id),
+  );
   const after = getActiveAccounts().map((account) =>
     holdingsOf(account, attempted.has(account.id)),
   );

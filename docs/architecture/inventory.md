@@ -231,3 +231,9 @@ the connection version used by the provider pull. The [D1 document store](../../
 admits the inventory, incremental pricing job and cached date changes
 against that version. The [inventory orchestration](../../src/core/services/registrars.ts)
 supplies accepted results to the history owner.
+
+Inline renewal prices and Name.com ownership observations reuse the
+connection version captured for inventory. Their owning services prepare
+the same cache records for direct or conditional publication. History
+receives only completed observations admitted by that version, including
+provider reads that produced no quote to write.

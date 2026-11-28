@@ -871,3 +871,14 @@ history diff. Retirement retains established history. The adapter
 acknowledges conditional writes using the SQL-returned key because
 publication triggers also change rows. Desktop uses its serialized
 namespace writes.
+
+## A84. Follow-up registrar reads share the original connection admission
+
+Inventory carries its original connection version through inline renewal
+quotes and Name.com ownership reconciliation. Per-domain quotes, account
+TLD rates and ownership updates prepare their existing typed namespace
+records. The single-writer path writes the prepared record directly. D1
+checks the original credential row in the transaction before publishing.
+Before history comparison, the sync checks the condition for every
+completed account. This also covers a provider read that produced no
+write. Account labels can change independently of the connection version.

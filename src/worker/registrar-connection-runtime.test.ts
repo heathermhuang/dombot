@@ -67,6 +67,9 @@ async function withFixture<T>(
   }) => Promise<T>,
   validate: (count: number) => Promise<void> = async () => {},
   pauseMutation: (count: number) => Promise<void> = async () => {},
+  beforeFollowup: (
+    read: 'ownership' | 'quote' | 'shopper rate',
+  ) => Promise<boolean | void> = async () => {},
 ): Promise<T> {
   let validations = 0;
   let mutations = 0;
@@ -91,6 +94,53 @@ async function withFixture<T>(
           if (url.origin === 'https://publication.fixture') {
             await pauseMutation(++mutations);
             return new Response(null);
+          }
+          if (url.origin === 'https://api.name.com') {
+            if (url.pathname === '/core/v1/domains')
+              return Response.json({
+                domains: [
+                  {
+                    domainName: 'fixture.ai',
+                    createDate: '2024-01-01T00:00:00Z',
+                    expireDate: '2030-01-01T00:00:00Z',
+                  },
+                ],
+              });
+            if (url.pathname === '/core/v1/transfers/eligibility/fixture.ai') {
+              await beforeFollowup('ownership');
+              return Response.json({ domainName: 'fixture.ai', atName: false });
+            }
+            expect(url.pathname).toBe('/core/v1/domains/fixture.ai:getPricing');
+            if ((await beforeFollowup('quote')) === false)
+              return new Response(null, { status: 404 });
+            return Response.json({ renewalPrice: 80 });
+          }
+          if (url.origin === 'https://api.godaddy.com') {
+            if (url.pathname === '/v3/domains/domain-names')
+              return Response.json({
+                items: [
+                  {
+                    domain: 'fixture.com',
+                    status: 'ACTIVE',
+                    createdAt: '2024-01-01T00:00:00Z',
+                    expiresAt: '2030-01-01T00:00:00Z',
+                  },
+                ],
+              });
+            expect(url.pathname).toBe('/v3/domains/check-availability');
+            await beforeFollowup('shopper rate');
+            return Response.json({
+              items: [
+                {
+                  prices: [
+                    {
+                      period: 1,
+                      renewalPrice: { value: 3210, currencyCode: 'USD' },
+                    },
+                  ],
+                },
+              ],
+            });
           }
           expect(url.origin).toBe('https://api.dynadot.com');
           if (url.pathname === '/restful/v2/domains') {
@@ -491,6 +541,220 @@ it.each([
       },
       async (count) => {
         if (operation === 'remove after prior sync' && count === 1) return;
+        entered.resolve();
+        await release.promise;
+      },
+    );
+  },
+  30_000,
+);
+
+it.each([
+  ['ownership', 'remove'],
+  ['quote', 'remove'],
+  ['quote', 'replace'],
+  ['quote', 'remove without a usable quote'],
+  ['ownership', 'rename'],
+  ['ownership', 'remove after prior sync'],
+] as const)(
+  'checks connection admission after a Name.com %s read during %s',
+  async (followup, operation) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let pause = false;
+    await withFixture(
+      async ({ db, api }) => {
+        async function call(
+          worker: 'one' | 'two',
+          method: string,
+          args: unknown[],
+        ) {
+          const response = await api(worker, method, args);
+          expect(
+            response.status,
+            response.status !== 200 ? await response.text() : undefined,
+          ).toBe(200);
+          return response;
+        }
+        const quoteUnavailable = operation === 'remove without a usable quote';
+        if (!quoteUnavailable) {
+          const sibling = await call('two', 'saveRegistrarCredentials', [
+            'dynadot',
+            { apiKey: 'synthetic', apiSecret: 'synthetic' },
+            'dynadot',
+          ]);
+          await sibling.body?.cancel();
+          await (
+            await call('two', 'syncRegistrar', ['dynadot', 'dynadot'])
+          ).body?.cancel();
+        }
+        const creds = { username: 'fixture', apiToken: 'synthetic' };
+        await (
+          await call('one', 'saveRegistrarCredentials', [
+            'namecom',
+            creds,
+            'namecom',
+          ])
+        ).body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const inHistory = operation === 'remove after prior sync';
+        if (inHistory)
+          await (
+            await call('one', 'syncRegistrar', ['namecom', 'namecom'])
+          ).body?.cancel();
+        const baseline = await store.get('registrar-last-sync', 'namecom');
+        const siblingBaseline = await store.get(
+          'registrar-last-sync',
+          'dynadot',
+        );
+        expect(baseline !== null).toBe(inHistory);
+        expect(siblingBaseline !== null).toBe(!quoteUnavailable);
+        pause = true;
+        const sync = api('one', 'syncRegistrar', ['namecom', 'namecom']);
+        try {
+          await Promise.race([
+            entered.promise,
+            sync.then(() => {
+              throw Error('Expected the Name.com follow-up read');
+            }),
+          ]);
+          expect(
+            await store.get('registrar-domains', 'namecom'),
+          ).not.toBeNull();
+          const mutation =
+            operation === 'rename'
+              ? await call('two', 'renameRegistrarAccount', [
+                  'namecom',
+                  'Name.com after',
+                ])
+              : operation === 'replace'
+                ? await call('two', 'saveRegistrarCredentials', [
+                    'namecom',
+                    { ...creds, apiToken: 'replacement' },
+                    'namecom',
+                  ])
+                : await call('two', 'removeRegistrarAccount', ['namecom']);
+          await mutation.body?.cancel();
+          release.resolve();
+          const response = await sync;
+          expect(response.status).toBe(200);
+          const { result } = await response.json<{
+            result: { registrars: string[] };
+          }>();
+          if (operation === 'rename') {
+            expect(
+              await store.get('registrar-accounts', 'namecom'),
+            ).toMatchObject({
+              label: 'Name.com after',
+              trackedSince: expect.any(Number),
+            });
+            expect(
+              await store.get('registrar-domains', 'namecom'),
+            ).toMatchObject({
+              data: { externalRegistrations: ['fixture.ai'] },
+            });
+            expect(
+              await store.get('registrar-details', 'namecom:fixture.ai'),
+            ).toMatchObject({
+              data: { renewalQuote: { renewal: 80, currency: 'USD' } },
+            });
+            expect(
+              await store.get('registrar-last-sync', 'namecom'),
+            ).not.toBeNull();
+          } else {
+            expect(result.registrars).toEqual(
+              quoteUnavailable ? [] : ['dynadot'],
+            );
+            expect(await store.get('registrar-domains', 'namecom')).toBeNull();
+            expect(
+              await store.get('registrar-details', 'namecom:fixture.ai'),
+            ).toBeNull();
+            expect(await store.get('registrar-last-sync', 'namecom')).toEqual(
+              baseline,
+            );
+            expect(await store.get('registrar-credentials', 'namecom')).toEqual(
+              operation === 'replace'
+                ? { ...creds, apiToken: 'replacement' }
+                : null,
+            );
+          }
+          expect(await store.get('registrar-last-sync', 'dynadot')).toEqual(
+            siblingBaseline,
+          );
+        } finally {
+          release.resolve();
+          await Promise.allSettled([sync]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (!pause || read !== followup) return;
+        entered.resolve();
+        await release.promise;
+        if (operation === 'remove without a usable quote') return false;
+      },
+    );
+  },
+  30_000,
+);
+
+it.each(['rename', 'remove'] as const)(
+  'checks connection admission after a GoDaddy shopper quote during %s',
+  async (operation) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await withFixture(
+      async ({ db, api }) => {
+        const credentials = await api('one', 'saveRegistrarCredentials', [
+          'godaddy',
+          { apiToken: 'synthetic' },
+          'godaddy',
+        ]);
+        expect(credentials.status).toBe(200);
+        await credentials.body?.cancel();
+        const sync = api('one', 'syncRegistrar', ['godaddy', 'godaddy']);
+        try {
+          await Promise.race([
+            entered.promise,
+            sync.then(() => {
+              throw Error('Expected the GoDaddy shopper quote');
+            }),
+          ]);
+          const mutation =
+            operation === 'rename'
+              ? await api('two', 'renameRegistrarAccount', [
+                  'godaddy',
+                  'GoDaddy after',
+                ])
+              : await api('two', 'removeRegistrarAccount', ['godaddy']);
+          expect(mutation.status).toBe(200);
+          await mutation.body?.cancel();
+          release.resolve();
+          const response = await sync;
+          expect(response.status).toBe(200);
+          await response.body?.cancel();
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          expect(await store.get('registrar-tld-rates', 'godaddy:com')).toBe(
+            operation === 'rename' ? 32.1 : null,
+          );
+          const baseline = await store.get('registrar-last-sync', 'godaddy');
+          expect(baseline !== null).toBe(operation === 'rename');
+        } finally {
+          release.resolve();
+          await Promise.allSettled([sync]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read !== 'shopper rate') return;
         entered.resolve();
         await release.promise;
       },

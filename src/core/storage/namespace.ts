@@ -91,6 +91,8 @@ export interface NamespaceOptions {
 export interface NamespacePut {
   document: DocPut;
   stage(): (committed: boolean) => void;
+  /** Uses ordinary optimistic namespace publication on single-writer hosts. */
+  write(): Promise<void>;
 }
 
 export function supportsNamespaceBatches(): boolean {
@@ -113,7 +115,7 @@ export async function commitNamespacePuts(
 
 export async function commitNamespacePutsIf(
   puts: readonly NamespacePut[],
-  commit: DocWriteCondition,
+  commit: DocWriteCondition['commit'],
 ): Promise<boolean> {
   if (!puts.length) return true;
   const publications = puts.map((put) => put.stage());
@@ -211,6 +213,7 @@ export class Namespace<T> {
   prepareSet(key: string, value: T): NamespacePut {
     return {
       document: { ns: this.name, key, value },
+      write: () => this.set(key, value),
       stage: () => {
         const finish = this.stagePublication(key);
         return (committed) =>

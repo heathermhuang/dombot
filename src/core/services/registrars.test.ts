@@ -54,6 +54,16 @@ vi.mock('./cache', () => ({
   readAll: (ns: string) => readAll(ns),
   writeEntry: (ns: string, key: string, data: unknown) =>
     writeEntry(ns, key, data),
+  prepareCachePut: (
+    ns: string,
+    key: string,
+    data: unknown,
+    fetchedAt = Date.now(),
+  ) => ({
+    write: async () => {
+      store[ns][key] = { data, fetchedAt };
+    },
+  }),
   patchEntryData: (ns: string, key: string, u: (d: unknown) => unknown) =>
     patchEntryData(ns, key, u),
   clearEntry: (ns: string, key: string) => clearEntry(ns, key),
@@ -146,7 +156,11 @@ const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
   clearPortalQuotesForAccount: vi.fn(),
   usesPerNameQuote: () => false,
-  setTldRate: (...a: unknown[]) => setTldRate(...a),
+  prepareTldRate: (...a: unknown[]) => ({
+    write: async () => {
+      setTldRate(...a);
+    },
+  }),
   resolvePricing: (...a: unknown[]) => resolvePricing(...a),
 }));
 

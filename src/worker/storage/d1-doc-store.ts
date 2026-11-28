@@ -142,12 +142,14 @@ export class D1DocStore implements DocStore {
   ): Promise<DocWriteCondition | null> {
     const original = await this.readRow(ns, key);
     if (!original || !(await matches(JSON.parse(original.value)))) return null;
-    return async (puts) => {
+    const isCurrent = async () =>
+      (await this.readRow(ns, key))?.value === original.value;
+    const commit: DocWriteCondition['commit'] = async (puts) => {
       if (this.guardedScope || this.collectionScope)
         throw new Error('Conditional publication requires an unguarded store.');
       if (puts.some((put) => put.ns === ns && put.key === key))
         throw new Error('A conditional batch cannot change its own condition.');
-      if (!puts.length) return true;
+      if (!puts.length) return isCurrent();
       const statement = this.db.prepare(UPSERT_IF_CURRENT);
       const now = Date.now();
       // Every statement sees the same dependency version in the D1 transaction.
@@ -167,6 +169,7 @@ export class D1DocStore implements DocStore {
       // Publication triggers may also change rows. Only count the returned key.
       return results[0].results.length > 0;
     };
+    return { isCurrent, commit };
   }
 
   async update(

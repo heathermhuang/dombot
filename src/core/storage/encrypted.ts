@@ -61,13 +61,16 @@ export class EncryptedDocStore implements DocStore {
     const capture = inner.captureWriteCondition?.bind(inner);
     if (capture)
       this.captureWriteCondition = async (ns, key, matches) => {
-        const commit = await capture(ns, key, async (raw) => {
+        const condition = await capture(ns, key, async (raw) => {
           const opened = await this.open(ns, key, raw);
           return opened !== undefined && matches(opened);
         });
-        return commit
-          ? async (puts) => commit(await this.sealPuts(puts))
-          : null;
+        return (
+          condition && {
+            isCurrent: () => condition.isCurrent(),
+            commit: async (puts) => condition.commit(await this.sealPuts(puts)),
+          }
+        );
       };
     const update = inner.update?.bind(inner);
     if (update)

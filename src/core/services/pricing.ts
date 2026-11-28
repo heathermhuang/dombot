@@ -263,6 +263,21 @@ export function getManualPrices(): Record<string, RenewalPrice> {
   return out;
 }
 
+function tldRateKey(registrar: RegistrarName, tld: string, accountId?: string) {
+  return `${accountId ?? registrar}:${normalizeTld(tld)}`;
+}
+
+export function prepareTldRate(
+  registrar: RegistrarName,
+  tld: string,
+  price: number | null,
+  accountId?: string,
+) {
+  return price === null || Number.isNaN(price)
+    ? null
+    : tldRates.prepareSet(tldRateKey(registrar, tld, accountId), price);
+}
+
 /** Sets (number) or clears (null) a shopper annual renewal rate for a registrar + TLD. */
 export function setTldRate(
   registrar: RegistrarName,
@@ -270,12 +285,9 @@ export function setTldRate(
   price: number | null,
   accountId?: string,
 ): void {
-  const key = `${accountId ?? registrar}:${normalizeTld(tld)}`;
-  if (price === null || Number.isNaN(price)) {
-    void tldRates.delete(key);
-  } else {
-    void tldRates.set(key, price);
-  }
+  const put = prepareTldRate(registrar, tld, price, accountId);
+  if (put) void put.write();
+  else void tldRates.delete(tldRateKey(registrar, tld, accountId));
 }
 
 /** Sets (or, with null, clears) many names' manual renewal prices (an import). */
