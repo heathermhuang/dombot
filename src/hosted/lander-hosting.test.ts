@@ -148,10 +148,15 @@ const fetcher: typeof fetch = async (input, init) => {
     const id = path.split('/').at(-1)!;
     if (request.method === 'DELETE') {
       providers.delete(id);
-      return result(null);
+      return Response.json({ id });
     }
     const p = providers.get(id);
-    return p ? result(p) : new Response('missing', { status: 404 });
+    return p
+      ? result(p)
+      : Response.json(
+          { success: false, errors: [{ code: 1436 }] },
+          { status: 404 },
+        );
   }
   if (path.endsWith('/workers/routes') && request.method === 'GET')
     return result(routes);
@@ -846,6 +851,78 @@ it('keeps operator inspection disabled outside the finite qualified fixture', as
   ).toEqual({ enabled: false });
   expect(transport).not.toHaveBeenCalled();
 });
+
+it.each([
+  'unstructured lookup',
+  'false lookup payload',
+  'wrong lookup identity',
+  'unstructured delete',
+  'wrong delete receipt',
+  'ID-less receipt with verified absence',
+] as const)(
+  'requires exact Lander certificate removal evidence for %s',
+  async (mode) => {
+    let retainedId = '',
+      deletes = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        !retainedId ||
+        !new URL(request.url).pathname.endsWith(
+          '/custom_hostnames/' + retainedId,
+        )
+      )
+        return fetcher(request);
+      if (request.method === 'GET') {
+        if (mode === 'unstructured lookup')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'false lookup payload')
+          return Response.json({ success: true, result: false });
+        if (mode === 'wrong lookup identity')
+          return Response.json({
+            success: true,
+            result: { ...providers.get(retainedId), id: crypto.randomUUID() },
+          });
+      }
+      if (request.method === 'DELETE') {
+        deletes++;
+        if (mode === 'unstructured delete')
+          return new Response('Not found', { status: 404 });
+        if (mode === 'wrong delete receipt')
+          return Response.json({ id: crypto.randomUUID() });
+        if (mode === 'ID-less receipt with verified absence') {
+          await fetcher(request);
+          return Response.json({ success: true, result: null });
+        }
+      }
+      return fetcher(request);
+    };
+    const port = new LanderHosting(environment(), transport);
+    const plans = await port.prepare(workspace, listing, domain, generation);
+    retainedId = (await db
+      .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
+      .bind(domain)
+      .first('provider_id')) as string;
+    const restore = () =>
+      port.finishRestore(workspace, listing, generation, plans);
+    if (mode === 'ID-less receipt with verified absence') {
+      await expect(restore()).resolves.toBe('detached');
+      expect(providers.size).toBe(0);
+      expect(deletes).toBe(1);
+    } else {
+      await expect(restore()).rejects.toThrow();
+      expect(providers.has(retainedId)).toBe(true);
+      expect(deletes).toBe(mode.includes('lookup') ? 0 : 1);
+      expect(
+        await db
+          .prepare('SELECT provider_id FROM sales_hostnames WHERE hostname=?')
+          .bind(domain)
+          .first('provider_id'),
+      ).toBe(retainedId);
+    }
+  },
+);
 
 it('returns only scoped status and identity-match counts from fixture inspection', async () => {
   const env = environment();

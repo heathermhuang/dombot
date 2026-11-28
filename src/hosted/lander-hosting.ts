@@ -21,7 +21,10 @@ import {
 } from '../shared/dynadot-dns-setup';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
-import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
+import {
+  readCloudflareCustomHostnameDeletion,
+  readCloudflareCustomHostnameFailure,
+} from './cloudflare-custom-hostname-outcomes';
 import { readCloudflareWorkerRouteReceipt } from './cloudflare-worker-route-receipt';
 
 interface ConnectionHost extends HostBinding {
@@ -129,7 +132,11 @@ export class LanderHosting {
     method = 'GET',
     body?: unknown,
     releaseIntent?: () => Promise<unknown>,
-  ) {
+  ): Promise<{
+    result: unknown;
+    result_info?: { total_count: number };
+    responseStatus: number;
+  }> {
     const provider = salesHostingProvider(this.env);
     if (method !== 'GET') {
       try {
@@ -160,13 +167,23 @@ export class LanderHosting {
         responseStatus: r.status,
       };
     }
-    if (
-      r.status === 404 &&
-      /^\/custom_hostnames\/[a-f0-9-]+$/.test(path) &&
-      ['GET', 'DELETE'].includes(method)
-    ) {
-      await r.body?.cancel();
-      return { result: null, result_info: undefined, responseStatus: r.status };
+    const retainedId = /^\/custom_hostnames\/([a-f0-9-]+)$/.exec(path)?.[1];
+    if (retainedId && method === 'DELETE') {
+      const outcome = await readCloudflareCustomHostnameDeletion(r, retainedId);
+      if (
+        outcome === 'removed' ||
+        (outcome === 'verify' && (await this.zoneCall(path)).result === null)
+      )
+        return { result: null, responseStatus: r.status };
+      throw new HostingProviderReplyError(r.status);
+    }
+    if (retainedId && method === 'GET' && r.status !== 200) {
+      if (
+        r.status === 404 &&
+        (await readCloudflareCustomHostnameFailure(r)) === 'missing'
+      )
+        return { result: null, responseStatus: r.status };
+      throw new HostingProviderReplyError(r.status);
     }
     const text = await readBoundedUtf8(
       r.body,
@@ -179,13 +196,6 @@ export class LanderHosting {
     } catch {
       throw new HostingProviderReplyError(r.status);
     }
-    if (
-      method === 'GET' &&
-      r.ok &&
-      decoded === null &&
-      /^\/custom_hostnames\/[a-f0-9-]+$/.test(path)
-    )
-      return { result: null, result_info: undefined, responseStatus: r.status };
     const value = z
       .object({
         success: z.literal(true),
@@ -194,6 +204,8 @@ export class LanderHosting {
       })
       .safeParse(decoded);
     if (!r.ok || !value.success) throw new HostingProviderReplyError(r.status);
+    if (retainedId && method === 'GET' && value.data.result == null)
+      throw new HostingProviderReplyError(r.status);
     return { ...value.data, responseStatus: r.status };
   }
   /** Fixed current-fixture inspection only; no credentials, IDs, proofs or mutations. */
@@ -307,7 +319,19 @@ export class LanderHosting {
     id: string,
     justCreated = false,
   ) {
-    const value = (await this.zoneCall(`/custom_hostnames/${id}`)).result;
+    const value = await this.zoneCall(`/custom_hostnames/${id}`).then(
+      (reply) => reply.result,
+      (error: unknown) => {
+        // Preparation can recover a positive, exact match from the list.
+        // These by-ID replies do not confirm absence for cleanup.
+        if (
+          error instanceof HostingProviderReplyError &&
+          [200, 404].includes(error.providerStatus)
+        )
+          return null;
+        throw error;
+      },
+    );
     if (value === null) {
       const listed = z
         .array(providerSchema)
@@ -876,9 +900,10 @@ export class LanderHosting {
         const value = (
           await this.zoneCall('/custom_hostnames/' + row.provider_id)
         ).result;
-        if (value) {
+        if (value !== null) {
           const provider = providerSchema.parse(value);
           if (
+            provider.id !== row.provider_id ||
             provider.hostname !== host.hostname ||
             ((this.env.LANDER_CUSTOM_METADATA_QUALIFIED === 'true' ||
               provider.custom_metadata?.domains_connection !== undefined) &&

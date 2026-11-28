@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
-import { readCloudflareCustomHostnameFailure } from './cloudflare-custom-hostname-outcomes';
+import {
+  readCloudflareCustomHostnameDeletion,
+  readCloudflareCustomHostnameFailure,
+} from './cloudflare-custom-hostname-outcomes';
 import { portfolioZoneCredentials } from './cloudflare-zone-credentials';
 import { readCloudflareWorkerRouteReceipt } from './cloudflare-worker-route-receipt';
 
@@ -87,6 +90,18 @@ export class PortfolioDomainProvider {
         outcome !== 'rejected',
       );
     }
+    if (
+      method === 'GET' &&
+      path.startsWith('/custom_hostnames/') &&
+      response.status !== 200
+    ) {
+      if (
+        response.status === 404 &&
+        (await readCloudflareCustomHostnameFailure(response)) === 'missing'
+      )
+        throw new DomainServiceError('provider-not-found');
+      throw new DomainServiceError('provider-unavailable');
+    }
     if (method === 'DELETE' && response.status === 404) return { result: null };
     if (response.status === 404)
       throw new DomainServiceError('provider-not-found');
@@ -120,11 +135,13 @@ export class PortfolioDomainProvider {
     return rows.map((row) => this.certificate(row, hostname));
   }
   async getCertificate(id: string, hostname: string) {
-    return this.certificate(
+    const provider = this.certificate(
       (await this.call('/custom_hostnames/' + z.string().uuid().parse(id)))
         .result,
       hostname,
     );
+    if (provider.id !== id) throw new DomainServiceError('provider-mismatch');
+    return provider;
   }
   async createCertificate(
     hostname: string,
@@ -198,20 +215,21 @@ export class PortfolioDomainProvider {
     await this.call('/workers/routes/' + encodeURIComponent(id), 'DELETE');
   }
   async deleteCertificate(id: string, hostname: string) {
-    let current;
-    try {
-      current = await this.getCertificate(id, hostname);
-    } catch (error) {
-      if (
-        error instanceof DomainServiceError &&
-        error.code === 'provider-not-found'
-      )
-        return;
-      throw error;
-    }
-    if (current.hostname !== hostname)
-      throw new DomainServiceError('provider-mismatch');
-    await this.call('/custom_hostnames/' + id, 'DELETE');
+    const read = () =>
+      this.getCertificate(id, hostname).catch((error: unknown) => {
+        if (
+          error instanceof DomainServiceError &&
+          error.code === 'provider-not-found'
+        )
+          return null;
+        throw error;
+      });
+    if (!(await read())) return;
+    const response = await this.send('/custom_hostnames/' + id, 'DELETE');
+    const outcome = await readCloudflareCustomHostnameDeletion(response, id);
+    if (outcome === 'removed' || (outcome === 'verify' && !(await read())))
+      return;
+    throw new DomainServiceError('provider-unavailable', true);
   }
 }
 export function certificateInstructions(

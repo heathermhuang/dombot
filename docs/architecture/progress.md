@@ -2247,3 +2247,23 @@
   lookup 404. Portfolio marked the row detached and released
   the claim while the fixture's certificate remained present.
   Provider evidence for certificate removal is next.
+
+## Exact certificate removal evidence
+
+- Portfolio and Lander share a bounded deletion reader that
+  accepts the exact provider ID or documented absence. An
+  ID-less success requires exact by-ID absence readback.
+  Conflicting IDs and ambiguous errors leave cleanup pending.
+- Workerd fixtures verify that Portfolio retains the
+  detaching row and its hostname claim on ambiguous results.
+  Lander preparation keeps its positive list fallback, while
+  Lander restore requires exact cleanup confirmation.
+- All 184 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 723 sources, 3,126 edges and
+  no cycles.
+- A separate restore probe confirmed that Lander rejects
+  ambiguous provider cleanup after its earlier tenant detach
+  released the global claim. Retaining that ownership through
+  provider cleanup is next.

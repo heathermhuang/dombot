@@ -171,11 +171,14 @@ const fetcher: typeof fetch = async (input, init) => {
   if (url.pathname.endsWith('/custom_hostnames/' + certificateId)) {
     if (request.method === 'DELETE') {
       certificateExists = false;
-      return ok(null);
+      return Response.json({ id: certificateId });
     }
     return certificateExists
       ? ok(provider())
-      : Response.json({ success: false, result: null }, { status: 404 });
+      : Response.json(
+          { success: false, errors: [{ code: 1436 }] },
+          { status: 404 },
+        );
   }
   if (url.pathname.endsWith('/workers/routes')) {
     if (request.method === 'POST') {
@@ -428,6 +431,91 @@ describe('portfolio custom domains', () => {
       (await controller.detach(workspace, hostname, domain.epoch)).domain,
     ).toBeNull();
   });
+  it.each([
+    'unstructured lookup',
+    'wrong lookup identity',
+    'unstructured delete',
+    'wrong delete receipt',
+    'ID-less receipt while present',
+    'ID-less receipt with verified absence',
+  ] as const)(
+    'requires exact Portfolio certificate removal evidence for %s',
+    async (mode) => {
+      const configured = env();
+      let remove = false,
+        deleted = 0,
+        reads = 0;
+      const transport: typeof fetch = async (input, init) => {
+        const request =
+          input instanceof Request ? input : new Request(input, init);
+        if (
+          !remove ||
+          !new URL(request.url).pathname.endsWith(
+            '/custom_hostnames/' + certificateId,
+          )
+        )
+          return fetcher(request);
+        if (request.method === 'GET') {
+          reads++;
+          if (mode === 'unstructured lookup')
+            return new Response('<html>Fixture intermediary 404</html>', {
+              status: 404,
+            });
+          if (mode === 'wrong lookup identity')
+            return Response.json({
+              success: true,
+              result: { ...provider(), id: crypto.randomUUID() },
+            });
+        }
+        if (request.method === 'DELETE') {
+          deleted++;
+          if (mode === 'unstructured delete')
+            return new Response('Not found', { status: 404 });
+          if (mode === 'wrong delete receipt')
+            return Response.json({ id: crypto.randomUUID() });
+          if (mode === 'ID-less receipt with verified absence')
+            await fetcher(request);
+          return Response.json({ success: true, result: null });
+        }
+        return fetcher(request);
+      };
+      const { controller, plan } = await planned(
+        new PortfolioDomains(configured, transport),
+      );
+      proof = true;
+      const state = await controller.verify(workspace, hostname, plan.revision);
+      remove = true;
+      const detached = await controller.detach(
+        workspace,
+        hostname,
+        state.domain!.epoch,
+      );
+      const confirmed = mode === 'ID-less receipt with verified absence';
+      expect(certificateExists).toBe(!confirmed);
+      const retained = await db
+        .prepare(
+          'SELECT status,provider_id FROM portfolio_hostnames WHERE hostname=?',
+        )
+        .bind(hostname)
+        .first();
+      expect(retained).toEqual(
+        confirmed
+          ? { status: 'detached', provider_id: null }
+          : { status: 'detaching', provider_id: certificateId },
+      );
+      expect(
+        await db
+          .prepare('SELECT held FROM public_hostname_claims WHERE hostname=?')
+          .bind(hostname)
+          .first(),
+      ).toEqual({ held: confirmed ? 0 : 1 });
+      if (!confirmed) expect(detached.domain?.status).toBe('detaching');
+      expect(deleted).toBe(
+        mode.endsWith('lookup') || mode === 'wrong lookup identity' ? 0 : 1,
+      );
+      expect(reads).toBe(mode.startsWith('ID-less') ? 2 : 1);
+    },
+  );
   it('revokes before cleanup and refuses to delete resources after losing the global claim', async () => {
     const { controller, domain } = await active();
     await db

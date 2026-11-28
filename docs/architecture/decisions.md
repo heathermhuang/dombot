@@ -1637,3 +1637,18 @@ An unsent operation can close when authority changes. A
 confirmed certificate receipt can still be stored for the same
 operation after detach starts, so maintenance can clean up the
 exact retained certificate.
+
+## A137. Certificate removal requires exact Cloudflare evidence
+
+Portfolio and Lander use the same custom hostname removal
+evidence. A delete receipt with the exact retained ID or a
+structured HTTP 404 with custom-hostname code 1436 confirms
+absence of that resource. An ID-less success triggers exact
+by-ID readback. Conflicting IDs or ambiguous errors leave
+certificate cleanup unconfirmed. [Cloudflare custom hostname status codes](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/reference/status-codes/custom-hostnames/) · [Delete Custom Hostname](https://developers.cloudflare.com/api/resources/custom_hostnames/methods/delete/)
+
+Lander preparation can recover positive visibility by finding
+the same ID and hostname in its provider list. That read-only
+fallback is separate from destructive cleanup. Portfolio keeps
+the detaching row and its claim until the certificate handoff
+completes.

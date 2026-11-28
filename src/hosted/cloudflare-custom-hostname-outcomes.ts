@@ -49,3 +49,40 @@ export async function readCloudflareCustomHostnameFailure(response: Response) {
     return 'unknown';
   }
 }
+
+const deletionResultSchema = z.object({ id: z.string().optional() }).strict();
+const deletionEnvelopeSchema = z.object({
+  success: z.literal(true),
+  errors: z.array(z.unknown()).length(0).optional(),
+  result: deletionResultSchema.nullish(),
+});
+
+export async function readCloudflareCustomHostnameDeletion(
+  response: Response,
+  retainedId: string,
+) {
+  if (response.status === 404)
+    return (await readCloudflareCustomHostnameFailure(response)) === 'missing'
+      ? 'removed'
+      : 'unknown';
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => {});
+    return 'unknown';
+  }
+  try {
+    const body: unknown = JSON.parse(
+      await readBoundedUtf8(response.body, 8192),
+    );
+    const envelope = deletionEnvelopeSchema.safeParse(body);
+    const direct = deletionResultSchema.safeParse(body);
+    if (!envelope.success && !direct.success) return 'unknown';
+    const id = envelope.success ? envelope.data.result?.id : direct.data?.id;
+    return id === undefined
+      ? 'verify'
+      : id === retainedId
+        ? 'removed'
+        : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}

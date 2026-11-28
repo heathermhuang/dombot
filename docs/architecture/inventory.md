@@ -489,3 +489,8 @@ and retain their own operation when the result is unconfirmed.
 The Portfolio domain controller owns one pre-dispatch authority
 check for certificate and route creation. Its provider adapter
 invokes that check after the last asynchronous discovery step.
+
+The Cloudflare custom hostname outcome reader confirms
+certificate deletion for Portfolio and Lander. Each provider
+adapter owns any exact follow-up read and its caller's cleanup
+state.
