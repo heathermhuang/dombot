@@ -22,6 +22,7 @@ export async function canWriteSalesHostname(
   hostname: string,
   workspace: string,
   ownerKey: string,
+  providerId: string | null,
   createIntent?: string,
 ): Promise<boolean> {
   const claims = await hostnameClaimsExist(db);
@@ -31,19 +32,20 @@ export async function canWriteSalesHostname(
     ? "AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE c.hostname=?1 AND c.workspace_id=?2 AND c.owner_key=?3 AND c.kind='sales' AND c.held=1)"
     : '';
   const intent = createIntent
-    ? `AND json_extract(s.plan,'${salesHostnameCreateIntentPath}')=?4`
+    ? `AND json_extract(s.plan,'${salesHostnameCreateIntentPath}')=?5`
     : '';
   return !!(await db
     .prepare(
       `
     SELECT 1 FROM workspaces w WHERE w.id=?2 AND ${openHostingWorkspace}
-    AND EXISTS(${currentSalesHostname} ${intent}) ${heldClaim}
+    AND EXISTS(${currentSalesHostname} AND s.provider_id IS ?4 ${intent}) ${heldClaim}
   `,
     )
     .bind(
       hostname,
       workspace,
       ownerKey,
+      providerId,
       ...(createIntent ? [createIntent] : []),
     )
     .first());
@@ -230,7 +232,11 @@ export async function rememberHostnameProvider(
   if (!(await hostnameClaimsExist(db))) return;
   await db
     .prepare(
-      'UPDATE public_hostname_claims SET provider_id=?,updated_at=? WHERE hostname=? AND kind=? AND owner_key=? AND held=1',
+      `UPDATE public_hostname_claims AS c SET provider_id=?1,updated_at=?2
+       WHERE c.hostname=?3 AND c.kind=?4 AND c.owner_key=?5 AND c.held=1
+       AND (?4!='sales' OR EXISTS(SELECT 1 FROM sales_hostnames s WHERE s.hostname=c.hostname
+         AND s.workspace_id=c.workspace_id AND s.workspace_id||':'||s.listing_id||':'||s.epoch=c.owner_key
+         AND s.provider_id=?1 AND s.status NOT IN ('detaching','detached')))`,
     )
     .bind(providerId, Date.now(), hostname, kind, ownerKey)
     .run();

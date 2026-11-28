@@ -1581,3 +1581,19 @@ stays detached. Readback evidence remains private and the same
 binding can retain the observed ID when it is explicitly planned
 again. Ordinary detach of an already settled binding permits a
 fresh plan.
+
+## A133. A missing retained Sales provider ID needs exact hostname evidence
+
+Only Cloudflare's structured HTTP 404 with custom-hostname code
+1436 sends a retained Sales ID to reconciliation. The controller
+uses exact hostname discovery for activation and recovery. A
+unique replacement can update the current binding. A consistent
+empty result lets the current binding reserve one new create.
+Malformed, partial or conflicting responses retain the evidence
+for the next check. [Cloudflare custom hostname status codes](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/reference/status-codes/custom-hostnames/) · [List Custom Hostnames](https://developers.cloudflare.com/api/resources/custom_hostnames/methods/list/)
+
+Recovery matches the exact retained ID and binding epoch in
+D1. Subsequent claim receipts, certificate attempts, routing
+admission and activation checkpoints also match the provider ID.
+Lander-owned bindings continue through their qualified
+preparation and recovery workflow.

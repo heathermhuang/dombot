@@ -2166,3 +2166,23 @@
   when the provider ID inherited from detached readback later
   returns 404. The next batch will establish the correct
   evidence boundary for that response.
+
+## Retained Sales provider recovery
+
+- Documented Cloudflare 404 with code 1436 triggers exact
+  hostname discovery. A unique replacement or a consistent
+  empty result advances the current binding through its existing
+  receipt or create path. Ambiguous replies preserve the old ID.
+- Workerd fixtures prove that delayed provider and DNS reads
+  cannot overwrite or revoke a recovered provider identity.
+  The provider ID guards certificate refresh, claim receipts
+  and tenant enablement.
+- All 147 tests in the six affected hosted suites passed.
+  Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.139` provenance, and gateway and Lander Worker
+  dry-runs passed. The graph has 721 sources, 3,120 edges and
+  no cycles.
+- A separate probe recorded a structured provider quota
+  rejection and then restored quota. The same binding stayed
+  held during empty readback. Definite rejection handling is
+  the next boundary.

@@ -600,7 +600,7 @@ it.each(['detached', 'claim released', 'workspace disabled'] as const)(
       if (url.hostname === 'api.cloudflare.com') {
         if (
           req.method === 'GET' &&
-          url.searchParams.get('hostname') === hostname
+          url.searchParams.get('hostname.exact') === hostname
         ) {
           lookup.resolve();
           await resume.promise;
@@ -721,7 +721,7 @@ it('admits one provider create for simultaneous activation of the same Sales bin
     if (url.hostname === 'api.cloudflare.com') {
       if (
         request.method === 'GET' &&
-        url.searchParams.get('hostname') === hostname
+        url.searchParams.get('hostname.exact') === hostname
       ) {
         if (++lookups === 2) {
           bothSearching.resolve();
@@ -799,7 +799,7 @@ it.each([
           creates++;
           throw Error('connection closed after provider accepted the create');
         }
-        if (url.searchParams.get('hostname') === hostname)
+        if (url.searchParams.get('hostname.exact') === hostname)
           return Response.json({
             success: true,
             result: visible ? [known] : [],
@@ -990,7 +990,7 @@ it('recovers a detached creation without consulting the missing tenant listing',
         creates++;
         throw Error('fixture lost create reply');
       }
-      if (url.searchParams.get('hostname') === hostname) {
+      if (url.searchParams.get('hostname.exact') === hostname) {
         lookups++;
         return Response.json({ success: true, result: results });
       }
@@ -1147,6 +1147,233 @@ it('keeps the fresh-plan path after detaching a previously active binding', asyn
   ).toEqual({ provider_id: null });
 });
 
+it.each([
+  'confirmed absent',
+  'unique replacement',
+  'unqualified 404',
+  'old ID still listed',
+  'different hostname',
+  'partial response',
+  'contradictory page',
+  'Lander binding',
+] as const)('handles retained provider recovery with %s', async (mode) => {
+  const hostname = 'fixture.example';
+  const known = {
+    id: 'old-provider',
+    hostname,
+    status: 'active',
+    ssl: { status: 'active' },
+  };
+  const replacement = { ...known, id: 'replacement-provider' };
+  let exactReads = 0,
+    creates = 0;
+  const controller = new SalesHostnames(env(), async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.hostname !== 'api.cloudflare.com') return fetcher(request);
+    if (request.method === 'POST') {
+      creates++;
+      return Response.json(
+        { success: true, result: replacement },
+        { status: 201 },
+      );
+    }
+    if (url.pathname.endsWith('/' + known.id))
+      return Response.json(
+        {
+          success: false,
+          errors: [{ code: mode === 'unqualified 404' ? 1431 : 1436 }],
+        },
+        { status: 404 },
+      );
+    if (url.pathname.endsWith('/' + replacement.id))
+      return Response.json({ success: true, result: replacement });
+    expect(url.searchParams.get('hostname.exact')).toBe(hostname);
+    expect(url.searchParams.get('page')).toBe('1');
+    exactReads++;
+    const result =
+      mode === 'unique replacement'
+        ? [replacement]
+        : mode === 'old ID still listed'
+          ? [known]
+          : mode === 'different hostname'
+            ? [{ ...replacement, hostname: 'other.fixture.example' }]
+            : [];
+    return Response.json(
+      {
+        success: true,
+        result,
+        result_info: {
+          page: 1,
+          per_page: 100,
+          count: mode === 'contradictory page' ? 1 : result.length,
+          total_count: 2000,
+          total_pages: 20,
+        },
+      },
+      { status: mode === 'partial response' ? 206 : 200 },
+    );
+  });
+  const plan = await controller.plan(workspace, listing, hostname, hostname);
+  challenge = plan.challenge;
+  await db
+    .prepare(
+      "UPDATE sales_hostnames SET provider_id=?,connection_key=?,plan=json_set(plan,'$.hostnameCreateIntent','old-create','$.dcvRecheckAt',1) WHERE hostname=?",
+    )
+    .bind(
+      known.id,
+      mode === 'Lander binding' ? crypto.randomUUID() : null,
+      hostname,
+    )
+    .run();
+  const activate = () =>
+    controller.activate(
+      workspace,
+      listing,
+      hostname,
+      plan.epoch,
+      plan.challenge,
+      'published-fixture-revision',
+    );
+  const read = () =>
+    db
+      .prepare(
+        "SELECT provider_id,json_extract(plan,'$.hostnameCreateIntent') AS intent,json_extract(plan,'$.dcvRecheckAt') AS dcv FROM sales_hostnames WHERE hostname=?",
+      )
+      .bind(hostname)
+      .first<{
+        provider_id: string;
+        intent: string | null;
+        dcv: number | null;
+      }>();
+  if (mode === 'confirmed absent' || mode === 'unique replacement') {
+    expect((await activate()).status).toBe('active');
+    const captured = await read();
+    expect(captured).toMatchObject({ provider_id: replacement.id, dcv: null });
+    if (mode === 'confirmed absent')
+      expect(captured?.intent).toEqual(expect.any(String));
+    else expect(captured?.intent).toBeNull();
+    expect((await activate()).status).toBe('active');
+    expect(creates).toBe(mode === 'confirmed absent' ? 1 : 0);
+    expect(
+      await db
+        .prepare(
+          'SELECT provider_id FROM public_hostname_claims WHERE hostname=?',
+        )
+        .bind(hostname)
+        .first('provider_id'),
+    ).toBe(replacement.id);
+  } else {
+    await expect(activate()).rejects.toThrow();
+    expect(await read()).toEqual({
+      provider_id: known.id,
+      intent: 'old-create',
+      dcv: 1,
+    });
+    expect(creates).toBe(0);
+    expect(bindingWrites).toEqual([]);
+  }
+  expect(exactReads).toBe(
+    mode === 'unqualified 404' || mode === 'Lander binding' ? 0 : 1,
+  );
+});
+
+it.each(['provider read', 'DNS proof'] as const)(
+  'keeps a delayed %s from overwriting the reconciled identity',
+  async (delayed) => {
+    const hostname = 'fixture.example';
+    const known = {
+      id: 'old-provider',
+      hostname,
+      status: 'active',
+      ssl: { status: 'active' },
+    };
+    const replacement = { ...known, id: 'replacement-provider' };
+    const ready = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let oldReads = 0,
+      dnsReads = 0;
+    const controller = new SalesHostnames(env(), async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (
+        delayed === 'DNS proof' &&
+        url.hostname === 'cloudflare-dns.com' &&
+        url.searchParams.get('name') === '_domains-sales.' + hostname &&
+        ++dnsReads === 1
+      ) {
+        ready.resolve();
+        await resume.promise;
+        return Response.json({ Status: 0, Answer: [] });
+      }
+      if (url.hostname !== 'api.cloudflare.com') return fetcher(request);
+      expect(request.method).toBe('GET');
+      if (url.pathname.endsWith('/' + known.id)) {
+        if (delayed === 'provider read' && ++oldReads === 1) {
+          ready.resolve();
+          await resume.promise;
+          return Response.json({ success: true, result: known });
+        }
+        return Response.json(
+          { success: false, errors: [{ code: 1436 }] },
+          { status: 404 },
+        );
+      }
+      expect(url.searchParams.get('hostname.exact')).toBe(hostname);
+      return Response.json({ success: true, result: [replacement] });
+    });
+    const plan = await controller.plan(workspace, listing, hostname, hostname);
+    challenge = plan.challenge;
+    await db
+      .prepare(
+        "UPDATE sales_hostnames SET provider_id=?,status='active' WHERE hostname=?",
+      )
+      .bind(known.id, hostname)
+      .run();
+    const activate = () =>
+      controller.activate(
+        workspace,
+        listing,
+        hostname,
+        plan.epoch,
+        plan.challenge,
+        'published-fixture-revision',
+      );
+    const old = activate().catch((error: unknown) => error);
+    try {
+      await Promise.race([
+        ready.promise,
+        old.then(() => {
+          throw Error('Activation did not reach the delayed observation');
+        }),
+      ]);
+      expect((await activate()).status).toBe('active');
+      resume.resolve();
+      expect(await old).toMatchObject({
+        message:
+          delayed === 'provider read'
+            ? 'Binding changed during activation.'
+            : 'The domain-control TXT proof is not visible yet.',
+      });
+      expect(
+        await db
+          .prepare(
+            'SELECT status,provider_id FROM sales_hostnames WHERE hostname=?',
+          )
+          .bind(hostname)
+          .first(),
+      ).toEqual({ status: 'active', provider_id: replacement.id });
+      expect(bindingWrites).toEqual([
+        { hostname, listing, epoch: plan.epoch, enabled: true },
+      ]);
+    } finally {
+      resume.resolve();
+      await old;
+    }
+  },
+);
+
 it.each(['intent replaced', 'workspace disabled'] as const)(
   'preserves the detached row when %s during provider readback',
   async (change) => {
@@ -1165,7 +1392,9 @@ it.each(['intent replaced', 'workspace disabled'] as const)(
       const request =
         input instanceof Request ? input : new Request(input, init);
       expect(request.method).toBe('GET');
-      expect(new URL(request.url).searchParams.get('hostname')).toBe(hostname);
+      expect(new URL(request.url).searchParams.get('hostname.exact')).toBe(
+        hostname,
+      );
       read++;
       if (change === 'intent replaced')
         await db
@@ -1354,7 +1583,9 @@ describe('bounded certificate validation recheck', () => {
           }
           return Response.json({
             success: true,
-            result: url.searchParams.has('hostname') ? [provider] : provider,
+            result: url.searchParams.has('hostname.exact')
+              ? [provider]
+              : provider,
           });
         }
         return fetcher(request);

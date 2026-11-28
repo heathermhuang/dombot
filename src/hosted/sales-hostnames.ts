@@ -20,6 +20,7 @@ import {
   salesHostingTarget,
 } from './sales-hosting-provider';
 import { sendCloudflareZoneRequest } from './cloudflare-zone-transport';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 export interface HostBinding {
   hostname: string;
@@ -30,6 +31,7 @@ export interface HostBinding {
   status: string;
   challenge_hash: string;
   provider_id: string | null;
+  connection_key?: string | null;
   plan: string;
   updated_at: number;
   control_expires_at: number;
@@ -55,6 +57,11 @@ const pendingHostnameCreation =
   'Hostname creation is awaiting provider reconciliation. Refresh the hostname status before retrying.';
 const detachedCreateReadbackKey = 'hostnameCreateDetachedReadback';
 const detachedCreateReadbackPath = '$.' + detachedCreateReadbackKey;
+const missingSalesHostnameReplySchema = z.object({
+  success: z.literal(false),
+  errors: z.tuple([z.object({ code: z.literal(1436) })]),
+});
+class SalesHostnameMissing extends Error {}
 
 function storedCreateIntent(plan: Record<string, unknown> | null) {
   const intent = plan?.[salesHostnameCreateIntentKey];
@@ -268,6 +275,7 @@ export class SalesHostnames {
         hostname,
         workspace_id,
         `${workspace_id}:${listing_id}:${epoch}`,
+        row.provider_id,
         createIntent,
       ))
     )
@@ -444,15 +452,34 @@ export class SalesHostnames {
     return { ...plan, challenge };
   }
   private async findProviderHostname(hostname: string) {
+    const query = encodeURIComponent(hostname);
+    const reply = await this.provider(
+      `?hostname.exact=${query}&page=1&per_page=100`,
+    );
     const candidates = z
       .array(salesProviderHostnameSchema)
-      .parse(await this.provider(`?hostname=${encodeURIComponent(hostname)}`));
-    const exact = candidates.filter(
-      (candidate) => candidate.hostname === hostname,
-    );
-    if (exact.length > 1)
+      .parse(reply?.result);
+    if (reply?.result_info !== undefined) {
+      // total_count can include unfiltered hostnames.
+      const page = z
+        .object({
+          page: z.literal(1).optional(),
+          count: z.number().int().nonnegative().optional(),
+          per_page: z.number().int().positive().optional(),
+        })
+        .parse(reply.result_info);
+      if (
+        (page.count !== undefined && page.count !== candidates.length) ||
+        (page.per_page !== undefined && candidates.length > page.per_page)
+      )
+        throw Error('Provider hostname discovery needs reconciliation.');
+    }
+    if (
+      candidates.length > 1 ||
+      candidates.some((candidate) => candidate.hostname !== hostname)
+    )
       throw Error('Provider hostname identity needs reconciliation.');
-    return exact[0];
+    return candidates[0];
   }
   async reconcileDetachedCreation(row: HostBinding) {
     if (row.status !== 'detached' || row.provider_id) return;
@@ -548,9 +575,9 @@ export class SalesHostnames {
     // cannot replay a refresh. A new hostname epoch has a separate budget.
     const attempt = Date.now();
     const claimed = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND status NOT IN ('detaching','detached') AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
+      "UPDATE sales_hostnames SET plan=json_set(plan,'$.dcvRecheckAt',?) WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND status NOT IN ('detaching','detached') AND json_type(plan,'$.dcvRecheckAt') IS NULL RETURNING hostname",
     )
-      .bind(attempt, hostname, workspace, listing, epoch)
+      .bind(attempt, hostname, workspace, listing, epoch, row.provider_id)
       .first();
     if (!claimed) return { ...progress, recheck: 'already-attempted' };
     const ssl = {
@@ -558,7 +585,7 @@ export class SalesHostnames {
       type: dcv.data.type,
       ...(dcv.data.settings ? { settings: dcv.data.settings } : {}),
     };
-    await this.provider(`/${provider.id}`, {
+    await this.provider(`/${encodeURIComponent(provider.id)}`, {
       row,
       method: 'PATCH',
       body: { ssl },
@@ -566,9 +593,9 @@ export class SalesHostnames {
       allowUnknownOutcome: true,
       clearUnsentIntent: () =>
         this.env.CONTROL_DB.prepare(
-          "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND json_extract(plan,'$.dcvRecheckAt')=?",
+          "UPDATE sales_hostnames SET plan=json_remove(plan,'$.dcvRecheckAt') WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND json_extract(plan,'$.dcvRecheckAt')=?",
         )
-          .bind(hostname, workspace, listing, epoch, attempt)
+          .bind(hostname, workspace, listing, epoch, row.provider_id, attempt)
           .run(),
     });
     return { ...progress, recheck: 'attempted' };
@@ -583,7 +610,7 @@ export class SalesHostnames {
       | { method: 'POST'; createIntent: string }
       | { method: 'PATCH'; allowUnknownOutcome: true }
     ),
-  ): Promise<unknown> {
+  ) {
     let config: ReturnType<typeof salesHostingProvider>;
     try {
       config = salesHostingProvider(this.env);
@@ -604,21 +631,68 @@ export class SalesHostnames {
         mutation?.method ?? 'GET',
         { body: mutation?.body },
       );
-      if (!r.ok)
+      if (r.status === 404 && !mutation) {
+        const missing = await readBoundedUtf8(r.body, 8192)
+          .then(
+            (body) =>
+              missingSalesHostnameReplySchema.safeParse(JSON.parse(body))
+                .success,
+          )
+          .catch(() => false);
+        if (missing)
+          throw new SalesHostnameMissing(
+            'Custom hostname provider no longer has the retained ID.',
+          );
+      }
+      if (!r.ok || (!mutation && r.status !== 200))
         throw new Error('Custom hostname provider refused the request.');
       const result = (await r.json()) as {
         success?: boolean;
         result?: unknown;
+        result_info?: unknown;
       };
-      if (!result.success)
+      if (result.success !== true)
         throw new Error(
           'Custom hostname provider refused the request. Check provider access and certificate/DNS settings.',
         );
-      return result.result;
+      return result;
     } catch (error) {
       if (mutation?.method !== 'PATCH' || !mutation.allowUnknownOutcome)
         throw error;
     }
+  }
+  private async recoverMissingProvider(row: HostBinding) {
+    const candidate = await this.findProviderHostname(row.hostname);
+    if (candidate?.id === row.provider_id)
+      throw Error('Provider hostname identity needs reconciliation.');
+    await this.requireCurrentBinding(row);
+    const db = this.env.CONTROL_DB;
+    const manualBinding = (await hasSqliteTable(db, 'lander_workspaces'))
+      ? 'AND connection_key IS NULL'
+      : '';
+    const binding = await db
+      .prepare(
+        `
+      UPDATE sales_hostnames SET provider_id=?,provider_status=NULL,ssl_status=NULL,
+        status='pending-proof',observed_revision=NULL,control_expires_at=0,updated_at=?,
+        plan=json_remove(plan,'${salesHostnameCreateIntentPath}','${detachedCreateReadbackPath}','$.dcvRecheckAt')
+      WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id=?
+        AND status NOT IN ('detaching','detached') ${manualBinding} RETURNING *
+    `,
+      )
+      .bind(
+        candidate?.id ?? null,
+        Date.now(),
+        row.hostname,
+        row.workspace_id,
+        row.listing_id,
+        row.epoch,
+        row.provider_id,
+      )
+      .first<HostBinding>();
+    if (!binding)
+      throw Error('Binding changed during provider reconciliation.');
+    return { candidate, binding };
   }
   private async createProviderHostname(row: HostBinding) {
     const db = this.env.CONTROL_DB;
@@ -688,7 +762,7 @@ export class SalesHostnames {
       throw new Error(
         'This hostname has not been qualified for the controlled rollout.',
       );
-    const r = await this.env.CONTROL_DB.prepare(
+    let r = await this.env.CONTROL_DB.prepare(
       'SELECT * FROM sales_hostnames WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=?',
     )
       .bind(hostname, workspace, listing, epoch)
@@ -738,9 +812,16 @@ export class SalesHostnames {
         if (r.status === 'active') {
           await this.fence();
           const lost = await this.env.CONTROL_DB.prepare(
-            "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? RETURNING epoch",
+            "UPDATE sales_hostnames SET status='control-lost',epoch=epoch+1,control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? AND status='active' RETURNING epoch",
           )
-            .bind(Date.now(), hostname, workspace, epoch)
+            .bind(
+              Date.now(),
+              hostname,
+              workspace,
+              listing,
+              epoch,
+              r.provider_id,
+            )
             .first<{ epoch: number }>();
           if (lost)
             await bindingWrite(
@@ -771,15 +852,25 @@ export class SalesHostnames {
         status: 'active',
         ssl: { status: 'active' },
       };
-    } else if (r.provider_id)
-      provider = salesProviderHostnameSchema.parse(
-        await this.provider(`/${r.provider_id}`),
-      );
-    else {
+    } else {
       // Continue readback after a possible earlier send, even if discovery is empty.
-      provider =
-        (await this.findProviderHostname(hostname)) ??
-        salesProviderHostnameSchema.parse(await this.createProviderHostname(r));
+      if (r.provider_id) {
+        try {
+          provider = salesProviderHostnameSchema.parse(
+            (await this.provider(`/${encodeURIComponent(r.provider_id)}`))
+              ?.result,
+          );
+        } catch (error) {
+          if (!(error instanceof SalesHostnameMissing) || r.connection_key)
+            throw error;
+          const recovered = await this.recoverMissingProvider(r);
+          r = recovered.binding;
+          provider = recovered.candidate;
+        }
+      } else provider = await this.findProviderHostname(hostname);
+      provider ??= salesProviderHostnameSchema.parse(
+        (await this.createProviderHostname(r))?.result,
+      );
     }
     if (provider.hostname !== hostname)
       throw new Error('Provider hostname mismatch.');
@@ -795,14 +886,8 @@ export class SalesHostnames {
           .first())
       )
         throw Error('Binding changed during provider reconciliation.');
+      r = { ...r, provider_id: provider.id };
     }
-    await rememberHostnameProvider(
-      this.env.CONTROL_DB,
-      hostname,
-      'sales',
-      `${workspace}:${listing}:${epoch}`,
-      provider.id,
-    );
     if (!managed && !policy) await this.recheckCertificate(r, provider);
     const ready =
       provider.status === 'active' && provider.ssl.status === 'active';
@@ -816,7 +901,7 @@ export class SalesHostnames {
     await this.fence();
     if (
       !(await this.env.CONTROL_DB.prepare(
-        'UPDATE sales_hostnames SET provider_id=?,provider_status=?,ssl_status=?,status=?,updated_at=?,control_expires_at=? WHERE hostname=? AND workspace_id=? AND epoch=? RETURNING hostname',
+        'UPDATE sales_hostnames SET provider_id=?,provider_status=?,ssl_status=?,status=?,updated_at=?,control_expires_at=? WHERE hostname=? AND workspace_id=? AND listing_id=? AND epoch=? AND provider_id IS ? RETURNING hostname',
       )
         .bind(
           provider.id,
@@ -831,11 +916,21 @@ export class SalesHostnames {
               : Date.now() + 86400_000,
           hostname,
           workspace,
+          listing,
           epoch,
+          r.provider_id,
         )
         .first())
     )
       throw new Error('Binding changed during activation.');
+    const bound = { ...r, provider_id: provider.id };
+    await rememberHostnameProvider(
+      this.env.CONTROL_DB,
+      hostname,
+      'sales',
+      `${workspace}:${listing}:${epoch}`,
+      provider.id,
+    );
     if (!ready)
       return {
         status: state,
@@ -849,7 +944,7 @@ export class SalesHostnames {
       listing,
       epoch,
       true,
-      () => this.requireCurrentBinding(r),
+      () => this.requireCurrentBinding(bound),
     );
     // The edge allows checking-page only for a signed controller probe, handled by the registry status below.
     const probe = new Request(`https://${hostname}/`, {
@@ -875,9 +970,9 @@ export class SalesHostnames {
     await this.fence();
     if (!served.ok || observed !== revision) {
       await this.env.CONTROL_DB.prepare(
-        "UPDATE sales_hostnames SET status='checking-page',control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=?",
+        "UPDATE sales_hostnames SET status='checking-page',control_expires_at=0,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND provider_id=?",
       )
-        .bind(Date.now(), hostname, workspace, epoch)
+        .bind(Date.now(), hostname, workspace, epoch, provider.id)
         .run();
       return {
         status: 'checking-page',
@@ -885,7 +980,7 @@ export class SalesHostnames {
       };
     }
     const updated = await this.env.CONTROL_DB.prepare(
-      "UPDATE sales_hostnames SET status='active',observed_revision=?,updated_at=?,control_expires_at=?,next_check_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND status IN ('checking-page','active') RETURNING hostname",
+      "UPDATE sales_hostnames SET status='active',observed_revision=?,updated_at=?,control_expires_at=?,next_check_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND provider_id=? AND status IN ('checking-page','active') RETURNING hostname",
     )
       .bind(
         revision,
@@ -895,6 +990,7 @@ export class SalesHostnames {
         hostname,
         workspace,
         epoch,
+        provider.id,
       )
       .first();
     if (!updated) throw new Error('Binding changed during page verification.');

@@ -472,3 +472,7 @@ The Sales maintenance queue owns readback of detached unresolved
 creates. It can bind a provider receipt to the exact retained
 intent after the tenant listing is removed. The same predicate
 also governs Portfolio admission for unresolved Sales rows.
+
+The Sales controller owns exact hostname discovery and validates
+the retained provider ID before replacing it. Provider receipts,
+certificate attempts and routing updates use that current ID.
