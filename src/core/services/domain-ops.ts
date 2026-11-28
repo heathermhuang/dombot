@@ -5,6 +5,8 @@ import {
   OutcomeUnknownError,
   RateLimitError,
   type OperationResult,
+  type RegistrarClient,
+  type RegistrarFeature,
   type RequestOptions,
 } from '@aoxborrow/registrar-client';
 import type {
@@ -50,7 +52,6 @@ import {
   getCachedDomainDetail,
   getCachedPortfolio,
   getDomainDetail,
-  getRegistrarClient,
   getDomainFeatures,
   patchCachedDomain,
   prepareDomainControlConnection,
@@ -595,8 +596,9 @@ async function dispatch(
     }
     case 'urlForwarding': {
       if (op.skipIfExisting) {
-        const client = await connection.forDispatch();
-        const current = await client.getDomainForwarding(domainName, request);
+        const current = await readOnConnection(connection, (client) =>
+          client.getDomainForwarding(domainName, request),
+        );
         if (current.length > 0) {
           return done(
             'skipped',
@@ -617,8 +619,9 @@ async function dispatch(
     }
     case 'emailForwarding': {
       if (op.skipIfExisting) {
-        const client = await connection.forDispatch();
-        const current = await client.getEmailForwarding(domainName, request);
+        const current = await readOnConnection(connection, (client) =>
+          client.getEmailForwarding(domainName, request),
+        );
         if (current.length > 0) {
           return done(
             'skipped',
@@ -638,8 +641,9 @@ async function dispatch(
     case 'authCode': {
       // The RegistrarClient facade doesn't re-expose this extended method;
       // reach through to the provider (as the MCP tool always has).
-      const client = await connection.forDispatch();
-      const authCode = await client.provider.getAuthCode(domainName, request);
+      const authCode = await readOnConnection(connection, (client) =>
+        client.provider.getAuthCode(domainName, request),
+      );
       return done('ok', opSummary(op), { data: { authCode } });
     }
     case 'approveTransfer': {
@@ -718,6 +722,76 @@ function isRootTxt(
   );
 }
 
+/** Read on the selected connection and reject a response after it loses authority. */
+async function readOnConnection<T>(
+  connection: DomainControlConnection,
+  read: (client: RegistrarClient) => Promise<T>,
+): Promise<T> {
+  const client = await connection.forDispatch();
+  const check = async () => {
+    if (!(await connection.isCurrent()))
+      throw new Error(
+        'The registrar connection changed while reading. Refresh the portfolio.',
+      );
+  };
+  let result: T;
+  try {
+    result = await read(client);
+  } catch (error) {
+    await check();
+    throw error;
+  }
+  await check();
+  return result;
+}
+
+async function readDomainControl<T>(
+  target: DomainTarget,
+  feature: RegistrarFeature,
+  label: string,
+  read: (client: RegistrarClient) => Promise<T>,
+): Promise<T> {
+  if (!getDomainFeatures(target).includes(feature))
+    throw new Error(missingFeatureReason(target.registrar, feature, label));
+  const account = resolveDomainAccount(
+    target.registrar,
+    target.domainName,
+    target.accountId,
+  );
+  const connection = await prepareDomainControlConnection(
+    target.registrar,
+    account.id,
+  );
+  return readOnConnection(connection, read);
+}
+
+export function getUrlForwarding(target: DomainTarget) {
+  return readDomainControl(
+    target,
+    Feature.GetDomainForwarding,
+    'URL forwarding',
+    (client) => client.getDomainForwarding(target.domainName),
+  );
+}
+
+export function getEmailForwarding(target: DomainTarget) {
+  return readDomainControl(
+    target,
+    Feature.GetEmailForwarding,
+    'email forwarding',
+    (client) => client.getEmailForwarding(target.domainName),
+  );
+}
+
+export function getDomainDnssec(target: DomainTarget) {
+  return readDomainControl(
+    target,
+    Feature.GetDnssec,
+    'DNSSEC reports',
+    (client) => client.provider.getDnssec(target.domainName),
+  );
+}
+
 /**
  * A domain's latest outbound transfer, read live from the account that holds
  * it (never cached): the request the buyer's registrar made with the auth
@@ -728,23 +802,12 @@ export async function getTransferOut(
   target: DomainTarget,
   request: RequestOptions = {},
 ): Promise<DomainTransferOut | null> {
-  if (!getDomainFeatures(target).includes(Feature.GetTransferOut))
-    throw new Error(
-      missingFeatureReason(
-        target.registrar,
-        Feature.GetTransferOut,
-        'transfer-out reports',
-      ),
-    );
-  const account = resolveDomainAccount(
-    target.registrar,
-    target.domainName,
-    target.accountId,
+  const transfer = await readDomainControl(
+    target,
+    Feature.GetTransferOut,
+    'transfer-out reports',
+    (client) => client.provider.getTransferOut(target.domainName, request),
   );
-  const transfer = await getRegistrarClient(
-    target.registrar,
-    account.id,
-  ).provider.getTransferOut(target.domainName, request);
   if (!transfer) return null;
   return {
     status: transfer.status,

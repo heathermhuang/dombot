@@ -74,6 +74,8 @@ vi.mock('@aoxborrow/registrar-client', async (original) => {
             'getPricing',
             'getTransferOut',
             'getDomainForwarding',
+            'getEmailForwarding',
+            'getDnssec',
             'resolveCustomerId',
             'setPrivacy',
           ].map((name) => [name, vi.fn()]),
@@ -1017,6 +1019,31 @@ describe('multi-account storage, routing and portable migration', () => {
     expect(getRegistrarClient('dynadot')).not.toBe(old);
   });
 });
+
+it.each([
+  ['domain_url_forwarding_get', 'getDomainForwarding', []],
+  ['domain_email_forwarding_get', 'getEmailForwarding', []],
+  ['domain_dnssec_get', 'getDnssec', { enabled: false, dsRecords: [] }],
+] as const)(
+  'keeps the %s result contract and rejects reads after committed disablement',
+  async (tool, operation, result) => {
+    const company = await twoAccounts();
+    const provider = fakes.providers.get('company')![operation];
+    provider.mockResolvedValue(result);
+    const args = {
+      domain: 'company.com',
+      registrar: 'dynadot',
+      accountId: company.id,
+    };
+    await expect(mcp(tool, args)).resolves.toEqual(result);
+    // Another Worker changes the durable state without replacing this request's hydrated view.
+    await disk.put('registrars', 'disabled', [company.id]);
+    await expect(mcp(tool, args)).rejects.toThrow(
+      /disabled.*No operation was sent/,
+    );
+    expect(provider).toHaveBeenCalledTimes(1);
+  },
+);
 
 describe('GoDaddy Optional settings', () => {
   const OPTIONAL = {

@@ -1099,3 +1099,17 @@ credential version and the current enabled account predicate. A merge
 rechecks the eligibility collection after a competing change, preserving
 detail and pricing fields written by independent work. Conditional
 batches and merges use the same encrypted collection boundary.
+
+## A102. API and MCP share the live domain control readers
+
+The domain service owns capability checks, holding-account resolution
+and live result qualification for URL forwarding, email forwarding,
+DNSSEC and transfer status. The API and MCP retain their existing
+response shapes. An empty list or null requires a current connection.
+
+Read preflight and transfer authorization-code requests reuse the
+captured control connection. A response is rejected after the account
+is disabled or its credentials change. A provider error still reaches
+the caller while its connection remains current. Forwarding writes,
+transfer approval and their confirmation semantics remain in the
+operation dispatcher.

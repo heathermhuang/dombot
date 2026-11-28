@@ -1473,3 +1473,25 @@
   dry-runs passed. All four Web assets match `.111`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,079
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for live registrar control readback
+
+- Two Workers reproduced URL forwarding after a committed disable,
+  and late email forwarding and transfer-status responses after a
+  disable or credential replacement. The final fixtures stop the
+  unsent request, reject revoked results, and retain the ISO transfer
+  result after a label-only rename.
+- API and MCP entries now delegate to the domain service. MCP fixtures
+  verify the empty forwarding and DNSSEC shapes, then observe no new
+  provider request after a durable disable. A revoked connection
+  also withholds an in-flight transfer authorization code.
+- A separate authenticated two-Worker probe confirmed an already
+  hydrated Name.com registration quote still sent one synthetic
+  provider request and returned the USD 18.00 fixture fee after
+  disablement. Connected-account pricing and availability are next.
+- Final Node 22 verification passed 1,111 tests across 56 files with
+  one default skip. Engine `.114` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.112`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,077
+  import edges and no runtime or type-inclusive cycles.

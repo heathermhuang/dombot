@@ -3,10 +3,14 @@ import {
   parkioSourceStatus,
 } from '../services/parkio-projection';
 import { z } from 'zod';
-import type { ApiMethodName, DombotApi, DomainTarget } from '../../shared/ipc';
+import type { ApiMethodName, DombotApi } from '../../shared/ipc';
 import { clearAll, clearRegistrarCaches } from '../services/cache';
-import { applyDomainOp, getTransferOut } from '../services/domain-ops';
-import { missingFeatureReason } from '../../shared/domain-ops';
+import {
+  applyDomainOp,
+  getUrlForwarding,
+  getEmailForwarding,
+  getTransferOut,
+} from '../services/domain-ops';
 import {
   advanceMarketBulk,
   cancelBulk,
@@ -61,7 +65,6 @@ import {
   getRegistrarCatalog,
   connectRegistrarAccount,
   removeRegistrarAccount,
-  resolveDomainAccount,
   getCachedDetail,
   getCachedPortfolio,
   getConfiguredRegistrars,
@@ -70,9 +73,7 @@ import {
   getPortfolioPricing,
   getRegistrarRenewalQuote,
   getRegistrationQuote,
-  getRegistrarClient,
   getRegistrarCredentialValues,
-  getDomainFeatures,
   getRegistrarMetadata,
   testRegistrarAccount,
   saveRegistrarCredentials,
@@ -212,13 +213,6 @@ export async function invoke<K extends ApiMethodName>(
   const parsed = entry.args.safeParse(restored);
   if (!parsed.success) throw new ApiValidationError(name, parsed.error.issues);
   return entry.handler(...(parsed.data as Args<K>));
-}
-
-/** Throws a plain message when the account lacks an extended read feature. */
-function requireFeature(target: DomainTarget, feature: string, what: string) {
-  if (!getDomainFeatures(target).includes(feature)) {
-    throw new Error(missingFeatureReason(target.registrar, feature, what));
-  }
 }
 
 const none = z.tuple([]);
@@ -412,32 +406,9 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     async (target, op) => applyDomainOp(target, op),
   ),
   // Forwarding reads back the per-row dialogs. Live — not part of the cache.
-  getUrlForwarding: method(z.tuple([s.domainTarget]), async (target) => {
-    requireFeature(target, 'getDomainForwarding', 'URL forwarding');
-    return getRegistrarClient(
-      target.registrar,
-      resolveDomainAccount(
-        target.registrar,
-        target.domainName,
-        target.accountId,
-      ).id,
-    ).getDomainForwarding(target.domainName);
-  }),
-  getEmailForwarding: method(z.tuple([s.domainTarget]), async (target) => {
-    requireFeature(target, 'getEmailForwarding', 'email forwarding');
-    return getRegistrarClient(
-      target.registrar,
-      resolveDomainAccount(
-        target.registrar,
-        target.domainName,
-        target.accountId,
-      ).id,
-    ).getEmailForwarding(target.domainName);
-  }),
-  // The pending sale's transfer-out, behind its Approve transfer. Live too.
-  getTransferOut: method(z.tuple([s.domainTarget]), async (target) =>
-    getTransferOut(target),
-  ),
+  getUrlForwarding: method(z.tuple([s.domainTarget]), getUrlForwarding),
+  getEmailForwarding: method(z.tuple([s.domainTarget]), getEmailForwarding),
+  getTransferOut: method(z.tuple([s.domainTarget]), getTransferOut),
 
   // ── Bulk jobs ─────────────────────────────────────────────────────────────
   startBulk: method(

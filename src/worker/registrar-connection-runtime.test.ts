@@ -77,6 +77,8 @@ async function withFixture<T>(
       | 'dns fallback'
       | 'registry'
       | 'domain control'
+      | 'forwarding read'
+      | 'transfer-out read'
       | 'account listings'
       | 'market listing'
       | 'market write',
@@ -207,11 +209,49 @@ async function withFixture<T>(
             });
           }
           expect(url.origin).toBe('https://api.dynadot.com');
-          if (url.pathname === '/restful/v2/domains/fixture.ai')
+          if (url.pathname === '/restful/v2/domains/fixture.ai') {
+            await beforeFollowup('forwarding read');
             return Response.json({
               code: 200,
-              data: { domain_name: 'fixture.ai' },
+              data: {
+                domain_name: 'fixture.ai',
+                domain_info: {
+                  domain_name: 'fixture.ai',
+                  glue_info: {
+                    glue_type: 'REGISTRAR_FORWARDING',
+                    forward_url: 'https://redirect.fixture.example',
+                    forward_type: 'permanently',
+                    email_forward_type: 'MTYPE_FORWARD',
+                    email_alias_list: [
+                      {
+                        username: 'fixture',
+                        email: 'receiver@fixture.example',
+                      },
+                    ],
+                  },
+                },
+              },
             });
+          }
+          if (
+            url.pathname === '/restful/v2/domains/fixture.ai/transfer_status'
+          ) {
+            await beforeFollowup('transfer-out read');
+            expect(url.searchParams.get('transfer_type')).toBe('transfer_away');
+            return Response.json({
+              code: 200,
+              data: {
+                domain_transfer_status_list: [
+                  {
+                    order_id: '423',
+                    transfer_status: 'Waiting For Approval',
+                    order_created_date: Date.parse('2026-10-29T12:00:00Z'),
+                    expiration_date: Date.parse('2026-11-03T12:00:00Z'),
+                  },
+                ],
+              },
+            });
+          }
           if (
             url.pathname ===
             '/restful/v2/aftermarkets/domains/fixture.ai/for_sales'
@@ -2828,6 +2868,119 @@ it.each([
         requests++;
         entered.resolve();
         await release.promise;
+      },
+    );
+  },
+  20_000,
+);
+
+it.each([
+  ['getUrlForwarding', 'disable before dispatch'],
+  ['getEmailForwarding', 'disable during response'],
+  ['getTransferOut', 'rotate during response'],
+  ['getTransferOut', 'rename during response'],
+] as const)(
+  'qualifies %s against the holding connection during %s',
+  async (method, scenario) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const beforeDispatch = scenario === 'disable before dispatch';
+    const expectedRead =
+      method === 'getTransferOut' ? 'transfer-out read' : 'forwarding read';
+    let requests = 0;
+    await withFixture(
+      async ({ api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          'dynadot',
+        ]);
+        expect(setup.status).toBe(200);
+        await setup.body?.cancel();
+        const pending = api(
+          'one',
+          method,
+          [
+            {
+              registrar: 'dynadot',
+              accountId: 'dynadot',
+              domainName: 'fixture.ai',
+            },
+          ],
+          beforeDispatch,
+        );
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(async (response) => {
+              throw Error(
+                'Expected the control read to pause: ' +
+                  response.status +
+                  ' ' +
+                  (await response.clone().text()),
+              );
+            }),
+          ]);
+          let changed: Response;
+          if (scenario === 'rotate during response') {
+            changed = await api('two', 'saveRegistrarCredentials', [
+              'dynadot',
+              { apiKey: 'replacement', apiSecret: 'synthetic' },
+              'dynadot',
+            ]);
+          } else if (scenario === 'rename during response') {
+            changed = await api('two', 'renameRegistrarAccount', [
+              'dynadot',
+              'Renamed',
+            ]);
+          } else {
+            changed = await api('two', 'setRegistrarEnabled', [
+              'dynadot',
+              false,
+              'dynadot',
+            ]);
+          }
+          expect(changed.status).toBe(200);
+          await changed.body?.cancel();
+          release.resolve();
+          const response = await pending;
+          expect(requests).toBe(beforeDispatch ? 0 : 1);
+          if (scenario === 'rename during response') {
+            expect(response.status).toBe(200);
+            expect((await response.json<{ result: unknown }>()).result).toEqual(
+              {
+                status: 'pending',
+                rawStatus: 'Waiting For Approval',
+                requestedAt: '2026-10-29T12:00:00.000Z',
+                expiresAt: '2026-11-03T12:00:00.000Z',
+                completedAt: null,
+              },
+            );
+          } else {
+            expect(response.status).toBe(500);
+            expect(await response.json()).toMatchObject({
+              error: beforeDispatch
+                ? expect.stringMatching(/disabled.*No operation was sent/)
+                : expect.stringMatching(/connection changed while reading/),
+            });
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      async (read) => {
+        if (read !== expectedRead) return;
+        requests++;
+        if (!beforeDispatch) {
+          entered.resolve();
+          await release.promise;
+        }
       },
     );
   },

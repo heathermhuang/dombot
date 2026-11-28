@@ -40,6 +40,7 @@ const getDomainDetail = vi.fn();
 const patchCachedDomain = vi.fn();
 const forDispatch =
   vi.fn<(name: string) => Promise<ReturnType<typeof getRegistrarClient>>>();
+const connectionCurrent = vi.fn(async () => true);
 const getRegistrarClient = vi.fn((name: string) => {
   void name;
   return {
@@ -58,7 +59,7 @@ const prepareDomainControlConnection = vi.fn(
   async (...[name, accountId]: [string, string, unknown]) => ({
     accountId,
     client: getRegistrarClient(name),
-    isCurrent: async () => true,
+    isCurrent: connectionCurrent,
     forDispatch: () => forDispatch(name),
   }),
 );
@@ -130,6 +131,7 @@ const fail = (message = ''): OperationResult => ({ success: false, message });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  connectionCurrent.mockReset().mockResolvedValue(true);
   forDispatch
     .mockReset()
     .mockImplementation(async (name) => getRegistrarClient(name));
@@ -911,6 +913,19 @@ describe('applyDomainOp — approveTransfer', () => {
     expect(r.message).toMatch(/safe to try again/);
     expect(getDomainDetail).not.toHaveBeenCalled();
   });
+});
+
+it('withholds an auth code after the registrar connection loses authority', async () => {
+  getAuthCode.mockImplementationOnce(async () => {
+    connectionCurrent.mockResolvedValue(false);
+    return 'synthetic-revoked-code';
+  });
+  const result = await applyDomainOp(target, { kind: 'authCode' });
+  expect(result).toMatchObject({
+    status: 'failed',
+    message: expect.stringContaining('connection changed while reading'),
+  });
+  expect(result.data).toBeUndefined();
 });
 
 describe('getTransferOut', () => {

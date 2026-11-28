@@ -321,3 +321,8 @@ Live detail, delegation fallback, and registrar-backed creation-date
 recovery share the registrar observation. The document merge owner
 checks the enabled account predicate together with credential and cache
 versions while preserving concurrent quote data.
+
+Direct registrar control reads are owned by the domain service.
+The API and MCP use its readers for forwarding and transfer status,
+and MCP DNSSEC shares the same captured connection. Forwarding
+preflight and authorization codes use the same response check.

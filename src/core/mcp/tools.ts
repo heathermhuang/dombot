@@ -3,7 +3,6 @@ import { recoverCreationDates } from '../services/registry-creation';
 import { mergeDomainDetail } from '../../shared/creation-date';
 import { parkioSourceStatus } from '../services/parkio-projection';
 import { PARKIO_STATUS, parkioStatus } from '../../shared/parkio-status';
-import { missingFeatureReason } from '../../shared/domain-ops';
 import { permitsTool } from './scopes';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -22,7 +21,6 @@ import {
   getPortfolio,
   getPortfolioPricing,
   getRegistrarClient,
-  getRegistrarFeatures,
   getRegistrarMetadata,
   registerDomainCached,
   registrarNames,
@@ -46,7 +44,13 @@ import {
   setDeparturesDropped,
   setSaleTransferred,
 } from '../services/domain-history';
-import { applyDomainOp, getTransferOut } from '../services/domain-ops';
+import {
+  applyDomainOp,
+  getUrlForwarding,
+  getEmailForwarding,
+  getDomainDnssec,
+  getTransferOut,
+} from '../services/domain-ops';
 import {
   eventsFor,
   listEvents,
@@ -2210,9 +2214,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
         return jsonToolResult(
-          await getRegistrarClient(r, account.id).getEmailForwarding(domain),
+          await getEmailForwarding({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2262,15 +2269,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        if (
-          !getRegistrarFeatures(r, account.id).includes('getDomainForwarding')
-        )
-          throw new Error(
-            missingFeatureReason(r, 'getDomainForwarding', 'URL forwarding'),
-          );
         return jsonToolResult(
-          await getRegistrarClient(r, account.id).getDomainForwarding(domain),
+          await getUrlForwarding({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2343,13 +2347,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
         return jsonToolResult({
           domain,
           transferOut: await getTransferOut({
             registrar: r,
             domainName: domain,
-            accountId: account.id,
+            accountId,
           }),
         });
       },
@@ -2388,11 +2391,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        // The RegistrarClient wrapper doesn't re-expose this extended method;
-        // reach through to the underlying provider.
         return jsonToolResult(
-          await getRegistrarClient(r, account.id).provider.getDnssec(domain),
+          await getDomainDnssec({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
