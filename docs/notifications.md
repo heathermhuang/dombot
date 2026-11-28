@@ -74,6 +74,12 @@ failure queues the saved outcome for exact replay inside the tenant. This
 continues for an open workspace after opt-out or when sending is paused.
 Ambiguous sends stay unknown.
 
+Apply control migration `0031_sales_receipt_reconciliation.sql` before
+rolling out the gateway that recovers Sales acceptance receipts. Tenant
+engine `.150` keeps the exact claimed lease across expiry. The recovery
+path needs that identity and the recorded provider acceptance. Earlier
+attempts whose claim identity was already cleared remain unresolved.
+
 Optional sending needs explicit daily/monthly allowance and shared-campaign
 headroom. Existing campaign IDs/counters, provider ceilings and authentication/
 conversation controls are retained. A denied atomic budget reservation does not

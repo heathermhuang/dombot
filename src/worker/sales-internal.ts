@@ -155,5 +155,20 @@ export function createSalesInternalRoutes() {
     await (await inbox(c.env)).cleanup();
     return c.json({ ok: true });
   });
+  app.post('/reconcile-accepted', async (c) => {
+    const v = z
+      .object({
+        id: z.string().uuid(),
+        lease: z.string().uuid(),
+        receipt: z.string().min(1).max(200),
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json({
+      ok: await (
+        await inbox(c.env)
+      ).reconcileAccepted(v.id, v.lease, v.receipt),
+    });
+  });
   return app;
 }

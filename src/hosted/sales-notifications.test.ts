@@ -19,6 +19,11 @@ import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { createHash } from 'node:crypto';
 import { receiveSalesReply } from './sales-relay';
 import { notificationDefaults } from '../shared/notification-policy';
+import { Hono } from 'hono';
+import { createSalesInternalRoutes } from '../worker/sales-internal';
+import { SalesStore, readPublicSale } from '../worker/sales-store';
+import { SalesInquiryStore } from '../worker/sales-inquiry-store';
+import { emptySale } from '../shared/hosted-sales';
 
 let mf: Miniflare,
   db: D1Database,
@@ -94,7 +99,7 @@ beforeAll(async () => {
           modules: true,
           script: 'export default {fetch(){return new Response("ok")}}',
           compatibilityDate: '2026-10-08',
-          d1Databases: ['DB'],
+          d1Databases: ['DB', 'TENANT'],
         },
       ],
     }),
@@ -273,6 +278,131 @@ it.each([
     ).toEqual({ state: expected, provider_receipt: receipt });
   },
 );
+it('reconciles a saved Sales acceptance after acknowledgement loss and lease expiry', async () => {
+  const e = await verified();
+  const tenantDb = await mf.getD1Database('TENANT');
+  for (const file of [
+    '0002_publication.sql',
+    '0004_sales.sql',
+    '0005_sales_inquiries.sql',
+    '0009_sales_lifecycle.sql',
+  ])
+    await tenantDb.exec(
+      readFileSync('migrations/' + file, 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/\n/g, ' '),
+    );
+  const base = e.CANONICAL_ORIGIN + '/w/' + workspace;
+  const tenantEnv = {
+    DB: tenantDb,
+    DOMBOT_SECRET: Buffer.alloc(32, 9).toString('base64'),
+    DOMBOT_WORKSPACE_ID: workspace,
+    DOMBOT_GATEWAY_SECRET: secret,
+    DOMBOT_SALES_ORIGIN: base,
+    SALES_MAIL_ENABLED: 'true',
+  } as Env;
+  const tenant = new Hono<{ Bindings: Env }>().route(
+    '/sales-internal',
+    createSalesInternalRoutes(),
+  );
+  const sales = await SalesStore.from(tenantEnv);
+  const inbox = new SalesInquiryStore(sales, base);
+  const draft = emptySale('fixture.example', 'none');
+  draft.priceSource = null;
+  const revision = await sales.save(draft, null);
+  const observe = () => ({
+    price: null,
+    ownershipFingerprint: 'fixture-owner',
+    controlExpiresAt: Date.now() + 3600_000,
+    available: true,
+    reason: null,
+  });
+  const review = await sales.prepare([{ id: draft.id, revision }], observe);
+  await sales.publish(review.id, observe);
+  const page = (await readPublicSale(tenantDb, draft.domain))!;
+  await inbox.intake(
+    {
+      idempotencyKey: crypto.randomUUID(),
+      observedRevision: page.revision,
+      name: 'Buyer',
+      email: 'buyer@example.com',
+      offer: null,
+      message: 'Local fixture',
+      website: '',
+      turnstileToken: 'fixture-token',
+    },
+    page,
+  );
+  let recoveryReady = false;
+  const requests: string[] = [];
+  e.WORKSPACE_0 = {
+    fetch: async (request: Request) => {
+      const path = new URL(request.url).pathname.split('/').at(-1)!;
+      requests.push(path);
+      if (path === 'ack') return new Response(null, { status: 503 });
+      if (path === 'reconcile-accepted' && !recoveryReady)
+        return new Response(null, { status: 404 });
+      return tenant.fetch(request, tenantEnv);
+    },
+  } as Fetcher;
+  await drainSalesWorkspace(e, workspace);
+  const control = () =>
+    db
+      .prepare(
+        'SELECT state,provider_receipt,ack_state,ack_due_at FROM sales_delivery_receipts',
+      )
+      .first();
+  const delivery = () =>
+    tenantDb.prepare('SELECT state,provider_receipt FROM sales_outbox').first();
+  expect(await control()).toMatchObject({
+    state: 'accepted',
+    provider_receipt: 'mock-provider-receipt',
+    ack_state: 'pending',
+  });
+  await tenantDb.prepare('UPDATE sales_outbox SET lease_expires_at=0').run();
+  expect(await inbox.lease()).toEqual([]);
+  expect(await delivery()).toEqual({
+    state: 'unknown',
+    provider_receipt: null,
+  });
+
+  e.SALES_MAIL_ENABLED = 'false';
+  tenantEnv.SALES_MAIL_ENABLED = 'false';
+  await expect(drainSales(e)).rejects.toThrow(
+    'Some inquiry dispatchers need attention.',
+  );
+  expect(await control()).toMatchObject({ ack_state: 'pending' });
+  expect(
+    await db
+      .prepare('SELECT ack_due_at FROM sales_delivery_receipts')
+      .first('ack_due_at'),
+  ).toBeGreaterThan(Date.now());
+  recoveryReady = true;
+  await db.prepare('UPDATE sales_delivery_receipts SET ack_due_at=0').run();
+  await drainSales(e);
+  await drainSales(e);
+
+  expect(await delivery()).toEqual({
+    state: 'accepted',
+    provider_receipt: 'mock-provider-receipt',
+  });
+  expect(await control()).toEqual({
+    state: 'accepted',
+    provider_receipt: 'mock-provider-receipt',
+    ack_state: 'acknowledged',
+    ack_due_at: null,
+  });
+  expect(sends).toBe(1);
+  expect(requests).toEqual([
+    'due',
+    'lease',
+    'claim',
+    'ack',
+    'reconcile-accepted',
+    'reconcile-accepted',
+  ]);
+});
+
 describe('relay gateway admission', () => {
   const rawToken = 'ab'.repeat(24),
     address = `reply+11111111.${rawToken}@replies.example`;

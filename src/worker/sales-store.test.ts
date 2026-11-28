@@ -1278,6 +1278,73 @@ describe('durable inquiry and outbox', () => {
       }
     },
   );
+  it('reconciles only the exact claimed Sales acceptance after expiry', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(
+      await inbox.reconcileAccepted(mail.id, mail.lease, 'provider-receipt'),
+    ).toBe(false);
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await db
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(mail.id)
+      .run();
+    await expect(
+      inbox.ack(mail.id, mail.lease, 'accepted', 'provider-receipt'),
+    ).rejects.toMatchObject({ code: 'REVISION_CHANGED' });
+    expect(await inbox.lease()).toEqual([]);
+    expect(
+      await inbox.reconcileAccepted(
+        mail.id,
+        crypto.randomUUID(),
+        'provider-receipt',
+      ),
+    ).toBe(false);
+    expect(
+      await inbox.reconcileAccepted(mail.id, mail.lease, 'provider-receipt'),
+    ).toBe(true);
+    expect(
+      await inbox.reconcileAccepted(mail.id, mail.lease, 'provider-receipt'),
+    ).toBe(true);
+    expect(
+      await inbox.reconcileAccepted(mail.id, mail.lease, 'different-receipt'),
+    ).toBe(false);
+    expect(await inbox.lease()).toEqual([]);
+    expect(
+      await db
+        .prepare(
+          'SELECT state,provider_receipt,lease_expires_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(mail.id)
+        .first(),
+    ).toEqual({
+      state: 'accepted',
+      provider_receipt: 'provider-receipt',
+      lease_expires_at: null,
+    });
+  });
+  it('does not infer a prior Sales claim when its legacy lease identity is absent', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await db
+      .prepare(
+        "UPDATE sales_outbox SET state='unknown',lease_token=NULL WHERE id=?",
+      )
+      .bind(mail.id)
+      .run();
+    expect(
+      await inbox.reconcileAccepted(mail.id, mail.lease, 'unmatched-receipt'),
+    ).toBe(false);
+    expect(
+      await db
+        .prepare('SELECT state,provider_receipt FROM sales_outbox WHERE id=?')
+        .bind(mail.id)
+        .first(),
+    ).toEqual({ state: 'unknown', provider_receipt: null });
+  });
   it('fresh-link recovery cancels only unsent obsolete links and preserves unknown delivery evidence', async () => {
     const p = await live(),
       r = await inbox.intake({ ...input(), observedRevision: p.revision }, p),

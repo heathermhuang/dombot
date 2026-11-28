@@ -93,6 +93,9 @@ export async function salesInternal(
     new URL(`/sales-internal/${path}`, env.CANONICAL_ORIGIN),
     {
       method: body === undefined ? 'GET' : 'POST',
+      ...(path === 'reconcile-accepted'
+        ? { signal: AbortSignal.timeout(10_000) }
+        : {}),
       ...(body === undefined
         ? {}
         : {
@@ -115,6 +118,97 @@ export async function salesInternal(
   );
   return workspaceService(env, configured.binding).fetch(r);
 }
+type AcceptedSalesReceipt = {
+  attempt_key: string;
+  workspace_id: string;
+  outbox_id: string;
+  provider_receipt: string;
+};
+
+async function recordSalesAcknowledgement(
+  env: HostedEnv,
+  receipt: AcceptedSalesReceipt,
+  state: 'pending' | 'acknowledged' | 'rejected',
+) {
+  await env.CONTROL_DB.prepare(
+    `UPDATE sales_delivery_receipts SET ack_state=?,ack_due_at=?
+     WHERE attempt_key=? AND workspace_id=? AND outbox_id=? AND state='accepted'
+       AND provider_receipt=? AND (ack_state='pending' OR ack_state IS NULL)`,
+  )
+    .bind(
+      state,
+      state === 'pending' ? Date.now() + 300_000 : null,
+      receipt.attempt_key,
+      receipt.workspace_id,
+      receipt.outbox_id,
+      receipt.provider_receipt,
+    )
+    .run();
+}
+
+async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
+  // Allow gateways with optional Sales disabled to run before the Sales migration.
+  if (
+    !(await env.CONTROL_DB.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='index' AND name='sales_delivery_receipts_ack_due'",
+    ).first())
+  )
+    return false;
+  const receipts = await env.CONTROL_DB.prepare(
+    `SELECT a.attempt_key,a.workspace_id,a.outbox_id,a.provider_receipt
+     FROM sales_delivery_receipts a INDEXED BY sales_delivery_receipts_ack_due
+     JOIN workspaces w ON w.id=a.workspace_id
+     WHERE a.state='accepted' AND a.provider_receipt IS NOT NULL AND (a.ack_state='pending' OR a.ack_state IS NULL)
+       AND COALESCE(a.ack_due_at,a.updated_at)<=? AND w.enabled=1
+       AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
+     ORDER BY COALESCE(a.ack_due_at,a.updated_at),a.attempt_key LIMIT 5`,
+  )
+    .bind(Date.now())
+    .all<AcceptedSalesReceipt>();
+  let failed = false;
+  for (const row of receipts.results) {
+    const prefix = `${row.workspace_id}:${row.outbox_id}:`;
+    const lease = z
+      .string()
+      .uuid()
+      .safeParse(row.attempt_key.slice(prefix.length));
+    if (
+      !row.attempt_key.startsWith(prefix) ||
+      !lease.success ||
+      !z.string().min(1).max(200).safeParse(row.provider_receipt).success
+    ) {
+      await recordSalesAcknowledgement(env, row, 'rejected');
+      continue;
+    }
+    try {
+      const response = await salesInternal(
+        env,
+        row.workspace_id,
+        'reconcile-accepted',
+        {
+          id: row.outbox_id,
+          lease: lease.data,
+          receipt: row.provider_receipt,
+        },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw Error('Sales receipt reconciliation unavailable.');
+      }
+      const { ok } = z.object({ ok: z.boolean() }).parse(await response.json());
+      await recordSalesAcknowledgement(
+        env,
+        row,
+        ok ? 'acknowledged' : 'rejected',
+      );
+    } catch {
+      await recordSalesAcknowledgement(env, row, 'pending');
+      failed = true;
+    }
+  }
+  return failed;
+}
+
 export function salesMailReady(env: HostedEnv): boolean {
   return (
     env.SALES_MAIL_ENABLED === 'true' &&
@@ -333,24 +427,55 @@ export async function drainSalesWorkspace(
           } else state = 'unknown';
         }
       }
+      const now = Date.now();
+      const pending = state === 'accepted' && !!receipt;
       await env.CONTROL_DB.prepare(
-        'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,updated_at=? WHERE attempt_key=?',
+        'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,updated_at=?,ack_state=?,ack_due_at=? WHERE attempt_key=?',
       )
-        .bind(state, receipt, Date.now(), attempt)
+        .bind(
+          state,
+          receipt,
+          now,
+          pending ? 'pending' : null,
+          pending ? now : null,
+          attempt,
+        )
         .run();
     }
-    await salesInternal(env, workspace, 'ack', {
+    const acknowledgement = await salesInternal(env, workspace, 'ack', {
       id: item.id,
       lease: item.lease,
       state,
       receipt,
       retryAfter: state === 'retryable' ? 3600_000 : 60_000,
     });
+    if (state === 'accepted' && receipt && acknowledgement.ok) {
+      const ok = z
+        .object({ ok: z.boolean() })
+        .safeParse(await acknowledgement.json());
+      if (ok.success && ok.data.ok)
+        await recordSalesAcknowledgement(
+          env,
+          {
+            attempt_key: attempt,
+            workspace_id: workspace,
+            outbox_id: item.id,
+            provider_receipt: receipt,
+          },
+          'acknowledged',
+        );
+    } else {
+      await acknowledgement.body?.cancel();
+    }
   }
 }
 /** Deterministic bounded scan: due checkpoints first; no model or full audit. */
 export async function drainSales(env: HostedEnv): Promise<void> {
-  if (!salesMailReady(env)) return;
+  let failed = await reconcileSalesReceipts(env);
+  if (!salesMailReady(env)) {
+    if (failed) throw Error('Some inquiry dispatchers need attention.');
+    return;
+  }
   const workspaces =
     env.PLATFORM_ENABLED === 'true'
       ? (
@@ -361,7 +486,6 @@ export async function drainSales(env: HostedEnv): Promise<void> {
             .all<{ id: string }>()
         ).results
       : workspaceSchema.parse(JSON.parse(env.WORKSPACES));
-  let failed = false;
   for (const w of workspaces.slice(0, 50)) {
     try {
       const checkpoint = await env.CONTROL_DB.prepare(

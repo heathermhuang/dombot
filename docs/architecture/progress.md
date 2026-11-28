@@ -2586,3 +2586,28 @@
   acknowledgement after a provider acceptance. The gateway
   retained the receipt while lease expiry left the tenant
   outbox unknown. The fixture reached the provider stub once.
+
+## Sales acceptance recovery uses the original claimed lease
+
+- The Sales outbox retains the claimed lease when a send
+  expires or becomes accepted. A signed acceptance replay
+  requires that exact claim. A second replay matches the
+  same saved receipt. Legacy rows with cleared tokens remain
+  unresolved.
+- Control migration `0031` adds a due index and acknowledgement
+  state. The gateway reconciles saved acceptances while sending
+  is disabled. Old tenant versions back off until the recovery
+  endpoint is available.
+- The local gateway and tenant sent once to a provider stub.
+  The initial acknowledgement failed, the tenant lease expired,
+  and an old tenant rejected the recovery route. The upgraded
+  tenant restored the acceptance while both send gates were off.
+- The 121 Sales tests passed, and the exact receipt replay was
+  rerun on the final gateway source. The installed `.150`
+  engine passed 31 public-route and backup tests with one skip.
+  Architecture, typecheck, lint, D1 lineage, engine verification
+  and seven Worker dry-runs passed. The four Web assets match
+  `.149`. No tenant migration is introduced.
+- A distinct explicit rate-limit failure stayed unknown in the
+  tenant after acknowledgement loss. The known rejection
+  remains in the gateway ledger for the next recovery change.

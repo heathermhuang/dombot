@@ -975,7 +975,8 @@ export class SalesInquiryStore {
   private expireOutboxLeases() {
     // An expired lease may have reached the provider: never automatically resend.
     return this.db.prepare(
-      `UPDATE sales_outbox SET state='unknown',lease_token=NULL,updated_at=${SQLITE_NOW_MS}
+      `UPDATE sales_outbox SET state='unknown',
+         lease_token=CASE WHEN claimed_at IS NULL THEN NULL ELSE lease_token END,updated_at=${SQLITE_NOW_MS}
        WHERE state='leased' AND lease_expires_at<=${SQLITE_NOW_MS}`,
     );
   }
@@ -1259,15 +1260,46 @@ export class SalesInquiryStore {
     const r = await this.db
       .prepare(
         `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,
-           lease_token=NULL,lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
+           lease_token=CASE WHEN ?='accepted' AND claimed_at IS NOT NULL THEN lease_token ELSE NULL END,
+           lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
          WHERE ${liveOutboxLease} RETURNING id`,
       )
-      .bind(state, state, receipt, Math.max(60_000, retryAfter), id, lease)
+      .bind(
+        state,
+        state,
+        state,
+        receipt,
+        Math.max(60_000, retryAfter),
+        id,
+        lease,
+      )
       .first();
     if (!r)
       throw conflict(
         'This delivery lease expired or belongs to another worker.',
       );
+  }
+  /** A saved provider acceptance can resolve only its exact prior send claim. */
+  async reconcileAccepted(
+    id: string,
+    lease: string,
+    receipt: string,
+  ): Promise<boolean> {
+    const claimedAttempt = 'id=? AND lease_token=? AND claimed_at IS NOT NULL';
+    const [recorded, existing] = await this.db.batch<{ id: string }>([
+      this.db
+        .prepare(
+          `UPDATE sales_outbox SET state='accepted',lease_expires_at=NULL,provider_receipt=?,updated_at=${SQLITE_NOW_MS}
+         WHERE ${claimedAttempt} AND state IN ('leased','unknown') RETURNING id`,
+        )
+        .bind(receipt, id, lease),
+      this.db
+        .prepare(
+          `SELECT id FROM sales_outbox WHERE ${claimedAttempt} AND state='accepted' AND provider_receipt=?`,
+        )
+        .bind(id, lease, receipt),
+    ]);
+    return Boolean(recorded.results[0] || existing.results[0]);
   }
   async remove(id: string, revision: string): Promise<void> {
     await this.sales.atomic([

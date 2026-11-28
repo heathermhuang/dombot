@@ -1872,3 +1872,19 @@ alerts. Buyer verification and replies keep their own rules.
 
 A denied provider admission records known suppression on the
 existing attempt and acknowledges the outcome to the tenant.
+
+## A153. Sales acceptance recovery binds the original claimed lease
+
+The tenant retains the lease identity on a claimed send when
+it expires or becomes accepted. Normal acknowledgements still
+require a current lease. The signed acceptance-only path matches
+the exact outbox item and original claim. An accepted replay must
+also match the saved provider receipt.
+
+Control migration `0031` adds an indexed acknowledgement queue
+for saved provider acceptances. The gateway replays up to five
+receipts independently of send admission. A transport failure
+backs off. A tenant rejection leaves the provider outcome
+and the rejection in the ledger. Historical rows whose lease
+identity was already erased lack the evidence for automatic
+reconciliation.
