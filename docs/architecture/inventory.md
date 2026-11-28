@@ -618,3 +618,18 @@ remain visible as computed sites.
 
 `src/shared/html-escape.ts` owns HTML text and quoted-attribute
 entity encoding for publication, hosted views, email and MCP.
+
+## Design token owners
+
+| Surface | Authority | Scope |
+| --- | --- | --- |
+| Hosted public landing | [`landing-a-styles.ts`](../../src/hosted/landing-a-styles.ts) | The approved Archivo landing palette and responsive composition live under `.landing-page`. |
+| Hosted forms and legal pages | [`account-styles.ts`](../../src/hosted/account-styles.ts) | Account surfaces and controls use the non-landing body scope. [`views.ts`](../../src/hosted/views.ts) supplies the document defaults. |
+| Published portfolio, owner and Sales pages | [`public-page-style.ts`](../../src/shared/public-page-style.ts) | The public page renderers share script-free typography, surfaces, focus and spacing. |
+| Managed portfolio application | [`hosted-shell.css`](../../src/renderer/hosted-shell.css) | `.hosted-theme` and `.hosted-app` supply managed light and dark values to the shell and body-mounted dialogs. |
+| Desktop and self-hosted application | [`index.css`](../../src/renderer/index.css) | The base renderer owns default theme roles, density variants and controls. [`app-surfaces.css`](../../src/renderer/app-surfaces.css) applies those roles to portfolio, owner-site and Sales views. |
+| Upstream distribution site | [`site/src/styles.css`](../../site/src/styles.css) | The upstream site owns its near-black palette, IBM Plex typography and layout. |
+
+[`brand-font.ts`](../../src/shared/brand-font.ts) owns the immutable
+Archivo path and response. The surface declarations own their
+font fallbacks and layout use.

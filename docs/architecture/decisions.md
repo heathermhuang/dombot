@@ -2040,3 +2040,17 @@ non-string inputs at its existing boundary.
 
 URL validation, inline JSON encoding and trusted markup assembly
 belong to their existing context owners.
+
+## A166. Design tokens follow the surface that owns their role
+
+The product's [visual direction](../../.impeccable.md) specifies
+the hosted and managed presentation. The repository's [branding
+policy](../product-branding.md) preserves the upstream site and
+desktop identity. Six source scopes implement those decisions,
+as recorded in the [inventory](inventory.md#design-token-owners).
+
+Archivo uses the shared versioned asset. Color, spacing and font
+fallbacks follow the surface's current role and CSS cascade. A
+value shared by several selectors can be centralized when those
+selectors represent the same approved role. A visual unification
+across surfaces needs a reviewed palette and layout contract.

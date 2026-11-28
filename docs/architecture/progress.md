@@ -2829,3 +2829,12 @@
 - Typecheck, lint, architecture validation, 58 focused tests,
   four security regressions and four loopback relay checks passed.
   The web, demo and six affected Worker bundles built locally.
+
+## Design token ownership follows the published surface scopes
+
+- Mapped the authored palette, typography and layout across six
+  surfaces. The approved landing, managed shell, public publication
+  pages and upstream site each have an explicit source owner.
+- The versioned Archivo asset remains shared. A common visual role
+  across surfaces requires a reviewed visual contract. This round
+  updates the architecture inventory and work queue.
