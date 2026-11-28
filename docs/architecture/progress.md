@@ -1539,3 +1539,26 @@
   dry-runs passed. All four Web assets match `.115`. Both D1 migration
   streams have an empty diff. The graph has 713 source files, 3,077
   import edges and no runtime or type-inclusive cycles.
+
+## Durable admission for direct DNS and contact controls
+
+- The previous direct MCP DNS write called the synthetic provider and
+  recorded history from a stale account view. Actual MCP route tests
+  now send zero requests for both disabled writes and withhold DNS
+  and contact reads revoked during the reply.
+- The real Cloudflare adapter was exercised with synthetic HTTP. The
+  replacement sends no mutation after a preflight disable, and stops
+  after one deletion when disabled mid-replacement. Neither case
+  records a completed replacement.
+- Accepted DNS and contact results retain the raw receipt and history
+  shape. Contact history contains roles only. A synthetic ambiguous
+  DNS reply sends once and does not record a completed replacement.
+- A separate direct MCP inventory probe reached a synthetic Gandi
+  provider and returned one domain after a committed account disable.
+  Live listing and fallback read admission are next.
+- Final Node 22 verification passed 1,170 tests across 60 files with
+  one default skip. Engine `.117` provenance, architecture, lint,
+  typecheck, security, Relay, Demo, site, changelog and seven Worker
+  dry-runs passed. All four Web assets match `.116`. Both D1 migration
+  streams have an empty diff. The graph has 713 source files, 3,075
+  import edges and no runtime or type-inclusive cycles.

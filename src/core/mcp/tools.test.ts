@@ -19,12 +19,13 @@ vi.mock('../services/registry-creation', () => ({
 const findRegistrarsForDomain = vi.fn<(d: string) => string[]>();
 const getConfiguredRegistrars = vi.fn(() => ['dynadot']);
 const getActiveRegistrars = vi.fn(() => ['dynadot']);
-const setDnsRecords = vi.fn();
+const replaceDomainDnsRecords = vi.fn();
+const updateDomainContacts = vi.fn();
 const getDomain = vi.fn();
 const listDomains = vi.fn();
 const getRegistrarClient = vi.fn((name: string) => {
   void name;
-  return { setDnsRecords, getDomain, listDomains };
+  return { getDomain, listDomains };
 });
 const registerDomainCached = vi.fn();
 const getDomainDetail = vi.fn();
@@ -132,6 +133,8 @@ const applyDomainOp = vi.fn();
 const getTransferOut = vi.fn();
 vi.mock('../services/domain-ops', () => ({
   applyDomainOp: (...a: unknown[]) => applyDomainOp(...a),
+  replaceDomainDnsRecords: (...a: unknown[]) => replaceDomainDnsRecords(...a),
+  updateDomainContacts: (...a: unknown[]) => updateDomainContacts(...a),
   getTransferOut: (...a: unknown[]) => getTransferOut(...a),
 }));
 
@@ -163,7 +166,6 @@ vi.mock('../services/folders', () => ({
 
 const listEvents = vi.fn<() => DomainEvent[]>(() => []);
 const nameNote = vi.fn<(d: string) => { text: string } | undefined>();
-const putEvents = vi.fn<(events: DomainEvent[]) => void>();
 vi.mock('../services/domain-events', () => ({
   listEvents: () => listEvents(),
   eventsFor: (d: string) => listEvents().filter((e) => e.domain === d),
@@ -174,7 +176,6 @@ vi.mock('../services/domain-events', () => ({
     createdAt: now,
     updatedAt: null,
   }),
-  putEvents: (events: DomainEvent[]) => putEvents(events),
 }));
 
 const broadcastPortfolioChanged = vi.fn();
@@ -286,7 +287,7 @@ const schema = (name: string) => z.object(tools.get(name)!.config.inputSchema);
 beforeEach(() => {
   vi.clearAllMocks();
   parkioSourceStatus.mockReturnValue([]);
-  getRegistrarClient.mockReturnValue({ setDnsRecords, getDomain, listDomains });
+  getRegistrarClient.mockReturnValue({ getDomain, listDomains });
   getConfiguredRegistrars.mockReturnValue(['dynadot']);
   getActiveRegistrars.mockReturnValue(['dynadot']);
   getFolders.mockReturnValue({ folders: [], assignments: {} });
@@ -498,71 +499,34 @@ describe('domainOp() result mapping', () => {
   });
 });
 
-describe('cachedWrite() (via domain_dns_set)', () => {
+describe('DNS and contact writes', () => {
   beforeEach(() => findRegistrarsForDomain.mockReturnValue(['dynadot']));
 
-  it('broadcasts on success and returns the raw OperationResult', async () => {
-    setDnsRecords.mockResolvedValue({
-      success: true,
-      message: 'Records written',
-    });
-    const out = await call('domain_dns_set', { domain: 'a.com', records: [] });
-    expect(out).toEqual({ success: true, message: 'Records written' });
-    expect(broadcastPortfolioChanged).toHaveBeenCalledTimes(1);
+  it('delegates an empty DNS replacement and returns the raw registrar result', async () => {
+    const result = { success: true, message: 'Records written' };
+    replaceDomainDnsRecords.mockResolvedValue(result);
+    expect(
+      await call('domain_dns_set', { domain: 'a.com', records: [] }),
+    ).toEqual(result);
+    expect(replaceDomainDnsRecords).toHaveBeenCalledWith(
+      expect.objectContaining({ registrar: 'dynadot', domainName: 'a.com' }),
+      [],
+      'agent',
+    );
   });
 
-  it('does not broadcast on failure', async () => {
-    setDnsRecords.mockResolvedValue({ success: false, message: 'nope' });
-    const out = await call('domain_dns_set', { domain: 'a.com', records: [] });
-    expect(out).toEqual({ success: false, message: 'nope' });
-    expect(broadcastPortfolioChanged).not.toHaveBeenCalled();
-    expect(putEvents).not.toHaveBeenCalled();
-  });
-
-  it('records the records set in the history, as the agent', async () => {
-    setDnsRecords.mockResolvedValue({ success: true, message: '' });
-    await call('domain_dns_set', {
-      domain: 'a.com',
-      records: [
-        { type: 'A', name: '@', value: '203.0.113.7' },
-        { type: 'MX', name: '@', value: 'mail.a.com', priority: 10 },
-      ],
-    });
-    expect(putEvents).toHaveBeenCalledWith([
-      expect.objectContaining({
-        domain: 'a.com',
-        type: 'changed',
-        source: 'agent',
-        accountId: 'dynadot',
-        setting: 'dns',
-        after: ['A @ 203.0.113.7', 'MX @ mail.a.com (10)'],
-      }),
-    ]);
-  });
-});
-
-describe('domain_contacts_set', () => {
-  beforeEach(() => findRegistrarsForDomain.mockReturnValue(['dynadot']));
-
-  it('records which roles changed, never the contact details', async () => {
-    const updateContacts = vi.fn().mockResolvedValue({ success: true });
-    getRegistrarClient.mockReturnValueOnce({
-      setDnsRecords,
-      getDomain,
-      updateContacts,
-    } as never);
-    await call('domain_contacts_set', {
-      domain: 'a.com',
-      contacts: { registrant: fullContact(), tech: fullContact() },
-    });
-    const [[events]] = putEvents.mock.calls;
-    expect(events).toEqual([
-      expect.objectContaining({
-        setting: 'contacts',
-        after: ['registrant', 'tech'],
-      }),
-    ]);
-    expect(JSON.stringify(events)).not.toContain(fullContact().email);
+  it('delegates only the supplied contact roles and returns the raw result', async () => {
+    const result = { success: false, message: 'Denied' };
+    updateDomainContacts.mockResolvedValue(result);
+    const contacts = { registrant: fullContact(), tech: fullContact() };
+    expect(
+      await call('domain_contacts_set', { domain: 'a.com', contacts }),
+    ).toEqual(result);
+    expect(updateDomainContacts).toHaveBeenCalledWith(
+      expect.objectContaining({ registrar: 'dynadot', domainName: 'a.com' }),
+      contacts,
+      'agent',
+    );
   });
 });
 

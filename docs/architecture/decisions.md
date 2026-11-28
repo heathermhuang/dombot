@@ -1140,3 +1140,15 @@ pacing. Provider retry classification stays with the SDK. A confirmed
 receipt stays valid after a later account change. Registration's
 optional inventory refresh uses the original connection and drains
 its writes without changing the registrar receipt if storage fails.
+
+## A105. DNS and contact controls use the domain operation boundary
+
+DNS and contact reads use the captured registrar connection through
+the reply. Full DNS replacement, additive TXT and contact updates share
+the guarded mutation sender. Each request in a multi-step provider
+operation requires the current connection. An interrupted replacement
+stops further requests and leaves registrar state available for reconciliation.
+
+The domain service records accepted changes and notifies the portfolio.
+MCP retains the raw registrar result. Contact history contains only the
+submitted roles, while DNS history uses the established record format.

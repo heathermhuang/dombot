@@ -6,10 +6,7 @@ import { PARKIO_STATUS, parkioStatus } from '../../shared/parkio-status';
 import { permitsTool } from './scopes';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {
-  OperationResult,
-  RegistrarName,
-} from '@aoxborrow/registrar-client';
+import type { RegistrarName } from '@aoxborrow/registrar-client';
 import {
   resolveDomainAccount,
   resolveAccount,
@@ -52,16 +49,13 @@ import {
   getUrlForwarding,
   getEmailForwarding,
   getDomainDnssec,
+  getDomainDnsRecords,
+  getDomainContacts,
+  replaceDomainDnsRecords,
+  updateDomainContacts,
   getTransferOut,
 } from '../services/domain-ops';
-import {
-  eventsFor,
-  listEvents,
-  nameNote,
-  putEvents,
-} from '../services/domain-events';
-import { changeEvent } from '../services/domain-changes';
-import { dnsRecordLine, type SettingChange } from '../../shared/domain-changes';
+import { eventsFor, listEvents, nameNote } from '../services/domain-events';
 import {
   marketSyncFailures,
   notifications,
@@ -71,7 +65,6 @@ import {
 import {
   DomainEventSource,
   DomainEventType,
-  DomainSetting,
   localDay,
   type DomainEvent,
 } from '../../shared/domain-events';
@@ -118,26 +111,6 @@ import { MARKET_IDS, type MarketListing } from '../../shared/markets';
 import { listedPriceFor } from '../../shared/listed-prices';
 import { marketAccountViews } from '../services/markets/accounts';
 import { marketCatalog } from '../services/markets/registry';
-
-// Runs a cache-backed write (via a service fn that patches the portfolio/detail
-// caches on success) and, when the registrar reports success, notifies open
-// windows so an open Domains table reflects the change without a manual Sync.
-// With `change`, a success also goes in the name's history, as the agent's.
-// The raw OperationResult is returned so the caller sees the provider's message.
-async function cachedWrite(
-  op: () => Promise<OperationResult>,
-  change?: { domain: string; accountId: string; change: SettingChange },
-) {
-  const result = await op();
-  if (result.success && change)
-    putEvents([
-      changeEvent(change.domain, change.change, DomainEventSource.Agent, {
-        accountId: change.accountId,
-      }),
-    ]);
-  if (result.success) broadcastPortfolioChanged();
-  return jsonToolResult(result);
-}
 
 // Runs a per-domain op through the shared dispatcher (services/domain-ops.ts) —
 // the exact path the table's row controls use — so capability gating, cache
@@ -276,7 +249,6 @@ const contactSet = z.object({
   tech: contact.optional(),
   billing: contact.optional(),
 });
-const CONTACT_ROLES = ['registrant', 'admin', 'tech', 'billing'] as const;
 
 // A single DNS record in provider-agnostic form.
 const dnsRecord = z.object({
@@ -1291,10 +1263,16 @@ export function registerTools(
           idempotentHint: false,
         },
       },
-      async ({ accountId, registrar, domain, input }) =>
-        cachedWrite(() =>
-          registerDomainCached(registrar, domain, input, accountId),
-        ),
+      async ({ accountId, registrar, domain, input }) => {
+        const result = await registerDomainCached(
+          registrar,
+          domain,
+          input,
+          accountId,
+        );
+        if (result.success) broadcastPortfolioChanged();
+        return jsonToolResult(result);
+      },
     );
 
   if (allow('registrar_transfer_domain'))
@@ -1892,9 +1870,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
         return jsonToolResult(
-          await getRegistrarClient(r, account.id).getContacts(domain),
+          await getDomainContacts({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2039,9 +2020,12 @@ export function registerTools(
       },
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
         return jsonToolResult(
-          await getRegistrarClient(r, account.id).getDnsRecords(domain),
+          await getDomainDnsRecords({
+            registrar: r,
+            domainName: domain,
+            accountId,
+          }),
         );
       },
     );
@@ -2067,23 +2051,14 @@ export function registerTools(
           idempotentHint: true,
         },
       },
-      // DNS records aren't part of the portfolio/detail cache (nothing in the
-      // Domains table shows them), so there's no cached field to patch — but we
-      // still emit the change event for consistency with the other writes.
       async ({ accountId, registrar, domain, records }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return cachedWrite(
-          () =>
-            getRegistrarClient(r, account.id).setDnsRecords(domain, records),
-          {
-            domain,
-            accountId: account.id,
-            change: {
-              setting: DomainSetting.Dns,
-              after: records.map(dnsRecordLine),
-            },
-          },
+        return jsonToolResult(
+          await replaceDomainDnsRecords(
+            { registrar: r, domainName: domain, accountId },
+            records,
+            DomainEventSource.Agent,
+          ),
         );
       },
     );
@@ -2103,23 +2078,14 @@ export function registerTools(
         },
         annotations: { readOnlyHint: false, idempotentHint: true },
       },
-      // Contacts aren't part of the portfolio/detail cache; emit the event for
-      // consistency (see domain_dns_set).
       async ({ accountId, registrar, domain, contacts }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
-        const account = resolveDomainAccount(r, domain, accountId);
-        return cachedWrite(
-          () =>
-            getRegistrarClient(r, account.id).updateContacts(domain, contacts),
-          // The roles only: contact details stay out of the history.
-          {
-            domain,
-            accountId: account.id,
-            change: {
-              setting: DomainSetting.Contacts,
-              after: CONTACT_ROLES.filter((role) => contacts[role]),
-            },
-          },
+        return jsonToolResult(
+          await updateDomainContacts(
+            { registrar: r, domainName: domain, accountId },
+            contacts,
+            DomainEventSource.Agent,
+          ),
         );
       },
     );

@@ -4,6 +4,8 @@ import {
   NotImplementedError,
   OutcomeUnknownError,
   RateLimitError,
+  type ContactSet,
+  type DnsRecord,
   type OperationResult,
   type RegistrarClient,
   type RegistrarFeature,
@@ -56,6 +58,7 @@ import {
   patchCachedDomain,
   prepareDomainControlConnection,
   readOnRegistrarConnection,
+  sendRegistrarMutation,
   type DomainControlAdmission,
   type DomainControlConnection,
   renewDomainCached,
@@ -655,15 +658,16 @@ async function dispatch(
       );
     }
     case 'txtRecords': {
-      const client = await connection.forDispatch();
       // A record in the registrar's zone does nothing while the name's DNS
       // is elsewhere (another DNS host, or a market's nameservers).
-      const nameservers = await client
-        .getNameservers(domainName, request)
-        .catch((err: unknown) => {
-          if (err instanceof AbortError) throw err;
-          return [] as string[];
-        });
+      const nameservers = await readOnRegistrarConnection(
+        connection,
+        (client) =>
+          client.getNameservers(domainName, request).catch((err: unknown) => {
+            if (err instanceof AbortError) throw err;
+            return [] as string[];
+          }),
+      );
       if (!registrarHostsDns(registrar, nameservers)) {
         return done(
           'skipped',
@@ -671,8 +675,9 @@ async function dispatch(
         );
       }
       // Registrars replace the whole record set: read, add, write back.
-      const dnsClient = await connection.forDispatch();
-      const records = await dnsClient.getDnsRecords(domainName, request);
+      const records = await readOnRegistrarConnection(connection, (client) =>
+        client.getDnsRecords(domainName, request),
+      );
       const missing = [...new Set(op.values)].filter(
         (v) => !records.some((r) => isRootTxt(r, domainName, v)),
       );
@@ -699,8 +704,7 @@ async function dispatch(
         after: next.map(dnsRecordLine),
       };
       // Say what was added, not the registrar's "records updated".
-      const writeClient = await connection.forDispatch();
-      const r = await writeClient.setDnsRecords(domainName, next, request);
+      const r = await setDnsOnConnection(connection, domainName, next, request);
       const there = op.values.length - missing.length;
       const added = `Added ${missing.length === 1 ? 'a TXT record' : `${missing.length} TXT records`}${there ? ` (${there} already there)` : ''}`;
       return fromResult(r.success ? { ...r, message: added } : r);
@@ -723,6 +727,15 @@ function isRootTxt(
   );
 }
 
+function prepareDomainTargetConnection(target: DomainTarget) {
+  const account = resolveDomainAccount(
+    target.registrar,
+    target.domainName,
+    target.accountId,
+  );
+  return prepareDomainControlConnection(target.registrar, account.id);
+}
+
 async function readDomainControl<T>(
   target: DomainTarget,
   feature: RegistrarFeature,
@@ -731,16 +744,86 @@ async function readDomainControl<T>(
 ): Promise<T> {
   if (!getDomainFeatures(target).includes(feature))
     throw new Error(missingFeatureReason(target.registrar, feature, label));
-  const account = resolveDomainAccount(
-    target.registrar,
-    target.domainName,
-    target.accountId,
+  return readOnRegistrarConnection(
+    await prepareDomainTargetConnection(target),
+    read,
   );
-  const connection = await prepareDomainControlConnection(
-    target.registrar,
-    account.id,
+}
+
+export async function getDomainDnsRecords(target: DomainTarget) {
+  return readOnRegistrarConnection(
+    await prepareDomainTargetConnection(target),
+    (client) => client.getDnsRecords(target.domainName),
   );
-  return readOnRegistrarConnection(connection, read);
+}
+
+export async function getDomainContacts(target: DomainTarget) {
+  return readOnRegistrarConnection(
+    await prepareDomainTargetConnection(target),
+    (client) => client.getContacts(target.domainName),
+  );
+}
+
+function setDnsOnConnection(
+  connection: DomainControlConnection,
+  domainName: string,
+  records: DnsRecord[],
+  request?: RequestOptions,
+) {
+  return sendRegistrarMutation(
+    connection,
+    (client, options) => client.setDnsRecords(domainName, records, options),
+    request,
+  );
+}
+
+async function writeDomainControl(
+  target: DomainTarget,
+  source: UserSource,
+  change: SettingChange,
+  write: (connection: DomainControlConnection) => Promise<OperationResult>,
+): Promise<OperationResult> {
+  const connection = await prepareDomainTargetConnection(target);
+  const result = await write(connection);
+  if (result.success) {
+    noteChange(target.domainName, connection.accountId, change, { source });
+    broadcastPortfolioChanged();
+  }
+  return result;
+}
+
+export function replaceDomainDnsRecords(
+  target: DomainTarget,
+  records: DnsRecord[],
+  source: UserSource,
+) {
+  return writeDomainControl(
+    target,
+    source,
+    { setting: DomainSetting.Dns, after: records.map(dnsRecordLine) },
+    (connection) => setDnsOnConnection(connection, target.domainName, records),
+  );
+}
+
+const CONTACT_ROLES = ['registrant', 'admin', 'tech', 'billing'] as const;
+
+export function updateDomainContacts(
+  target: DomainTarget,
+  contacts: ContactSet,
+  source: UserSource,
+) {
+  return writeDomainControl(
+    target,
+    source,
+    {
+      setting: DomainSetting.Contacts,
+      after: CONTACT_ROLES.filter((role) => contacts[role]),
+    },
+    (connection) =>
+      sendRegistrarMutation(connection, (client, options) =>
+        client.updateContacts(target.domainName, contacts, options),
+      ),
+  );
 }
 
 export function getUrlForwarding(target: DomainTarget) {

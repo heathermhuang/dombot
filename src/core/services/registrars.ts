@@ -3200,7 +3200,7 @@ export async function renewDomainCached(
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
-  const result = await sendRegistrarPurchase(
+  const result = await sendRegistrarMutation(
     connection,
     (client, options) => client.renewDomain(domainName, years, options),
     opts,
@@ -3230,7 +3230,7 @@ export async function renewDomainCached(
 }
 
 /** Authorize the SDK invocation and every request it issues after preflight. */
-async function sendRegistrarPurchase(
+export async function sendRegistrarMutation(
   connection: DomainControlConnection,
   send: (
     client: RegistrarClient,
@@ -3250,7 +3250,7 @@ async function sendRegistrarPurchase(
         return;
       } catch {
         interrupted = new Error(
-          'The registrar connection changed. No further registrar request was sent. Check the order status before retrying.',
+          'The registrar connection changed. No further registrar request was sent. Check the registrar state before retrying.',
         );
         controller.abort();
       }
@@ -3282,7 +3282,7 @@ export async function registerDomainCached(
 ): Promise<OperationResult> {
   const account = resolveAccount(name, accountId);
   const connection = await prepareDomainControlConnection(name, account.id);
-  const result = await sendRegistrarPurchase(connection, (client, options) =>
+  const result = await sendRegistrarMutation(connection, (client, options) =>
     client.registerDomain(domainName, input, options),
   );
   if (result.success) {
@@ -3313,7 +3313,7 @@ export async function transferDomainIn(
 ): Promise<OperationResult> {
   const account = resolveAccount(name, accountId);
   const connection = await prepareDomainControlConnection(name, account.id);
-  return sendRegistrarPurchase(connection, (client, options) =>
+  return sendRegistrarMutation(connection, (client, options) =>
     client.transferIn(domainName, input, options),
   );
 }

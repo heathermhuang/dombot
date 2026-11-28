@@ -335,3 +335,8 @@ The registrar service owns the paid sender for registration, transfer-in
 and renewal. The cached connection keeps routing, scoped send admission
 and pacing together. The registrar receipt is authoritative while
 optional post-registration inventory refresh uses the captured connection.
+
+DNS and contact tools delegate to the domain service for read
+admission, guarded mutations and accepted history. Full replacement
+and additive TXT reuse one DNS write path while keeping their distinct
+input, history, and response contracts.
