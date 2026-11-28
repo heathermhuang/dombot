@@ -890,9 +890,9 @@ deletion covers keys missing from the hydrated request. D1 deletes the
 literal account prefix from its current rows and the encryption wrapper
 can forward key deletion directly. The cache and pricing services own
 their respective partitions. Cache refresh and credential replacement
-use hydrated selection. The account service merges the retirement marker
-into the latest record after cleanup, preserving its tracking date. Domain
-history and manual overrides keep their existing owners.
+use hydrated selection. The account service retains the latest tracking
+date on the retirement record. A86 commits that record with credential
+revocation. Domain history and manual overrides keep their existing owners.
 
 ## A86. Credential publication and retirement use the same account version
 
@@ -904,3 +904,13 @@ row and mutates it last when it is part of the write. An implicit default
 can use an absent account row as its condition. Namespace memory publishes
 the staged changes after commit. Cache and linked-market cleanup follow
 retirement and can be retried. Earlier history remains available.
+
+## A87. Direct detail reads merge against the current connection and detail
+
+Provider detail, delegation fallback and cached RDAP enrichment capture the
+same durable credential version as inventory. The encrypted store merges
+the current detail row. D1 checks both row versions in the same write.
+A changed detail row retries the transform and preserves a newer renewal
+quote. A changed connection rejects the observation. RDAP enrichment keeps
+the existing detail age. An empty lookup can return the last known detail
+while its connection is current. A pure cache read keeps its snapshot path.

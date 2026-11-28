@@ -61,6 +61,16 @@ vi.mock('./cache', () => ({
       store[ns][key] = { data, fetchedAt };
     },
   }),
+  mergeCacheEntry: async (
+    ns: string,
+    key: string,
+    transform: (entry: Entry | undefined) => Entry | undefined,
+  ) => {
+    const current = store[ns][key];
+    const next = transform(current);
+    if (next !== undefined) store[ns][key] = next;
+    return { value: next ?? current };
+  },
   patchEntryData: (ns: string, key: string, u: (d: unknown) => unknown) =>
     patchEntryData(ns, key, u),
   clearRegistrarAccountCache: async (accountId: string) => {

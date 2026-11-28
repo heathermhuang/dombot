@@ -68,7 +68,13 @@ async function withFixture<T>(
   validate: (count: number) => Promise<void> = async () => {},
   pauseMutation: (count: number) => Promise<void> = async () => {},
   beforeFollowup: (
-    read: 'ownership' | 'quote' | 'shopper rate',
+    read:
+      | 'ownership'
+      | 'quote'
+      | 'shopper rate'
+      | 'detail'
+      | 'dns fallback'
+      | 'registry',
   ) => Promise<boolean | void> = async () => {},
 ): Promise<T> {
   let validations = 0;
@@ -95,7 +101,47 @@ async function withFixture<T>(
             await pauseMutation(++mutations);
             return new Response(null);
           }
+          if (url.origin === 'https://cloudflare-dns.com') {
+            expect(url.searchParams.get('name')).toBe('fallback.ai');
+            if ((await beforeFollowup('dns fallback')) === false)
+              return Response.json({ Status: 3 });
+            return Response.json({
+              Status: 0,
+              Answer: [{ type: 2, data: 'ns1.fallback.example.' }],
+            });
+          }
+          if (url.href === 'https://data.iana.org/rdap/dns.json')
+            return Response.json({
+              services: [[['ai'], ['https://registry.fixture.example/rdap/']]],
+            });
+          if (
+            url.href ===
+            'https://registry.fixture.example/rdap/domain/fixture.ai'
+          ) {
+            await beforeFollowup('registry');
+            return Response.json({
+              objectClassName: 'domain',
+              ldhName: 'fixture.ai',
+              events: [
+                {
+                  eventAction: 'registration',
+                  eventDate: '2024-01-01T00:00:00Z',
+                },
+              ],
+            });
+          }
           if (url.origin === 'https://api.name.com') {
+            if (url.pathname === '/core/v1/domains/fallback.ai')
+              return new Response(null, { status: 404 });
+            if (url.pathname === '/core/v1/domains/fixture.ai') {
+              await beforeFollowup('detail');
+              return Response.json({
+                domainName: 'fixture.ai',
+                createDate: '2024-01-01T00:00:00Z',
+                expireDate: '2030-01-01T00:00:00Z',
+                nameservers: ['ns1.fixture.example'],
+              });
+            }
             if (url.pathname === '/core/v1/domains')
               return Response.json({
                 domains: [
@@ -1100,3 +1146,129 @@ it('rolls back incomplete revocation and retries cleanup after retirement', asyn
     });
   });
 }, 20_000);
+
+it.each([
+  ['detail', 'remove'],
+  ['dns fallback', 'remove'],
+  ['dns fallback', 'remove with no delegation'],
+  ['registry', 'remove'],
+  ['detail', 'replace'],
+  ['detail', 'sync'],
+  ['registry', 'sync'],
+] as const)(
+  'admits %s results against the connection during %s',
+  async (phase, action) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let observed = false;
+    await withFixture(
+      async ({ db, api }) => {
+        const creds = { username: 'fixture', apiToken: 'synthetic' };
+        const replacement = { ...creds, apiToken: 'replacement' };
+        const configured = await api('one', 'saveRegistrarCredentials', [
+          'namecom',
+          creds,
+          'namecom',
+        ]);
+        expect(configured.status).toBe(200);
+        await configured.body?.cancel();
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const domain = phase === 'dns fallback' ? 'fallback.ai' : 'fixture.ai';
+        const key = 'namecom:' + domain;
+        const fetchedAt = Date.now();
+        if (phase === 'registry') {
+          await store.put('registrar-details', key, {
+            data: {
+              nameservers: ['ns1.cached.example'],
+              createdDate: '2090-01-01T00:00:00Z',
+            },
+            fetchedAt,
+          });
+        }
+        const detail = api('one', 'getDomainDetail', [
+          'namecom',
+          domain,
+          phase !== 'registry',
+          'namecom',
+        ]);
+        try {
+          await Promise.race([
+            entered.promise,
+            detail.then(async (response) => {
+              throw Error(
+                'Expected the fixture response before detail returned ' +
+                  response.status,
+              );
+            }),
+          ]);
+          const mutation = action.startsWith('remove')
+            ? await api('two', 'removeRegistrarAccount', ['namecom'])
+            : action === 'replace'
+              ? await api('two', 'saveRegistrarCredentials', [
+                  'namecom',
+                  replacement,
+                  'namecom',
+                ])
+              : await api('two', 'syncRegistrar', ['namecom', 'namecom']);
+          expect(mutation.status).toBe(200);
+          await mutation.body?.cancel();
+          if (action === 'sync') {
+            expect(await store.get('registrar-details', key)).toMatchObject({
+              data: { renewalQuote: { renewal: 80, currency: 'USD' } },
+            });
+          } else {
+            expect(await store.get('registrar-details', key)).toBeNull();
+          }
+          release.resolve();
+          const result = await detail;
+          if (action === 'sync') {
+            expect(result.status).toBe(200);
+            await result.body?.cancel();
+            expect(await store.get('registrar-details', key)).toMatchObject({
+              data: {
+                nameservers: [
+                  phase === 'registry'
+                    ? 'ns1.cached.example'
+                    : 'ns1.fixture.example',
+                ],
+                renewalQuote: { renewal: 80, currency: 'USD' },
+                renewalQuoteFetchedAt: expect.any(Number),
+              },
+            });
+            if (phase === 'registry') {
+              expect(await store.get('registrar-details', key)).toMatchObject({
+                fetchedAt,
+                data: { createdDateSource: { kind: 'registry-rdap' } },
+              });
+            }
+          } else {
+            expect(result.status).toBe(500);
+            expect((await result.json<{ error: string }>()).error).toMatch(
+              /Account changed while loading detail/,
+            );
+            expect(await store.get('registrar-details', key)).toBeNull();
+            expect(await store.get('registrar-credentials', 'namecom')).toEqual(
+              action === 'replace' ? replacement : null,
+            );
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled([detail]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read !== phase || observed) return;
+        observed = true;
+        entered.resolve();
+        await release.promise;
+        if (action === 'remove with no delegation') return false;
+      },
+    );
+  },
+  20_000,
+);

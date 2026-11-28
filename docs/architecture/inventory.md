@@ -248,3 +248,8 @@ The account service owns admission for credential and proxy changes,
 including migration of legacy proxy settings. D1 commits credential
 revocation with the retirement record. The cleanup entry point can resume
 after that record is durable.
+
+Direct domain detail uses the same connection admission as inventory. The
+document adapter checks both the credentials and the latest detail during a
+merge. Public registry evidence keeps its separate history and freshness
+contract.

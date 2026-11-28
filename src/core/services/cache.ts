@@ -10,6 +10,7 @@ import {
   clearCacheNamespaces,
   type NamespaceDeleteScope,
 } from '../storage/namespace';
+import type { DocWriteCondition } from '../storage/doc-store';
 
 // Generic, timestamped cache for domain data (portfolio, per-domain detail).
 // Every entry carries a `fetchedAt` so the UI can show when data was last
@@ -74,6 +75,16 @@ export function prepareCachePut<T>(
   fetchedAt = Date.now(),
 ) {
   return stores[ns].prepareSet(key, { data, fetchedAt });
+}
+
+export function mergeCacheEntry<T>(
+  ns: CacheNamespace,
+  key: string,
+  transform: (entry: CacheEntry<T> | undefined) => CacheEntry<T> | undefined,
+  condition?: DocWriteCondition,
+): Promise<{ value: CacheEntry<T> | undefined } | null> {
+  const store = stores[ns] as Namespace<CacheEntry<T>>;
+  return store.merge(key, transform, condition);
 }
 
 /**

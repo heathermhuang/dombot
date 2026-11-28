@@ -141,3 +141,48 @@ it('retains ciphertext that cannot be opened by a guarded merge', async () => {
   ).toBeNull();
   expect(await raw.get('registrar-accounts', 'fixture')).toEqual(damaged);
 });
+
+it.each(['target', 'dependency'] as const)(
+  'merges against the current target while enforcing the dependency version after a %s edit',
+  async (changed) => {
+    const root = new Uint8Array(32).fill(23);
+    const { store } = await openTenantDocuments(db, root);
+    const { store: writer } = await openTenantDocuments(db, root);
+    await store.put('connections', 'account', { configured: true });
+    await store.put('detail', 'domain', { quote: 1 });
+    const condition = await store.captureWriteCondition!(
+      'connections',
+      'account',
+      async (value) => (value as { configured?: boolean })?.configured === true,
+    );
+    expect(condition).not.toBeNull();
+    let calls = 0;
+    const result = await condition!.update(
+      'detail',
+      'domain',
+      async (current) => {
+        if (++calls === 1) {
+          if (changed === 'target')
+            await writer.put('detail', 'domain', { quote: 2 });
+          else await writer.delete('connections', 'account');
+        }
+        return {
+          ...(current as { quote: number }),
+          nameservers: ['ns.example'],
+        };
+      },
+    );
+    if (changed === 'target') {
+      expect(calls).toBe(2);
+      expect(result).toEqual({
+        value: { quote: 2, nameservers: ['ns.example'] },
+      });
+    } else {
+      expect(calls).toBe(1);
+      expect(result).toBeNull();
+    }
+    expect(await writer.get('detail', 'domain')).toEqual(
+      result?.value ?? { quote: 1 },
+    );
+  },
+);

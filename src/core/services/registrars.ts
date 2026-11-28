@@ -109,10 +109,12 @@ import {
   prepareCachePut,
   clearRegistrarAccountCache,
   isStale,
+  mergeCacheEntry,
   patchEntryData,
   readAll,
   readEntry,
   writeEntry,
+  type CacheEntry,
 } from './cache';
 import {
   resolvePricing,
@@ -2488,16 +2490,49 @@ export async function getDomainDetail(
   const client = getRegistrarClient(name, accountId);
   const generation = generations.get(accountId) ?? 0;
   const key = detailKey(accountId, domainName);
-  // Preserve any renewal quote captured at Sync when we rewrite this entry below,
-  // so refreshing detail doesn't drop the domain's price.
-  const priorRecord = readEntry<DetailRecord>('detail', key)?.data;
-  const priorQuote = priorRecord?.renewalQuote;
-  const withQuote = <T extends object>(record: T): T & DetailRecord =>
-    priorQuote
+  const requireCurrent = (admitted = true) => {
+    if (!admitted || (generations.get(accountId) ?? 0) !== generation)
+      throw new Error(
+        'Account changed while loading detail; refresh the portfolio.',
+      );
+  };
+  const beginRead = async () => {
+    const pending = captureRegistrarCredentialCondition(accountId);
+    const condition = pending && (await pending);
+    requireCurrent(condition !== null);
+    return condition ?? undefined;
+  };
+  const checkRead = async (condition?: DocWriteCondition) => {
+    requireCurrent(condition ? await condition.isCurrent() : true);
+  };
+  const mergeDetail = async (
+    condition: DocWriteCondition | undefined,
+    transform: (
+      current: CacheEntry<DetailRecord> | undefined,
+    ) => CacheEntry<DetailRecord> | undefined,
+  ) => {
+    requireCurrent();
+    const saved = await mergeCacheEntry<DetailRecord>(
+      'detail',
+      key,
+      (current) => {
+        requireCurrent();
+        return transform(current);
+      },
+      condition,
+    );
+    requireCurrent(saved !== null);
+    return saved?.value;
+  };
+  const withQuote = (
+    record: Partial<Domain>,
+    prior?: DetailRecord,
+  ): DetailRecord =>
+    prior?.renewalQuote
       ? {
           ...record,
-          renewalQuote: priorQuote,
-          renewalQuoteFetchedAt: priorRecord?.renewalQuoteFetchedAt,
+          renewalQuote: prior.renewalQuote,
+          renewalQuoteFetchedAt: prior.renewalQuoteFetchedAt,
         }
       : record;
   if (!refresh) {
@@ -2523,21 +2558,29 @@ export async function getDomainDetail(
           qualified,
         );
       if (!cacheOnly && qualified.createdDateIssue) {
+        const condition = await beginRead();
         [qualified] = await recoverCreationDates([
           { ...qualified, domainName },
         ]);
-        if ((generations.get(accountId) ?? 0) !== generation)
-          throw new Error(
-            'Account changed while loading detail; refresh the portfolio.',
+        const { createdDate, createdDateSource } = qualified;
+        if (createdDateSource) {
+          await mergeDetail(
+            condition,
+            (prior) =>
+              prior && {
+                ...prior,
+                data: {
+                  ...prior.data,
+                  domainName,
+                  createdDate,
+                  createdDateSource,
+                  createdDateIssue: undefined,
+                },
+              },
           );
-        if (qualified.createdDateSource)
-          patchEntryData<DetailRecord>('detail', key, (prior) => ({
-            ...prior,
-            domainName,
-            createdDate: qualified.createdDate,
-            createdDateSource: qualified.createdDateSource,
-            createdDateIssue: undefined,
-          }));
+        } else {
+          await checkRead(condition);
+        }
       }
       return {
         ...qualified,
@@ -2549,6 +2592,7 @@ export async function getDomainDetail(
     }
   }
   if (cacheOnly) return null;
+  const condition = await beginRead();
 
   let domain: CachedDomain | null = null;
   try {
@@ -2566,6 +2610,7 @@ export async function getDomainDetail(
 
   let nameservers = domain?.nameservers ?? [];
   if (nameservers.length === 0) {
+    await checkRead(condition);
     try {
       const fromRegistrar = await client.getNameservers(domainName);
       if (fromRegistrar.length > 0) nameservers = fromRegistrar;
@@ -2573,8 +2618,6 @@ export async function getDomainDetail(
       // registrar can't supply them via this endpoint either
     }
   }
-
-  const createdDate = domain?.createdDate ?? null;
 
   // Fall back to a live DNS query only for nameservers the registrar can't
   // report (a Cloudflare domain not added as a zone, or one on the registrar's
@@ -2584,60 +2627,57 @@ export async function getDomainDetail(
     nameservers = await lookupNameservers(domainName);
   }
 
-  if ((generations.get(accountId) ?? 0) !== generation)
-    throw new Error(
-      'Account changed while loading detail; refresh the portfolio.',
-    );
   if (domain) {
     [domain] = await recoverCreationDates([domain], refresh);
-    if ((generations.get(accountId) ?? 0) !== generation)
-      throw new Error(
-        'Account changed while loading detail; refresh the portfolio.',
-      );
+    requireCurrent();
     const listed = getCachedPortfolio()?.domains.find(
       (d) =>
         d.accountId === accountId &&
         d.domainName.toLowerCase() === domainName.toLowerCase(),
     );
-    const prior = readEntry<DetailRecord>('detail', key)?.data;
-    const known = mergeDomainDetail(
-      listed ?? {},
-      prior ? withoutQuote(prior) : {},
-    );
-    const result = mergeDomainDetail(
-      {
-        createdDate: known.createdDate,
-        createdDateSource: known.createdDateSource,
-        createdDateIssue: known.createdDateIssue,
-      },
-      withoutListOnly(name, {
-        ...domain,
-        registrar: name,
-        accountId,
-        accountLabel: accountById(accountId).label,
-        nameservers,
-      }),
-    );
-    if ((generations.get(accountId) ?? 0) === generation)
-      writeEntry('detail', key, withQuote(result));
-    return result;
+    const identity = { accountId, accountLabel: accountById(accountId).label };
+    const fetched = withoutListOnly(name, {
+      ...domain,
+      registrar: name,
+      ...identity,
+      nameservers,
+    });
+    const saved = await mergeDetail(condition, (current) => {
+      const prior = current?.data;
+      const known = mergeDomainDetail(
+        listed ?? {},
+        prior ? withoutQuote(prior) : {},
+      );
+      const data = mergeDomainDetail(
+        {
+          createdDate: known.createdDate,
+          createdDateSource: known.createdDateSource,
+          createdDateIssue: known.createdDateIssue,
+        },
+        fetched,
+      );
+      return { data: withQuote(data, prior), fetchedAt: Date.now() };
+    });
+    return saved
+      ? { ...reviveCachedDomain(withoutQuote(saved.data)), ...identity }
+      : fetched;
   }
-  const partial: Partial<Domain> = {};
-  if (nameservers.length > 0) partial.nameservers = nameservers;
-  if (createdDate) partial.createdDate = createdDate;
-  // The registrar's detail failed, so this round knows less than an earlier
-  // read may have (its lock and privacy): keep those under what was found.
-  const prior = readEntry<DetailRecord>('detail', key)?.data;
-  const known = prior ? detailView(name, prior) : null;
-  // Nothing resolved this round: serve what an earlier read found, else stay
-  // unread so a later refresh retries. The stored entry (and quote) stay put.
-  if (Object.keys(partial).length === 0) {
+  // A DNS answer can update delegation while keeping the last known registrar
+  // detail and quote. An empty answer leaves that cache available for retry.
+  if (!nameservers.length) {
+    const prior = (await mergeDetail(condition, () => undefined))?.data;
+    const known = prior ? detailView(name, prior) : null;
     return known ? reviveCachedDomain(known) : null;
   }
-  const merged = { ...(known ?? {}), ...partial };
-  if ((generations.get(accountId) ?? 0) === generation)
-    writeEntry('detail', key, withQuote(merged));
-  return reviveCachedDomain(merged);
+  const saved = await mergeDetail(condition, (current) => {
+    const prior = current?.data;
+    const known = prior ? detailView(name, prior) : null;
+    return {
+      data: withQuote({ ...(known ?? {}), nameservers }, prior),
+      fetchedAt: Date.now(),
+    };
+  });
+  return saved ? reviveCachedDomain(withoutQuote(saved.data)) : { nameservers };
 }
 
 /**

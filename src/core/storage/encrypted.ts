@@ -77,19 +77,29 @@ export class EncryptedDocStore implements DocStore {
                   ),
                 ),
               ),
+            update: async (ns, key, transform) => {
+              const saved = await condition.update(
+                ns,
+                key,
+                this.sealedUpdate(ns, key, transform),
+              );
+              return (
+                saved && {
+                  value: (await this.open(ns, key, saved.value)) ?? null,
+                }
+              );
+            },
           }
         );
       };
     const update = inner.update?.bind(inner);
     if (update)
       this.update = async (ns, key, transform) => {
-        const saved = await update(ns, key, async (raw) => {
-          const current = await this.open(ns, key, raw);
-          if (current === undefined) return undefined;
-          const next = await transform(current);
-          if (next === undefined || !this.sealed(ns)) return next;
-          return this.seal(next);
-        });
+        const saved = await update(
+          ns,
+          key,
+          this.sealedUpdate(ns, key, transform),
+        );
         return (await this.open(ns, key, saved)) ?? null;
       };
   }
@@ -110,6 +120,19 @@ export class EncryptedDocStore implements DocStore {
 
   private async sealPut({ ns, key, value }: DocPut): Promise<DocPut> {
     return { ns, key, value: this.sealed(ns) ? await this.seal(value) : value };
+  }
+
+  private sealedUpdate(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+  ): DocUpdate {
+    return async (raw) => {
+      const current = await this.open(ns, key, raw);
+      if (current === undefined) return undefined;
+      const next = await transform(current);
+      return next === undefined || !this.sealed(ns) ? next : this.seal(next);
+    };
   }
 
   private sealed(ns: string): boolean {

@@ -1131,3 +1131,25 @@
   passed. Both migration streams have an empty diff. All four packaged
   Web hashes match `.91`. The graph reports 713 sources, 3,071 import
   edges and zero cycles including types.
+
+## Registrar detail and concurrent quote merge
+
+- Promoted the direct detail probe into the shared-D1 suite. The first
+  five cases failed on the previous source. Provider detail, DNS fallback
+  and cached RDAP enrichment were admitted after retirement or credential
+  replacement. A slow detail request also overwrote a newer renewal quote.
+- The detail path checks the captured credential and current detail together.
+  SQLite tests replace each row during the transform. A current connection
+  retries against newer detail. A retired connection cannot republish the
+  row. The shared-D1 suite covers a DNS answer with no delegation and a
+  concurrent quote during RDAP enrichment, including the detail timestamp.
+- A separate synthetic Name.com auto-renew change returned `ok` after the
+  account retired and recreated the inventory and detail caches. The next
+  scope is the cache projection of confirmed registrar controls. Provider
+  outcomes and confirmed history keep their existing contracts.
+- Final local verification passed 630 Node 22 tests in 36 files, with
+  one default skip. Engine `.93` provenance, typecheck, lint, changelog,
+  security, Relay, Web, Demo, site and seven Worker dry-runs passed. All
+  four packaged Web hashes match `.92`; both migration streams have an
+  empty diff. The graph reports 713 sources, 3,072 import edges and zero
+  cycles including types.

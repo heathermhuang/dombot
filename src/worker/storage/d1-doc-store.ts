@@ -4,6 +4,7 @@ import type {
   DocPut,
   DocStore,
   DocUpdate,
+  DocUpdateResult,
   DocWriteCondition,
 } from '../../core/storage/doc-store';
 
@@ -38,9 +39,14 @@ const UPSERT_PREFIX = 'INSERT INTO docs (ns, key, value, updated_at) ';
 const UPSERT_SUFFIX =
   'ON CONFLICT (ns, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at';
 const UPSERT = UPSERT_PREFIX + 'VALUES (?1, ?2, ?3, ?4) ' + UPSERT_SUFFIX;
-const UPSERT_IF_CURRENT =
+const UPSERT_WHERE_CURRENT =
   UPSERT_PREFIX +
-  'SELECT ?1, ?2, ?3, ?4 WHERE (SELECT value FROM docs WHERE ns = ?5 AND key = ?6) IS ?7 ' +
+  'SELECT ?1, ?2, ?3, ?4 WHERE (SELECT value FROM docs WHERE ns = ?5 AND key = ?6) IS ?7 ';
+const UPSERT_IF_CURRENT =
+  UPSERT_WHERE_CURRENT + UPSERT_SUFFIX + ' RETURNING key';
+const UPSERT_IF_BOTH_CURRENT =
+  UPSERT_WHERE_CURRENT +
+  'AND (SELECT value FROM docs WHERE ns = ?8 AND key = ?9) IS ?10 ' +
   UPSERT_SUFFIX +
   ' RETURNING key';
 
@@ -187,7 +193,16 @@ export class D1DocStore implements DocStore {
       const [result] = await this.db.batch([admission, ...statements]);
       return result.results.length > 0;
     };
-    return { isCurrent, commit };
+    return {
+      isCurrent,
+      commit,
+      update: (targetNamespace, targetKey, transform) =>
+        this.updateDocument(targetNamespace, targetKey, transform, {
+          ns,
+          key,
+          value: original,
+        }),
+    };
   }
 
   async update(
@@ -195,27 +210,50 @@ export class D1DocStore implements DocStore {
     key: string,
     transform: DocUpdate,
   ): Promise<unknown | null> {
+    return (await this.updateDocument(ns, key, transform))?.value ?? null;
+  }
+
+  private async updateDocument(
+    ns: string,
+    key: string,
+    transform: DocUpdate,
+    dependency?: D1DocumentVersion,
+  ): Promise<DocUpdateResult | null> {
     if (this.guardedScope || this.collectionScope)
       throw new Error('Guarded document changes require a batch.');
 
+    const statement = this.db.prepare(
+      dependency ? UPSERT_IF_BOTH_CURRENT : UPSERT_IF_CURRENT,
+    );
+    const dependencyArgs = dependency
+      ? [dependency.ns, dependency.key, dependency.value]
+      : [];
     for (let attempt = 0; attempt < 3; attempt++) {
       const row = await this.readRow(ns, key);
       const current = row ? (JSON.parse(row.value) as unknown) : null;
       const next = await transform(current);
-      if (next === undefined) return current;
-      const changed = await this.db
-        .prepare(UPSERT_IF_CURRENT)
-        .bind(
-          ns,
-          key,
-          JSON.stringify(next),
-          Date.now(),
-          ns,
-          key,
-          row?.value ?? null,
-        )
-        .first();
-      if (changed) return next;
+      if (next !== undefined) {
+        const changed = await statement
+          .bind(
+            ns,
+            key,
+            JSON.stringify(next),
+            Date.now(),
+            ns,
+            key,
+            row?.value ?? null,
+            ...dependencyArgs,
+          )
+          .first();
+        if (changed) return { value: next };
+      }
+      if (
+        dependency &&
+        ((await this.readRow(dependency.ns, dependency.key))?.value ?? null) !==
+          dependency.value
+      )
+        return null;
+      if (next === undefined) return { value: current };
     }
     throw new DocumentCollectionChanged();
   }
