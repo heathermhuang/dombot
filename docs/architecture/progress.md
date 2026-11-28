@@ -2655,3 +2655,27 @@
   after an opt-out blocked provider dispatch. That known
   unsent attempt remained unknown in the tenant. Recovery
   needs a distinct persisted admission decision.
+
+## Sales known-unsent suppression carries gateway evidence
+
+- The gateway records the pre-send suppression decision in its
+  own column. Its provider receipt stays empty. Immediate and
+  delayed recovery use the same exact terminal replay, which
+  requires the original claimed lease.
+- The end-to-end fixture opted out after claim, dropped the
+  acknowledgement, expired the lease, and recovered with mail
+  disabled. The provider was never called. A legacy suppressed
+  row with an empty receipt stayed outside the replay queue.
+- The 133 Sales tests passed. SQLite verified that all four
+  gateway query generations use the index from control
+  migration `0034`. The new column rejects combinations of
+  gateway evidence with a provider receipt or non-suppressed
+  state.
+- The installed `.153` engine passed 31 public-route and
+  backup tests with one skip. Architecture, typecheck, lint,
+  D1 lineage and seven Worker dry-runs passed. The four
+  Web assets match `.152`. There is no tenant migration.
+- A separate pre-claim opt-out fixture made no provider call
+  and never received a claim. After the acknowledgement was
+  lost, expiry still produced unknown. That case is in the
+  work queue.

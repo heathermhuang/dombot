@@ -40,6 +40,10 @@ import { emptyOwnerSite } from '../shared/owner-site';
 import { aesGcmCipher } from '../core/storage/encrypted';
 import { deriveEncryptionKey } from './keys';
 import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import {
+  SALES_SUPPRESSED_BEFORE_SEND,
+  salesTerminalOutcomeSchema,
+} from '../shared/sales-delivery-outcome';
 
 let mf: Miniflare, db: D1Database, store: SalesStore, inbox: SalesInquiryStore;
 const root = new Uint8Array(32).fill(9);
@@ -1523,6 +1527,60 @@ describe('durable inquiry and outbox', () => {
       expect(await inbox.lease()).toEqual([]);
     },
   );
+  it('requires explicit gateway evidence and the exact claimed lease for known-unsent suppression', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(
+      salesTerminalOutcomeSchema.safeParse({
+        state: 'suppressed',
+        receipt: null,
+      }).success,
+    ).toBe(false);
+    const outcome = {
+      state: 'suppressed',
+      receipt: null,
+      admissionDecision: SALES_SUPPRESSED_BEFORE_SEND,
+    } as const;
+    expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+      false,
+    );
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await db
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(mail.id)
+      .run();
+    expect(await inbox.lease()).toEqual([]);
+    expect(
+      await inbox.reconcileDelivery(mail.id, crypto.randomUUID(), outcome),
+    ).toBe(false);
+    expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+      true,
+    );
+    const read = () =>
+      db
+        .prepare(
+          'SELECT state,provider_receipt,updated_at FROM sales_outbox WHERE id=?',
+        )
+        .bind(mail.id)
+        .first();
+    const resolved = await read();
+    expect(resolved).toMatchObject({
+      state: 'suppressed',
+      provider_receipt: null,
+    });
+    expect(await inbox.reconcileDelivery(mail.id, mail.lease, outcome)).toBe(
+      true,
+    );
+    expect(
+      await inbox.reconcileDelivery(mail.id, mail.lease, {
+        state: 'suppressed',
+        receipt: 'E_RECIPIENT_SUPPRESSED',
+      }),
+    ).toBe(false);
+    expect(await read()).toEqual(resolved);
+    expect(await inbox.lease()).toEqual([]);
+  });
   it('does not infer a prior Sales claim when its legacy lease identity is absent', async () => {
     const page = await live();
     await inbox.intake({ ...input(), observedRevision: page.revision }, page);

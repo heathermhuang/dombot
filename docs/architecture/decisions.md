@@ -1919,3 +1919,18 @@ timestamp and conflicting evidence is declined.
 Control migration `0033` widens the due index for known
 terminal receipts. Earlier gateway queries continue to use
 the same index within their supported outcome scope.
+
+## A156. Known unsent Sales attempts carry explicit gateway evidence
+
+When the final gateway admission declines a claimed send, the
+control ledger records a pre-send suppression decision and an
+empty provider receipt. A signed terminal replay matches the
+original tenant claim. Immediate acknowledgement and delayed
+recovery use the same exact evidence.
+
+Control migration `0034` allows this separate evidence in the
+existing due queue. Earlier gateway versions can still query
+the index within their provider receipt scope. Migration leaves
+historical suppressed rows with empty receipts unclassified.
+The tenant matches the retained claim, terminal state and empty
+provider receipt when it receives the same evidence again.

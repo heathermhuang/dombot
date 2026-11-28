@@ -33,9 +33,16 @@ const failed = z.strictObject({
   state: z.literal('failed'),
   receipt: salesFailureCodeSchema,
 });
-export const salesTerminalOutcomeSchema = z.discriminatedUnion('state', [
+export const SALES_SUPPRESSED_BEFORE_SEND = 'suppressed-before-send';
+export const salesGatewaySuppressionSchema = z.strictObject({
+  state: z.literal('suppressed'),
+  receipt: z.null(),
+  admissionDecision: z.literal(SALES_SUPPRESSED_BEFORE_SEND),
+});
+export const salesTerminalOutcomeSchema = z.union([
   suppressed,
   failed,
+  salesGatewaySuppressionSchema,
 ]);
 export const salesRecoverableOutcomeSchema = z.discriminatedUnion('state', [
   z.strictObject({
@@ -52,6 +59,8 @@ export const salesRecoverableOutcomeSchema = z.discriminatedUnion('state', [
 export type SalesRecoverableOutcome = z.infer<
   typeof salesRecoverableOutcomeSchema
 >;
+export type SalesClaimOutcome =
+  SalesRecoverableOutcome | z.infer<typeof salesGatewaySuppressionSchema>;
 
 export function salesProviderFailure(
   error: unknown,

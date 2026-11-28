@@ -91,6 +91,12 @@ extends the queue to definitive provider suppression and rejection.
 Tenant engine `.152` recovers these outcomes on the original claim
 and preserves the terminal state.
 
+Control migration `0034_sales_unsent_reconciliation.sql` records
+gateway suppression separately from provider receipts. Tenant
+engine `.153` reconciles that evidence against the original
+claimed attempt. Older suppressed rows with empty receipts
+remain unclassified.
+
 Optional sending needs explicit daily/monthly allowance and shared-campaign
 headroom. Existing campaign IDs/counters, provider ceilings and authentication/
 conversation controls are retained. A denied atomic budget reservation does not

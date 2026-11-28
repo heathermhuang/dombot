@@ -5,9 +5,11 @@ import {
 import { z } from 'zod';
 import {
   SALES_RATE_LIMIT_RETRY_MS,
+  SALES_SUPPRESSED_BEFORE_SEND,
+  salesGatewaySuppressionSchema,
   salesRecoverableOutcomeSchema,
   salesProviderFailure,
-  type SalesRecoverableOutcome,
+  type SalesClaimOutcome,
 } from '../shared/sales-delivery-outcome';
 import { reserveCampaignEmail } from './email-campaign';
 import { createHash } from 'node:crypto';
@@ -128,8 +130,9 @@ type RecoverableSalesReceipt = {
   attempt_key: string;
   workspace_id: string;
   outbox_id: string;
-  state: SalesRecoverableOutcome['state'];
-  provider_receipt: string;
+  state: string;
+  provider_receipt: string | null;
+  admission_decision: string | null;
 };
 
 async function recordSalesAcknowledgement(
@@ -140,7 +143,8 @@ async function recordSalesAcknowledgement(
   await env.CONTROL_DB.prepare(
     `UPDATE sales_delivery_receipts SET ack_state=?,ack_due_at=?
      WHERE attempt_key=? AND workspace_id=? AND outbox_id=? AND state=?
-       AND provider_receipt=? AND (ack_state='pending' OR ack_state IS NULL)`,
+       AND provider_receipt IS ? AND admission_decision IS ?
+       AND (ack_state='pending' OR ack_state IS NULL)`,
   )
     .bind(
       state,
@@ -150,23 +154,60 @@ async function recordSalesAcknowledgement(
       receipt.outbox_id,
       receipt.state,
       receipt.provider_receipt,
+      receipt.admission_decision,
     )
     .run();
+}
+
+async function replaySalesOutcome(
+  env: HostedEnv,
+  row: RecoverableSalesReceipt,
+  lease: string,
+  outcome: SalesClaimOutcome,
+) {
+  try {
+    const terminal =
+      outcome.state === 'failed' || outcome.state === 'suppressed';
+    const response = await salesInternal(
+      env,
+      row.workspace_id,
+      terminal ? 'reconcile-terminal' : `reconcile-${outcome.state}`,
+      {
+        id: row.outbox_id,
+        lease,
+        ...(terminal ? { outcome } : { receipt: outcome.receipt }),
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Error('Sales receipt reconciliation unavailable.');
+    }
+    const { ok } = z.object({ ok: z.boolean() }).parse(await response.json());
+    await recordSalesAcknowledgement(
+      env,
+      row,
+      ok ? 'acknowledged' : 'rejected',
+    );
+  } catch (error) {
+    await recordSalesAcknowledgement(env, row, 'pending');
+    throw error;
+  }
 }
 
 async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
   // Allow gateways with optional Sales disabled to run before the Sales migration.
   if (
     !(await env.CONTROL_DB.prepare(
-      "SELECT 1 FROM sqlite_master WHERE type='index' AND name='sales_delivery_receipts_ack_due'",
+      "SELECT 1 FROM pragma_table_info('sales_delivery_receipts') WHERE name='admission_decision'",
     ).first())
   )
     return false;
   const receipts = await env.CONTROL_DB.prepare(
-    `SELECT a.attempt_key,a.workspace_id,a.outbox_id,a.state,a.provider_receipt
+    `SELECT a.attempt_key,a.workspace_id,a.outbox_id,a.state,a.provider_receipt,a.admission_decision
      FROM sales_delivery_receipts a INDEXED BY sales_delivery_receipts_ack_due
      JOIN workspaces w ON w.id=a.workspace_id
-     WHERE a.state IN ('accepted','retryable','failed','suppressed') AND a.provider_receipt IS NOT NULL
+     WHERE a.state IN ('accepted','retryable','failed','suppressed')
+       AND (a.provider_receipt IS NOT NULL OR a.admission_decision IS NOT NULL)
        AND (a.ack_state='pending' OR a.ack_state IS NULL)
        AND COALESCE(a.ack_due_at,a.updated_at)<=? AND w.enabled=1
        AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
@@ -181,10 +222,14 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
       .string()
       .uuid()
       .safeParse(row.attempt_key.slice(prefix.length));
-    const outcome = salesRecoverableOutcomeSchema.safeParse({
-      state: row.state,
-      receipt: row.provider_receipt,
-    });
+    const proof = { state: row.state, receipt: row.provider_receipt };
+    const outcome =
+      row.admission_decision === null
+        ? salesRecoverableOutcomeSchema.safeParse(proof)
+        : salesGatewaySuppressionSchema.safeParse({
+            ...proof,
+            admissionDecision: row.admission_decision,
+          });
     if (
       !row.attempt_key.startsWith(prefix) ||
       !lease.success ||
@@ -194,32 +239,8 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
       continue;
     }
     try {
-      const terminal =
-        outcome.data.state === 'failed' || outcome.data.state === 'suppressed';
-      const response = await salesInternal(
-        env,
-        row.workspace_id,
-        terminal ? 'reconcile-terminal' : `reconcile-${outcome.data.state}`,
-        {
-          id: row.outbox_id,
-          lease: lease.data,
-          ...(terminal
-            ? { outcome: outcome.data }
-            : { receipt: outcome.data.receipt }),
-        },
-      );
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw Error('Sales receipt reconciliation unavailable.');
-      }
-      const { ok } = z.object({ ok: z.boolean() }).parse(await response.json());
-      await recordSalesAcknowledgement(
-        env,
-        row,
-        ok ? 'acknowledged' : 'rejected',
-      );
+      await replaySalesOutcome(env, row, lease.data, outcome.data);
     } catch {
-      await recordSalesAcknowledgement(env, row, 'pending');
       failed = true;
     }
   }
@@ -313,7 +334,8 @@ export async function drainSalesWorkspace(
     }
     let state: 'accepted' | 'retryable' | 'unknown' | 'suppressed' | 'failed' =
         'unknown',
-      receipt: string | null = null;
+      receipt: string | null = null,
+      admissionDecision: typeof SALES_SUPPRESSED_BEFORE_SEND | null = null;
     const attempt = `${workspace}:${item.id}:${item.lease}`;
     const base = `${env.CANONICAL_ORIGIN}/w/${workspace}/`;
     if (!item.mail.url.startsWith(base)) {
@@ -380,6 +402,7 @@ export async function drainSalesWorkspace(
       );
       if (!current || !salesMailReady(env)) {
         state = 'suppressed';
+        admissionDecision = SALES_SUPPRESSED_BEFORE_SEND;
       } else {
         try {
           const content = renderSalesEmail(item.mail, item.kind, {
@@ -414,22 +437,41 @@ export async function drainSalesWorkspace(
         }
       }
       const now = Date.now();
-      const pending = salesRecoverableOutcomeSchema.safeParse({
-        state,
-        receipt,
-      }).success;
+      const pending =
+        admissionDecision !== null ||
+        salesRecoverableOutcomeSchema.safeParse({
+          state,
+          receipt,
+        }).success;
       await env.CONTROL_DB.prepare(
-        'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,updated_at=?,ack_state=?,ack_due_at=? WHERE attempt_key=?',
+        'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,admission_decision=?,updated_at=?,ack_state=?,ack_due_at=? WHERE attempt_key=?',
       )
         .bind(
           state,
           receipt,
+          admissionDecision,
           now,
           pending ? 'pending' : null,
           pending ? now : null,
           attempt,
         )
         .run();
+    }
+    const persisted = {
+      attempt_key: attempt,
+      workspace_id: workspace,
+      outbox_id: item.id,
+      state,
+      provider_receipt: receipt,
+      admission_decision: admissionDecision,
+    };
+    if (admissionDecision) {
+      await replaySalesOutcome(env, persisted, item.lease, {
+        state: 'suppressed',
+        receipt: null,
+        admissionDecision,
+      });
+      continue;
     }
     const acknowledgement = await salesInternal(env, workspace, 'ack', {
       id: item.id,
@@ -444,17 +486,7 @@ export async function drainSalesWorkspace(
         .object({ ok: z.boolean() })
         .safeParse(await acknowledgement.json());
       if (ok.success && ok.data.ok)
-        await recordSalesAcknowledgement(
-          env,
-          {
-            attempt_key: attempt,
-            workspace_id: workspace,
-            outbox_id: item.id,
-            state: known.data.state,
-            provider_receipt: known.data.receipt,
-          },
-          'acknowledged',
-        );
+        await recordSalesAcknowledgement(env, persisted, 'acknowledged');
     } else {
       await acknowledgement.body?.cancel();
     }

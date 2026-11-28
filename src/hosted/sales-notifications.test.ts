@@ -24,6 +24,7 @@ import { createSalesInternalRoutes } from '../worker/sales-internal';
 import { SalesStore, readPublicSale } from '../worker/sales-store';
 import { SalesInquiryStore } from '../worker/sales-inquiry-store';
 import { emptySale } from '../shared/hosted-sales';
+import { SALES_SUPPRESSED_BEFORE_SEND } from '../shared/sales-delivery-outcome';
 
 let mf: Miniflare,
   db: D1Database,
@@ -279,7 +280,17 @@ it.each([
     expect(sends).toBe(expected === 'accepted' ? 1 : 0);
     const receipt = expected === 'accepted' ? 'mock-provider-receipt' : null;
     expect(acks).toEqual([
-      { id: outbox, lease, state: expected, receipt, retryAfter: 60_000 },
+      expected === 'accepted'
+        ? { id: outbox, lease, state: expected, receipt, retryAfter: 60_000 }
+        : {
+            id: outbox,
+            lease,
+            outcome: {
+              state: 'suppressed',
+              receipt: null,
+              admissionDecision: SALES_SUPPRESSED_BEFORE_SEND,
+            },
+          },
     ]);
     expect(
       await db
@@ -296,8 +307,9 @@ it.each([
   ['retryable', 'E_RATE_LIMIT_EXCEEDED', 'reconcile-retryable'],
   ['suppressed', 'E_RECIPIENT_SUPPRESSED', 'reconcile-terminal'],
   ['failed', 'E_VALIDATION_ERROR', 'reconcile-terminal'],
+  ['suppressed', null, 'reconcile-terminal'],
 ] as const)(
-  'reconciles a saved Sales %s outcome after acknowledgement loss and lease expiry',
+  'reconciles a saved Sales %s outcome with receipt %s after acknowledgement loss and lease expiry',
   async (state, providerReceipt, recoveryPath) => {
     const e = await verified();
     await tenantDb.batch(
@@ -305,7 +317,8 @@ it.each([
         (table) => tenantDb.prepare(`DELETE FROM ${table}`),
       ),
     );
-    if (state !== 'accepted')
+    const gatewaySuppression = providerReceipt === null;
+    if (state !== 'accepted' && !gatewaySuppression)
       e.SALES_EMAIL = {
         send: async () => {
           sends++;
@@ -355,35 +368,77 @@ it.each([
       },
       page,
     );
+    if (gatewaySuppression) {
+      const [verification] = await inbox.lease();
+      expect(await inbox.claim(verification.id, verification.lease)).toBe(true);
+      await inbox.ack(
+        verification.id,
+        verification.lease,
+        'accepted',
+        'fixture-verification-receipt',
+      );
+      await inbox.confirm(verification.mail.url.split('/').at(-1)!);
+      e.NOTIFICATION_POLICY_ENABLED = 'true';
+    }
+    const mailId = await tenantDb
+      .prepare('SELECT id FROM sales_outbox WHERE kind=?')
+      .bind(gatewaySuppression ? 'seller-alert' : 'verification')
+      .first('id');
+    expect(mailId).toBeTypeOf('string');
     let recoveryReady = false;
     const requests: string[] = [];
     e.WORKSPACE_0 = {
       fetch: async (request: Request) => {
         const path = new URL(request.url).pathname.split('/').at(-1)!;
         requests.push(path);
+        if (gatewaySuppression && path === 'claim')
+          await db
+            .prepare(
+              'INSERT INTO notification_preferences(workspace_id,email_hash,revision,preferences,updated_at) VALUES(?,?,?,?,?)',
+            )
+            .bind(
+              workspace,
+              recipientEmailHash(e, 'seller@example.com'),
+              crypto.randomUUID(),
+              JSON.stringify({ ...notificationDefaults, inquiryEmails: false }),
+              Date.now(),
+            )
+            .run();
         if (path === 'ack') return new Response(null, { status: 503 });
         if (path === recoveryPath && !recoveryReady)
           return new Response(null, { status: 404 });
         return tenant.fetch(request, tenantEnv);
       },
     } as Fetcher;
-    await drainSalesWorkspace(e, workspace);
+    if (gatewaySuppression)
+      await expect(drainSalesWorkspace(e, workspace)).rejects.toThrow(
+        'Sales receipt reconciliation unavailable.',
+      );
+    else await drainSalesWorkspace(e, workspace);
     const control = () =>
       db
         .prepare(
-          'SELECT state,provider_receipt,ack_state,ack_due_at FROM sales_delivery_receipts',
+          'SELECT state,provider_receipt,admission_decision,ack_state,ack_due_at FROM sales_delivery_receipts WHERE outbox_id=?',
         )
+        .bind(mailId)
         .first();
     const delivery = () =>
       tenantDb
-        .prepare('SELECT state,provider_receipt FROM sales_outbox')
+        .prepare('SELECT state,provider_receipt FROM sales_outbox WHERE id=?')
+        .bind(mailId)
         .first();
     expect(await control()).toMatchObject({
       state,
       provider_receipt: providerReceipt,
+      admission_decision: gatewaySuppression
+        ? SALES_SUPPRESSED_BEFORE_SEND
+        : null,
       ack_state: 'pending',
     });
-    await tenantDb.prepare('UPDATE sales_outbox SET lease_expires_at=0').run();
+    await tenantDb
+      .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+      .bind(mailId)
+      .run();
     expect(await inbox.lease()).toEqual([]);
     expect(await delivery()).toEqual({
       state: 'unknown',
@@ -392,17 +447,39 @@ it.each([
 
     e.SALES_MAIL_ENABLED = 'false';
     tenantEnv.SALES_MAIL_ENABLED = 'false';
+    const legacyAttempt = crypto.randomUUID();
+    if (gatewaySuppression)
+      await db
+        .prepare(
+          "INSERT INTO sales_delivery_receipts(attempt_key,workspace_id,outbox_id,state,created_at,updated_at) VALUES(?,?,?,'suppressed',1,1)",
+        )
+        .bind(legacyAttempt, workspace, crypto.randomUUID())
+        .run();
+    await db
+      .prepare(
+        'UPDATE sales_delivery_receipts SET ack_due_at=0 WHERE outbox_id=?',
+      )
+      .bind(mailId)
+      .run();
     await expect(drainSales(e)).rejects.toThrow(
       'Some inquiry dispatchers need attention.',
     );
     expect(await control()).toMatchObject({ ack_state: 'pending' });
     expect(
       await db
-        .prepare('SELECT ack_due_at FROM sales_delivery_receipts')
+        .prepare(
+          'SELECT ack_due_at FROM sales_delivery_receipts WHERE outbox_id=?',
+        )
+        .bind(mailId)
         .first('ack_due_at'),
     ).toBeGreaterThan(Date.now());
     recoveryReady = true;
-    await db.prepare('UPDATE sales_delivery_receipts SET ack_due_at=0').run();
+    await db
+      .prepare(
+        'UPDATE sales_delivery_receipts SET ack_due_at=0 WHERE outbox_id=?',
+      )
+      .bind(mailId)
+      .run();
     await drainSales(e);
     await drainSales(e);
 
@@ -413,15 +490,27 @@ it.each([
     expect(await control()).toEqual({
       state,
       provider_receipt: providerReceipt,
+      admission_decision: gatewaySuppression
+        ? SALES_SUPPRESSED_BEFORE_SEND
+        : null,
       ack_state: 'acknowledged',
       ack_due_at: null,
     });
-    expect(sends).toBe(1);
+    expect(sends).toBe(gatewaySuppression ? 0 : 1);
+    if (gatewaySuppression)
+      expect(
+        await db
+          .prepare(
+            'SELECT ack_state FROM sales_delivery_receipts WHERE attempt_key=?',
+          )
+          .bind(legacyAttempt)
+          .first(),
+      ).toEqual({ ack_state: null });
     expect(requests).toEqual([
       'due',
       'lease',
       'claim',
-      'ack',
+      gatewaySuppression ? recoveryPath : 'ack',
       recoveryPath,
       recoveryPath,
     ]);

@@ -2,7 +2,7 @@ import { SQLITE_NOW_MS } from './storage/sqlite-clock';
 import {
   SALES_RATE_LIMIT_RETRY_MS,
   salesRecoverableOutcomeSchema,
-  type SalesRecoverableOutcome,
+  type SalesClaimOutcome,
 } from '../shared/sales-delivery-outcome';
 import { encodeHex } from '../shared/hex';
 import {
@@ -1309,11 +1309,11 @@ export class SalesInquiryStore {
         'This delivery lease expired or belongs to another worker.',
       );
   }
-  /** A saved provider outcome can resolve only its exact prior send claim. */
+  /** A saved outcome can resolve only its exact prior send claim. */
   async reconcileDelivery(
     id: string,
     lease: string,
-    outcome: SalesRecoverableOutcome,
+    outcome: SalesClaimOutcome,
   ): Promise<boolean> {
     const retry = outcome.state === 'retryable';
     const row = retry
@@ -1354,7 +1354,7 @@ export class SalesInquiryStore {
         .prepare(
           `SELECT id FROM sales_outbox WHERE ${claimedOutboxAttempt}
          AND ${retry ? "state IN ('retryable','failed','suppressed')" : 'state=?'}
-         AND provider_receipt=?`,
+         AND provider_receipt IS ?`,
         )
         .bind(id, lease, ...(retry ? [] : [outcome.state]), outcome.receipt),
     ]);

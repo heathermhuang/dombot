@@ -577,3 +577,8 @@ The Sales delivery outcome contract also owns definitive
 provider rejection codes. The tenant uses one exact-claim
 reconciliation transition across acceptance, retry and
 terminal receipt recovery.
+
+The gateway Sales ledger also owns explicit pre-send
+suppression evidence. Terminal recovery checks the original
+claimed attempt and preserves empty provider receipts for
+known unsent results.
