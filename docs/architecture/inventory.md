@@ -567,3 +567,8 @@ outbox attempt identity in its own final admission.
 The Sales store retains the exact claimed lease for late
 acceptance recovery. The gateway delivery ledger owns the
 provider receipt and its pending tenant acknowledgement.
+
+The shared Sales delivery outcome contract owns recoverable
+rate-limit codes and retry delay. The tenant owns the current
+lead, recipient and exact access-link checks for both retry
+recovery and send claims.

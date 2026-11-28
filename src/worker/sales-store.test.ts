@@ -1324,6 +1324,128 @@ describe('durable inquiry and outbox', () => {
       lease_expires_at: null,
     });
   });
+  it.each([
+    ['current link', 'retryable'],
+    ['replaced link', 'suppressed'],
+    ['short-lived link', 'suppressed'],
+    ['exhausted attempts', 'failed'],
+  ] as const)(
+    'reconciles an explicit rate-limit with %s as %s',
+    async (condition, state) => {
+      const page = await live();
+      const inquiry = await inbox.intake(
+        { ...input(), observedRevision: page.revision },
+        page,
+      );
+      const [mail] = await inbox.lease();
+      const code = 'E_RATE_LIMIT_EXCEEDED';
+      expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
+        false,
+      );
+      expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+      await db
+        .prepare('UPDATE sales_outbox SET lease_expires_at=0 WHERE id=?')
+        .bind(mail.id)
+        .run();
+      expect(await inbox.lease()).toEqual([]);
+      if (condition === 'replaced link') await inbox.freshLink(inquiry.id);
+      else if (condition === 'short-lived link')
+        await db
+          .prepare(
+            `UPDATE sales_tokens SET expires_at=${SQLITE_NOW_MS}+30_000 WHERE lead_id=? AND purpose='verify'`,
+          )
+          .bind(inquiry.id)
+          .run();
+      else if (condition === 'exhausted attempts')
+        await db
+          .prepare('UPDATE sales_outbox SET attempts=5 WHERE id=?')
+          .bind(mail.id)
+          .run();
+      expect(
+        await inbox.reconcileRateLimit(mail.id, crypto.randomUUID(), code),
+      ).toBe(false);
+      expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
+        true,
+      );
+      const read = () =>
+        db
+          .prepare(
+            'SELECT state,provider_receipt,due_at,updated_at FROM sales_outbox WHERE id=?',
+          )
+          .bind(mail.id)
+          .first<{
+            state: string;
+            provider_receipt: string;
+            due_at: number;
+            updated_at: number;
+          }>();
+      const resolved = (await read())!;
+      expect(resolved).toMatchObject({ state, provider_receipt: code });
+      expect(resolved.due_at - resolved.updated_at).toBe(3600_000);
+      expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
+        true,
+      );
+      expect(
+        await inbox.reconcileRateLimit(
+          mail.id,
+          mail.lease,
+          'E_DAILY_LIMIT_EXCEEDED',
+        ),
+      ).toBe(false);
+      expect(await read()).toEqual(resolved);
+      if (condition === 'current link') {
+        expect(await inbox.lease()).toEqual([]);
+        await db
+          .prepare('UPDATE sales_outbox SET due_at=0 WHERE id=?')
+          .bind(mail.id)
+          .run();
+        const [retry] = await inbox.lease();
+        expect(retry.id).toBe(mail.id);
+        expect(retry.lease).not.toBe(mail.lease);
+        expect(await inbox.reconcileRateLimit(mail.id, mail.lease, code)).toBe(
+          false,
+        );
+        await db
+          .prepare(
+            "UPDATE sales_tokens SET expires_at=0 WHERE lead_id=? AND purpose='verify'",
+          )
+          .bind(inquiry.id)
+          .run();
+        expect(await inbox.claim(retry.id, retry.lease)).toBe(false);
+      }
+    },
+  );
+  it('recognizes rate-limit acknowledgement applied under the original live lease', async () => {
+    const page = await live();
+    await inbox.intake({ ...input(), observedRevision: page.revision }, page);
+    const [mail] = await inbox.lease();
+    expect(await inbox.claim(mail.id, mail.lease)).toBe(true);
+    await inbox.ack(
+      mail.id,
+      mail.lease,
+      'retryable',
+      'E_DAILY_LIMIT_EXCEEDED',
+      3600_000,
+    );
+    const read = () =>
+      db
+        .prepare('SELECT state,lease_token,due_at FROM sales_outbox WHERE id=?')
+        .bind(mail.id)
+        .first();
+    const previous = await read();
+    expect(previous).toMatchObject({
+      state: 'retryable',
+      lease_token: mail.lease,
+    });
+    expect(
+      await inbox.reconcileRateLimit(
+        mail.id,
+        mail.lease,
+        'E_DAILY_LIMIT_EXCEEDED',
+      ),
+    ).toBe(true);
+    expect(await read()).toEqual(previous);
+  });
   it('does not infer a prior Sales claim when its legacy lease identity is absent', async () => {
     const page = await live();
     await inbox.intake({ ...input(), observedRevision: page.revision }, page);

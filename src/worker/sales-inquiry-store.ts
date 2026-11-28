@@ -1,4 +1,9 @@
 import { SQLITE_NOW_MS } from './storage/sqlite-clock';
+import {
+  SALES_RATE_LIMIT_RETRY_MS,
+  salesRateLimitCodeSchema,
+  type SalesRateLimitCode,
+} from '../shared/sales-delivery-outcome';
 import { encodeHex } from '../shared/hex';
 import {
   buyerDetailsSchema,
@@ -82,6 +87,17 @@ type InquiryInput = SaleInquiry | UnlistedInquiry;
 const inquiryScope = (input: InquiryInput, listing: string | null) =>
   listing ?? ('domain' in input ? 'unlisted-domain' : '');
 const liveOutboxLease = `sales_outbox.id=? AND sales_outbox.state='leased' AND sales_outbox.lease_token=? AND sales_outbox.lease_expires_at>${SQLITE_NOW_MS}`;
+const claimedOutboxAttempt =
+  'id=? AND lease_token=? AND claimed_at IS NOT NULL';
+const salesOutboxSendAuthorization = `EXISTS(
+    SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam'
+      AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired'))
+        OR (sales_outbox.kind IN ('seller-alert','buyer-reply') AND l.verification='verified')))
+  AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})
+  AND (sales_outbox.kind='seller-alert' OR EXISTS(
+    SELECT 1 FROM sales_tokens t WHERE t.token_hash=? AND t.lead_id=sales_outbox.lead_id
+      AND t.purpose=CASE WHEN sales_outbox.kind='verification' THEN 'verify' ELSE 'thread' END
+      AND t.revoked_at IS NULL AND t.consumed_at IS NULL AND t.expires_at>${SQLITE_NOW_MS}+?))`;
 export class SalesInquiryStore {
   constructor(
     readonly sales: SalesStore,
@@ -1046,6 +1062,20 @@ export class SalesInquiryStore {
         : null,
     });
   }
+  private async outboxSendIdentity(sealed: string) {
+    const mail = await this.sales.open(sealed, mailSchema);
+    const rawLink = new URL(mail.url).pathname.match(
+      /\/(?:i|t)\/([A-Za-z0-9_-]{43})$/,
+    )?.[1];
+    const recipientHash = mail.recipient
+      ? await this.sales.hash('suppression-email', mail.recipient)
+      : '';
+    return {
+      recipientHash,
+      linkHash: rawLink ? await tokenHash(rawLink) : null,
+    };
+  }
+
   /** A cached lease is not permission to send. Claim once at the send boundary. */
   async claim(
     id: string,
@@ -1059,10 +1089,9 @@ export class SalesInquiryStore {
       .bind(id, lease)
       .first<{ sealed: string; lead_id: string; kind: string }>();
     if (!row) return false;
-    const mail = await this.sales.open(row.sealed, mailSchema);
-    const recipientHash = mail.recipient
-      ? await this.sales.hash('suppression-email', mail.recipient)
-      : '';
+    const { recipientHash, linkHash } = await this.outboxSendIdentity(
+      row.sealed,
+    );
     if (emailRelay) {
       const expectedKind =
         emailRelay.purpose === 'email-owner' ? 'seller-alert' : 'buyer-reply';
@@ -1077,15 +1106,16 @@ export class SalesInquiryStore {
       try {
         await this.sales.atomic([
           ...this.sales.guard(
-            `EXISTS(SELECT 1 FROM sales_outbox JOIN sales_leads l ON l.id=sales_outbox.lead_id
-               WHERE ${liveOutboxLease} AND sales_outbox.claimed_at IS NULL AND l.verification='verified' AND l.status!='spam')
-             AND ?>${SQLITE_NOW_MS}
-             AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})`,
+            `EXISTS(SELECT 1 FROM sales_outbox WHERE ${liveOutboxLease} AND sales_outbox.claimed_at IS NULL
+               AND ${salesOutboxSendAuthorization})
+             AND ?>${SQLITE_NOW_MS}`,
             [
               id,
               lease,
-              emailRelay.expiresAt,
               await this.sales.hash('suppression-email', lead.payload.email),
+              linkHash,
+              0,
+              emailRelay.expiresAt,
             ],
           ),
           this.db
@@ -1120,13 +1150,10 @@ export class SalesInquiryStore {
       .prepare(
         `UPDATE sales_outbox SET claimed_at=${SQLITE_NOW_MS},updated_at=${SQLITE_NOW_MS}
          WHERE ${liveOutboxLease} AND claimed_at IS NULL
-           AND EXISTS(SELECT 1 FROM sales_leads l WHERE l.id=sales_outbox.lead_id AND l.status!='spam'
-             AND ((sales_outbox.kind='verification' AND l.verification IN ('pending','expired'))
-               OR (sales_outbox.kind IN ('seller-alert','buyer-reply') AND l.verification='verified')))
-           AND NOT EXISTS(SELECT 1 FROM sales_suppression WHERE email_hash=? AND expires_at>${SQLITE_NOW_MS})
+           AND ${salesOutboxSendAuthorization}
          RETURNING id`,
       )
-      .bind(id, lease, recipientHash)
+      .bind(id, lease, recipientHash, linkHash, 0)
       .first();
     return !!granted;
   }
@@ -1257,17 +1284,21 @@ export class SalesInquiryStore {
         'DELIVERY_INVALID',
         'Invalid delivery acknowledgement.',
       );
+    const retainAttempt =
+      state === 'accepted' ||
+      (state === 'retryable' &&
+        salesRateLimitCodeSchema.safeParse(receipt).success);
     const r = await this.db
       .prepare(
         `UPDATE sales_outbox SET state=CASE WHEN ?='retryable' AND attempts>=5 THEN 'failed' ELSE ? END,
-           lease_token=CASE WHEN ?='accepted' AND claimed_at IS NOT NULL THEN lease_token ELSE NULL END,
+           lease_token=CASE WHEN ?=1 AND claimed_at IS NOT NULL THEN lease_token ELSE NULL END,
            lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
          WHERE ${liveOutboxLease} RETURNING id`,
       )
       .bind(
         state,
         state,
-        state,
+        retainAttempt ? 1 : 0,
         receipt,
         Math.max(60_000, retryAfter),
         id,
@@ -1285,19 +1316,60 @@ export class SalesInquiryStore {
     lease: string,
     receipt: string,
   ): Promise<boolean> {
-    const claimedAttempt = 'id=? AND lease_token=? AND claimed_at IS NOT NULL';
     const [recorded, existing] = await this.db.batch<{ id: string }>([
       this.db
         .prepare(
           `UPDATE sales_outbox SET state='accepted',lease_expires_at=NULL,provider_receipt=?,updated_at=${SQLITE_NOW_MS}
-         WHERE ${claimedAttempt} AND state IN ('leased','unknown') RETURNING id`,
+         WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown') RETURNING id`,
         )
         .bind(receipt, id, lease),
       this.db
         .prepare(
-          `SELECT id FROM sales_outbox WHERE ${claimedAttempt} AND state='accepted' AND provider_receipt=?`,
+          `SELECT id FROM sales_outbox WHERE ${claimedOutboxAttempt} AND state='accepted' AND provider_receipt=?`,
         )
         .bind(id, lease, receipt),
+    ]);
+    return Boolean(recorded.results[0] || existing.results[0]);
+  }
+  async reconcileRateLimit(
+    id: string,
+    lease: string,
+    code: SalesRateLimitCode,
+  ): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT sealed FROM sales_outbox WHERE ${claimedOutboxAttempt}`)
+      .bind(id, lease)
+      .first<{ sealed: string }>();
+    if (!row) return false;
+    const { recipientHash, linkHash } = await this.outboxSendIdentity(
+      row.sealed,
+    );
+    const [recorded, existing] = await this.db.batch<{ id: string }>([
+      this.db
+        .prepare(
+          `UPDATE sales_outbox SET state=CASE
+           WHEN attempts>=5 THEN 'failed'
+           WHEN ${salesOutboxSendAuthorization} THEN 'retryable'
+           ELSE 'suppressed' END,
+           lease_expires_at=NULL,provider_receipt=?,due_at=${SQLITE_NOW_MS}+?,updated_at=${SQLITE_NOW_MS}
+         WHERE ${claimedOutboxAttempt} AND state IN ('leased','unknown') AND sealed=? RETURNING id`,
+        )
+        .bind(
+          recipientHash,
+          linkHash,
+          SALES_RATE_LIMIT_RETRY_MS,
+          code,
+          SALES_RATE_LIMIT_RETRY_MS,
+          id,
+          lease,
+          row.sealed,
+        ),
+      this.db
+        .prepare(
+          `SELECT id FROM sales_outbox WHERE ${claimedOutboxAttempt}
+         AND state IN ('retryable','failed','suppressed') AND provider_receipt=?`,
+        )
+        .bind(id, lease, code),
     ]);
     return Boolean(recorded.results[0] || existing.results[0]);
   }

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
+import { salesRateLimitCodeSchema } from '../shared/sales-delivery-outcome';
 import { verifyGatewayRequest } from '../shared/gateway-proof';
 import { deliveryStateSchema } from '../shared/hosted-sales';
 import { SalesStore } from './sales-store';
@@ -168,6 +169,21 @@ export function createSalesInternalRoutes() {
       ok: await (
         await inbox(c.env)
       ).reconcileAccepted(v.id, v.lease, v.receipt),
+    });
+  });
+  app.post('/reconcile-retryable', async (c) => {
+    const v = z
+      .object({
+        id: z.string().uuid(),
+        lease: z.string().uuid(),
+        receipt: salesRateLimitCodeSchema,
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json({
+      ok: await (
+        await inbox(c.env)
+      ).reconcileRateLimit(v.id, v.lease, v.receipt),
     });
   });
   return app;

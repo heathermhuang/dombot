@@ -1888,3 +1888,21 @@ backs off. A tenant rejection leaves the provider outcome
 and the rejection in the ledger. Historical rows whose lease
 identity was already erased lack the evidence for automatic
 reconciliation.
+
+## A154. Sales rate-limit recovery requires explicit provider evidence
+
+The gateway and tenant share the two recoverable rate-limit codes
+and the one-hour retry delay. The gateway can replay either an
+acceptance or an explicit rate-limit rejection for the original
+claimed lease. Ordinary acknowledgements still require a current
+lease. Late recovery and exact replay preserve the attempt limit.
+
+Recovery rechecks the lead, recipient suppression and exact buyer
+link, including its validity at the scheduled retry time. Claiming
+the retry checks the same send conditions again. A replaced or
+short-lived link remains suppressed. An ambiguous provider outcome
+stays unknown.
+
+Control migration `0032` extends the due index to retryable
+receipts. Both gateway generations can query the index during
+rollout. The new signed retry route applies the shared code contract.

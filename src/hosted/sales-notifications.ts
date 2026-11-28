@@ -3,6 +3,10 @@ import {
   verifiedWorkspaceRecipient,
 } from './verified-recipient';
 import { z } from 'zod';
+import {
+  SALES_RATE_LIMIT_RETRY_MS,
+  salesRateLimitCodeSchema,
+} from '../shared/sales-delivery-outcome';
 import { reserveCampaignEmail } from './email-campaign';
 import { createHash } from 'node:crypto';
 import { newReplyAddress, relayDisplayName } from './sales-relay-address';
@@ -93,7 +97,7 @@ export async function salesInternal(
     new URL(`/sales-internal/${path}`, env.CANONICAL_ORIGIN),
     {
       method: body === undefined ? 'GET' : 'POST',
-      ...(path === 'reconcile-accepted'
+      ...(path === 'reconcile-accepted' || path === 'reconcile-retryable'
         ? { signal: AbortSignal.timeout(10_000) }
         : {}),
       ...(body === undefined
@@ -118,21 +122,32 @@ export async function salesInternal(
   );
   return workspaceService(env, configured.binding).fetch(r);
 }
-type AcceptedSalesReceipt = {
+type RecoverableSalesReceipt = {
   attempt_key: string;
   workspace_id: string;
   outbox_id: string;
+  state: 'accepted' | 'retryable';
   provider_receipt: string;
 };
 
+function recoverableSalesOutcome(
+  state: string,
+  receipt: string | null,
+): state is RecoverableSalesReceipt['state'] {
+  return state === 'accepted'
+    ? z.string().min(1).max(200).safeParse(receipt).success
+    : state === 'retryable' &&
+        salesRateLimitCodeSchema.safeParse(receipt).success;
+}
+
 async function recordSalesAcknowledgement(
   env: HostedEnv,
-  receipt: AcceptedSalesReceipt,
+  receipt: RecoverableSalesReceipt,
   state: 'pending' | 'acknowledged' | 'rejected',
 ) {
   await env.CONTROL_DB.prepare(
     `UPDATE sales_delivery_receipts SET ack_state=?,ack_due_at=?
-     WHERE attempt_key=? AND workspace_id=? AND outbox_id=? AND state='accepted'
+     WHERE attempt_key=? AND workspace_id=? AND outbox_id=? AND state=?
        AND provider_receipt=? AND (ack_state='pending' OR ack_state IS NULL)`,
   )
     .bind(
@@ -141,6 +156,7 @@ async function recordSalesAcknowledgement(
       receipt.attempt_key,
       receipt.workspace_id,
       receipt.outbox_id,
+      receipt.state,
       receipt.provider_receipt,
     )
     .run();
@@ -155,16 +171,17 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
   )
     return false;
   const receipts = await env.CONTROL_DB.prepare(
-    `SELECT a.attempt_key,a.workspace_id,a.outbox_id,a.provider_receipt
+    `SELECT a.attempt_key,a.workspace_id,a.outbox_id,a.state,a.provider_receipt
      FROM sales_delivery_receipts a INDEXED BY sales_delivery_receipts_ack_due
      JOIN workspaces w ON w.id=a.workspace_id
-     WHERE a.state='accepted' AND a.provider_receipt IS NOT NULL AND (a.ack_state='pending' OR a.ack_state IS NULL)
+     WHERE (a.state='accepted' OR a.state='retryable') AND a.provider_receipt IS NOT NULL
+       AND (a.ack_state='pending' OR a.ack_state IS NULL)
        AND COALESCE(a.ack_due_at,a.updated_at)<=? AND w.enabled=1
        AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
      ORDER BY COALESCE(a.ack_due_at,a.updated_at),a.attempt_key LIMIT 5`,
   )
     .bind(Date.now())
-    .all<AcceptedSalesReceipt>();
+    .all<RecoverableSalesReceipt>();
   let failed = false;
   for (const row of receipts.results) {
     const prefix = `${row.workspace_id}:${row.outbox_id}:`;
@@ -175,7 +192,7 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
     if (
       !row.attempt_key.startsWith(prefix) ||
       !lease.success ||
-      !z.string().min(1).max(200).safeParse(row.provider_receipt).success
+      !recoverableSalesOutcome(row.state, row.provider_receipt)
     ) {
       await recordSalesAcknowledgement(env, row, 'rejected');
       continue;
@@ -184,7 +201,7 @@ async function reconcileSalesReceipts(env: HostedEnv): Promise<boolean> {
       const response = await salesInternal(
         env,
         row.workspace_id,
-        'reconcile-accepted',
+        row.state === 'accepted' ? 'reconcile-accepted' : 'reconcile-retryable',
         {
           id: row.outbox_id,
           lease: lease.data,
@@ -397,7 +414,6 @@ export async function drainSalesWorkspace(
             error && typeof error === 'object' && 'code' in error
               ? error.code
               : null;
-          const temporary = ['E_RATE_LIMIT_EXCEEDED', 'E_DAILY_LIMIT_EXCEEDED'];
           const rejected = [
             'E_VALIDATION_ERROR',
             'E_FIELD_MISSING',
@@ -415,9 +431,9 @@ export async function drainSalesWorkspace(
             'E_HEADERS_TOO_LARGE',
             'E_HEADERS_TOO_MANY',
           ];
-          if (typeof code === 'string' && temporary.includes(code)) {
+          if (salesRateLimitCodeSchema.safeParse(code).success) {
             state = 'retryable';
-            receipt = code;
+            receipt = String(code);
           } else if (code === 'E_RECIPIENT_SUPPRESSED') {
             state = 'suppressed';
             receipt = code;
@@ -428,7 +444,7 @@ export async function drainSalesWorkspace(
         }
       }
       const now = Date.now();
-      const pending = state === 'accepted' && !!receipt;
+      const pending = recoverableSalesOutcome(state, receipt);
       await env.CONTROL_DB.prepare(
         'UPDATE sales_delivery_receipts SET state=?,provider_receipt=?,updated_at=?,ack_state=?,ack_due_at=? WHERE attempt_key=?',
       )
@@ -447,9 +463,13 @@ export async function drainSalesWorkspace(
       lease: item.lease,
       state,
       receipt,
-      retryAfter: state === 'retryable' ? 3600_000 : 60_000,
+      retryAfter: state === 'retryable' ? SALES_RATE_LIMIT_RETRY_MS : 60_000,
     });
-    if (state === 'accepted' && receipt && acknowledgement.ok) {
+    if (
+      receipt &&
+      recoverableSalesOutcome(state, receipt) &&
+      acknowledgement.ok
+    ) {
       const ok = z
         .object({ ok: z.boolean() })
         .safeParse(await acknowledgement.json());
@@ -460,6 +480,7 @@ export async function drainSalesWorkspace(
             attempt_key: attempt,
             workspace_id: workspace,
             outbox_id: item.id,
+            state,
             provider_receipt: receipt,
           },
           'acknowledged',

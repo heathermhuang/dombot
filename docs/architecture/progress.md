@@ -2611,3 +2611,26 @@
 - A distinct explicit rate-limit failure stayed unknown in the
   tenant after acknowledgement loss. The known rejection
   remains in the gateway ledger for the next recovery change.
+
+## Sales rate-limit recovery honors the exact claim and current link
+
+- Accepted receipts and explicit rate-limit rejections share
+  the bounded gateway sweep. The tenant matches the original
+  claim and the known refusal. A retry keeps its one-hour
+  delay and five-attempt cap. An exact replay preserves due time.
+- Recovery and claims use the same lead, suppression and
+  access-link conditions. A replaced or too-short link results
+  in suppression. A link that expires while waiting also
+  blocks the eventual send claim.
+- The 127 Sales tests passed, including both gateway-to-tenant
+  receipt outcomes across acknowledgement loss and expiry.
+  The installed `.151` engine passed 31 public-route and
+  backup tests with one skip. Architecture, typecheck, lint,
+  D1 lineage, engine verification and seven Worker dry-runs
+  passed. The four Web assets match `.150`.
+  SQLite verified that both gateway queries use the updated
+  index in control migration `0032`. There is no tenant migration.
+- Two separate fixtures found that explicit provider
+  suppression and validation rejection still left the tenant
+  unknown after acknowledgement loss. These are the next
+  terminal outcomes to reconcile.
