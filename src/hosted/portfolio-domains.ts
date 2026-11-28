@@ -430,6 +430,32 @@ export class PortfolioDomains {
       .first();
     return result ? operation : null;
   }
+  private async requireCreateOperation(
+    row: PortfolioHostnameRow,
+    operation: string,
+  ) {
+    const current = await this.env.CONTROL_DB.prepare(
+      `SELECT 1 FROM portfolio_hostnames h JOIN workspaces w ON w.id=h.workspace_id
+       WHERE h.hostname=? AND h.workspace_id=? AND h.epoch=? AND h.check_generation=?
+         AND h.operation=? AND h.owner_key=? AND h.plan_revision=?
+         AND h.provider_id IS ? AND h.route_id IS NULL
+         AND h.status NOT IN ('detaching','detached','needs-review') AND ${openHostingWorkspace}
+         AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE c.hostname=h.hostname
+           AND c.workspace_id=h.workspace_id AND c.kind='portfolio' AND c.owner_key=h.owner_key AND c.held=1)`,
+    )
+      .bind(
+        row.hostname,
+        row.workspace_id,
+        row.epoch,
+        row.check_generation,
+        operation,
+        row.owner_key,
+        row.plan_revision,
+        row.provider_id,
+      )
+      .first();
+    if (!current) throw new DomainServiceError('stale');
+  }
   async verify(workspace: string, hostname: string, revision: string) {
     if (
       !portfolioDomainsReady(this.env) ||
@@ -494,7 +520,11 @@ export class PortfolioDomains {
       throw new DomainServiceError('stale');
     try {
       if (!row.provider_id) {
-        const operation = await this.startOperation(row, 'certificate');
+        const operationBinding = row;
+        const operation = await this.startOperation(
+          operationBinding,
+          'certificate',
+        );
         if (!operation) return this.state(workspace);
         let writeStarted = false;
         let resourceReturned = false;
@@ -512,22 +542,28 @@ export class PortfolioDomains {
             (existing.length !== 1 || existing[0].id !== managed?.provider_id)
           )
             throw new DomainServiceError('provider-mismatch');
-          writeStarted = true;
           const provider =
-            existing[0] ?? (await this.provider.createCertificate(hostname));
+            existing[0] ??
+            (await this.provider.createCertificate(hostname, async () => {
+              await this.requireCreateOperation(operationBinding, operation);
+              writeStarted = true;
+            }));
           resourceReturned = true;
-          await this.env.CONTROL_DB.prepare(
-            "UPDATE portfolio_hostnames SET provider_id=?,provider_records=?,operation=NULL,status=CASE WHEN status='detaching' THEN status ELSE 'pending-certificate' END,last_error=NULL,updated_at=? WHERE hostname=? AND epoch=? AND operation=?",
+          const saved = await this.env.CONTROL_DB.prepare(
+            "UPDATE portfolio_hostnames SET provider_id=?,provider_records=?,operation=NULL,status=CASE WHEN status='detaching' THEN status ELSE 'pending-certificate' END,last_error=NULL,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND owner_key=? AND operation=? RETURNING hostname",
           )
             .bind(
               provider.id,
               JSON.stringify(certificateInstructions(provider, hostname)),
               Date.now(),
               hostname,
+              workspace,
               row.epoch,
+              row.owner_key,
               operation,
             )
-            .run();
+            .first();
+          if (!saved) throw new DomainServiceError('stale', true);
           await rememberHostnameProvider(
             this.env.CONTROL_DB,
             hostname,
@@ -581,7 +617,8 @@ export class PortfolioDomains {
         return this.state(workspace);
       }
       if (!row.route_id) {
-        const operation = await this.startOperation(row, 'route');
+        const operationBinding = row;
+        const operation = await this.startOperation(operationBinding, 'route');
         if (!operation) return this.state(workspace);
         let writeStarted = false;
         try {
@@ -591,27 +628,10 @@ export class PortfolioDomains {
             )
           )
             throw new DomainServiceError('provider-mismatch');
-          const current = await this.env.CONTROL_DB.prepare(
-            `SELECT 1 FROM portfolio_hostnames h JOIN workspaces w ON w.id=h.workspace_id
-             WHERE h.hostname=? AND h.workspace_id=? AND h.epoch=? AND h.check_generation=?
-               AND h.operation=? AND h.owner_key=? AND h.provider_id=? AND h.route_id IS NULL
-               AND h.status NOT IN ('detaching','detached','needs-review') AND ${openHostingWorkspace}
-               AND EXISTS(SELECT 1 FROM public_hostname_claims c WHERE c.hostname=h.hostname
-                 AND c.workspace_id=h.workspace_id AND c.kind='portfolio' AND c.owner_key=h.owner_key AND c.held=1)`,
-          )
-            .bind(
-              hostname,
-              workspace,
-              row.epoch,
-              row.check_generation,
-              operation,
-              row.owner_key,
-              row.provider_id,
-            )
-            .first();
-          if (!current) throw new DomainServiceError('stale');
-          writeStarted = true;
-          const route = await this.provider.createRoute(hostname);
+          const route = await this.provider.createRoute(hostname, async () => {
+            await this.requireCreateOperation(operationBinding, operation);
+            writeStarted = true;
+          });
           const saved = await this.env.CONTROL_DB.prepare(
             "UPDATE portfolio_hostnames SET route_id=?,operation=NULL,status=CASE WHEN status='detaching' THEN status ELSE 'pending-routing' END,updated_at=? WHERE hostname=? AND workspace_id=? AND epoch=? AND owner_key=? AND operation=? RETURNING hostname",
           )

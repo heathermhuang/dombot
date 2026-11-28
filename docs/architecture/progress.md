@@ -2228,3 +2228,22 @@
   detached the Portfolio binding and then observed one
   certificate create after revocation. That dispatch handoff
   is the next boundary.
+
+## Portfolio certificate dispatch revalidates its operation
+
+- Certificate and route creation share the same D1 authority
+  check. Certificate creation runs it after the capacity
+  read, immediately before handing off the provider request.
+- Workerd fixtures cover detach and workspace disable during
+  capacity discovery. A known certificate receipt from a
+  submitted request can still be retained on its exact
+  detaching operation so maintenance can remove it.
+- All 172 tests in the six affected hosted suites passed on
+  the final source. Architecture, lint, typecheck, D1 lineage,
+  security, Relay, engine `.139` provenance, and gateway and
+  Lander Worker dry-runs passed. The graph has 723 sources,
+  3,126 edges and no cycles.
+- A separate cleanup probe returned an unstructured certificate
+  lookup 404. Portfolio marked the row detached and released
+  the claim while the fixture's certificate remained present.
+  Provider evidence for certificate removal is next.

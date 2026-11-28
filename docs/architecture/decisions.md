@@ -1625,3 +1625,15 @@ route discovery. An unsent operation can close if authority
 changes. A valid receipt from a request already sent can still
 be stored for the same detaching operation so cleanup can
 remove that exact route.
+
+## A136. Portfolio certificate and route creation share the dispatch fence
+
+Both create paths require the open workspace, held claim, exact
+binding epoch, plan revision, check generation, operation and
+provider checkpoint. Certificate creation runs that check after
+the capacity read, at the last handoff before provider dispatch.
+
+An unsent operation can close when authority changes. A
+confirmed certificate receipt can still be stored for the same
+operation after detach starts, so maintenance can clean up the
+exact retained certificate.

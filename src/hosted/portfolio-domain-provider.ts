@@ -74,7 +74,7 @@ export class PortfolioDomainProvider {
       throw new DomainServiceError('provider-unavailable', method !== 'GET');
     }
   }
-  async call(
+  private async call(
     path: string,
     method = 'GET',
     body?: unknown,
@@ -126,10 +126,14 @@ export class PortfolioDomainProvider {
       hostname,
     );
   }
-  async createCertificate(hostname: string) {
+  async createCertificate(
+    hostname: string,
+    authorizeCreate: () => Promise<void>,
+  ) {
     const count = await this.call('/custom_hostnames?per_page=1');
     if (count.result_info === undefined || count.result_info.total_count >= 100)
       throw new DomainServiceError('capacity');
+    await authorizeCreate();
     try {
       return this.certificate(
         (
@@ -167,10 +171,11 @@ export class PortfolioDomainProvider {
       .max(2000)
       .parse(value);
   }
-  async createRoute(hostname: string) {
+  async createRoute(hostname: string, authorizeCreate: () => Promise<void>) {
     const pattern = hostname + '/*';
     const script = this.env.PORTFOLIO_EDGE_WORKER;
     if (!script) throw new DomainServiceError('not-ready');
+    await authorizeCreate();
     const response = await this.send('/workers/routes', 'POST', {
       pattern,
       script,

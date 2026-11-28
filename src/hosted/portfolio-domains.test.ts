@@ -637,6 +637,93 @@ describe('portfolio custom domains', () => {
     },
   );
 
+  it.each([
+    'detach during capacity discovery',
+    'disable during capacity discovery',
+    'detach during submission',
+  ] as const)('matches certificate create authority for %s', async (phase) => {
+    const configured = env();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const submitted = phase === 'detach during submission';
+    const disabled = phase === 'disable during capacity discovery';
+    const transport: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (
+        url.pathname.endsWith('/custom_hostnames') &&
+        (submitted
+          ? request.method === 'POST'
+          : request.method === 'GET' &&
+            url.searchParams.get('per_page') === '1')
+      ) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return fetcher(request);
+    };
+    const { controller, plan } = await planned(
+      new PortfolioDomains(configured, transport),
+    );
+    proof = true;
+    const verifying = controller
+      .verify(workspace, hostname, plan.revision)
+      .catch((error: unknown) => error);
+    const read = () =>
+      db
+        .prepare(
+          'SELECT epoch,status,operation,provider_id FROM portfolio_hostnames WHERE hostname=?',
+        )
+        .bind(hostname)
+        .first<{
+          epoch: number;
+          status: string;
+          operation: string | null;
+          provider_id: string | null;
+        }>();
+    try {
+      await Promise.race([
+        entered.promise,
+        verifying.then(() => {
+          throw Error('Verification missed the certificate pause');
+        }),
+      ]);
+      const before = await read();
+      expect(before?.operation).toMatch(/^certificate:/);
+      if (disabled)
+        await db
+          .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+          .bind(workspace)
+          .run();
+      else
+        expect(
+          (await controller.detach(workspace, hostname, before!.epoch)).domain
+            ?.status,
+        ).toBe('detaching');
+      resume.resolve();
+      const result = await verifying;
+      if (submitted)
+        expect(result).toMatchObject({ domain: { status: 'detaching' } });
+      else expect(result).toMatchObject({ code: 'stale', uncertain: false });
+      expect(certificatePosts).toBe(submitted ? 1 : 0);
+      expect(await read()).toEqual({
+        epoch: before!.epoch,
+        status: disabled ? 'blocked' : 'detaching',
+        operation: null,
+        provider_id: submitted ? certificateId : null,
+      });
+      if (!disabled) {
+        await refreshPortfolioDomains(configured, transport);
+        expect((await read())?.status).toBe('detached');
+        expect(certificateExists).toBe(false);
+      }
+    } finally {
+      resume.resolve();
+      await verifying;
+    }
+  });
+
   it.each(['route lookup', 'route submission'] as const)(
     'handles detach during %s with the exact Portfolio route intent',
     async (phase) => {
