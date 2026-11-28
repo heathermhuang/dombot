@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-266",
+      "date": "2026-11-28",
+      "layer": "saas",
+      "title": "Converge Domains.Domains runtime contracts and storage ownership",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #266 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #266",
+          "url": "https://github.com/heathermhuang/dombot/pull/266"
+        }
+      ]
+    },
+    {
       "id": "auto-core-source-1fce1ca8c1784905854ea3ceda9a81cf970b5016",
       "date": "2026-11-27",
       "layer": "core",
