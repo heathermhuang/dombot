@@ -21,6 +21,11 @@ beforeEach(() => {
           values.map((value, i) => [String(i + 1), value]),
         );
         return {
+          execute() {
+            if (stmt.columns().length) return { results: stmt.all(params) };
+            stmt.run(params);
+            return { results: [] };
+          },
           async run() {
             return stmt.run(params);
           },
@@ -34,9 +39,17 @@ beforeEach(() => {
       };
       return { ...bind(), bind };
     },
-    async batch(stmts: { run(): Promise<unknown> }[]) {
+    async batch(stmts: { execute(): unknown }[]) {
       batches.push(stmts.length);
-      return Promise.all(stmts.map((s) => s.run()));
+      sqlite.exec('BEGIN');
+      try {
+        const results = stmts.map((statement) => statement.execute());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
     },
   } as unknown as D1Database;
 });
@@ -187,5 +200,46 @@ it.each(['target', 'dependency'] as const)(
     expect(await writer.get('detail', 'domain')).toEqual(
       result?.value ?? { quote: 1 },
     );
+  },
+);
+
+it.each(['insert', 'replace'] as const)(
+  'rejects publication if the checked collection changes after an intervening %s',
+  async (change) => {
+    const root = new Uint8Array(32).fill(24);
+    const { store } = await openTenantDocuments(db, root);
+    const { store: writer } = await openTenantDocuments(db, root);
+    await store.put('connections', 'fixture', { configured: true });
+    if (change === 'replace')
+      await store.put('market', 'existing', { label: 'Before' });
+    const condition = await store.captureWriteCondition!([
+      {
+        ns: 'connections',
+        key: 'fixture',
+        matches: async (value) => value != null,
+      },
+    ]);
+    expect(condition).not.toBeNull();
+    const published = await condition!.commit(
+      [
+        { ns: 'market', key: 'candidate', value: { registered: true } },
+        { ns: 'sync', key: 'candidate', value: { observed: true } },
+      ],
+      {
+        ns: 'market',
+        matches: async (values) => {
+          expect(values).toEqual(
+            change === 'replace' ? { existing: { label: 'Before' } } : {},
+          );
+          await writer.put('market', 'existing', { label: 'After' });
+          return true;
+        },
+      },
+    );
+    expect(published).toBe(false);
+    expect(await store.list('market')).toEqual({
+      existing: { label: 'After' },
+    });
+    expect(await store.get('sync', 'candidate')).toBeNull();
   },
 );

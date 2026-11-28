@@ -268,3 +268,6 @@ links. It checks the credential version used for validation. Registrar
 retirement discovers links from persisted rows. Market services prepare
 their own cache partitions for the account's deletion transaction while
 sales history stays with its owner.
+
+Market linkage uses a durable collection predicate for its single-link
+rule in addition to the registrar and market account version checks.

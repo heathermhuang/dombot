@@ -947,3 +947,13 @@ Registrar retirement revokes its credentials, then reads durable links
 and rechecks each current account before deleting it. The market account
 and its owned cache partitions share one deletion transaction. Sales
 remain historical. Later settings merges require an existing account.
+
+## A91. The single-market-link rule is checked at publication
+
+The market service evaluates the existing single-link rule against the
+persisted collection after provider validation. The encrypted store opens
+those records for the rule. D1 checks membership and row versions in the
+same transaction as the validated credentials and target account version.
+A competing collection change can retry the publication check. Provider
+validation remains outside that retry. A losing conversion retains its
+own key. Existing market records remain available for explicit removal.

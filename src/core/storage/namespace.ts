@@ -2,6 +2,7 @@ import { storageLogKey } from './names';
 import {
   MemoryDocStore,
   type DocChange,
+  type DocCollectionCheck,
   type DocDelete,
   type DocPut,
   type DocStore,
@@ -213,6 +214,12 @@ export class Namespace<T> {
 
   writeCheck(key: string, matches: (value: unknown) => boolean): DocWriteCheck {
     return { ns: this.name, key, matches: async (value) => matches(value) };
+  }
+
+  collectionCheck(
+    matches: (values: Record<string, unknown>) => boolean,
+  ): DocCollectionCheck {
+    return { ns: this.name, matches: async (values) => matches(values) };
   }
 
   has(key: string): boolean {

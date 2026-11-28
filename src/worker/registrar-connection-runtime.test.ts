@@ -1816,3 +1816,100 @@ it.each([
   },
   20_000,
 );
+
+it.each(['two new accounts', 'new and existing account'] as const)(
+  'admits one market link after concurrent validation of %s',
+  async (caseType) => {
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let validating = false;
+    let validated = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const creds = await api('one', 'saveRegistrarCredentials', [
+          'dynadot',
+          { apiKey: 'synthetic', apiSecret: 'synthetic' },
+          'dynadot',
+        ]);
+        expect(creds.status).toBe(200);
+        await creds.body?.cancel();
+        const oldKey = { apiKey: 'own-synthetic', apiSecret: 'own-synthetic' };
+        let existingId: string | undefined;
+        if (caseType === 'new and existing account') {
+          const own = await api('one', 'connectMarketAccount', [
+            'dynadot',
+            oldKey,
+            'Own',
+            null,
+          ]);
+          expect(own.status).toBe(200);
+          existingId = (await own.json<{ result: { id: string }[] }>())
+            .result[0].id;
+        }
+        validating = true;
+        const attempts = [
+          api('one', 'connectMarketAccount', [
+            'dynadot',
+            {},
+            'First',
+            'dynadot',
+          ]),
+          existingId
+            ? api('two', 'linkMarketAccount', [existingId, 'dynadot'])
+            : api('two', 'connectMarketAccount', [
+                'dynadot',
+                {},
+                'Second',
+                'dynadot',
+              ]),
+        ];
+        try {
+          await Promise.race([
+            ready.promise,
+            ...attempts.map((a) =>
+              a.then((r) => {
+                throw Error('Expected both validation requests: ' + r.status);
+              }),
+            ),
+          ]);
+          release.resolve();
+          const responses = await Promise.all(attempts);
+          expect(responses.map(({ status }) => status).sort()).toEqual([
+            200, 500,
+          ]);
+          for (const response of responses) {
+            if (response.status === 500) {
+              expect((await response.json<{ error: string }>()).error).toMatch(
+                /already uses that registrar account/,
+              );
+            } else await response.body?.cancel();
+          }
+          const { store } = await openTenantDocuments(
+            db,
+            new Uint8Array(32).fill(10),
+          );
+          const rows = Object.values(await store.list('market-accounts')) as {
+            registrarAccountId?: string;
+          }[];
+          expect(
+            rows.filter((row) => row.registrarAccountId === 'dynadot'),
+          ).toHaveLength(1);
+          if (existingId) {
+            expect(await store.get('market-credentials', existingId)).toEqual(
+              responses[1].status === 200 ? null : oldKey,
+            );
+          }
+        } finally {
+          release.resolve();
+          await Promise.allSettled(attempts);
+        }
+      },
+      async () => {
+        if (!validating || validated >= 2) return;
+        if (++validated === 2) ready.resolve();
+        await release.promise;
+      },
+    );
+  },
+  20000,
+);

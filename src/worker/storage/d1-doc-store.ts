@@ -50,11 +50,14 @@ const UPSERT_IF_CURRENT =
 function versionsMatch(parameter: number): string {
   return `NOT EXISTS (
     SELECT 1 FROM json_each(?${parameter}) AS expected
-    WHERE (
+    WHERE CASE WHEN json_type(expected.value, '$.count') IS NOT NULL THEN (
+      SELECT COUNT(*) FROM docs WHERE ns = json_extract(expected.value, '$.ns')
+    ) != json_extract(expected.value, '$.count')
+    ELSE (
       SELECT value FROM docs
       WHERE ns = json_extract(expected.value, '$.ns')
         AND key = json_extract(expected.value, '$.key')
-    ) IS NOT json_extract(expected.value, '$.value')
+    ) IS NOT json_extract(expected.value, '$.value') END
   )`;
 }
 const UPSERT_WITH_DEPENDENCIES =
@@ -173,12 +176,28 @@ export class D1DocStore implements DocStore {
     const versions = JSON.stringify(originals);
     const admission = () => this.versionAdmission(versions);
     const isCurrent = async () => Boolean(await admission().first());
-    const commit: DocWriteCondition['commit'] = async (changes) => {
+    const commit: DocWriteCondition['commit'] = async (changes, collection) => {
       if (this.guardedScope || this.collectionScope)
         throw new Error('Conditional publication requires an unguarded store.');
-      if (!changes.length) return isCurrent();
+
+      let expected = versions;
+      if (collection) {
+        const rows = await this.readNamespaceRows(collection.ns);
+        const values = Object.fromEntries(
+          rows.map(({ key, value }) => [key, JSON.parse(value)]),
+        );
+        if (!(await collection.matches(values))) return false;
+        expected = JSON.stringify([
+          ...originals,
+          { ns: collection.ns, count: rows.length },
+          ...rows.map((row) => ({ ns: collection.ns, ...row })),
+        ]);
+      }
+      const check = () => this.versionAdmission(expected);
+      if (!changes.length) return Boolean(await check().first());
 
       const dependent = (change: DocChange) =>
+        change.ns === collection?.ns ||
         checks.some(
           ({ ns, key }) =>
             change.ns === ns &&
@@ -204,7 +223,7 @@ export class D1DocStore implements DocStore {
             .prepare(
               `DELETE FROM docs WHERE ns = ?1 AND ${selection} AND ${versionsMatch(3)}`,
             )
-            .bind(change.ns, change.key, versions);
+            .bind(change.ns, change.key, expected);
         }
         return this.db
           .prepare(
@@ -219,7 +238,7 @@ export class D1DocStore implements DocStore {
             change.key,
             JSON.stringify(change.value),
             now,
-            versions,
+            expected,
           );
       };
 
@@ -251,10 +270,10 @@ export class D1DocStore implements DocStore {
           ${UPSERT_SUFFIX}
         `,
             )
-            .bind(JSON.stringify(rows), versions, now),
+            .bind(JSON.stringify(rows), expected, now),
         );
       }
-      const [result] = await this.db.batch([admission(), ...writes]);
+      const [result] = await this.db.batch([check(), ...writes]);
       return result.results.length > 0;
     };
     return {
@@ -405,14 +424,23 @@ export class D1DocStore implements DocStore {
       .run();
   }
 
-  async list(ns: string): Promise<Record<string, unknown>> {
+  private async readNamespaceRows(
+    ns: string,
+  ): Promise<Pick<Row, 'key' | 'value'>[]> {
     const { results } = await this.db
       .prepare('SELECT key, value FROM docs WHERE ns = ?1')
       .bind(ns)
       .all<Pick<Row, 'key' | 'value'>>();
-    const out: Record<string, unknown> = {};
-    for (const r of results) out[r.key] = JSON.parse(r.value) as unknown;
-    return out;
+    return results;
+  }
+
+  async list(ns: string): Promise<Record<string, unknown>> {
+    return Object.fromEntries(
+      (await this.readNamespaceRows(ns)).map(({ key, value }) => [
+        key,
+        JSON.parse(value) as unknown,
+      ]),
+    );
   }
 
   async take(ns: string, key: string): Promise<unknown | null> {

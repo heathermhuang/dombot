@@ -236,14 +236,31 @@ function assertLinkable(
   }
   // Two would read the same listings twice.
   if (
-    listMarketAccounts().some(
-      (a) => a.id !== account.id && a.registrarAccountId === registrarAccountId,
+    anotherMarketUsesRegistrar(
+      listMarketAccounts(),
+      account.id,
+      registrarAccountId,
     )
   ) {
-    throw new Error(
-      `A ${info.name} market account already uses that registrar account.`,
-    );
+    throw marketLinkConflict(account.market);
   }
+}
+
+function anotherMarketUsesRegistrar(
+  rows: MarketAccount[],
+  id: string,
+  registrarId: string,
+): boolean {
+  return rows.some(
+    (account) =>
+      account.id !== id && account.registrarAccountId === registrarId,
+  );
+}
+
+function marketLinkConflict(market: MarketId): Error {
+  return new Error(
+    `A ${marketInfo(market).name} market account already uses that registrar account.`,
+  );
 }
 
 /** Check the account and connection used for provider validation at publication. */
@@ -270,9 +287,46 @@ async function prepareMarketAccountPublication(
   return async (changes: NamespaceChange[], local: () => Promise<void>) => {
     await saveInOrder(id, async () => {
       if (condition) {
-        if (!(await commitNamespaceChangesIf(changes, condition.commit)))
-          throw stale();
-        return;
+        if (!registrarId) {
+          if (!(await commitNamespaceChangesIf(changes, condition.commit)))
+            throw stale();
+          return;
+        }
+        // Refresh the collection after a competing publication. The validated
+        // credential and target account versions stay fixed across retries.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          let rejected: Error | undefined;
+          const collection = accounts.collectionCheck((values) => {
+            const rows = Object.values(values);
+            if (
+              rows.some(
+                (value) =>
+                  !value || typeof value !== 'object' || !('id' in value),
+              )
+            )
+              rejected = new Error(
+                'Could not verify the existing market links.',
+              );
+            else if (
+              anotherMarketUsesRegistrar(
+                rows as MarketAccount[],
+                id,
+                registrarId,
+              )
+            )
+              rejected = marketLinkConflict(next.market);
+            return !rejected;
+          });
+          if (
+            await commitNamespaceChangesIf(changes, (documents) =>
+              condition.commit(documents, collection),
+            )
+          )
+            return;
+          if (rejected) throw rejected;
+          if (!(await condition.isCurrent())) throw stale();
+        }
+        throw stale();
       }
       if (JSON.stringify(accounts.get(id) ?? null) !== expected) throw stale();
       if (registrarId) {

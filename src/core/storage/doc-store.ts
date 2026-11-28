@@ -29,6 +29,12 @@ export interface DocWriteCheck {
   matches(value: unknown): Promise<boolean>;
 }
 
+/** Recheck a namespace at publication, including its complete membership. */
+export interface DocCollectionCheck {
+  ns: string;
+  matches(values: Record<string, unknown>): Promise<boolean>;
+}
+
 /** Return undefined to retain the latest value. Implementations may retry this function. */
 export type DocUpdate = (current: unknown | null) => Promise<unknown>;
 
@@ -39,7 +45,10 @@ export interface DocUpdateResult {
 /** A captured document version that can admit a dependent write. */
 export interface DocWriteCondition {
   isCurrent(): Promise<boolean>;
-  commit(changes: readonly DocChange[]): Promise<boolean>;
+  commit(
+    changes: readonly DocChange[],
+    collection?: DocCollectionCheck,
+  ): Promise<boolean>;
   /** Merge the latest document. Null means the condition was superseded. */
   update(
     ns: string,

@@ -74,13 +74,30 @@ export class EncryptedDocStore implements DocStore {
         return (
           condition && {
             isCurrent: () => condition.isCurrent(),
-            commit: async (changes) =>
+            commit: async (changes, collection) =>
               condition.commit(
                 await Promise.all(
                   changes.map((change) =>
                     'delete' in change ? change : this.sealPut(change),
                   ),
                 ),
+                collection && {
+                  ns: collection.ns,
+                  matches: async (raw) =>
+                    collection.matches(
+                      Object.fromEntries(
+                        await Promise.all(
+                          Object.entries(raw).map(
+                            async ([key, value]) =>
+                              [
+                                key,
+                                await this.open(collection.ns, key, value),
+                              ] as const,
+                          ),
+                        ),
+                      ),
+                    ),
+                },
               ),
             update: async (ns, key, transform) => {
               const saved = await condition.update(

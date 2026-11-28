@@ -1220,3 +1220,24 @@
   passed. All four packaged Web hashes match `.95` and both migration
   streams have an empty diff. The graph reports 713 sources, 3,073 import
   edges and zero cycles including types.
+
+## Market link uniqueness
+
+- Shared-D1 races used two new links and a new link competing with a
+  conversion. Both races returned two successes on the previous source.
+  Each now admits one link and returns the existing duplicate diagnostic
+  to the other request. A rejected conversion retains its own key.
+- SQLite regressions intervene between collection read and commit with an
+  insertion and a same-count row replacement. Both reject the stale
+  publication. The two-Worker retirement, rotation and cleanup controls
+  continue to pass through the same condition boundary.
+- A separate market refresh paused at provider readback while the other
+  Worker retired the registrar and removed the linked account. The late
+  refresh returned success and recreated the market sync-state row. This
+  isolates the next cache-publication boundary.
+- Final local verification passed 970 Node 22 tests across 48 files,
+  with one default skip. Engine `.97` provenance, typecheck, lint,
+  changelog, security, Relay, Web, Demo, site and seven Worker dry-runs
+  passed. All four packaged Web hashes match `.96` and both migration
+  streams have an empty diff. The graph reports 713 sources, 3,073 import
+  edges and zero cycles including types.
