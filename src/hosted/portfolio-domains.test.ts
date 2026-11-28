@@ -890,16 +890,16 @@ describe('portfolio custom domains', () => {
       const configured = env();
       const entered = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
-      let paused = false;
+      let hasPaused = false;
       const transport: typeof fetch = async (input, init) => {
         const request =
           input instanceof Request ? input : new Request(input, init);
         if (
-          !paused &&
+          !hasPaused &&
           new URL(request.url).pathname.endsWith('/workers/routes') &&
           request.method === (phase === 'route lookup' ? 'GET' : 'POST')
         ) {
-          paused = true;
+          hasPaused = true;
           entered.resolve();
           await resume.promise;
         }

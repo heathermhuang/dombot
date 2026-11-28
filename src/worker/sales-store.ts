@@ -8,6 +8,7 @@ import {
 import type { SalesListing } from '../shared/sales-api';
 import { anyPublishedSchema, isOwnerSite } from '../shared/owner-site';
 import { canonicalDomain } from '../shared/publication';
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { z } from 'zod';
 import { aesGcmCipher, type Cipher } from '../core/storage/encrypted';
 import {
@@ -837,6 +838,18 @@ export class SalesStore {
     if (!ids.length) return;
     const encoded = JSON.stringify(ids),
       statements = [
+        ...((await hasSqliteTable(this.db, 'lander_listing_retirements'))
+          ? [
+              this.db
+                .prepare(
+                  `INSERT OR IGNORE INTO lander_listing_retirements(job_id,ordinal,generation,listing_id,domain_hash)
+             SELECT i.job_id,i.ordinal,i.generation,i.listing_id,i.domain_hash
+             FROM lander_items i JOIN sale_drafts d ON d.id=i.listing_id AND d.domain_hash=i.domain_hash
+             WHERE d.id IN (SELECT value FROM json_each(?)) AND i.digest IS NOT NULL AND i.state!='restored'`,
+                )
+                .bind(encoded),
+            ]
+          : []),
         this.db
           .prepare(
             'DELETE FROM sales_reviews WHERE id IN (SELECT review_id FROM sales_review_items WHERE listing_id IN (SELECT value FROM json_each(?)))',

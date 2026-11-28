@@ -215,6 +215,14 @@ read the current progress. A crashed step's five-minute lease expires
 and a later request can continue. An expired owner cannot save a late
 quote or queue update.
 
+### Lander restoration after listing deletion
+
+Apply D1 migration `0015_lander_listing_retirements.sql` before
+using listing deletion with active Lander jobs. It records the
+exact listing retirement alongside deletion. Restore can use
+that receipt while the original DNS authority still matches.
+Older listing deletions without a receipt remain held for review.
+
 ### Root-key rotation maintenance
 
 Deploy the protocol-compatible release and its D1 migrations as a separate

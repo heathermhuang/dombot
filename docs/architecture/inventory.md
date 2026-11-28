@@ -502,3 +502,7 @@ the shared detach completion transaction records the cleanup.
 The Cloudflare Worker route adapter interprets complete route
 lists and deletion receipts for Portfolio and Lander. It confirms
 only the exact stored route or its absence from the zone list.
+
+The Sales delete transaction owns Lander listing retirement
+receipts. The retained job combines the receipt with its exact
+DNS authority and submitted record evidence for restore.

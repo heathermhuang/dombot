@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { revisedCertificatePlan } from './lander-certificate-review';
 import { toUnicode } from '../shared/domain-name';
 import { canonicalDomain } from '../shared/publication';
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { emptySale } from '../shared/hosted-sales';
 import { SalesError } from '../shared/sales-review';
 import { SalesStore, type SaleObserver } from './sales-store';
@@ -878,20 +879,98 @@ export class LanderJobs {
             'The approved parent or internal batch changed.',
             409,
           );
-        let saved = await this.store.get(plan.listing);
-        const o = await this.observe(saved.draft);
+        const receiptQuery = `SELECT 1 FROM lander_listing_retirements
+          WHERE job_id=? AND ordinal=? AND generation=? AND listing_id=? AND domain_hash=?`;
+        const receiptArgs = [
+          r.job_id,
+          r.ordinal,
+          r.generation,
+          r.listing_id,
+          r.domain_hash,
+        ];
+        const receiptsEnabled =
+          j.state === 'restoring' &&
+          (await hasSqliteTable(this.store.db, 'lander_listing_retirements'));
+        const retired =
+          receiptsEnabled &&
+          !!(await this.store.db
+            .prepare(receiptQuery)
+            .bind(...receiptArgs)
+            .first());
+        let saved = retired ? null : await this.store.get(plan.listing);
+        const o = saved ? await this.observe(saved.draft) : null;
         if (
-          !o.available ||
-          o.transactionState ||
-          o.controlExpiresAt <= Date.now()
+          o &&
+          (!o.available ||
+            o.transactionState ||
+            o.controlExpiresAt <= Date.now())
         )
           throw new SalesError(
             'CONTROL_LOST',
             'Current ownership is unavailable. No new DNS writes are allowed.',
             409,
           );
+        let restoreGuard = leaseGuard;
+        if (j.state === 'restoring') {
+          const missing = () =>
+            new SalesError(
+              'MISSING',
+              'The Sales listing has no current recovery authorization.',
+              409,
+            );
+          if (r.listing_id !== plan.listing || p.domain !== plan.domain)
+            throw missing();
+          const listing = retired
+            ? 'NOT EXISTS(SELECT 1 FROM sale_drafts d WHERE d.id=i.listing_id OR d.domain_hash=i.domain_hash)'
+            : 'EXISTS(SELECT 1 FROM sale_drafts d WHERE d.id=i.listing_id AND d.domain_hash=i.domain_hash)';
+          const receipt = receiptsEnabled
+            ? `AND ${retired ? '' : 'NOT '}EXISTS(${receiptQuery})`
+            : '';
+          const recoveryQuery = `${leaseQuery} AND i.listing_id=? AND i.digest=? AND j.digest=?
+            AND ${listing} ${receipt}`;
+          restoreGuard = Object.assign(
+            new D1ReadGuard(
+              this.store.db,
+              () =>
+                this.store.db
+                  .prepare(recoveryQuery)
+                  .bind(
+                    ...leaseArgs,
+                    plan.listing,
+                    r.digest,
+                    j.digest,
+                    ...(receiptsEnabled ? receiptArgs : []),
+                  ),
+              () =>
+                leaseIsLive() &&
+                (o === null || o.controlExpiresAt > Date.now()),
+            ),
+            {
+              rejection: async () =>
+                new LanderDnsError(
+                  'DNS_LEASE',
+                  'The listing recovery authority changed. No DNS request was sent.',
+                ),
+            },
+          );
+          if (!(await restoreGuard.isCurrent())) throw missing();
+        }
+        if (retired) {
+          const ownership = await this.observe({
+            ...emptySale(plan.domain, ''),
+            id: plan.listing,
+            priceSource: null,
+          });
+          if (ownership.transactionState)
+            throw new SalesError(
+              'CONTROL_LOST',
+              'A current transaction prevents DNS recovery.',
+              409,
+            );
+        }
         if (
           j.state !== 'restoring' &&
+          saved &&
           (saved.revision !== plan.revision ||
             (saved.published &&
               saved.published.revision !== plan.publication.revision))
@@ -922,6 +1001,7 @@ export class LanderJobs {
             () =>
               approvedPublication.operationalRevision !== undefined &&
               leaseIsLive() &&
+              o !== null &&
               o.controlExpiresAt > Date.now(),
           ),
           {
@@ -934,7 +1014,7 @@ export class LanderJobs {
         const provider = landerDnsProvider(
           plan.snapshot,
           this.fetcher,
-          j.state === 'restoring' ? leaseGuard : forwardGuard,
+          j.state === 'restoring' ? restoreGuard : forwardGuard,
         );
         if (j.state !== 'restoring' && !this.dnsAllowed(plan.snapshot))
           throw new SalesError(
@@ -948,7 +1028,15 @@ export class LanderJobs {
           plan.domain,
           plan.snapshot.zoneId,
         );
-        if (current.providerAccountId !== plan.snapshot.providerAccountId)
+        if (
+          current.providerAccountId !== plan.snapshot.providerAccountId ||
+          (!saved &&
+            (current.accountId !== plan.snapshot.accountId ||
+              current.zoneId !== plan.snapshot.zoneId ||
+              current.domain !== plan.snapshot.domain ||
+              canonicalJson(current.nameservers) !==
+                canonicalJson(plan.snapshot.nameservers)))
+        )
           throw new SalesError(
             'DNS_ACCOUNT_CHANGED',
             'The saved DNS account identity changed.',
@@ -1093,6 +1181,8 @@ export class LanderJobs {
           );
           return;
         }
+        if (!saved)
+          throw new SalesError('MISSING', 'Sales listing not found.', 404);
         if (plan.publicationReview && !saved.published) {
           // Check the active parent and item approval in the Sales transaction.
           const approvalQuery =

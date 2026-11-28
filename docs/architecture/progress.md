@@ -2307,3 +2307,26 @@
   after a submitted DNS write. Restore held on the missing
   listing and kept the domain lock and submitted change.
   Exact recovery authority for that lifecycle is next.
+
+## Lander restore after an acknowledged listing deletion
+
+- Migration `0015_lander_listing_retirements.sql` records the
+  exact job item and listing retirement in the Sales delete
+  transaction. A failed delete rolls that receipt back.
+- The restore holds on missing proof, a successor listing,
+  a pending sale, changed DNS authority or an unobserved
+  submission. A valid receipt can restore submitted DNS and
+  resume hosted cleanup. Both live and retired restore paths
+  recheck their current listing authority at dispatch.
+- The initial full matrix passed 4,059 tests, skipped two and
+  exposed 18 failures across three maintenance-related files.
+  Classifying the receipt as Lander infrastructure resolved
+  the regression. The final engine passed all 188 tests in
+  the six affected suites, including all three earlier files.
+- Architecture, lint, typecheck, D1 lineage, security, Relay,
+  engine `.140` provenance, seven Worker dry-runs, Demo and
+  site builds passed. All four Web assets match `.139`. The
+  graph has 723 sources, 3,128 edges and no cycles.
+- A separate preparing-job probe deleted its Sales listing
+  and still obtained the old hosted work authority. The
+  forward hosting handoff is next.

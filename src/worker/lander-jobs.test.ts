@@ -232,6 +232,142 @@ async function tick(state = 'tls-ready') {
   if (work) await jobs.step(work, undefined, state);
   return work;
 }
+
+it.each([
+  'acknowledged deletion',
+  'unrecorded deletion',
+  'successor listing',
+  'reused listing ID',
+  'pending sale',
+  'changed DNS authority',
+  'uncertain submission',
+  'forward work',
+] as const)('scopes Lander recovery after %s', async (mode) => {
+  const original = structuredClone(records);
+  const { id, review, work } = await prepared();
+  await jobs.approve(id, review.digest!);
+  if (mode === 'uncertain submission') fail = 'before';
+  await tick();
+  expect(writes).toBe(1);
+  if (mode === 'unrecorded deletion')
+    await db
+      .prepare('DELETE FROM sale_drafts WHERE id=?')
+      .bind(work.listing)
+      .run();
+  else await store.removeNames([domain]);
+  expect(
+    await db
+      .prepare(
+        'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+      )
+      .bind(id)
+      .first(),
+  ).toEqual(
+    mode === 'unrecorded deletion' ? null : { listing_id: work.listing },
+  );
+  if (mode === 'successor listing' || mode === 'reused listing ID') {
+    const draft = emptySale(domain, 'fixture-replacement');
+    if (mode === 'reused listing ID') draft.id = work.listing;
+    await store.save(draft, null);
+  }
+  if (mode === 'changed DNS authority') nameservers = ['elsewhere.example.'];
+  jobs = new LanderJobs(
+    store,
+    () => ({
+      ...observation(),
+      available: false,
+      controlExpiresAt: 0,
+      transactionState: mode === 'pending sale' ? 'pending' : null,
+    }),
+    fetcher,
+  );
+  if (mode !== 'forward work') await jobs.restore(id);
+  await tick('detached');
+  if (mode === 'acknowledged deletion') {
+    expect(writes).toBe(2);
+    await tick('detached');
+    expect((await jobs.get(id)).items[0].state).toBe('restored');
+    expect(records).toEqual(original);
+    expect(
+      await db
+        .prepare('SELECT count(*) n FROM lander_domain_locks WHERE job_id=?')
+        .bind(id)
+        .first('n'),
+    ).toBe(0);
+  } else {
+    expect(writes).toBe(1);
+    expect((await jobs.get(id)).items[0].state).toBe('held');
+    if (mode === 'uncertain submission')
+      expect((await jobs.get(id)).items[0].reason).toContain(
+        'may arrive later',
+      );
+    expect(
+      await db
+        .prepare('SELECT count(*) n FROM lander_domain_locks WHERE job_id=?')
+        .bind(id)
+        .first('n'),
+    ).toBe(1);
+  }
+});
+
+it('rolls a Lander retirement receipt back when listing deletion fails', async () => {
+  const { id, work } = await prepared();
+  await db.exec(
+    "CREATE TRIGGER refuse_fixture_sale_delete BEFORE DELETE ON sale_drafts BEGIN SELECT RAISE(ABORT,'fixture sale deletion failed'); END;",
+  );
+  try {
+    await expect(store.removeNames([domain])).rejects.toThrow(
+      'fixture sale deletion failed',
+    );
+    expect(
+      await db
+        .prepare(
+          'SELECT listing_id FROM lander_listing_retirements WHERE job_id=?',
+        )
+        .bind(id)
+        .first(),
+    ).toBeNull();
+    expect((await store.get(work.listing)).draft.domain).toBe(domain);
+  } finally {
+    await db.exec('DROP TRIGGER refuse_fixture_sale_delete');
+  }
+});
+
+it.each(['retired', 'live'] as const)(
+  'stops %s listing recovery when a successor appears during DNS readback',
+  async (source) => {
+    const { id, review } = await prepared();
+    await jobs.approve(id, review.digest!);
+    await tick();
+    expect(writes).toBe(1);
+    if (source === 'retired') await store.removeNames([domain]);
+    await jobs.restore(id);
+    let added = false;
+    const replaceDuringRead: typeof fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      if (
+        !added &&
+        request.method === 'GET' &&
+        new URL(request.url).pathname.endsWith('/dns_records')
+      ) {
+        added = true;
+        if (source === 'live') await store.removeNames([domain]);
+        await store.save(emptySale(domain, 'fixture-successor'), null);
+      }
+      return fetcher(request);
+    };
+    jobs = new LanderJobs(store, observation, replaceDuringRead);
+    await tick('detached');
+    expect(added).toBe(true);
+    expect(writes).toBe(1);
+    expect((await jobs.get(id)).items[0]).toMatchObject({
+      state: 'held',
+      reason: expect.stringContaining('recovery authority changed'),
+    });
+  },
+);
+
 describe('native Cloudflare qualification', () => {
   it('enumerates multiple DNS pages with all metadata intact', async () => {
     records = Array.from({ length: 205 }, (_, i) => ({

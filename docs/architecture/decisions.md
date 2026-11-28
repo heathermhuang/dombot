@@ -1681,3 +1681,20 @@ confirm an earlier removal without sending again.
 
 Partial responses, contradictory list metadata, unstructured
 errors and mismatched receipts retain the cleanup state. [Cloudflare Delete Worker Route](https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/delete/) · [Cloudflare List Worker Routes](https://developers.cloudflare.com/api/resources/workers/subresources/routes/methods/list/)
+
+## A140. Lander restoration retains exact listing-deletion authority
+
+The Sales deletion transaction records a private retirement receipt
+for the exact Lander item, listing and domain. Restore uses that
+receipt only for the retained checkpoint, while current DNS still
+matches its saved account, zone and nameservers. Current transaction
+evidence and changed DNS records retain their protective holds.
+
+Both restore paths recheck the current listing authority before
+dispatch. An acknowledged retirement requires an absent listing
+and domain successor. A live-listing restore still needs the
+original listing and its current observation. Forward DNS work
+keeps its own listing and publication checks.
+
+Current tenant D1 owns the receipt. It follows the exact live
+job and is classified with Lander infrastructure for maintenance.
