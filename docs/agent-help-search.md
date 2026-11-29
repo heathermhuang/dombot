@@ -4,6 +4,8 @@
 
 The hosted gateway can expose the dedicated Cloudflare AI Search instance at `/.well-known/search`. Its HTML discovery tags appear on the canonical homepage and help pages. Anonymous searches return sourced Markdown over `GET ?q=…` or `QUERY` with a `text/plain` body or an `application/json` body containing `q`. The public buyer catalog at `/mcp/catalog` and `/api/agent` supplies current eligible listings, prices and handoff URLs.
 
+Queries support up to 1,024 UTF-8 bytes of decoded text. When search returns 429 or 503, the response links directly to `/help` so the buyer can continue.
+
 ## Configure and verify a release
 
 1. Use the [hosted release workflow](hosted-operations.md) with the current live bindings and schedules. Publish the help routes with `AGENT_HELP_SEARCH_ENABLED` unset or false.

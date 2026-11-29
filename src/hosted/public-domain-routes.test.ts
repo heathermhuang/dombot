@@ -958,6 +958,25 @@ describe('public agent catalog', () => {
     expect((await fetchGateway('/api/agent')).status).toBe(200);
   });
 
+  it('applies the JSON QUERY size limit to the decoded query', async () => {
+    const search = vi.fn(async () => ({ search_query: '', chunks: [] }));
+    env.AGENT_HELP_SEARCH_ENABLED = 'true';
+    env.AGENT_HELP_SEARCH = { search };
+    const query = 'a'.repeat(1024);
+    const send = (body: string) =>
+      fetchGateway('/.well-known/search', {
+        method: 'QUERY',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+    expect((await send(JSON.stringify({ q: query }))).status).toBe(200);
+    expect((await send(`{"q":"${'\\u0061'.repeat(1024)}"}`)).status).toBe(200);
+    expect((await send(JSON.stringify({ q: query + 'a' }))).status).toBe(400);
+    expect((await send(' '.repeat(6300) + '{"q":"help"}')).status).toBe(400);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ query }));
+  });
+
   it('caps search provider calls at 25 per UTC day across concurrent requests', async () => {
     const search = vi.fn(async () => ({ search_query: 'help', chunks: [] }));
     env.AGENT_HELP_SEARCH_ENABLED = 'true';
@@ -971,6 +990,9 @@ describe('public agent catalog', () => {
     expect(results.filter((result) => result.ok)).toHaveLength(25);
     const limited = results.find((result) => result.status === 429);
     expect(Number(limited?.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(await limited?.text()).toContain(
+      `[Open buyer help](${origin}/help)`,
+    );
   });
 
   it('keeps the agent setup and copy script reachable when public portfolio handles are enabled', async () => {
