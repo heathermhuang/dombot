@@ -29,6 +29,8 @@ interface HostedEnv {
   PARKIO_PILOT?: DurableObjectNamespace;
   /** Temporary explicit legacy fallback during directory rollout; default is strict. */
   PUBLIC_DOMAIN_DIRECTORY_READY?: string;
+  /** Exact comma-separated qualification names that must stay out of search. */
+  PUBLIC_LISTING_NOINDEX_DOMAINS?: string;
   DOMBOT_MANAGED_PROXY_IP?: string;
   ON_DEMAND_ENABLED?: string;
   ON_DEMAND_TEMPLATE_SHA256?: string;

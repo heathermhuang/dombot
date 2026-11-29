@@ -114,6 +114,10 @@ export async function qualifyReferrals(browser, fixture, evidence) {
             r.request().method() === 'POST' &&
             r.url() === dashboard + '/referrals',
         ),
+        sellerPage.waitForEvent('framenavigated', {
+          predicate: (frame) =>
+            frame === sellerPage.mainFrame() && frame.url() === dashboard,
+        }),
         card.getByRole('button', { name: label, exact: true }).click(),
       ]);
       assert.equal(
@@ -121,7 +125,7 @@ export async function qualifyReferrals(browser, fixture, evidence) {
         303,
         'Seller consent POST must redirect after saving',
       );
-      await sellerPage.waitForURL(dashboard);
+      await sellerPage.waitForLoadState();
     };
     const listing = async (page, url) => {
       assert.equal((await page.goto(url)).status(), 200);

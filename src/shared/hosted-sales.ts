@@ -172,6 +172,17 @@ export const publishedSaleSchema = z
   })
   .strict();
 export type PublishedSale = z.infer<typeof publishedSaleSchema>;
+
+export function listingPriceValidUntil(sale: PublishedSale): number {
+  return Math.min(
+    sale.sourceValidUntil ?? Infinity,
+    sale.publishedAt + 30 * 86400_000,
+  );
+}
+
+export function listingPriceIsCurrent(sale: PublishedSale, now = Date.now()) {
+  return sale.publishedAt <= now && now < listingPriceValidUntil(sale);
+}
 export const unlistedDomainSnapshotSchema = z
   .object({
     kind: z.literal('unlisted-domain'),

@@ -354,14 +354,30 @@ describe('canonical public domain routing', () => {
     );
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain(`href="${origin}/working.io"`);
+    expect(html).toContain(`rel="canonical" href="${origin}/working.io"`);
+    expect(html).toContain(
+      '<title>working.io · Domain listing · domains.domains</title>',
+    );
+    expect(html).toContain('<meta name="description"');
     expect(html).toContain('action="/working.io/inquiries"');
+    expect(html).toContain('href="https://domains.domains/source"');
+    expect(html).not.toContain('github.com/aoxborrow/dombot');
+    expect(response.headers.get('X-Robots-Tag')).toBeNull();
     expect(html).not.toContain('/w/');
     expect(response.headers.get('Cache-Control')).toBe(
       'no-store, no-transform',
     );
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(calls).toHaveBeenCalledTimes(2);
+  });
+  it('keeps configured qualification listings out of search', async () => {
+    await publish();
+    const result = await gateway.fetch(request(), {
+      ...env,
+      PUBLIC_LISTING_NOINDEX_DOMAINS: 'example.com, Working.IO ',
+    });
+    expect(result.status).toBe(200);
+    expect(result.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
   });
   it('preserves only unmapped legacy paths during an explicit release bridge', async () => {
     env.PUBLIC_DOMAIN_DIRECTORY_READY = 'false';
@@ -393,13 +409,18 @@ describe('canonical public domain routing', () => {
     expect((await route(`/w/${ids[1]}/d/working.io`)).status).toBe(404);
     const head = await route('/working.io', 'HEAD');
     expect(head.status).toBe(200);
+    expect(head.headers.get('X-Robots-Tag')).toBeNull();
     expect(await head.text()).toBe('');
+    const handoff = await route('/working.io/provider');
+    expect(handoff.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
   });
   it('does not publish drafts or serve withdrawn, paused, expired or ownership-lost listings', async () => {
     expect((await route()).status).toBe(404);
     await publish();
     await dbs[0].exec("UPDATE sale_drafts SET availability='paused'");
-    expect((await route()).status).toBe(404);
+    const paused = await route();
+    expect(paused.status).toBe(404);
+    expect(paused.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     await dbs[0].exec(
       "UPDATE sale_drafts SET availability='available',control_expires_at=1",
     );
@@ -1092,6 +1113,7 @@ describe('public agent catalog', () => {
     const browserGateway = await mf.getWorker('referral-browser-gateway');
     const hostedForm = await browserGateway.fetch(handoff.href);
     expect(hostedForm.status).toBe(200);
+    expect(hostedForm.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
     const markedUp = await hostedForm.text();
     expect(markedUp).toContain('/working.io/inquiries?referral=');
     expect(markedUp).toContain(
@@ -1236,6 +1258,27 @@ describe('public agent catalog', () => {
     const approved = await price.json();
     expect(approved.askingPrice).toEqual(override);
     expect(approved.lastVerified).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const liveGateway = await mf.getWorker('referral-browser-gateway');
+    const page = await liveGateway.fetch(origin + '/working.io');
+    expect(page.status).toBe(200);
+    expect(page.headers.get('Link')).toContain(`<${origin}${listingPath}>`);
+    const html = await page.text();
+    expect(html).toContain('USD 1,200.99');
+    expect(html).toContain(
+      `type="application/json" href="${origin}${listingPath}"`,
+    );
+    const cards = [
+      ...html.matchAll(
+        /<script type="application\/ld\+json">([^<]+)<\/script>/g,
+      ),
+    ];
+    expect(cards).toHaveLength(1);
+    expect(JSON.parse(cards[0][1])).toMatchObject({
+      '@type': 'Product',
+      name: 'working.io',
+      url: `${origin}/working.io`,
+    });
+    expect(JSON.parse(cards[0][1])).not.toHaveProperty('offers');
     const file = await fetchGateway('/working.io/llms.txt');
     expect(file.status).toBe(200);
     expect(await file.text()).toContain(`${origin}${listingPath}`);
@@ -1250,9 +1293,71 @@ describe('public agent catalog', () => {
       askingPrice: null,
       priceStatus: 'needs-reconfirmation',
     });
+    const aged = await (await liveGateway.fetch(origin + '/working.io')).text();
+    expect(aged).not.toContain('USD 1,200.99');
+    expect(aged).toContain('Ask the domain owner for current terms.');
     expect(
       await (await fetchGateway('/api/agent/listings?currency=USD')).json(),
     ).toMatchObject({ listings: [] });
+  });
+
+  it('advertises fixed prices only while current and keeps the provider handoff qualified', async () => {
+    const listingId = await publish(2, 'working.io', offerDraft);
+    const snapshot = (await readPublicSale(dbs[2], 'working.io'))!;
+    const provider = 'https://www.afternic.com/domain/working.io';
+    const payload = {
+      ...snapshot,
+      mode: 'buy-now',
+      providerIntent: 'buy',
+      description: 'Work software & operations </script> guide',
+      destination: {
+        provider: 'Afternic',
+        url: provider,
+        check: 'manual',
+        checkedAt: snapshot.publishedAt,
+      },
+    };
+    const update = dbs[2].prepare(
+      'UPDATE published_sales SET payload=? WHERE id=?',
+    );
+    await update.bind(JSON.stringify(payload), listingId).run();
+
+    const page = await fetchGateway('/working.io');
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('Buy through Afternic');
+    expect(html).toContain('USD 1,200.99');
+    expect(html).toContain('operations &lt;/script&gt; guide');
+    const json = html.match(
+      /<script type="application\/ld\+json">([^<]+)<\/script>/,
+    )?.[1];
+    expect(JSON.parse(json!)).toMatchObject({
+      description: payload.description,
+      offers: {
+        '@type': 'Offer',
+        price: '1200.99',
+        priceCurrency: 'USD',
+        url: `${origin}/working.io`,
+      },
+    });
+
+    await update
+      .bind(
+        JSON.stringify({
+          ...payload,
+          publishedAt: Date.now() - 31 * 86400_000,
+        }),
+        listingId,
+      )
+      .run();
+    const aged = await (await fetchGateway('/working.io')).text();
+    expect(aged).not.toContain('USD 1,200.99');
+    expect(aged).not.toContain('"offers":');
+    expect(aged).toContain('View on Afternic');
+    const handoff = await fetchGateway('/working.io/provider');
+    expect(handoff.status).toBe(303);
+    expect(handoff.headers.get('Location')).toBe(provider);
+    expect(handoff.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
   });
 
   it('exposes a real read-only stateless MCP server and denies direct private reader calls', async () => {

@@ -54,6 +54,7 @@
   ],
   "vars": {
     "AGENT_CATALOG_ENABLED": "false",
+    "PUBLIC_LISTING_NOINDEX_DOMAINS": "working.io",
     "LANDER_CONNECTIONS_ENABLED": "false",
     "LANDER_CONNECTION_WORKSPACES": "[]",
     "LANDER_QUALIFIED_CNAME_TARGET": "",
