@@ -218,7 +218,7 @@ export default {
     );
     const out = new Headers(response.headers);
     out.delete('set-cookie');
-    out.set('Cache-Control', 'no-store');
+    out.set('Cache-Control', 'no-store, no-transform');
     out.set('Referrer-Policy', 'same-origin');
     if (
       agentDiscovery &&

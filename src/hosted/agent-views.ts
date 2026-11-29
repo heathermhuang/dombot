@@ -34,31 +34,12 @@ export function addAgentMetadata(
   );
   if (!response.body)
     return new Response(null, { status: response.status, headers });
-  const offers = listing.askingPrice && {
-    '@type': 'Offer',
-    price: listing.askingPrice.amount,
-    priceCurrency: listing.askingPrice.currency,
-    priceValidUntil: listing.priceValidUntil?.slice(0, 10),
-    availability: 'https://schema.org/InStock',
-    url: listing.urls.listing,
-  };
-  const data = JSON.stringify({
-    '@context': 'https://schema.org',
-    '@type': 'Product',
-    additionalType: 'DomainName',
-    forSale: true,
-    name: listing.domain,
-    description: listing.description,
-    url: listing.urls.listing,
-    ...(offers ? { offers } : {}),
-  }).replace(/</g, '\\u003c');
   headers.delete('Content-Length');
   const rewriter = new HTMLRewriter().on('head', {
     element(head) {
       head.append(
         `<link rel="alternate" type="application/json" href="${e(listing.urls.detail)}">
-<link rel="llms-txt" type="text/plain" href="${e(listing.urls.discovery)}">
-<script type="application/ld+json">${data}</script>`,
+<link rel="llms-txt" type="text/plain" href="${e(listing.urls.discovery)}">`,
         { html: true },
       );
     },

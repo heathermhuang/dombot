@@ -189,6 +189,20 @@ export async function publicDomainRequest(
     const outgoing = new Headers(response.headers);
     outgoing.delete('set-cookie');
     outgoing.set('Cache-Control', 'no-store');
+    // Only the qualified listing document is discoverable. Keep the policy on
+    // receipts, failures, referral variants, and provider handoffs.
+    if (
+      !suffix &&
+      !incoming.searchParams.has('referral') &&
+      !env.PUBLIC_LISTING_NOINDEX_DOMAINS?.split(',').some(
+        (name) => name.trim().toLowerCase() === domain,
+      ) &&
+      ['GET', 'HEAD'].includes(request.method) &&
+      response.status === 200 &&
+      outgoing.get('Content-Type')?.startsWith('text/html') &&
+      outgoing.get('X-Domains-Sales-Revision') === route.revision
+    )
+      outgoing.delete('X-Robots-Tag');
     if (request.method === 'HEAD') await response.body?.cancel();
     return new Response(request.method === 'HEAD' ? null : response.body, {
       status: response.status,

@@ -489,7 +489,9 @@ export async function agentDiscovery(
             ')',
           '- [Public MCP catalog](' + listing.urls.mcp + ')',
           '',
-          'Price last reviewed: ' + listing.lastVerified,
+          'Listing terms last published: ' + listing.lastVerified,
+          'Read the listing JSON for current price status and handoff instructions.',
+          'A person must review the handoff before proceeding.',
           '',
         ].join('\n'),
     {

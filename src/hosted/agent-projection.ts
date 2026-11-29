@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  listingPriceIsCurrent,
+  listingPriceValidUntil,
   publishedSaleSchema,
   saleMinorUnits,
   saleMoneySchema,
@@ -14,7 +16,6 @@ export const listingProbeSchema = z
   })
   .strict();
 export type ListingProbe = z.infer<typeof listingProbeSchema>;
-export const priceMaxAge = 30 * 86400_000;
 export const agentRetention = 30 * 86400_000;
 export const catalogHeaders = {
   'Cache-Control': 'no-store',
@@ -38,11 +39,8 @@ export function agentListing(
   const sale = probe.sale;
   if (!sale) return null;
   const urls = agentUrls(origin, sale.domain);
-  const priceValidUntil = Math.min(
-    sale.sourceValidUntil ?? Infinity,
-    sale.publishedAt + priceMaxAge,
-  );
-  const confirmed = sale.publishedAt <= now && priceValidUntil > now;
+  const priceValidUntil = listingPriceValidUntil(sale);
+  const confirmed = listingPriceIsCurrent(sale, now);
   const price = confirmed ? sale.publicPrice : null;
   const minimumOffer = confirmed ? sale.publicMinimumOffer : null;
   const intent =
