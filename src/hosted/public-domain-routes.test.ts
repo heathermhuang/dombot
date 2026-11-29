@@ -360,6 +360,8 @@ describe('canonical public domain routing', () => {
     );
     expect(html).toContain('<meta name="description"');
     expect(html).toContain('action="/working.io/inquiries"');
+    expect(html).toContain('href="https://domains.domains/source"');
+    expect(html).not.toContain('github.com/aoxborrow/dombot');
     expect(response.headers.get('X-Robots-Tag')).toBeNull();
     expect(html).not.toContain('/w/');
     expect(response.headers.get('Cache-Control')).toBe(
