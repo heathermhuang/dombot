@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-863478b7e1ef7afcd6b90a2968f2da27554188d7-63",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Hosted service update observed: Honor the decoded JSON help query limit",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/863478b7e1ef7afcd6b90a2968f2da27554188d7"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-93f8dddea40cb54f235555bb4bba25e83fbc4bc6-60",
       "date": "2026-11-29",
       "layer": "saas",
