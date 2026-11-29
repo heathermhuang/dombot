@@ -26,6 +26,37 @@ const eligibility = z
   })
   .strict();
 
+// Search engines treat Product markup as a rich-result candidate. Inquiry pages
+// and negotiable terms have no fixed offer to support that search presentation.
+function listingSearchSchema(html: string, domain: string): string {
+  return html.replace(
+    /<script type="application\/ld\+json">([^<]+)<\/script>/g,
+    (tag, source: string) => {
+      try {
+        const data = JSON.parse(source);
+        if (
+          data['@type'] !== 'Product' ||
+          data.name !== domain ||
+          data['@id'] !== data.url + '#domain-name' ||
+          data.offers
+        )
+          return tag;
+        const page = {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          name: data.name,
+          url: data.url,
+          description: data.description,
+          about: { '@type': 'Thing', '@id': data['@id'], name: data.name },
+        };
+        return `<script type="application/ld+json">${JSON.stringify(page).replace(/</g, '\\u003c')}</script>`;
+      } catch {
+        return tag;
+      }
+    },
+  );
+}
+
 /** Constant-fleet-cost locator lookup followed by the selected tenant eligibility read. */
 export async function publicDomainRequest(
   request: Request,
@@ -191,23 +222,30 @@ export async function publicDomainRequest(
     outgoing.set('Cache-Control', 'no-store');
     // Only the qualified listing document is discoverable. Keep the policy on
     // receipts, failures, referral variants, and provider handoffs.
-    if (
+    const listingPage =
       !suffix &&
-      !incoming.searchParams.has('referral') &&
-      !env.PUBLIC_LISTING_NOINDEX_DOMAINS?.split(',').some(
-        (name) => name.trim().toLowerCase() === domain,
-      ) &&
       ['GET', 'HEAD'].includes(request.method) &&
       response.status === 200 &&
       outgoing.get('Content-Type')?.startsWith('text/html') &&
-      outgoing.get('X-Domains-Sales-Revision') === route.revision
+      outgoing.get('X-Domains-Sales-Revision') === route.revision;
+    if (
+      listingPage &&
+      !incoming.searchParams.has('referral') &&
+      !env.PUBLIC_LISTING_NOINDEX_DOMAINS?.split(',').some(
+        (name) => name.trim().toLowerCase() === domain,
+      )
     )
       outgoing.delete('X-Robots-Tag');
-    if (request.method === 'HEAD') await response.body?.cancel();
-    return new Response(request.method === 'HEAD' ? null : response.body, {
-      status: response.status,
-      headers: outgoing,
-    });
+    let body: BodyInit | null = response.body;
+    if (request.method === 'HEAD') {
+      await response.body?.cancel();
+      body = null;
+    } else if (listingPage && body) {
+      // Qualified tenant listing HTML comes from the bounded listing renderer.
+      body = listingSearchSchema(await response.text(), domain);
+      outgoing.delete('Content-Length');
+    }
+    return new Response(body, { status: response.status, headers: outgoing });
   } catch {
     return unavailable(503);
   }
