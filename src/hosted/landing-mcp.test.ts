@@ -10,22 +10,18 @@ import {
 } from './landing-mcp';
 
 describe('public MCP walkthrough', () => {
-  it('keeps the first conversation readable without script and labels every result as illustrative', () => {
+  it('renders the portfolio assistant result without script and labels the data as illustrative', () => {
     const html = home(false, true);
-    expect(html).toContain('href="#mcp"');
     expect(html).toContain('id="mcp"');
     expect(html).toContain('aria-labelledby="mcp-heading"');
-    expect(html).toContain('aria-label="Try an MCP example" hidden');
-    expect(html).toContain('data-agent="expiry"');
-    expect(html).toContain('data-agent="budget"');
-    expect(html).toContain('data-agent="dns"');
     expect(html).toContain(
-      'Two domains expire within 60 days with auto-renew off.',
+      'Which domains expire in 30 days with auto-renew off?',
     );
-    expect(html).toContain('MCP example');
-    expect(html).toContain('Illustrative conversations with sample data.');
-    expect(html).toContain('Paid actions stay off during early access.');
-    expect(html).toContain('Renewal estimates, not guaranteed quotes.');
+    expect(html).toContain('2 domains need review');
+    expect(html).toContain('Sample workspace · No registrar calls');
+    expect(html).toContain(
+      'Paid registrations, renewals and transfers stay off',
+    );
     expect(html).toContain(`<script src="${landingScriptPath}" defer>`);
     expect(html).not.toContain('<script>');
     for (const name of ['data.app', 'mail.app', 'sdk.io'])

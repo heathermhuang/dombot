@@ -151,6 +151,7 @@ import {
 import {
   accountForm,
   accountSecurity,
+  hostedSecurity,
   home,
   page,
   recoveryForm,
@@ -363,6 +364,7 @@ app.use('*', async (c, next) => {
       '/changelog',
       '/terms',
       '/privacy',
+      '/security',
       '/source',
     ].includes(c.req.path);
   c.header(
@@ -503,6 +505,7 @@ app.get('/robots.txt', (c) =>
 app.get('/terms', (c) =>
   c.html(legalPage('terms', c.env), legalReady(c.env) ? 200 : 503),
 );
+app.get('/security', (c) => c.html(hostedSecurity()));
 app.get('/privacy', (c) =>
   c.html(legalPage('privacy', c.env), legalReady(c.env) ? 200 : 503),
 );
