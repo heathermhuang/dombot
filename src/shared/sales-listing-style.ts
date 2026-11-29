@@ -68,6 +68,7 @@ export const salesListingStyles = `
   border-top: 3px solid var(--accent);
   padding: clamp(22px, 2.6vw, 36px);
 }
+.listing-action-shortcut { display: none }
 .listing-action input[type="radio"] { accent-color: var(--accent) }
 .listing-action h2 { font-size: clamp(24px, 2.3vw, 32px); line-height: 1.18; letter-spacing: -.04em }
 .listing-action .price { font-size: clamp(32px, 3.5vw, 48px) }
@@ -105,6 +106,13 @@ export const salesListingStyles = `
   .listing-specimen h1 { font-size: clamp(34px, 8vw, 56px) }
   .listing-globe { width: 44%; top: -45% }
   .listing-identity .description { margin-top: 16px }
+  .listing-action-shortcut {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 14px;
+    min-height: 48px;
+    text-align: left;
+  }
   .listing-process ol { grid-template-columns: 1fr; gap: 18px }
 }
 `;

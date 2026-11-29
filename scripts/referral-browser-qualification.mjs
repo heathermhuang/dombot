@@ -138,6 +138,31 @@ export async function qualifyReferrals(browser, fixture, evidence) {
       const radio = page.getByRole('radio', { name: 'Make an offer' });
       if (await radio.count()) await radio.check();
       await page.locator('#offer').waitFor();
+      const shortcut = page.getByRole('link', {
+        name: 'Make an offer',
+        exact: true,
+      });
+      if (page === mobile) {
+        const top = await shortcut.evaluate(
+          (node) => node.getBoundingClientRect().bottom,
+        );
+        assert(
+          top <= page.viewportSize().height,
+          'Offer shortcut is below the initial mobile viewport',
+        );
+        await shortcut.click();
+        await page.waitForURL(url + '#listing-action');
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.id),
+          'listing-action',
+          'Offer shortcut must focus the buyer panel',
+        );
+      } else
+        assert.equal(
+          await shortcut.count(),
+          0,
+          'Desktop should use the adjacent offer form',
+        );
       assert(
         await page
           .locator('main')

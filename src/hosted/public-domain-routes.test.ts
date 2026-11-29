@@ -360,6 +360,10 @@ describe('canonical public domain routing', () => {
     );
     expect(html).toContain('<meta name="description"');
     expect(html).toContain('action="/working.io/inquiries"');
+    expect(html).toContain(
+      'href="#listing-action"><span class="listing-action-shortcut-label">Ask about this domain',
+    );
+    expect(html).toContain('id="listing-action" tabindex="-1"');
     expect(html).toContain('href="https://domains.domains/source"');
     expect(html).not.toContain('github.com/aoxborrow/dombot');
     expect(response.headers.get('X-Robots-Tag')).toBeNull();
@@ -1117,6 +1121,9 @@ describe('public agent catalog', () => {
     const markedUp = await hostedForm.text();
     expect(markedUp).toContain('/working.io/inquiries?referral=');
     expect(markedUp).toContain(
+      'class="listing-action-shortcut-label">Make an offer</span>',
+    );
+    expect(markedUp).toContain(
       'This offer will be marked as a referral from Synthetic partner.',
     );
 
@@ -1327,6 +1334,9 @@ describe('public agent catalog', () => {
     expect(page.status).toBe(200);
     const html = await page.text();
     expect(html).toContain('Buy through Afternic');
+    expect(html).toContain(
+      'class="listing-action-shortcut-label">Review purchase options</span>',
+    );
     expect(html).toContain('USD 1,200.99');
     expect(html).toContain('operations &lt;/script&gt; guide');
     const json = html.match(
@@ -1356,6 +1366,9 @@ describe('public agent catalog', () => {
     expect(aged).not.toContain('USD 1,200.99');
     expect(aged).not.toContain('"offers":');
     expect(aged).toContain('View on Afternic');
+    expect(aged).toContain(
+      'class="listing-action-shortcut-label">View listing details</span>',
+    );
     const handoff = await fetchGateway('/working.io/provider');
     expect(handoff.status).toBe(303);
     expect(handoff.headers.get('Location')).toBe(provider);
