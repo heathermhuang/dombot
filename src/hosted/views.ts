@@ -13,7 +13,7 @@ export function page(
     label: 'Your portfolio →',
   },
 ): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)} · domains.domains</title>${canonical ? `<link rel="canonical" href="${e(canonical)}"><meta property="og:url" content="${e(canonical)}"><meta name="description" content="Manage domains and renewals across supported registrars. Connect your AI over MCP and keep domain inquiries in one place.">` : ''}<style>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)} · domains.domains</title>${canonical ? `<link rel="canonical" href="${e(canonical)}"><meta property="og:url" content="${e(canonical)}"><meta name="description" content="Manage domains and renewals across registrars. Connect your AI over MCP and check whether agents can discover your domain listings.">` : ''}<style>
   @font-face{font-family:Archivo;font-style:normal;font-weight:400 800;font-display:swap;src:url("${brandFontPath}") format("woff2")}
   :root{color-scheme:light;--ink:#21342a;--muted:#57665d;--line:#dce3db;--paper:#f7f9f5;--green:#31613b}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 Archivo,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}header,main,footer{max-width:1100px;margin:auto;padding:24px 28px}header{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);gap:20px}a{color:var(--green);text-decoration:none}a:hover{text-decoration:underline}.brand{display:inline-flex;align-items:center;gap:0}.brand-dot{color:var(--green)}.brand{font-size:27px;letter-spacing:-1.65px;font-weight:700;color:var(--ink);min-height:44px}h1{font-size:clamp(38px,7vw,76px);line-height:1.05;letter-spacing:-.045em;margin:24px 0;max-width:850px}p{max-width:660px;color:var(--muted)}.hero{padding:64px 0}.eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:.16em;color:var(--green)}.lead{font-size:21px}.button,button{display:inline-block;background:var(--green);color:#fff;padding:12px 22px;border:0;border-radius:7px;font:inherit;cursor:pointer}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:32px;border-top:1px solid var(--line);padding:30px 0}.steps span{font-size:12px;color:var(--green)}h2{font-size:22px;letter-spacing:-.03em}form{max-width:440px;margin:40px auto 80px}form h1,.account h1{font-size:38px}.account{max-width:560px;margin:40px auto 64px}.account form{margin:28px 0;max-width:none}.passkey-row{padding:16px 0;border-bottom:1px solid var(--line)}.passkey-row h3{font-size:16px;margin:0 0 6px}.passkey-row p{font-size:14px;margin:6px 0 12px}.passkey-row .passkey-name-form{margin:12px 0 16px;display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}.passkey-name-form label{flex:1 1 180px;margin:0}.passkey-row button{max-width:100%;overflow-wrap:anywhere;text-align:left}summary{cursor:pointer;min-height:44px;padding:10px 0}summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}.session-actions{border-top:1px solid var(--line);padding-top:24px}.notice{padding:12px;border:1px solid var(--line);border-radius:6px;background:#edf3e9}input,button{min-height:44px}header{flex-wrap:wrap}main{overflow-wrap:anywhere}label{display:block;margin:18px 0;font-size:14px;font-weight:600}input{display:block;width:100%;padding:12px;margin-top:6px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff;color:var(--ink)}input:focus-visible,a:focus-visible,button:focus-visible{outline:3px solid var(--green);outline-offset:3px}.error{padding:12px;border:1px solid #be6f60;border-radius:6px;color:#7c3123}.note{font-size:13px}footer{border-top:1px solid var(--line);font-size:13px;color:var(--muted)}@media(max-width:600px){.hero{padding:36px 0}.steps{grid-template-columns:1fr;gap:10px}header,main,footer{padding-left:20px;padding-right:20px}}
   ${accountStyles}
@@ -31,6 +31,25 @@ export const home = (
     landingContent(hasPortfolio, registrationOpen, agentCatalog),
     'https://domains.domains/',
   );
+
+export function hostedSecurity(): string {
+  return page(
+    'Hosted security',
+    `<section class="legal"><p class="eyebrow">Hosted security</p>
+      <h1>Inside your private workspace.</h1>
+      <p class="lead">Your portfolio has its own database and encryption keys. You choose which domains appear in your public portfolio.</p>
+      <h2>Credentials and keys</h2>
+      <p>Stored registrar and marketplace API credentials are encrypted at rest. Domains.Domains operates the hosted service and manages the encryption keys.</p>
+      <h2>Private access</h2>
+      <p>The gateway checks access before forwarding private requests to your workspace. Each provisioned workspace runs in its own Cloudflare Worker with its own database.</p>
+      <h2>What visitors can see</h2>
+      <p>Connecting a registrar brings its domains into your private portfolio. You can select domains to share and preview your public portfolio before publishing.</p>
+      <details><summary>How workspaces run on Cloudflare</summary><p>New workspaces use Workers for Platforms. Earlier workspaces use dedicated Workers connected to the gateway through service bindings.</p></details>
+      <p><a href="/">Back to Domains.Domains</a></p></section>`,
+    undefined,
+    { href: '/login', label: 'Sign in' },
+  );
+}
 
 export function accountForm(
   kind: 'login' | 'join',

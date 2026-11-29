@@ -32,9 +32,10 @@ describe('responsive landing product previews', () => {
       expect(image.mobile.path).toContain('-mobile-');
       expect(image.path).toMatch(/^\/product\//);
     }
-    expect(html).toContain('Interactive illustration · Sample data');
-    expect(html).toContain('Illustrative visitor page');
-    expect(html).toContain('No message is sent.');
+    expect(html).toContain('Sample data · No registrar calls');
+    expect(html).toContain('Sample report');
+    expect(html).toContain('Get in touch');
+    expect(html).not.toContain('<form');
     expect(html).not.toContain('alt="Illustrative Sales pages');
   });
 
