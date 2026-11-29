@@ -9,6 +9,18 @@ import {
 } from './agent-referrals';
 import { agentConnectPath } from './agent-connect';
 import {
+  addHelpSearchDiscovery,
+  agentHelpSearch,
+  agentHelpSearchPath,
+} from './agent-help-search';
+import {
+  buyerHelpCrawlerPolicy,
+  buyerHelpPage,
+  buyerHelpPaths,
+  buyerHelpSitemap,
+  buyerHelpSitemapPath,
+} from './buyer-help';
+import {
   agentCatalogEnabled,
   pruneAgentEvents,
   readAgentListing,
@@ -302,7 +314,10 @@ app.use('*', async (c, next) => {
     /^\/[^/]+\/inquiries$/.test(url.pathname)
       ? request.clone()
       : null;
-  const domainResponse = await publicDomainRequest(request, c.env);
+  const domainResponse =
+    url.pathname === buyerHelpSitemapPath
+      ? null
+      : await publicDomainRequest(request, c.env);
   if (offerRequest && domainResponse?.status === 202) {
     const analytics = trackBrowserOffer(
       c.env,
@@ -379,6 +394,8 @@ app.use('*', async (c, next) => {
     c.req.path !== '/' &&
     c.req.path !== '/domains' &&
     c.req.path !== '/changelog' &&
+    c.req.path !== buyerHelpSitemapPath &&
+    !buyerHelpPaths.includes(c.req.path) &&
     !/^\/w\/[a-f0-9-]+\/p\//.test(c.req.path)
   )
     c.header('X-Robots-Tag', 'noindex, nofollow');
@@ -442,16 +459,29 @@ app.get('/registrars/:logo', async (c) => {
 });
 app.get('/', (c) =>
   c.html(
-    home(
-      Boolean(
-        c.env.PUBLIC_PORTFOLIO_ORIGIN === 'https://alternative.domains' ||
-        portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
+    addHelpSearchDiscovery(
+      home(
+        Boolean(
+          c.env.PUBLIC_PORTFOLIO_ORIGIN === 'https://alternative.domains' ||
+          portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
+        ),
+        registrationReady(c.env),
+        agentCatalogEnabled(c.env),
       ),
-      registrationReady(c.env),
-      agentCatalogEnabled(c.env),
+      c.env,
+      new URL(c.req.url).origin,
     ),
   ),
 );
+for (const path of buyerHelpPaths) {
+  app.get(path, (c) => {
+    const origin = new URL(c.req.url).origin;
+    return c.html(
+      addHelpSearchDiscovery(buyerHelpPage(path, origin), c.env, origin),
+    );
+  });
+}
+app.all(agentHelpSearchPath, (c) => agentHelpSearch(c.req.raw, c.env));
 app.route('/', agentRoutes);
 app.on(
   ['GET', 'POST'],
@@ -499,8 +529,14 @@ app.get('/domains', (c) => {
 });
 app.get('/robots.txt', (c) =>
   c.text(
-    'User-agent: *\nAllow: /\nDisallow: /login\nDisallow: /join\nDisallow: /account\nDisallow: /session\nDisallow: /app\n',
+    'User-agent: *\nAllow: /\nDisallow: /login\nDisallow: /join\nDisallow: /account\nDisallow: /session\nDisallow: /app\n' +
+      buyerHelpCrawlerPolicy(new URL(c.req.url).origin),
   ),
+);
+app.get(buyerHelpSitemapPath, (c) =>
+  c.body(buyerHelpSitemap(new URL(c.req.url).origin), 200, {
+    'Content-Type': 'application/xml; charset=utf-8',
+  }),
 );
 app.get('/terms', (c) =>
   c.html(legalPage('terms', c.env), legalReady(c.env) ? 200 : 503),

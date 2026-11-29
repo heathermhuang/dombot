@@ -315,6 +315,8 @@ beforeAll(async () => {
 afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   delete env.AGENT_CATALOG_ENABLED;
+  delete env.AGENT_HELP_SEARCH_ENABLED;
+  delete env.AGENT_HELP_SEARCH;
   delete env.AGENT_REFERRAL_PARTNER_ID;
   delete env.AGENT_REFERRAL_PARTNER_NAME;
   delete env.AGENT_REFERRAL_PARTNER_TOKEN;
@@ -831,6 +833,145 @@ describe('public agent catalog', () => {
       reason: 'Approved public price',
     },
   };
+
+  it('renders only the allowlisted buyer help pages in the sitemap with portfolio routing enabled', async () => {
+    const productionEnv = { ...env, PUBLIC_SITE_ADDRESSES_ENABLED: 'true' };
+    const get = (path: string) =>
+      gateway.fetch(new Request(origin + path), productionEnv);
+    const expected = [
+      ['/help', 'Buyer help'],
+      ['/help/find-a-domain', 'domain_search'],
+      ['/help/confirm-asking-price', 'domain_price'],
+      ['/help/continue-with-a-listing', 'email confirmation'],
+    ];
+    for (const [path, content] of expected) {
+      const page = await get(path);
+      expect(page.status).toBe(200);
+      expect(page.headers.get('X-Robots-Tag')).toBeNull();
+      expect(await page.text()).toContain(content);
+    }
+    expect((await get('/help/unpublished')).status).toBe(404);
+    const sitemap = await get('/sitemap-help.xml');
+    expect(sitemap.headers.get('Content-Type')).toContain('application/xml');
+    expect(
+      Array.from(
+        (await sitemap.text()).matchAll(/<loc>(.*?)<\/loc>/g),
+        ([, loc]) => loc,
+      ),
+    ).toEqual(expected.map(([path]) => origin + path));
+    const robots = await get('/robots.txt');
+    const policy = await robots.text();
+    expect(policy).toContain('User-agent: *\nAllow: /\nDisallow: /login');
+    expect(policy).toContain(
+      'User-agent: Cloudflare-AI-Search\nDisallow: /\nAllow: /help$',
+    );
+    expect(policy).toContain(`Sitemap: ${origin}/sitemap-help.xml`);
+  });
+
+  it('discovers anonymous help retrieval and rolls back without hiding the catalog', async () => {
+    const search = vi.fn(async ({ query }: AiSearchSearchRequest) => ({
+      search_query: query ?? '',
+      chunks: [
+        {
+          id: 'help',
+          type: 'text',
+          score: 0.9,
+          text: 'Use domain_price.',
+          item: { key: 'localhost/help/confirm-asking-price' },
+        },
+      ],
+    }));
+    env.AGENT_CATALOG_ENABLED = 'true';
+    env.AGENT_HELP_SEARCH_ENABLED = 'true';
+    env.AGENT_HELP_SEARCH = { search };
+    const endpoint = '/.well-known/search';
+    expect(await (await fetchGateway('/')).text()).toContain(
+      `${origin}${endpoint}?q={query}`,
+    );
+    expect(await (await fetchGateway('/help')).text()).toContain(
+      'agent:endpoint',
+    );
+    for (const [suffix, init] of [
+      ['?q=price', undefined],
+      [
+        '',
+        {
+          method: 'QUERY',
+          headers: { 'Content-Type': 'text/plain' },
+          body: 'price',
+        },
+      ],
+      [
+        '',
+        {
+          method: 'QUERY',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"q":"price"}',
+        },
+      ],
+    ] as const) {
+      const result = await fetchGateway(endpoint + suffix, init);
+      expect(result.status).toBe(200);
+      expect(result.headers.get('Content-Type')).toContain('text/markdown');
+      expect(await result.text()).toContain(
+        `](${origin}/help/confirm-asking-price)`,
+      );
+    }
+    expect(search).toHaveBeenCalledTimes(3);
+    expect((await fetchGateway(endpoint)).status).toBe(400);
+    expect(
+      (await fetchGateway(endpoint, { method: 'POST', body: 'price' })).status,
+    ).toBe(405);
+    expect(
+      (
+        await fetchGateway(endpoint, {
+          method: 'QUERY',
+          headers: { 'Content-Type': 'text/plain' },
+          body: 'x'.repeat(1025),
+        })
+      ).status,
+    ).toBe(400);
+    expect(search).toHaveBeenCalledTimes(3);
+
+    search.mockResolvedValueOnce({
+      search_query: 'price',
+      chunks: [
+        {
+          id: 'excluded',
+          type: 'text',
+          score: 1,
+          text: 'illustrative price',
+          item: { key: `${origin}/` },
+        },
+      ],
+    });
+    const excluded = await fetchGateway(endpoint + '?q=price');
+    expect(excluded.status).toBe(503);
+    expect(await excluded.text()).not.toContain('illustrative price');
+
+    env.AGENT_HELP_SEARCH_ENABLED = 'false';
+    expect((await fetchGateway(endpoint + '?q=price')).status).toBe(404);
+    expect(await (await fetchGateway('/')).text()).not.toContain(
+      'agent:endpoint',
+    );
+    expect((await fetchGateway('/help')).status).toBe(200);
+    expect((await fetchGateway('/api/agent')).status).toBe(200);
+  });
+
+  it('caps search provider calls at 25 per UTC day across concurrent requests', async () => {
+    const search = vi.fn(async () => ({ search_query: 'help', chunks: [] }));
+    env.AGENT_HELP_SEARCH_ENABLED = 'true';
+    env.AGENT_HELP_SEARCH = { search };
+    const results = await Promise.all(
+      Array.from({ length: 26 }, () =>
+        fetchGateway('/.well-known/search?q=help'),
+      ),
+    );
+    expect(search).toHaveBeenCalledTimes(25);
+    expect(results.filter((result) => result.ok)).toHaveLength(25);
+    const limited = results.find((result) => result.status === 429);
+    expect(Number(limited?.headers.get('Retry-After'))).toBeGreaterThan(0);
+  });
 
   it('keeps the agent setup and copy script reachable when public portfolio handles are enabled', async () => {
     const productionEnv = {
