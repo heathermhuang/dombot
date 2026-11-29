@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-268",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Publish buyer help with scoped agent search",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #268 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #268",
+          "url": "https://github.com/heathermhuang/dombot/pull/268"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-266",
       "date": "2026-11-28",
       "layer": "saas",
