@@ -48,6 +48,22 @@
           "url": "https://github.com/heathermhuang/dombot/pull/271"
         }
       ]
+    },
+    {
+      "id": "auto-saas-pr-272",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Bring the domain listing action into the first mobile screen",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #272 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #272",
+          "url": "https://github.com/heathermhuang/dombot/pull/272"
+        }
+      ]
     }
   ]
 }
