@@ -1,11 +1,13 @@
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { escapeHtml } from '../shared/html-escape';
-import { buyerHelpPaths } from './buyer-help';
+import { buyerHelpPath, buyerHelpPaths } from './buyer-help';
 
 export const agentHelpSearchPath = '/.well-known/search';
 const dailyQueryLimit = 25;
 const dayMs = 86_400_000;
 const queryBytes = 1024;
+// A JSON Unicode escape can use six wire bytes for one decoded ASCII byte.
+const jsonBodyBytes = queryBytes * 6 + 128;
 
 export function addHelpSearchDiscovery(
   html: string,
@@ -33,7 +35,10 @@ async function readQuery(request: Request, url: URL): Promise<unknown> {
     .toLowerCase();
   if (contentType !== 'text/plain' && contentType !== 'application/json')
     return null;
-  const body = await readBoundedUtf8(request.body, queryBytes);
+  const body = await readBoundedUtf8(
+    request.body,
+    contentType === 'application/json' ? jsonBodyBytes : queryBytes,
+  );
   return contentType === 'application/json' ? JSON.parse(body)?.q : body;
 }
 
@@ -68,6 +73,7 @@ export async function agentHelpSearch(
       status: 400,
       headers,
     });
+  const helpLink = `[Open buyer help](${url.origin}${buyerHelpPath})`;
 
   try {
     // One atomic account-wide budget for this gateway. The existing scheduled
@@ -82,7 +88,7 @@ export async function agentHelpSearch(
       .first<{ count: number }>();
     if (!reservation) {
       headers.set('Retry-After', String(Math.ceil((reset - now) / 1000)));
-      return new Response('Daily help search limit reached.\n', {
+      return new Response(`Daily help search limit reached.\n\n${helpLink}\n`, {
         status: 429,
         headers,
       });
@@ -124,9 +130,9 @@ export async function agentHelpSearch(
     );
   } catch {
     console.warn({ event: 'agent_help_search', status: 503 });
-    return new Response('Help search is temporarily unavailable.\n', {
-      status: 503,
-      headers,
-    });
+    return new Response(
+      `Help search is temporarily unavailable.\n\n${helpLink}\n`,
+      { status: 503, headers },
+    );
   }
 }
