@@ -16,6 +16,22 @@
           "url": "https://github.com/heathermhuang/dombot/commit/4d0f369fce008fa7ecf6d46485deba326a7f9bb0"
         }
       ]
+    },
+    {
+      "id": "auto-saas-pr-271",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Fix search markup for domain listings without a fixed offer",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #271 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #271",
+          "url": "https://github.com/heathermhuang/dombot/pull/271"
+        }
+      ]
     }
   ]
 }
