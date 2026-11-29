@@ -1,7 +1,17 @@
 {
   "version": 2,
-  "totalEntries": 300,
+  "totalEntries": 301,
   "parts": [
+    {
+      "id": "2026-000004",
+      "path": "changelog-archive/2026-000004.json",
+      "sha256": "646ba96979766532bf2f3b1eef5d6475e5566b1e200f40aff5b9f10db8430297",
+      "count": 1,
+      "core": 0,
+      "saas": 1,
+      "newest": "2026-11-29",
+      "oldest": "2026-11-29"
+    },
     {
       "id": "2026-000003",
       "path": "changelog-archive/2026-000003.json",
