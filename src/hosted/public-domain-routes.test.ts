@@ -1274,9 +1274,10 @@ describe('public agent catalog', () => {
     ];
     expect(cards).toHaveLength(1);
     expect(JSON.parse(cards[0][1])).toMatchObject({
-      '@type': 'Product',
+      '@type': 'WebPage',
       name: 'working.io',
       url: `${origin}/working.io`,
+      about: { '@type': 'Thing', name: 'working.io' },
     });
     expect(JSON.parse(cards[0][1])).not.toHaveProperty('offers');
     const file = await fetchGateway('/working.io/llms.txt');
@@ -1332,6 +1333,7 @@ describe('public agent catalog', () => {
       /<script type="application\/ld\+json">([^<]+)<\/script>/,
     )?.[1];
     expect(JSON.parse(json!)).toMatchObject({
+      '@type': 'Product',
       description: payload.description,
       offers: {
         '@type': 'Offer',
