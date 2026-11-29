@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-269",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Honor the decoded JSON help query limit",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #269 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #269",
+          "url": "https://github.com/heathermhuang/dombot/pull/269"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-266",
       "date": "2026-11-28",
       "layer": "saas",
