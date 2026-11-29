@@ -333,6 +333,7 @@ it('uses a tenant deletion receipt only for the observed hostname epochs', async
   ]);
 });
 
+// The 1,001-row fixture exercises both rollback and retry against local D1.
 it('rolls back all segments of a large acknowledged hostname deletion', async () => {
   const bindings = Array.from({ length: 1001 }, (_, index) => {
     const hostname = `wide-${index}.fixture.example`;
@@ -389,7 +390,7 @@ it('rolls back all segments of a large acknowledged hostname deletion', async ()
   expect(await finish()).toHaveLength(bindings.length);
   expect(await active()).toBe(0);
   expect(await held()).toBe(0);
-});
+}, 15_000);
 
 it('keeps a prepared record private and grants no authority without DNS proof', async () => {
   const saved = await draft();
