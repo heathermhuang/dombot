@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-267",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Bring Agent Readiness to the hosted landing page",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #267 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #267",
+          "url": "https://github.com/heathermhuang/dombot/pull/267"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-266",
       "date": "2026-11-28",
       "layer": "saas",
