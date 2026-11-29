@@ -114,6 +114,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-270",
+      "date": "2026-11-29",
+      "layer": "saas",
+      "title": "Redesign public domain listings and align discovery metadata",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #270 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #270",
+          "url": "https://github.com/heathermhuang/dombot/pull/270"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-266",
       "date": "2026-11-28",
       "layer": "saas",
