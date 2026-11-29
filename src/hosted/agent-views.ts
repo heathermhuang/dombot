@@ -65,6 +65,11 @@ export function addAgentMetadata(
     });
   if (referral) {
     rewriter
+      .on('.listing-action-shortcut-label', {
+        element(label) {
+          label.setInnerContent('Make an offer');
+        },
+      })
       .on('.inquiry-intent input[value="offer"]', {
         element(input) {
           input.setAttribute('checked', '');

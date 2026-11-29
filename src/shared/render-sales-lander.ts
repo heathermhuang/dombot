@@ -170,16 +170,32 @@ export function renderSalesLander(
     s.mode === 'offer' && s.publicMinimumOffer
       ? `<p class="note" id="minimum-offer">Offers start at ${e(salePriceLabel(s.publicMinimumOffer))}.${question ? ' You can still ask a question.' : ''}</p>`
       : '';
+  const shortcutLabel = provider
+    ? providerIntent === 'offer'
+      ? 'Review offer options'
+      : providerIntent === 'buy' || (s.mode === 'buy-now' && !providerIntent)
+        ? 'Review purchase options'
+        : 'View listing details'
+    : s.mode === 'offer'
+      ? question
+        ? 'Ask a question or make an offer'
+        : 'Make an offer'
+      : 'Ask about this domain';
+  const shortcut =
+    !options.preview && (provider || (showInquiry && sitekey))
+      ? `<a class="cta listing-action-shortcut" href="#listing-action"><span class="listing-action-shortcut-label">${shortcutLabel}</span><span aria-hidden="true">↓</span></a>`
+      : '';
   const identity = `<section class="listing-identity">
     <div class="listing-specimen"><span class="listing-globe" aria-hidden="true"></span>
       <span class="eyebrow">Domain name</span>
       <div><h1>${e(s.displayName).replaceAll('.', '.<wbr>')}</h1>
       ${s.displayName !== s.domain ? `<p class="canonical-domain">${e(s.domain)}</p>` : ''}</div>
     </div>
+    ${shortcut}
     ${s.description ? `<p class="description">${e(s.description)}</p>` : ''}
     ${s.sellerDisplayName ? `<p class="contact-name">Contact ${e(s.sellerDisplayName)}</p>` : ''}
   </section>`;
-  const action = `<section class="panel listing-action" aria-label="Domain inquiry">
+  const action = `<section class="panel listing-action" id="listing-action" tabindex="-1" aria-label="Domain inquiry">
     ${options.error ? `<p role="alert" ${options.revisionConflict ? 'data-sales-revision-conflict="true"' : ''} class="error">${e(options.error)}</p>` : ''}
     ${price}<h2>${providerListing ? 'Provider listing' : inquiryTitle}</h2>
     ${minimumOffer}${providerAction}${inquiry}
