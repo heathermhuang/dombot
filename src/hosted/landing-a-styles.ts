@@ -105,7 +105,7 @@ export const landingAStyles = `
 .query-result strong { font-size: 14px; }
 .query-result [data-renewal-domains] { display: block; min-height: 13px; color: #d6e4d3; font-size: 10px; }
 .showcase-caption { padding: 2px 15px; min-height: 38px; border-top: 1px solid #bac9ad; background: #e8eddf; color: #324837; font-size: 11px; }
-.showcase-caption button { border: 0; min-height: 36px; background: transparent; color: inherit; padding: 6px 1px; font-size: 12px; font-weight: 650; }
+.showcase-caption button { border: 0; min-height: 36px; background: transparent; color: inherit; padding: 6px 1px; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .showcase-caption button:hover { text-decoration: underline; }
 .readiness {
   margin-top: 46px;
@@ -157,7 +157,9 @@ export const landingAStyles = `
 .sample-listing { background: #fbfcf9; transform: rotate(-4deg) translateY(6px); border-radius: 6px; border: 1px solid #aebfaa; box-shadow: 4px 7px #c3d1ba; padding: 10px 14px; }
 .sample-listing small, .sample-listing span { display: block; font-size: 10px; }
 .sample-listing b { display: block; font-size: 23px; }
-.landing-page .workflow-note { margin-top: 22px; font-size: 13px; }
+.registrar-details { margin-top: 12px; font-size: 13px; }
+.registrar-details summary { font-weight: 650; }
+.landing-page .workflow-note { margin-top: 8px; font-size: 13px; }
 .security-summary, .landing-close { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-block: 21px; border-top: 1px solid var(--line); }
 .landing-page .security-summary h2 { font-size: 20px; }
 .security-summary p, .security-summary a { font-size: 14px; }

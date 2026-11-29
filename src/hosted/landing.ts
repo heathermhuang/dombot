@@ -1,5 +1,6 @@
 import { landingAStyles } from './landing-a-styles';
 import { landingScriptPath } from './landing-interactions';
+import { registrarLogos } from './registrar-logos';
 
 const scanner = 'https://scan.domains.domains/';
 const demo = 'https://demo.dombot.ai/';
@@ -31,7 +32,7 @@ function portfolioDemo(): string {
       <div class="ledger">
         <div class="browser-chrome" aria-hidden="true"><i></i><i></i><i></i><span>domains.domains</span></div>
         <div class="ledger-content">
-          <div class="ledger-title"><div><small>Workspace</small><h2>Portfolio</h2></div><span>Inventory</span></div>
+          <div class="ledger-title"><div><small>Domain inventory</small><h2>Portfolio</h2></div><span>Inventory</span></div>
           <table class="portfolio-table" aria-label="Sample portfolio">
             <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
             <tbody>${portfolio
@@ -55,7 +56,7 @@ function portfolioDemo(): string {
         <div class="query-result" role="status" aria-atomic="true"><span class="result-icon" aria-hidden="true">✓</span><div><strong data-renewal-status>2 domains need review</strong><span data-renewal-domains>data.app · mail.app</span></div></div>
       </div>
     </div>
-    <figcaption class="showcase-caption"><span>Sample workspace · No registrar calls</span><button type="button" data-renewal-play hidden>Play renewal check</button></figcaption>
+    <figcaption class="showcase-caption"><span>Sample data · No registrar calls</span><button type="button" data-renewal-play hidden>Play renewal check</button></figcaption>
   </figure>`;
 }
 
@@ -83,15 +84,16 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
       <div class="miniart importart" aria-hidden="true"><div class="sources"><span>Dynadot</span><span>Cloudflare</span><span>Spaceship</span></div><i class="merge"></i><span class="destination">Portfolio</span></div>
       <h3>Bring your domains in.</h3><p>Connect registrar accounts or import a CSV to build one inventory.</p>
     </article>
-    <article>
+    <article id="renewals">
       <div class="miniart datesart" aria-hidden="true"><i class="timeline"></i><span class="date date-first"><b>12</b> days</span><span class="date date-next"><b>28</b> days</span><small>Renewal window</small></div>
       <h3>Plan the next renewal.</h3><p>Review expiry dates, renewal costs and auto-renew settings across registrars.</p>
     </article>
-    <article>
+    <article id="inquiries">
       <div class="miniart listingart" aria-hidden="true"><div class="sample-listing"><small>Domain listing</small><b>sdk.io</b><span>Get in touch ${external}</span></div></div>
       <h3>Publish on your terms.</h3><p>Choose which domains to list publicly and receive buyer inquiries.</p>
     </article>
   </div>
+  <details class="registrar-details"><summary>See supported registrars</summary><p>${registrarLogos.map(({ label }) => label).join(', ')}.</p></details>
   <p class="workflow-note">MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.</p>
 </section>`;
 
@@ -106,7 +108,7 @@ export function landingContent(
     <h1>Your domain<br><em>portfolio, in focus.</em></h1>
     <div><p>Bring your registrar accounts together. See what’s coming due, ask your AI about renewals, and share the domains you choose.</p>
       <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="${demo}">Open live demo ${external}</a></div>
-      <small>${registrationOpen ? 'Free early access. No credit card needed.' : 'By invitation, as accounts become available.'}</small>
+      <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'}</small>
     </div>
   </section>
   ${portfolioDemo()}

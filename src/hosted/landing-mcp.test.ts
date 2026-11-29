@@ -18,7 +18,7 @@ describe('public MCP walkthrough', () => {
       'Which domains expire in 30 days with auto-renew off?',
     );
     expect(html).toContain('2 domains need review');
-    expect(html).toContain('Sample workspace · No registrar calls');
+    expect(html).toContain('Sample data · No registrar calls');
     expect(html).toContain(
       'Paid registrations, renewals and transfers stay off',
     );

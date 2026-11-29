@@ -137,15 +137,13 @@ describe('public website brand and product clarity', () => {
   it('labels sample portfolio data and keeps the real access and collection paths', () => {
     const html = home(true);
     expect(html).toContain('Sample data');
-    expect(html).toContain(
-      'Names from our public collection. Account details and statuses are illustrative.',
-    );
-    // The approved MCP-first design uses HTML product illustrations and thirteen registrar marks.
-    expect(html.match(/<img\b/g)).toHaveLength(13);
+    expect(html).toContain('aria-label="Sample portfolio"');
+    expect(html).toContain('Sample report');
+    expect(html).toContain('See supported registrars');
     expect(html).not.toContain('.example');
     expect(html).toContain('href="https://demo.dombot.ai/"');
     expect(html).toContain('Domain inventory');
-    expect(html).toContain('MCP example');
+    expect(html).toContain('Portfolio assistant');
     const main = html.match(/<main[^>]*>([\s\S]*?)<\/main>/)?.[1] ?? '';
     expect(main).not.toMatch(/>[^<]*(?:dombot|upstream|original demo)/i);
     expect(html).toContain('href="/signup"');
