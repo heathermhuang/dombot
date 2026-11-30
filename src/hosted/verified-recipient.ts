@@ -7,7 +7,10 @@ export const verifiedWorkspaceRecipient = `FROM workspaces w
     AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)`;
 
 // Keep the v1 hash namespace: existing verification rows and notification preferences use it.
-export const recipientEmailHash = (env: HostedEnv, email: string) =>
+export const recipientEmailHash = (
+  env: Pick<HostedEnv, 'AUTH_PEPPER'>,
+  email: string,
+) =>
   createHmac('sha256', env.AUTH_PEPPER)
     .update(`sales-recipient:v1:${email.toLowerCase()}`)
     .digest('hex');

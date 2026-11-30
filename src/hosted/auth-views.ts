@@ -1,6 +1,7 @@
 import { escapeHtml as e } from '../shared/html-escape';
 import { page } from './views';
 import { legalVersion } from './legal';
+import { setupReminderChoice } from './setup-reminder-store';
 export const withAuthScript = (html: string) =>
   html.replace(
     '</head>',
@@ -37,11 +38,12 @@ export const emailConfirm = (
   isNew: boolean,
   error = '',
   proofKind: 'token' | 'code' = 'token',
+  offerSetupReminder = false,
 ) =>
   withAuthScript(
     page(
       'Confirm your sign-in',
-      `<form action="/auth/email/confirm" method="post"><h1>${isNew ? 'Create your account.' : 'Continue to your portfolio.'}</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${isNew && proofKind === 'code' ? '<p class="notice" role="status">Email confirmed. Review the Terms below to finish creating your account.</p>' : ''}<p>Continue as <strong>${e(email)}</strong>. Only continue if this is your email address.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="${proofKind}" value="${e(token)}">${isNew ? legal(true) : ''}<button type="submit">${isNew ? 'Create account' : 'Continue'}</button><p class="note">This confirmation can be used once. Your account opens after you continue.</p><p><a href="/login">Use another email</a></p></form>`,
+      `<form action="/auth/email/confirm" method="post"><h1>${isNew ? 'Create your account.' : 'Continue to your portfolio.'}</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${isNew && proofKind === 'code' ? '<p class="notice" role="status">Email confirmed. Review the Terms below to finish creating your account.</p>' : ''}<p>Continue as <strong>${e(email)}</strong>. Only continue if this is your email address.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="${proofKind}" value="${e(token)}">${isNew ? legal(true) : ''}${isNew && offerSetupReminder ? setupReminderChoice : ''}<button type="submit">${isNew ? 'Create account' : 'Continue'}</button><p class="note">This confirmation can be used once. Your account opens after you continue.</p><p><a href="/login">Use another email</a></p></form>`,
     ),
   );
 export const authUnavailable = () =>

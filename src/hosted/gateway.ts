@@ -36,6 +36,15 @@ import {
 import { captureInquiryRequest } from '../shared/inquiry-identity';
 import { drainSecurityNotifications } from './notification-security';
 import { emailBudgetExpiryStatements } from './email-campaign';
+import { drainSetupReminders } from './setup-reminders';
+import { setupReminderRoutes } from './setup-reminder-routes';
+import {
+  addOneDomainPath,
+  importCsvPath,
+  setupReminderPath,
+  setupReminderSchemaReady,
+  signupReminderAvailable,
+} from './setup-reminder-store';
 import {
   notificationPreferencesSchema,
   NOTIFICATION_PREFERENCE_DRAFTS_NAMESPACE,
@@ -177,7 +186,7 @@ import { canonicalRedirect, portfolioAlias } from './launch';
 import { workspaceKey, workspaceFor, workspaceService } from './workspaces';
 import { salesPublicPath } from '../shared/sales-admission';
 import { drainSales, drainSalesWorkspace } from './sales-notifications';
-import { recipientStatus } from './verified-recipient';
+import { recipientStatus, recordVerifiedRecipient } from './verified-recipient';
 import { salesHostRequest } from './sales-host-routes';
 import { refreshSalesHostnames } from './sales-hostnames';
 import {
@@ -227,6 +236,9 @@ const safeNext = (value: unknown) =>
         value === '/account' ||
         value === '/account/close' ||
         value === '/account/agent-listings' ||
+        value === addOneDomainPath ||
+        value === importCsvPath ||
+        value === setupReminderPath ||
         sharedMcpNext(value)
       ? value
       : '/app';
@@ -661,7 +673,17 @@ app.get('/auth/email/confirm', async (c) => {
     token = c.req.query('token') ?? '';
   const proof = await new EmailAuth(c.env).peek(id, token);
   return proof
-    ? c.html(emailConfirm(id, token, proof.email, !proof.user_id))
+    ? c.html(
+        emailConfirm(
+          id,
+          token,
+          proof.email,
+          !proof.user_id,
+          '',
+          'token',
+          !proof.user_id && (await signupReminderAvailable(c.env)),
+        ),
+      )
     : c.html(authUnavailable(), 400);
 });
 app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
@@ -691,6 +713,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
             link,
             form.accept === 'yes' && form.legalVersion === legalVersion,
             readSessionCookie(c.req.raw),
+            form.setupReminder === 'yes',
           )
         : null;
   } catch (error) {
@@ -703,6 +726,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
         true,
         '',
         link ? 'token' : 'code',
+        await signupReminderAvailable(c.env),
       ),
       200,
     );
@@ -1006,7 +1030,9 @@ app.get('/signup/verify', async (c) => {
     accountLimit(c.env),
   ).emailFor(code);
   return email
-    ? c.html(signupFinish(code, email))
+    ? c.html(
+        signupFinish(code, email, '', await signupReminderAvailable(c.env)),
+      )
     : c.html(
         page(
           'Verification link unavailable',
@@ -1034,6 +1060,7 @@ app.post('/signup/verify', bodyLimit({ maxSize: 4096 }), async (c) => {
       confirm: z.string().min(12).max(256),
       accept: z.literal('yes'),
       legalVersion: z.literal(legalVersion),
+      setupReminder: z.literal('yes').optional(),
     })
     .safeParse(await c.req.parseBody());
   if (!form.success || form.data.password !== form.data.confirm)
@@ -1050,9 +1077,11 @@ app.post('/signup/verify', bodyLimit({ maxSize: 4096 }), async (c) => {
     registrationIds(c.env),
     accountLimit(c.env),
   );
+  const remind =
+    form.data.setupReminder === 'yes' && (await signupReminderAvailable(c.env));
   let user;
   try {
-    user = await registration.claim(form.data.code, form.data.password);
+    user = await registration.claim(form.data.code, form.data.password, remind);
   } catch {
     return c.html(
       page(
@@ -1061,6 +1090,18 @@ app.post('/signup/verify', bodyLimit({ maxSize: 4096 }), async (c) => {
       ),
       409,
     );
+  }
+  if (remind) {
+    try {
+      await recordVerifiedRecipient(
+        c.env,
+        user.workspace_id,
+        user.email,
+        Date.now(),
+      );
+    } catch {
+      // The queued reminder still requires an exact verified recipient before sending.
+    }
   }
   const token = await accounts.newSession(user);
   if (!token) return c.redirect('/login', 303);
@@ -1432,6 +1473,8 @@ app.get('/app', async (c) => {
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
     : c.redirect('/login', 303);
 });
+app.route('/', setupReminderRoutes());
+
 app.get('/session', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
   return user
@@ -1453,6 +1496,11 @@ app.get('/account', async (c) => {
     .bind(user.id)
     .first<{ password_hash: string }>();
   let html = accountSecurity(user);
+  if (await setupReminderSchemaReady(c.env))
+    html = html.replace(
+      '<section class="session-actions"',
+      '<p><a href="/account/setup-reminder">Portfolio setup reminder →</a></p><section class="session-actions"',
+    );
   if (agentCatalogEnabled(c.env))
     html = html.replace(
       '<section class="session-actions"',
@@ -2383,6 +2431,7 @@ export default {
       monitorDynadotSync,
       drainSales,
       drainNotifications,
+      drainSetupReminders,
       drainSecurityNotifications,
       refreshDomainControls,
       refreshSalesHostnames,

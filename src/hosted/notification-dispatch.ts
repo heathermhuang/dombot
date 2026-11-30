@@ -24,7 +24,7 @@ const notificationRecipient = `SELECT u.email ${verifiedWorkspaceRecipient}
   AND r.email_hash=? AND EXISTS(
     SELECT 1 FROM notification_preferences p WHERE p.workspace_id=w.id AND p.revision=? AND p.email_hash=r.email_hash)`;
 
-function notificationSender(env: HostedEnv) {
+export function notificationSender(env: HostedEnv) {
   return env.NOTIFICATION_POLICY_ENABLED === 'true' &&
     env.NOTIFICATION_MAIL_ENABLED === 'true' &&
     env.EMAIL_DELIVERY_VERIFIED === 'true' &&

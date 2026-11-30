@@ -1,3 +1,5 @@
+import { enrollSetupReminder } from './setup-reminder-store';
+import { recipientEmailHash } from './verified-recipient';
 import { renderEmail } from '../shared/email-layout';
 import { Accounts, AccountError, type VerifiedUser } from './accounts';
 import { ON_DEMAND, onDemandReady } from './on-demand';
@@ -118,8 +120,13 @@ export class Registration {
       .first<{ email: string }>();
     return row?.email ?? null;
   }
-  async claim(code: string, password: string): Promise<VerifiedUser> {
-    if (!this.ids.length || !(await this.emailFor(code)))
+  async claim(
+    code: string,
+    password: string,
+    remindWhenEmpty = false,
+  ): Promise<VerifiedUser> {
+    const email = this.ids.length ? await this.emailFor(code) : null;
+    if (!email)
       throw new AccountError(
         'This verification link is invalid, expired, or already used.',
       );
@@ -168,6 +175,16 @@ export class Registration {
             'INSERT INTO legal_acceptances(user_id,terms_version,privacy_version,accepted_at) SELECT id,?2,?2,?3 FROM users WHERE id=?1',
           )
           .bind(id, legalVersion, now),
+        ...(remindWhenEmpty
+          ? [
+              enrollSetupReminder(
+                this.db,
+                id,
+                recipientEmailHash({ AUTH_PEPPER: this.pepper }, email),
+                now,
+              ),
+            ]
+          : []),
       ]);
       if (!results[lazy ? 2 : 0].results.length)
         throw new AccountError(

@@ -1,16 +1,22 @@
 import { escapeHtml as e } from '../shared/html-escape';
 import { page } from './views';
 import { legalVersion } from './legal';
+import { setupReminderChoice } from './setup-reminder-store';
 
 export const signupStart = () =>
   page(
     'Sign up',
     `<form action="/signup" method="post"><span class="eyebrow">Free early access</span><h1>Start your domain portfolio.</h1><p>Verify your email, then connect a registrar or import your domain list. No invitation or credit card required.</p><label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label><button type="submit">Send verification link</button><p class="note">Free during early access, subject to available capacity. Registrar charges are separate. Read our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p><p><a href="/login">Already have an account? Sign in</a></p></form>`,
   );
-export const signupFinish = (code: string, email: string, error = '') =>
+export const signupFinish = (
+  code: string,
+  email: string,
+  error = '',
+  offerSetupReminder = false,
+) =>
   page(
     'Finish signing up',
-    `<form action="/signup/verify" method="post"><span class="eyebrow">Email verified</span><h1>Finish signing up.</h1><p>For ${e(email)}. Your portfolio starts private.</p>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}<input type="hidden" name="code" value="${e(code)}"><input type="hidden" name="legalVersion" value="${legalVersion}"><label>Password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label><label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label><label class="check"><input type="checkbox" name="accept" value="yes" required><span>I agree to the <a href="/terms">Terms of Service</a> and acknowledge the <a href="/privacy">Privacy Policy</a>.</span></label><button type="submit">Create account</button><p class="note">No subscription fee during early access. Registrar charges are separate.</p></form>`,
+    `<form action="/signup/verify" method="post"><span class="eyebrow">Email verified</span><h1>Finish signing up.</h1><p>For ${e(email)}. Your portfolio starts private.</p>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}<input type="hidden" name="code" value="${e(code)}"><input type="hidden" name="legalVersion" value="${legalVersion}"><label>Password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label><label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label><label class="check"><input type="checkbox" name="accept" value="yes" required><span>I agree to the <a href="/terms">Terms of Service</a> and acknowledge the <a href="/privacy">Privacy Policy</a>.</span></label>${offerSetupReminder ? setupReminderChoice : ''}<button type="submit">Create account</button><p class="note">No subscription fee during early access. Registrar charges are separate.</p></form>`,
   );
 export const recoveryStart = (error = '') =>
   page(

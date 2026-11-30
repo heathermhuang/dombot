@@ -27,3 +27,20 @@ export function importStart(id: string) {
     `<script type="module" src="${importStartScriptPath}"></script></head>`,
   );
 }
+
+/** The same owner import API saves a single name without a CSV. */
+export function addOneDomainStart(id: string) {
+  const base = '/w/' + id;
+  return page(
+    'Add one domain',
+    `<form data-add-one-domain data-base="${base}" action="${base}/api/importDomains">
+    <h1>Add one domain.</h1><p>Add a domain you own. It stays private until you choose to publish it.</p>
+    <label>Domain name<input name="domain" type="text" maxlength="253" autocapitalize="none" spellcheck="false" required></label>
+    <button type="submit">Save domain</button><p role="status" aria-live="polite"></p>
+    <noscript><p>Enable JavaScript to save your domain.</p></noscript>
+    <p><a href="/account/setup/import">Import a CSV instead</a></p></form>`,
+  ).replace(
+    '</head>',
+    `<script type="module" src="${importStartScriptPath}"></script></head>`,
+  );
+}

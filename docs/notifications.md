@@ -127,3 +127,22 @@ Source/CI, managed adoption, provider acceptance and actual inbox/client renderi
 are separate qualification outcomes. Do not infer Gmail/Outlook/Apple Mail receipts
 from a local preview. Native checks require an unlocked computer. No independent
 customer adoption or new provider capability follows from these changes.
+
+## One-time portfolio setup reminder
+
+New users can opt in on the email-verified signup form. Existing accounts can
+request the same reminder in Account settings. The reminder becomes due 48 hours
+after consent. It uses the verified account email and links through sign-in to
+Add one domain and Import a CSV. Opening either page does not allocate a tenant.
+
+The gateway checks portfolio inventory before attempting delivery. Pending
+portfolios that have not requested setup are eligible without a tenant read.
+Configured portfolios use their existing signed cached snapshot. Unavailable
+reads and unconfirmed registrar syncs defer delivery. A recorded domain
+suppresses the reminder. Closing accounts and trusted production QA leases are
+excluded.
+
+Migration 0035 stores one reminder per user. Opt-out takes effect before the
+provider send starts. Claims prevent overlapping schedules from sending twice.
+An ambiguous provider result is held without replay. The reminder shares the
+existing optional-notification allowance and preserves authentication headroom.
