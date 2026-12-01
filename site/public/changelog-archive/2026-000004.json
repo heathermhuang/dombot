@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-273",
+      "date": "2026-12-01",
+      "layer": "saas",
+      "title": "Send one opt-in setup reminder for an empty portfolio",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #273 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #273",
+          "url": "https://github.com/heathermhuang/dombot/pull/273"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-4d0f369fce008fa7ecf6d46485deba326a7f9bb0-64",
       "date": "2026-11-29",
       "layer": "saas",
