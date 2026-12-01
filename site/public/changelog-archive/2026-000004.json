@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-14caea20fb26297091f6f466681006a4a19d03dc-68",
+      "date": "2026-12-01",
+      "layer": "saas",
+      "title": "Hosted service update observed: Add an RFC 10023 DNS record builder to Sales",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/14caea20fb26297091f6f466681006a4a19d03dc"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-24c71b6bbddb13c1edc741d5ba521a3bd5fd7ea7-67",
       "date": "2026-12-01",
       "layer": "saas",
