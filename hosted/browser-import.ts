@@ -9,9 +9,63 @@ import {
 import { FIELD_INFO, type ImportField } from '../src/shared/import-columns';
 import { RATE_CURRENCIES } from '../src/shared/currencies';
 import type { ImportRow } from '../src/shared/ipc';
+import { assertDomainName } from '../src/shared/domain-name';
 
 const form = document.querySelector<HTMLFormElement>('[data-first-import]');
 if (form) start(form);
+const single = document.querySelector<HTMLFormElement>('[data-add-one-domain]');
+if (single) addOne(single);
+
+async function saveImport(
+  form: HTMLFormElement,
+  rows: ImportRow[],
+  importId: string,
+) {
+  const response = await fetch(form.action, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ args: [rows, { importId }] }),
+  });
+  const result = await response.json();
+  if (!response.ok || result.error)
+    throw Error(result.error || 'Import could not complete. Please retry.');
+}
+
+function addOne(form: HTMLFormElement) {
+  const input = form.querySelector<HTMLInputElement>('input[name=domain]')!;
+  const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
+  const status = form.querySelector<HTMLElement>('[role=status]')!;
+  let lastDomain = '',
+    importId = '';
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    let domain: string;
+    try {
+      domain = assertDomainName(input.value.trim());
+    } catch {
+      status.textContent =
+        'Enter a valid domain name, such as your-domain.com.';
+      return;
+    }
+    if (domain !== lastDomain) {
+      lastDomain = domain;
+      importId = crypto.randomUUID();
+    }
+    button.disabled = input.disabled = true;
+    status.textContent = 'Saving your domain…';
+    try {
+      await saveImport(form, [{ line: 1, domain }], importId);
+      location.assign(form.dataset.base + '/');
+    } catch {
+      status.textContent =
+        'Your domain could not be saved. Try again in a moment.';
+      button.disabled = input.disabled = false;
+    }
+  });
+}
+
 function start(form: HTMLFormElement) {
   const find = <T extends Element>(selector: string) =>
     form.querySelector<T>(selector)!;
@@ -203,19 +257,7 @@ function start(form: HTMLFormElement) {
     try {
       for (let offset = 0; offset < rows.length; offset += 2000) {
         status.textContent = `Saving domains ${offset + 1}–${Math.min(offset + 2000, rows.length)} of ${rows.length}…`;
-        const response = await fetch(form.action, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            args: [rows.slice(offset, offset + 2000), { importId }],
-          }),
-        });
-        const result = await response.json();
-        if (!response.ok || result.error)
-          throw Error(
-            result.error || 'Import could not complete. Please retry.',
-          );
+        await saveImport(form, rows.slice(offset, offset + 2000), importId);
       }
       location.assign(form.dataset.base + '/');
     } catch (error) {

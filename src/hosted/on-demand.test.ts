@@ -9,9 +9,13 @@ import {
 } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
+import { build } from 'esbuild';
+import { launchReferralBrowser } from '../../scripts/referral-browser-qualification.mjs';
 import gateway from './gateway';
 import { EmailAuth } from './email-auth';
 import { Accounts } from './accounts';
+import { drainSetupReminders } from './setup-reminders';
+import { legalVersion } from './legal';
 import { monitorDynadotSync } from './sync-monitor';
 import {
   Registration,
@@ -79,7 +83,7 @@ afterAll(async () => {
 beforeEach(async () => {
   // Each case gets fresh account state; unrelated schema remains intact.
   await db.exec(
-    'DELETE FROM legal_acceptances; DELETE FROM email_signins; DELETE FROM sessions; DELETE FROM platform_workspaces; DELETE FROM pending_workspaces; DELETE FROM users; DELETE FROM workspaces; DELETE FROM email_budgets; DELETE FROM signup_proofs; DELETE FROM rate_limits;',
+    'DELETE FROM empty_portfolio_reminders; DELETE FROM sales_verified_recipients; DELETE FROM legal_acceptances; DELETE FROM email_signins; DELETE FROM sessions; DELETE FROM platform_workspaces; DELETE FROM pending_workspaces; DELETE FROM users; DELETE FROM workspaces; DELETE FROM email_budgets; DELETE FROM signup_proofs; DELETE FROM rate_limits;',
   );
   resources.clear();
   messages.length = 0;
@@ -530,4 +534,374 @@ describe('on-demand account lifecycle', () => {
     ).toBe(3);
     expect(provision).not.toHaveBeenCalled();
   });
+});
+
+describe('one-time empty portfolio reminder', () => {
+  const hour = 60 * 60 * 1000;
+  const formPost = (path: string, fields: Record<string, string>, token = '') =>
+    gateway.fetch(
+      new Request('https://domains.domains' + path, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://domains.domains',
+          Cookie: '__Host-dd_session=' + token,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams(fields),
+      }),
+      env,
+    );
+  const state = (user: string) =>
+    db
+      .prepare(
+        'SELECT state,next_check_at,provider_receipt FROM empty_portfolio_reminders WHERE user_id=?',
+      )
+      .bind(user)
+      .first<{
+        state: string;
+        next_check_at: number;
+        provider_receipt: string | null;
+      }>();
+  const reminders = () =>
+    messages.filter(
+      (message) =>
+        message.subject === 'Add your first domain to domains.domains',
+    );
+  const snapshot = (domains = 0) => ({
+    at: Date.now(),
+    owned: domains,
+    archived: 0,
+    imported: domains,
+    accounts: [],
+    operations: [],
+  });
+  const signupThroughForm = async (optIn: boolean) => {
+    await new EmailAuth(env).issue('reminder-owner@example.test', '/app');
+    const link = new URL(messages.at(-1)!.text!.match(/https:\/\/\S+/)![0]);
+    const confirmation = await gateway.fetch(new Request(link), env);
+    expect(await confirmation.text()).toContain(
+      'name="setupReminder" value="yes"',
+    );
+    const complete = await formPost('/auth/email/confirm', {
+      id: link.searchParams.get('id')!,
+      token: link.searchParams.get('token')!,
+      accept: 'yes',
+      legalVersion,
+      ...(optIn ? { setupReminder: 'yes' } : {}),
+    });
+    expect(complete.status).toBe(303);
+    const token = complete.headers
+      .get('Set-Cookie')!
+      .match(/__Host-dd_session=([^;]+)/)![1];
+    const user = (await new Accounts(db, env.AUTH_PEPPER).session(token))!;
+    return { user, token };
+  };
+  beforeEach(() => {
+    Object.assign(env, {
+      NOTIFICATION_POLICY_ENABLED: 'true',
+      NOTIFICATION_MAIL_ENABLED: 'true',
+      NOTIFICATION_MAIL_DAILY_LIMIT: '50',
+      NOTIFICATION_MAIL_MONTHLY_LIMIT: '1000',
+      NOTIFICATION_MAIL_HEADROOM: '10',
+      EMAIL_CAMPAIGN_ID: 'reminder-test',
+      EMAIL_CAMPAIGN_LIMIT: '10000',
+      EMAIL_CAMPAIGN_DAILY_LIMIT: '100',
+    });
+  });
+
+  it('requires consent, proves the 48-hour boundary and sends once across concurrent runs', async () => {
+    const { user, token } = await signupThroughForm(true);
+    const created = await db
+      .prepare('SELECT created_at FROM users WHERE id=?')
+      .bind(user.id)
+      .first<number>('created_at');
+    const due = (await state(user.id))!.next_check_at;
+    expect(due).toBe(created! + 48 * hour);
+
+    await drainSetupReminders(env, due - 1);
+    expect(reminders()).toHaveLength(0);
+    await Promise.all([
+      drainSetupReminders(env, due),
+      drainSetupReminders(env, due),
+    ]);
+    await drainSetupReminders(env, due + hour);
+    expect(reminders()).toHaveLength(1);
+    expect(await state(user.id)).toMatchObject({
+      state: 'sent',
+      provider_receipt: 'local',
+    });
+    const message = reminders()[0];
+    expect(message.to).toBe(user.email);
+    for (const [path, label, marker] of [
+      ['/account/setup/add-domain', 'Add one domain', 'data-add-one-domain'],
+      ['/account/setup/import', 'Import a CSV', 'data-first-import'],
+    ]) {
+      expect(message.html).toContain(`href="https://domains.domains${path}"`);
+      expect(message.text).toContain(
+        `${label}: https://domains.domains${path}`,
+      );
+      const anonymous = await request(path);
+      expect(anonymous.headers.get('Location')).toBe(
+        '/login?next=' + encodeURIComponent(path),
+      );
+      const login = await request(anonymous.headers.get('Location')!);
+      expect(await login.text()).toContain(`name="next" value="${path}"`);
+      const entry = await request(path, token);
+      expect(entry.status).toBe(200);
+      expect(await entry.text()).toContain(marker);
+    }
+    expect(provision).not.toHaveBeenCalled();
+  });
+
+  it('keeps signup unchecked and only schedules an existing account after explicit opt-in', async () => {
+    const { user, token } = await signupThroughForm(false);
+    expect(await state(user.id)).toBeNull();
+    const manage = await request('/account/setup-reminder', token);
+    expect(await manage.text()).toContain('Your setup reminder is off.');
+    expect(
+      (await formPost('/account/setup-reminder', { action: 'enroll' }, token))
+        .status,
+    ).toBe(303);
+    const saved = (await state(user.id))!;
+    expect(saved.state).toBe('pending');
+    expect(
+      (await formPost('/account/setup-reminder', { action: 'stop' }, token))
+        .status,
+    ).toBe(303);
+    await drainSetupReminders(env, saved.next_check_at);
+    expect(await state(user.id)).toMatchObject({ state: 'opted-out' });
+    expect(reminders()).toHaveLength(0);
+  });
+
+  it('suppresses delivery after a domain is saved through the normal onboarding import', async () => {
+    const { user, token } = await signupThroughForm(true);
+    const due = (await state(user.id))!.next_check_at;
+    let owned = 0;
+    env.DISPATCHER = {
+      get: () => ({
+        fetch: async (req: Request) => {
+          if (new URL(req.url).pathname === '/platform-internal/admin-snapshot')
+            return Response.json(snapshot(owned));
+          expect(new URL(req.url).pathname).toBe('/api/importDomains');
+          const { args } = (await req.json()) as typeof validImportBody;
+          owned += args[0].length;
+          return Response.json({ ok: true });
+        },
+      }),
+    } as unknown as HostedEnv['DISPATCHER'];
+    expect((await submitImport(user.workspace_id, token)).status).toBe(200);
+    expect(owned).toBe(1);
+    await drainSetupReminders(env, due);
+    expect(await state(user.id)).toMatchObject({ state: 'complete' });
+    expect(reminders()).toHaveLength(0);
+  });
+
+  it('uses a configured account snapshot and defers when inventory cannot be established', async () => {
+    const { user } = await signupThroughForm(true);
+    const due = (await state(user.id))!.next_check_at;
+    await activateWorkspace(env, user, 'registrar');
+    let unavailable = true;
+    env.DISPATCHER = {
+      get: () => ({
+        fetch: async () =>
+          unavailable
+            ? new Response(null, { status: 503 })
+            : Response.json(snapshot()),
+      }),
+    } as unknown as HostedEnv['DISPATCHER'];
+    await drainSetupReminders(env, due);
+    expect(await state(user.id)).toMatchObject({
+      state: 'pending',
+      next_check_at: due + hour,
+    });
+    expect(reminders()).toHaveLength(0);
+    unavailable = false;
+    await drainSetupReminders(env, due + hour);
+    expect(reminders()).toHaveLength(1);
+  });
+
+  it('does not replay an uncertain email provider submission', async () => {
+    const { user } = await signupThroughForm(true);
+    const due = (await state(user.id))!.next_check_at;
+    let sent = 0;
+    env.EMAIL = {
+      send: async () => {
+        sent++;
+        throw new Error('Connection lost after submission');
+      },
+    } as unknown as HostedEnv['EMAIL'];
+    await drainSetupReminders(env, due);
+    await drainSetupReminders(env, due + hour);
+    expect(sent).toBe(1);
+    expect(await state(user.id)).toMatchObject({ state: 'uncertain' });
+  });
+  it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS)(
+    'follows both delivered links in Chrome and saves domains through the packaged tenant',
+    async () => {
+      const { user, token } = await signupThroughForm(true);
+      await db
+        .prepare(
+          'UPDATE empty_portfolio_reminders SET next_check_at=0 WHERE user_id=?',
+        )
+        .bind(user.id)
+        .run();
+      await gateway.scheduled(
+        {
+          cron: '*/2 * * * *',
+          scheduledTime: Date.now(),
+        } as ScheduledController,
+        env,
+      );
+      expect(reminders()).toHaveLength(1);
+      const links = [
+        ...reminders()[0].html!.matchAll(
+          /href="([^"]+\/account\/setup\/(?:add-domain|import))"/g,
+        ),
+      ].map((match) => match[1]);
+      expect(links).toHaveLength(2);
+      const script = (
+        await build({
+          entryPoints: ['src/hosted/tenant.ts'],
+          bundle: true,
+          write: false,
+          platform: 'node',
+          format: 'esm',
+          external: ['cloudflare:*'],
+        })
+      ).outputFiles[0].text;
+      const tenant = new Miniflare(
+        convertV4MiniflareOptions({
+          modules: true,
+          script,
+          compatibilityDate: '2026-10-08',
+          compatibilityFlags: ['nodejs_compat'],
+          // Model the verified host before Miniflare's local origin guard.
+          routes: ['domains.domains/*'],
+          d1Databases: { DB: 'setup-reminder-tenant' },
+          durableObjects: {
+            WORKSPACE_COORDINATOR: {
+              className: 'WorkspaceCoordinator',
+              useSQLite: true,
+            },
+          },
+          bindings: {
+            DOMBOT_AUTH: 'gateway',
+            DOMBOT_WORKSPACE_ID: user.workspace_id,
+            DOMBOT_GATEWAY_SECRET: key,
+            DOMBOT_PUBLIC_BASE_PATH: '/w/' + user.workspace_id,
+            DOMBOT_SALES_ORIGIN:
+              'https://domains.domains/w/' + user.workspace_id,
+            DOMBOT_SECRET: btoa('r'.repeat(32)),
+          },
+          serviceBindings: {
+            ASSETS: () =>
+              new Response('<h1>Portfolio</h1>', {
+                headers: { 'Content-Type': 'text/html' },
+              }),
+          },
+        }),
+      );
+      const browser = await launchReferralBrowser(
+        process.env.DOMBOT_UI_QA_TOOLS,
+      );
+      try {
+        const tenantDb = await tenant.getD1Database('DB');
+        for (const file of readdirSync('migrations')
+          .filter((file) => file.endsWith('.sql'))
+          .sort())
+          await tenantDb.exec(
+            readFileSync('migrations/' + file, 'utf8')
+              .replace(/^--.*$/gm, '')
+              .replace(/\n/g, ' '),
+          );
+        const worker = await tenant.getWorker();
+        env.DISPATCHER = {
+          get: () => worker,
+        } as unknown as HostedEnv['DISPATCHER'];
+        const page = await browser.newPage({
+          viewport: { width: 390, height: 844 },
+        });
+        await page.context().addCookies([
+          {
+            name: '__Host-dd_session',
+            value: token,
+            url: 'https://domains.domains',
+            secure: true,
+            httpOnly: true,
+          },
+        ]);
+        await page.route('**/*', async (route) => {
+          const req = route.request();
+          if (new URL(req.url()).origin !== 'https://domains.domains')
+            return route.abort();
+          const body = req.postDataBuffer();
+          const answer = await gateway.fetch(
+            new Request(req.url(), {
+              method: req.method(),
+              headers: await req.allHeaders(),
+              ...(body ? { body } : {}),
+            }),
+            env,
+          );
+          await route.fulfill({
+            status: answer.status,
+            headers: Object.fromEntries(answer.headers),
+            body: Buffer.from(await answer.arrayBuffer()),
+          });
+        });
+
+        await page.goto(links[0]);
+        await page
+          .getByLabel('Domain name', { exact: true })
+          .fill('single-reminder.example');
+        expect(provision).not.toHaveBeenCalled();
+        const one = page.waitForResponse(
+          (res) =>
+            res.url().endsWith('/api/importDomains') &&
+            res.request().method() === 'POST',
+        );
+        await page.getByRole('button', { name: 'Save domain' }).click();
+        const savedDomain = await one;
+        const saveError = savedDomain.ok()
+          ? undefined
+          : await savedDomain.text();
+        expect(savedDomain.status(), saveError).toBe(200);
+        await page.waitForURL(
+          'https://domains.domains/w/' + user.workspace_id + '/',
+        );
+
+        await page.goto(links[1]);
+        await page
+          .locator('[data-import-text]')
+          .fill('Domain\nsecond-reminder.example');
+        await page.getByRole('button', { name: 'Review import' }).click();
+        await page
+          .getByText('1 domain ready to save.', { exact: false })
+          .waitFor();
+        const csv = page.waitForResponse(
+          (res) =>
+            res.url().endsWith('/api/importDomains') &&
+            res.request().method() === 'POST',
+        );
+        await page.getByRole('button', { name: 'Save domains' }).click();
+        expect((await csv).status()).toBe(200);
+        await page.waitForURL(
+          'https://domains.domains/w/' + user.workspace_id + '/',
+        );
+
+        expect(
+          await tenantDb
+            .prepare(
+              "SELECT count(*) AS n FROM docs WHERE ns='imported-domains'",
+            )
+            .first('n'),
+        ).toBe(2);
+        expect(provision).toHaveBeenCalledTimes(1);
+      } finally {
+        await browser.close();
+        await tenant.dispose();
+      }
+    },
+    120_000,
+  );
 });

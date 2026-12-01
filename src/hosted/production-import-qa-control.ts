@@ -61,6 +61,7 @@ const allowedReferences = new Set<string>([
   'platform_workspaces',
   'production_import_qa_runs',
   'retired_platform_workspaces',
+  'empty_portfolio_reminders',
   ...referenceTables,
 ]);
 export async function checkQaControl(db: D1Database, r: QaRun) {

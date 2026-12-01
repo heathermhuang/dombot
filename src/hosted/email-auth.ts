@@ -12,8 +12,15 @@ import {
   reserveAuthEmail,
 } from './registration';
 import { legalVersion } from './legal';
+import {
+  enrollSetupReminder,
+  signupReminderAvailable,
+} from './setup-reminder-store';
 import { renderEmail } from '../shared/email-layout';
-import { recordVerifiedRecipient } from './verified-recipient';
+import {
+  recipientEmailHash,
+  recordVerifiedRecipient,
+} from './verified-recipient';
 
 interface EmailProof {
   id: string;
@@ -148,6 +155,7 @@ export class EmailAuth {
     link: boolean,
     accept: boolean,
     session?: string,
+    remindWhenEmpty = false,
   ): Promise<{ token: string; next: string } | null> {
     if (
       !/^[a-f0-9]{64}$/.test(id) ||
@@ -242,6 +250,15 @@ export class EmailAuth {
           )
           .bind(newId, legalVersion, now, consumption),
       );
+      if (remindWhenEmpty && (await signupReminderAvailable(this.env)))
+        statements.push(
+          enrollSetupReminder(
+            db,
+            newId,
+            recipientEmailHash(this.env, row.email),
+            now,
+          ),
+        );
     }
     const sessionStatementIndex = statements.length;
     if (row.intent === 'reauth') {
