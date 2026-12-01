@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-274",
+      "date": "2026-12-01",
+      "layer": "saas",
+      "title": "Add an RFC 10023 DNS record builder to Sales",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #274 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #274",
+          "url": "https://github.com/heathermhuang/dombot/pull/274"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-4d0f369fce008fa7ecf6d46485deba326a7f9bb0-64",
       "date": "2026-11-29",
       "layer": "saas",
