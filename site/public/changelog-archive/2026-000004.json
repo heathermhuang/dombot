@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-24c71b6bbddb13c1edc741d5ba521a3bd5fd7ea7-67",
+      "date": "2026-12-01",
+      "layer": "saas",
+      "title": "Hosted service update observed: Send one opt-in setup reminder for an empty portfolio",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/24c71b6bbddb13c1edc741d5ba521a3bd5fd7ea7"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-273",
       "date": "2026-12-01",
       "layer": "saas",

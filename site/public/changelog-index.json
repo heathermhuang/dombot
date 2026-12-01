@@ -1,14 +1,14 @@
 {
   "version": 3,
-  "totalEntries": 306,
+  "totalEntries": 307,
   "core": 82,
-  "saas": 224,
+  "saas": 225,
   "years": [
     {
       "year": "2026",
-      "count": 306,
+      "count": 307,
       "core": 82,
-      "saas": 224,
+      "saas": 225,
       "lastPart": 4,
       "oldest": "2026-08-30",
       "newest": "2026-12-01",
@@ -23,7 +23,7 @@
     {
       "id": "2026-000000",
       "path": "changelog-archive-index/2026-000000.json",
-      "sha256": "5afa920c4e5f6e371c7beed5a67e424a82af2cdea19ce76464e31792fbd4b781",
+      "sha256": "011f8b29cac946c77f3f3b38202d60436158366ac9fc63d223cc39af604c64e2",
       "year": "2026",
       "firstPart": 1,
       "lastPart": 4
@@ -37,9 +37,9 @@
     },
     "upstreamHead": "1fce1ca8c1784905854ea3ceda9a81cf970b5016",
     "mainHead": "24c71b6bbddb13c1edc741d5ba521a3bd5fd7ea7",
-    "gatewaySource": "5a5dfcda6dcbc284d6d8c9d59d055db366971645",
+    "gatewaySource": "24c71b6bbddb13c1edc741d5ba521a3bd5fd7ea7",
     "curationFingerprint": "cbc903f1301dc436abaa0869de5fdc2cba75396170c8d5918e1558f1536206d3",
-    "gatewayObservationSerial": 66,
+    "gatewayObservationSerial": 67,
     "releaseIds": {
       "aoxborrow/dombot:434617227": "core-2-1-0",
       "aoxborrow/dombot:432149358": "core-2-0-0",
@@ -52,6 +52,6 @@
       "heathermhuang/dombot:422392606": "saas-desktop-1-5-2",
       "heathermhuang/dombot:422382156": "saas-desktop-1-5-1"
     },
-    "archiveParent": "24c71b6bbddb13c1edc741d5ba521a3bd5fd7ea7"
+    "archiveParent": "0c78eae0f6be53653b46d7162e253da3b5a853fa"
   }
 }
