@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-275",
+      "date": "2026-12-02",
+      "layer": "saas",
+      "title": "Publish public agent discovery for Domains.Domains",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #275 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #275",
+          "url": "https://github.com/heathermhuang/dombot/pull/275"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-14caea20fb26297091f6f466681006a4a19d03dc-68",
       "date": "2026-12-01",
       "layer": "saas",
