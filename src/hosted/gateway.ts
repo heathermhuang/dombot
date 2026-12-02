@@ -9,6 +9,14 @@ import {
 } from './agent-referrals';
 import { agentConnectPath } from './agent-connect';
 import {
+  discoveryDocument,
+  discoveryLinks,
+  discoveryPaths,
+  homepageMarkdown,
+  prefersMarkdown,
+} from './agent-discovery';
+import { landingWebMcpPath, landingWebMcpScript } from './landing-webmcp';
+import {
   addHelpSearchDiscovery,
   agentHelpSearch,
   agentHelpSearchPath,
@@ -414,7 +422,12 @@ app.use('*', async (c, next) => {
   c.header(
     'Content-Security-Policy',
     "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" +
-      (c.req.path === '/' ? "; img-src 'self'; script-src 'self'" : '') +
+      (c.req.path === '/'
+        ? "; img-src 'self'; script-src 'self'" +
+          (agentEnabled && url.origin === c.env.CANONICAL_ORIGIN
+            ? "; connect-src 'self'"
+            : '')
+        : '') +
       (c.req.path.startsWith('/auth/') ||
       c.req.path.startsWith('/account') ||
       c.req.path.startsWith('/login') ||
@@ -434,6 +447,7 @@ app.onError((_error, c) =>
 for (const [path, script] of [
   [landingMcpScriptPath, landingMcpScript],
   [landingScriptPath, landingScript],
+  [landingWebMcpPath, landingWebMcpScript],
 ])
   app.get(path, (c) =>
     c.body(script, 200, {
@@ -469,22 +483,44 @@ app.get('/registrars/:logo', async (c) => {
   c.header('Cache-Control', 'public, max-age=31536000, immutable');
   return c.body(response.body);
 });
-app.get('/', (c) =>
-  c.html(
-    addHelpSearchDiscovery(
-      home(
-        Boolean(
-          c.env.PUBLIC_PORTFOLIO_ORIGIN === 'https://alternative.domains' ||
-          portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
-        ),
-        registrationReady(c.env),
-        agentCatalogEnabled(c.env),
-      ),
-      c.env,
-      new URL(c.req.url).origin,
-    ),
-  ),
-);
+app.get('/', (c) => {
+  const origin = new URL(c.req.url).origin;
+  const catalog =
+    agentCatalogEnabled(c.env) && origin === c.env.CANONICAL_ORIGIN;
+  const hasPortfolio = Boolean(
+    c.env.PUBLIC_PORTFOLIO_ORIGIN === 'https://alternative.domains' ||
+    portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
+  );
+  const registrationOpen = registrationReady(c.env);
+
+  c.header('Vary', 'Accept', { append: true });
+  if (catalog) c.header('Link', discoveryLinks, { append: true });
+  if (prefersMarkdown(c.req.header('Accept'))) {
+    return c.body(
+      homepageMarkdown(c.env, origin, registrationOpen, catalog, hasPortfolio),
+      200,
+      {
+        'Content-Type': 'text/markdown; charset=utf-8',
+      },
+    );
+  }
+
+  let html = home(hasPortfolio, registrationOpen, catalog);
+  if (catalog)
+    html = html.replace(
+      '</head>',
+      `<script src="${landingWebMcpPath}" defer></script></head>`,
+    );
+  return c.html(addHelpSearchDiscovery(html, c.env, origin));
+});
+for (const path of discoveryPaths) {
+  app.get(path, (c) => {
+    const origin = new URL(c.req.url).origin;
+    if (!agentCatalogEnabled(c.env) || origin !== c.env.CANONICAL_ORIGIN)
+      return c.notFound();
+    return discoveryDocument(path, origin);
+  });
+}
 for (const path of buyerHelpPaths) {
   app.get(path, (c) => {
     const origin = new URL(c.req.url).origin;

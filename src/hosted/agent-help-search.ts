@@ -9,17 +9,17 @@ const queryBytes = 1024;
 // A JSON Unicode escape can use six wire bytes for one decoded ASCII byte.
 const jsonBodyBytes = queryBytes * 6 + 128;
 
+export const helpSearchAvailable = (env: HostedEnv, origin: string) =>
+  env.AGENT_HELP_SEARCH_ENABLED === 'true' &&
+  !!env.AGENT_HELP_SEARCH &&
+  origin === env.CANONICAL_ORIGIN;
+
 export function addHelpSearchDiscovery(
   html: string,
   env: HostedEnv,
   origin: string,
 ) {
-  if (
-    env.AGENT_HELP_SEARCH_ENABLED !== 'true' ||
-    !env.AGENT_HELP_SEARCH ||
-    origin !== env.CANONICAL_ORIGIN
-  )
-    return html;
+  if (!helpSearchAvailable(env, origin)) return html;
   return html.replace(
     '</head>',
     `<meta name="agent:instructions" content="Search public buyer help. For available listings and current asking prices, use domain_search and domain_price in the public MCP catalog or follow /api/agent."><meta name="agent:endpoint" content="${escapeHtml(origin)}${agentHelpSearchPath}?q={query}"><meta name="agent:method" content="GET"><meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/#search-your-content"></head>`,
