@@ -423,7 +423,10 @@ app.use('*', async (c, next) => {
     'Content-Security-Policy',
     "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" +
       (c.req.path === '/'
-        ? "; img-src 'self'; script-src 'self'; connect-src 'self'"
+        ? "; img-src 'self'; script-src 'self'" +
+          (agentEnabled && url.origin === c.env.CANONICAL_ORIGIN
+            ? "; connect-src 'self'"
+            : '')
         : '') +
       (c.req.path.startsWith('/auth/') ||
       c.req.path.startsWith('/account') ||
