@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-d36956a12a10a4a0cc4fd752107f080a8c01b612-71",
+      "date": "2026-12-02",
+      "layer": "saas",
+      "title": "Hosted service update observed: Redesign the Domains.Domains homepage and Summit landing page",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/d36956a12a10a4a0cc4fd752107f080a8c01b612"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-f80fc7a0f5211a9962ceffa40424f7e058fce129-69",
       "date": "2026-12-02",
       "layer": "saas",
