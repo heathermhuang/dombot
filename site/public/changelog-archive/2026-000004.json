@@ -66,6 +66,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-277",
+      "date": "2026-12-02",
+      "layer": "saas",
+      "title": "Redesign the Domains.Domains homepage and Summit landing page",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #277 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #277",
+          "url": "https://github.com/heathermhuang/dombot/pull/277"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-14caea20fb26297091f6f466681006a4a19d03dc-68",
       "date": "2026-12-01",
       "layer": "saas",
