@@ -193,7 +193,7 @@ export const landingAStyles = `
   .landing-page .site-nav { gap: 15px; }
   .landing-page .nav-center, .landing-page .nav-actions { gap: 13px; }
   .landing-intro { gap:25px; }
-  .ledger-content { padding-inline: 18% 16px; }
+  .ledger-content { padding-inline: 23% 16px; }
   .portfolio-table :is(th, td) { padding-inline: 6px; }
   .readiness { padding: 27px; gap: 22px; }
 }
