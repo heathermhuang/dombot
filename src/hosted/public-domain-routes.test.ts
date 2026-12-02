@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -1038,6 +1039,149 @@ describe('public agent catalog', () => {
     );
     expect(script.status).toBe(200);
     expect(script.headers.get('Content-Type')).toContain('text/javascript');
+  });
+
+  it('negotiates the homepage and gates public discovery on the actual catalog', async () => {
+    const apiPath = '/.well-known/api-catalog';
+    const disabled = await fetchGateway('/');
+    expect(disabled.headers.get('Link')).toBeNull();
+    expect(await disabled.text()).not.toContain('/product/webmcp-v1.js');
+    expect((await fetchGateway(apiPath)).status).toBe(404);
+
+    env.AGENT_CATALOG_ENABLED = 'true';
+    const direct = await fetchGateway('/', {
+      headers: { Accept: 'text/markdown' },
+    });
+    expect(direct.headers.get('Content-Type')).toContain('text/markdown');
+    expect(direct.headers.get('Vary')).toContain('Accept');
+    expect(direct.headers.get('Link')).toContain(
+      '<' + apiPath + '>; rel="api-catalog"',
+    );
+    expect(await direct.text()).toContain('# Your domain portfolio, in focus');
+
+    const browser = await fetchGateway('/', {
+      headers: { Accept: 'text/html, text/markdown;q=0' },
+    });
+    expect(browser.headers.get('Content-Type')).toContain('text/html');
+    expect(browser.headers.get('Link')).toEqual(direct.headers.get('Link'));
+    expect(browser.headers.get('Content-Security-Policy')).toContain(
+      "connect-src 'self'",
+    );
+    expect(await browser.text()).toContain('/product/webmcp-v1.js');
+
+    const head = await fetchGateway('/', {
+      method: 'HEAD',
+      headers: { Accept: 'text/markdown' },
+    });
+    expect(head.headers.get('Content-Type')).toContain('text/markdown');
+    expect(head.headers.get('Link')).toEqual(direct.headers.get('Link'));
+    expect(await head.text()).toBe('');
+
+    const api = await fetchGateway(apiPath);
+    expect(api.headers.get('Content-Type')).toContain(
+      'application/linkset+json',
+    );
+    expect(await api.json()).toEqual({
+      linkset: [
+        {
+          anchor: origin + '/api/agent',
+          'service-desc': [
+            {
+              href: origin + '/api/agent/openapi.json',
+              type: 'application/json',
+            },
+          ],
+          'service-doc': [
+            { href: origin + '/connect-agent', type: 'text/html' },
+          ],
+          status: [{ href: origin + '/health', type: 'application/json' }],
+        },
+      ],
+    });
+
+    const capability = await fetchGateway('/.well-known/ai-catalog.json');
+    expect(capability.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const { entries } = await capability.json();
+    const card = await fetchGateway(new URL(entries[0].url).pathname);
+    expect(card.headers.get('Content-Type')).toBe(
+      'application/mcp-server-card+json',
+    );
+    expect(await card.json()).toMatchObject({
+      remotes: [{ type: 'streamable-http', url: origin + '/mcp/catalog' }],
+    });
+    const legacy = await fetchGateway('/.well-known/mcp/server-card.json');
+    expect(await legacy.json()).toMatchObject({
+      serverInfo: { name: 'domains-domains-public-catalog' },
+      transport: { endpoint: origin + '/mcp/catalog' },
+    });
+
+    const index = await fetchGateway('/.well-known/agent-skills/index.json');
+    const {
+      skills: [skill],
+    } = await index.json();
+    const document = await fetchGateway(new URL(skill.url).pathname);
+    expect(document.headers.get('Content-Type')).toContain('text/markdown');
+    const bytes = Buffer.from(await document.arrayBuffer());
+    expect(bytes.toString()).toContain('name: ' + skill.name);
+    expect(skill.digest).toEqual(
+      'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+    );
+  });
+
+  it('registers browser tools that call only the existing public catalog', async () => {
+    env.AGENT_CATALOG_ENABLED = 'true';
+    await publish(2, 'working.io', offerDraft);
+    const script = await fetchGateway('/product/webmcp-v1.js');
+    expect(script.status).toBe(200);
+    expect(script.headers.get('Content-Type')).toContain('text/javascript');
+    const tools = new Map<
+      string,
+      {
+        name: string;
+        execute: (
+          input: Record<string, string>,
+        ) => Promise<{ structuredContent: unknown }>;
+      }
+    >();
+    const request = vi.fn(fetchGateway);
+    runInNewContext(await script.text(), {
+      document: {
+        modelContext: {
+          registerTool: (tool: NonNullable<ReturnType<typeof tools.get>>) => {
+            tools.set(tool.name, tool);
+            return Promise.resolve();
+          },
+        },
+      },
+      navigator: {},
+      addEventListener: vi.fn(),
+      fetch: request,
+      AbortController,
+      URLSearchParams,
+    });
+    expect([...tools.keys()]).toEqual(['domain_search', 'domain_price']);
+    const search = await tools
+      .get('domain_search')!
+      .execute({ query: 'working.io' });
+    expect(search.structuredContent).toMatchObject({
+      listings: [{ domain: 'working.io' }],
+    });
+    const result = await tools
+      .get('domain_price')!
+      .execute({ domain: 'WORKING.IO' });
+    expect(result.structuredContent).toMatchObject({ domain: 'working.io' });
+    await expect(
+      tools.get('domain_price')!.execute({ domain: 'https://working.io' }),
+    ).rejects.toThrow('Provide an exact domain name');
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      '/api/agent/listings?q=working.io',
+      '/api/agent/listings/working.io',
+    ]);
+    expect(
+      request.mock.calls.every(
+        ([, options]) => options?.credentials === 'omit',
+      ),
+    ).toBe(true);
   });
 
   it('provides no-auth setup instructions and a read-only JSON catalog contract', async () => {

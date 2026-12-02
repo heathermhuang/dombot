@@ -1,3 +1,8 @@
+import {
+  catalogInstructions,
+  catalogMcpInfo,
+  catalogMcpPath,
+} from './agent-discovery';
 import { jsonToolResult } from '../shared/mcp-json';
 import {
   agentConnectPage,
@@ -106,7 +111,7 @@ export const agentRoutes = new Hono<{ Bindings: HostedEnv }>();
 for (const path of [
   '/api/agent',
   '/api/agent/*',
-  '/mcp/catalog',
+  catalogMcpPath,
   agentConnectPath,
   agentCopyScriptPath,
 ]) {
@@ -162,7 +167,7 @@ agentRoutes.get('/api/agent', (c) =>
         },
       },
       listing: { method: 'GET', path: '/api/agent/listings/{domain}' },
-      mcp: { transport: 'streamable-http', path: '/mcp/catalog' },
+      mcp: { transport: 'streamable-http', path: catalogMcpPath },
       connect: agentConnectPath,
       openapi: agentOpenApiPath,
       inquiry: {
@@ -349,7 +354,7 @@ agentRoutes.post(
   },
 );
 
-agentRoutes.post('/mcp/catalog', bodyLimit({ maxSize: 16384 }), async (c) => {
+agentRoutes.post(catalogMcpPath, bodyLimit({ maxSize: 16384 }), async (c) => {
   if (
     c.req.header('Origin') &&
     c.req.header('Origin') !== new URL(c.req.url).origin
@@ -366,16 +371,9 @@ agentRoutes.post('/mcp/catalog', bodyLimit({ maxSize: 16384 }), async (c) => {
       { status: 400, headers: catalogHeaders },
     );
   const source = agentSource(c.req.raw, 'MCP');
-  const server = new McpServer(
-    {
-      name: 'domains-domains-public-catalog',
-      version: '1.0.0',
-    },
-    {
-      instructions:
-        'Search seller-approved domain listings and read fresh asking prices. Send a human to the published route to proceed.',
-    },
-  );
+  const server = new McpServer(catalogMcpInfo, {
+    instructions: catalogInstructions,
+  });
   const readOnly = {
     readOnlyHint: true,
     destructiveHint: false,
@@ -440,7 +438,7 @@ agentRoutes.post('/mcp/catalog', bodyLimit({ maxSize: 16384 }), async (c) => {
   }
 });
 agentRoutes.get(
-  '/mcp/catalog',
+  catalogMcpPath,
   () =>
     new Response(null, {
       status: 405,
@@ -448,7 +446,7 @@ agentRoutes.get(
     }),
 );
 agentRoutes.delete(
-  '/mcp/catalog',
+  catalogMcpPath,
   () =>
     new Response(null, {
       status: 405,
