@@ -89,6 +89,7 @@ import {
   validFirstConnection,
   validFirstMarketConnection,
 } from './on-demand-views';
+import { summitReturn, summitRoutes } from './summit-campaign';
 import { landingMcpScript, landingMcpScriptPath } from './landing-mcp';
 import { landingScript, landingScriptPath } from './landing-interactions';
 import { portfolioDomainRequest } from './portfolio-domain-routes';
@@ -244,6 +245,7 @@ const safeNext = (value: unknown) =>
         value === '/account' ||
         value === '/account/close' ||
         value === '/account/agent-listings' ||
+        summitReturn(value) ||
         value === addOneDomainPath ||
         value === importCsvPath ||
         value === setupReminderPath ||
@@ -394,6 +396,7 @@ app.use('*', async (c, next) => {
     [
       '/',
       '/signup',
+      '/summit',
       '/login',
       '/recover',
       '/changelog',
@@ -428,6 +431,7 @@ app.use('*', async (c, next) => {
             ? "; connect-src 'self'"
             : '')
         : '') +
+      (c.req.path === '/summit' ? "; img-src 'self'" : '') +
       (c.req.path.startsWith('/auth/') ||
       c.req.path.startsWith('/account') ||
       c.req.path.startsWith('/login') ||
@@ -483,6 +487,7 @@ app.get('/registrars/:logo', async (c) => {
   c.header('Cache-Control', 'public, max-age=31536000, immutable');
   return c.body(response.body);
 });
+app.route('/', summitRoutes());
 app.get('/', (c) => {
   const origin = new URL(c.req.url).origin;
   const catalog =
