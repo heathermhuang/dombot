@@ -10,7 +10,7 @@ const production = 'https://domains.domains';
 describe('hosted public landing', () => {
   it('offers a live readiness check without collecting any domain or credential on the landing page', () => {
     const html = home(true, true, true);
-    expect(html).toContain('Is your domain name <em>agent-ready?</em>');
+    expect(html).toContain('Can a buyer’s AI <em>read your listing?</em>');
     expect(html).toContain(
       'href="https://scan.domains.domains/">Check a domain',
     );

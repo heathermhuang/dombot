@@ -16,23 +16,30 @@ const portfolio = [
 
 export const landingStyles = landingAStyles;
 
-export const landingHeader = () => `<header class="container site-nav">
+export const landingHeader = (
+  summit: boolean,
+  registrationOpen: boolean,
+) => `<header class="container site-nav">
   <a class="brand" href="/" aria-label="domains.domains">domains<span>.</span>domains</a>
   <nav class="nav-center" aria-label="Product">
-    <a href="#readiness">Agent readiness</a>
-    <a href="#features">Workflow</a>
+    <a href="${summit ? '/' : ''}#readiness">Agent readiness</a>
+    <a href="${summit ? '/' : ''}#features">Workflow</a>
     <a href="/security">Security</a>
   </nav>
-  <div class="nav-actions"><a href="/login">Sign in</a><a href="/signup" class="btn">Get started ${external}</a></div>
+  <div class="nav-actions"><a href="/login">Sign in</a>${summit ? '' : `<a href="/signup" class="btn">${registrationOpen ? 'Get started' : 'Request access'} ${external}</a>`}</div>
 </header>`;
 
-function portfolioDemo(): string {
-  return `<figure class="container showcase" id="mcp" aria-labelledby="mcp-heading">
+export const portfolioClip =
+  '<img class="portfolio-clip" src="/summit/portfolio-clip.svg" alt="An orange MCP clip brings domains, renewals and listings together." width="1448" height="1086">';
+
+export function portfolioDemo(): string {
+  return `<section class="demo-section" id="mcp" aria-labelledby="demo-title"><div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2><p>One question across your connected registrars.</p></div>
+  <figure class="container showcase" aria-labelledby="mcp-heading">
     <div class="folio">
       <div class="ledger">
         <div class="browser-chrome" aria-hidden="true"><i></i><i></i><i></i><span>domains.domains</span></div>
         <div class="ledger-content">
-          <div class="ledger-title"><div><small>Domain inventory</small><h2>Portfolio</h2></div><span>Inventory</span></div>
+          <div class="ledger-title"><div><small>Sample portfolio</small><h2>Domain inventory</h2></div><span>Inventory</span></div>
           <table class="portfolio-table" aria-label="Sample portfolio">
             <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
             <tbody>${portfolio
@@ -53,16 +60,16 @@ function portfolioDemo(): string {
       <div class="querycard">
         <div class="query-header"><span aria-hidden="true" class="query-glyph">↳</span><h2 id="mcp-heading">Portfolio assistant</h2><small>MCP</small></div>
         <div class="query-text"><p data-renewal-question>Which domains expire in 30 days with auto-renew off?</p><span aria-hidden="true">↑</span></div>
-        <div class="query-result" role="status" aria-atomic="true"><span class="result-icon" aria-hidden="true">✓</span><div><strong data-renewal-status>2 domains need review</strong><span data-renewal-domains>data.app · mail.app</span></div></div>
+        <div class="query-result" role="status" aria-atomic="true"><span class="result-icon" aria-hidden="true">✓</span><div><strong data-renewal-status>2 domains need review</strong><span data-renewal-domains>data.app in 12 days and mail.app in 28 days.</span></div></div>
       </div>
     </div>
     <figcaption class="showcase-caption"><span>Sample data · No registrar calls</span><button type="button" data-renewal-play hidden>Play renewal check</button></figcaption>
-  </figure>`;
+  </figure></section>`;
 }
 
 const readiness = `<section class="container readiness" id="readiness" aria-labelledby="ready-title">
   <div class="ready-copy">
-    <h2 id="ready-title">Is your domain name <em>agent-ready?</em></h2>
+    <h2 id="ready-title">Can a buyer’s AI <em>read your listing?</em></h2>
     <p>Can an AI agent discover your listing, read your asking price, and find where to make an offer?</p>
     <a class="btn" href="${scanner}">Check a domain ${external}</a>
     <small>Free for up to 5 public domains. No registrar connection needed.</small>
@@ -105,18 +112,18 @@ export function landingContent(
 ): string {
   const signupLabel = registrationOpen ? 'Get started' : 'Request access';
   return `<section class="container landing-intro" id="product">
-    <h1>Your domain<br><em>portfolio, in focus.</em></h1>
-    <div><p>Bring your registrar accounts together. See what’s coming due, ask your AI about renewals, and share the domains you choose.</p>
-      <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="${demo}">Open live demo ${external}</a></div>
+    <div class="hero-copy"><h1>Is your domain<br><em>agent ready?</em></h1>
+      <p>Connect your AI to all your domains across registrars with one MCP.</p>
+      <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="#mcp">See it in action ↓</a></div>
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'}</small>
-    </div>
+    </div>${portfolioClip}
   </section>
   ${portfolioDemo()}
   ${readiness}
   ${workflow}
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
-    <div class="landing-close"><h2>Bring your domains together.</h2><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
+    <div class="landing-close"><h2>Bring your domains together.</h2><a href="${demo}">Open live demo ${external}</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
     ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/connect-agent">Connect your agent to the public catalog →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
   </section>
   <script src="${landingScriptPath}" defer></script>`;
