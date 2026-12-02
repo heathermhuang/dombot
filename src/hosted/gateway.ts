@@ -431,7 +431,7 @@ app.use('*', async (c, next) => {
             ? "; connect-src 'self'"
             : '')
         : '') +
-      (c.req.path === '/summit' ? "; img-src 'self'" : '') +
+      (c.req.path === '/summit' ? "; img-src 'self'; script-src 'self'" : '') +
       (c.req.path.startsWith('/auth/') ||
       c.req.path.startsWith('/account') ||
       c.req.path.startsWith('/login') ||

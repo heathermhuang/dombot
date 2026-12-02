@@ -84,6 +84,10 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
   expect(login.headers.get('Location')).toBe(
     '/login?next=%2Fsummit%2Fredeem%2Fbanner',
   );
+  const offerPage = await (await get('/summit?via=flyer')).text();
+  expect(offerPage).toContain('/summit/redeem/flyer');
+  expect(offerPage).toContain('data-renewal-play');
+  expect(offerPage).toContain('Sample data · No registrar calls');
   expect(summitReturn('/summit/redeem/banner')).toBe(true);
   expect(summitReturn('/summit/redeem/banner?next=bad')).toBe(false);
   expect((await claim({ origin: 'https://other.test' })).status).toBe(403);

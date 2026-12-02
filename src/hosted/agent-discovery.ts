@@ -209,9 +209,9 @@ agent:
 ---
 `
       : ''
-  }# Your domain portfolio, in focus
+  }# Is your domain agent ready?
 
-Bring your registrar accounts together. See what’s coming due, ask your AI about renewals, and share the domains you choose.
+Connect your AI to all your domains across registrars with one MCP. Ask about renewals and share the domains you choose.
 
 - [${registrationOpen ? 'Get started' : 'Request access'}](/signup)
 - [Sign in](/login)

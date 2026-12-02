@@ -4,7 +4,8 @@ import { escapeHtml } from '../shared/html-escape';
 import { Accounts } from './accounts';
 import { readSessionCookie } from './account-session';
 import { recipientEmailHash } from './verified-recipient';
-import { registrarLogos } from './registrar-logos';
+import { portfolioClip, portfolioDemo } from './landing';
+import { landingScriptPath } from './landing-interactions';
 import { page } from './views';
 
 type Source = 'banner' | 'flyer' | 'direct';
@@ -30,25 +31,23 @@ const closesAt = Date.parse('2027-01-01T00:00:00+07:00');
 const duringSummit = (now: number) => now >= opensAt && now < closesAt;
 export function summitLanding(source: Source, now: number) {
   const offer = duringSummit(now)
-    ? `<a class="button" href="/summit/redeem/${source}">Claim lifetime free access →</a>`
+    ? `<a class="btn offer-btn" href="/summit/redeem/${source}">Claim lifetime free access →</a>`
     : `<p class="summit-status" role="status">${now < opensAt ? 'Claims open December 5.' : 'The claim window has closed.'}</p>`;
-  const html = page(
+  return page(
     'Domain Summit Asia',
-    `<section class="summit-hero"><div>
-    <p class="eyebrow">Domain Summit Asia · Bangkok 2026</p>
-    <h1>Free lifetime access.</h1>
-    <p class="lead">All your domains across registrars. One MCP server for your AI.</p>
-    <p>Use this link December 5–31, 2026 (Bangkok time). Verify your email and claim once to keep Domains.Domains platform access free for the lifetime of your account. Your registrar charges separately for registrations, renewals and transfers.</p>
-    ${offer}
-    </div><img src="/summit/portfolio-clip.svg" alt="An MCP binder clip holds cards for domains, renewals and listings." width="1448" height="1086"></section>
-    <section class="summit-demo"><h2>Ask your portfolio</h2><p>“Which domains expire in 30 days with auto-renew off?”</p><a href="/#mcp">Try the sample portfolio demo →</a><p class="note">${registrarLogos.length} supported registrar integrations · 1 MCP server</p></section>`,
+    `<section class="summit-hero" id="offer"><div class="container summit-layout"><div class="summit-copy">
+      <p class="summit-event">Domain Summit Asia · Bangkok 2026</p>
+      <h1>Free lifetime <em>access.</em></h1>
+      <p class="summit-lead">Connect your AI to all your domains across registrars with one MCP.</p>
+      <div class="summit-action">${offer}<a href="#mcp">See it in action ↓</a></div>
+      <p class="summit-terms">Claim December 5–31, 2026 (Bangkok time). Verify your email once to keep platform access free for the lifetime of your account. Registrar fees are separate.</p>
+    </div><div class="summit-print">${portfolioClip}</div></div></section>
+    ${portfolioDemo()}
+    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a><a href="/#features">See supported registrars →</a></section>
+    <script src="${landingScriptPath}" defer></script>`,
     undefined,
-    { href: '/login', label: 'Sign in' },
-  );
-  return html.replace(
-    '</head>',
-    `<style>
-    body{background:#fff5df;color:#193628}.summit-hero{padding:clamp(36px,7vw,78px) 0;display:grid;grid-template-columns:1.1fr 1fr;gap:30px;align-items:center}.summit-hero h1{font-size:clamp(48px,6.8vw,86px);max-width:12ch;line-height:.98}.summit-hero img{width:100%;height:auto}.summit-hero .button{background:#20382b;font-weight:700}.summit-demo{border-top:1px solid #93a27e;padding:24px 0 40px}.summit-status{font-weight:700}.summit-demo a{text-decoration:underline}@media(max-width:680px){.summit-hero{grid-template-columns:1fr}.summit-hero img{max-width:330px;justify-self:center}}</style></head>`,
+    undefined,
+    { summit: true },
   );
 }
 

@@ -1057,7 +1057,7 @@ describe('public agent catalog', () => {
     expect(direct.headers.get('Link')).toContain(
       '<' + apiPath + '>; rel="api-catalog"',
     );
-    expect(await direct.text()).toContain('# Your domain portfolio, in focus');
+    expect(await direct.text()).toContain('# Is your domain agent ready?');
 
     const browser = await fetchGateway('/', {
       headers: { Accept: 'text/html, text/markdown;q=0' },

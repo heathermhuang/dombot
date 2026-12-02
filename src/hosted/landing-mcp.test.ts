@@ -13,6 +13,7 @@ describe('public MCP walkthrough', () => {
   it('renders the portfolio assistant result without script and labels the data as illustrative', () => {
     const html = home(false, true);
     expect(html).toContain('id="mcp"');
+    expect(html).toContain('Is your domain<br><em>agent ready?</em>');
     expect(html).toContain('aria-labelledby="mcp-heading"');
     expect(html).toContain(
       'Which domains expire in 30 days with auto-renew off?',

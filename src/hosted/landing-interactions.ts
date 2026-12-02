@@ -41,7 +41,10 @@ export const landingScript = String.raw`
     status.textContent = 'Ready to query';
     domains.textContent = '';
     for (const row of rows) row.classList.remove('matched');
-    after(350, () => { question.textContent = poster.question; });
+    const words = poster.question.split(' ');
+    words.forEach((_, index) => after(275 + (520 * index / words.length), () => {
+      question.textContent = words.slice(0, index + 1).join(' ');
+    }));
     after(1050, () => { status.textContent = 'Checking portfolio…'; });
     rows.forEach((row, index) => after(1700 + index * 190, () => row.classList.add('matched')));
     after(2150, showResult);
