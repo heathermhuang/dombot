@@ -119,7 +119,7 @@ const metric = (label: string, value: number, help: string) =>
 const shell = (body: string) =>
   page(
     'System administration',
-    `${styles}<section class="admin"><nav aria-label="Admin navigation"><a href="/admin">Overview & users</a><a href="/admin/sync-monitor">Dynadot monitoring</a><a href="/account">Account security</a><a href="/app">My portfolio</a></nav>${body}</section>`,
+    `${styles}<section class="admin"><nav aria-label="Admin navigation"><a href="/admin">Overview & users</a><a href="/admin/sync-monitor">Dynadot monitoring</a><a href="/admin/summit">Summit statistics</a><a href="/account">Account security</a><a href="/app">My portfolio</a></nav>${body}</section>`,
   );
 export function adminRoutes(
   session: (request: Request, env: HostedEnv) => Promise<SessionUser | null>,
@@ -156,6 +156,36 @@ export function adminRoutes(
       return c.text('Bad origin', 403);
     const workspace = z.string().uuid().parse(c.req.param('workspace'));
     return c.json(await backfillDomainRoutes(c.env, workspace));
+  });
+  app.get('/summit', async (c) => {
+    const [views, claims] = await c.env.CONTROL_DB.batch<
+      Record<string, unknown>
+    >([
+      c.env.CONTROL_DB.prepare(
+        'SELECT day,source,visits FROM summit_daily_activity ORDER BY day DESC,source',
+      ),
+      c.env.CONTROL_DB.prepare(
+        "SELECT date(claimed_at/1000,'unixepoch','+7 hours') AS day,source,count(*) AS claims FROM summit_lifetime_access WHERE source<>'private' GROUP BY day,source ORDER BY day DESC,source",
+      ),
+    ]);
+    await audit(c.env, c.get('admin'), 'view');
+    const report = {
+      timezone: 'Asia/Bangkok',
+      landingPageRequests: views.results,
+      attributedLifetimeClaims: claims.results,
+    };
+    if (c.req.query('format') === 'json') return c.json(report);
+    const stats = (
+      title: string,
+      rows: Record<string, unknown>[],
+      key: string,
+    ) =>
+      `<section class="surface"><h2>${title}</h2>${rows.length ? `<table><thead><tr><th>Bangkok date</th><th>Source</th><th>Count</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${e(String(row.day))}</td><td>${e(String(row.source))}</td><td>${Number(row[key])}</td></tr>`).join('')}</tbody></table>` : '<p>No activity recorded yet.</p>'}</section>`;
+    return c.html(
+      shell(
+        `<h1>Domain Summit Asia</h1><p>Page requests can include repeat visits or automated traffic. Claims count accounts with a recorded waiver, once each. Opted-out activity is excluded.</p>${stats('Landing page requests', views.results, 'visits')}${stats('Lifetime claims', claims.results, 'claims')}<p><a href="/admin/summit?format=json">Download JSON</a></p>`,
+      ),
+    );
   });
   app.get('/', async (c) => {
     const rows = await readAdminUsers(c.env);

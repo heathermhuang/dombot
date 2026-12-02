@@ -94,6 +94,7 @@ export const reservedPortfolioHandles = new Set([
   'status',
   'subscribe',
   'subscription',
+  'summit',
   'support',
   'terms',
   'terms-of-service',
