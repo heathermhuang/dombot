@@ -134,10 +134,9 @@ describe('public website brand and product clarity', () => {
     expect(home(true, true)).not.toContain('by invitation');
     expect(home(true)).not.toContain('Create free account');
   });
-  it('labels sample portfolio data and keeps the real access and collection paths', () => {
+  it('shows the portfolio examples and keeps the real access and collection paths', () => {
     const html = home(true);
-    expect(html).toContain('Sample data');
-    expect(html).toContain('aria-label="Sample portfolio"');
+    expect(html).toContain('aria-label="Domain inventory"');
     expect(html).toContain('https://domains.domains/mcp');
     expect(html).toContain('See supported registrars');
     expect(html).not.toContain('.example');

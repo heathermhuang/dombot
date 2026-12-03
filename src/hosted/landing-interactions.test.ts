@@ -26,38 +26,37 @@ describe('hosted public landing', () => {
     );
   });
 
-  it('renders one poster, includes a catalog example only when enabled, and starts without a chooser', () => {
+  it('renders the first slide and gates the buyer example', () => {
     const html = home(true, true, true);
-    expect(html).toContain('data-demo-choices hidden');
+    expect(html).toContain('data-demo-controls hidden');
+    expect(html).toContain('data-demo-position>1 of 4');
     expect(html).toContain(
-      'id="demo-renewals" data-demo-scene aria-label="Renewals example">',
+      'id="demo-marketplaces" data-demo-scene data-demo-label="Before you share a listing" aria-label="Before you share a listing example">',
     );
-    for (const [id, label, tool] of [
-      ['marketplaces', 'Marketplace listings', 'domain_listing_get'],
-      ['draft', 'Public page draft', 'market_public_page_propose'],
-      ['catalog', 'Buyer catalog', 'domain_search + domain_price'],
+    for (const [id, label] of [
+      ['draft', 'Give a domain its own page'],
+      ['renewals', 'Before you travel'],
+      ['catalog', 'Find a domain to inquire about'],
     ]) {
-      expect(html).toContain(`aria-controls="demo-${id}" aria-pressed="false"`);
       expect(html).toContain(
-        `id="demo-${id}" data-demo-scene aria-label="${label} example" hidden`,
+        `id="demo-${id}" data-demo-scene data-demo-label="${label}" aria-label="${label} example" hidden inert`,
       );
-      expect(html).toContain(`<code>${tool}</code>`);
     }
     expect(html).toContain('Unsaved proposal');
-    expect(home(true, true, false)).not.toContain('id="demo-catalog"');
+    expect(html).not.toMatch(
+      /Sample data|No registrar calls|Sample portfolio/i,
+    );
+    const withoutCatalog = home(true, true, false);
+    expect(withoutCatalog).toContain('data-demo-position>1 of 3');
+    expect(withoutCatalog).not.toContain('id="demo-catalog"');
   });
 
   it('cancels playback when switching examples and preserves the result with reduced motion', () => {
-    function control(id: string, textContent = '') {
+    function control(textContent = '') {
       return {
         hidden: true,
-        pressed: 'false',
         textContent,
         click: () => {},
-        getAttribute: () => id,
-        setAttribute(_name: string, value: string) {
-          this.pressed = value;
-        },
         addEventListener(_name: string, listener: () => void) {
           this.click = listener;
         },
@@ -65,7 +64,7 @@ describe('hosted public landing', () => {
     }
 
     function example(id: string, text: string) {
-      const play = control(id, 'Play example');
+      const play = control('Play example');
       const typed = { textContent: text };
       const progress = { textContent: '' };
       const matches = new Set(['matched']);
@@ -80,8 +79,10 @@ describe('hosted public landing', () => {
         ['[data-demo-progress]', progress],
       ]);
       return {
-        id,
+        dataset: { demoLabel: id },
         hidden: true,
+        inert: true,
+        contains: () => false,
         play,
         typed,
         progress,
@@ -94,10 +95,24 @@ describe('hosted public landing', () => {
     }
 
     const first = example('demo-renewals', 'What expires next?');
-    first.hidden = false;
+    first.hidden = first.inert = false;
     const second = example('demo-draft', 'Can you suggest a draft?');
-    const buttons = [control(first.id), control(second.id)];
-    const chooser = { hidden: true, querySelectorAll: () => buttons };
+    const previous = control();
+    const next = control();
+    const position = { textContent: '1 of 2' };
+    const title = { textContent: 'demo-renewals' };
+    const elements = new Map<string, unknown>([
+      ['[data-demo-prev]', previous],
+      ['[data-demo-next]', next],
+      ['[data-demo-position]', position],
+      ['[data-demo-title]', title],
+    ]);
+    const controls = {
+      hidden: true,
+      addEventListener: () => {},
+      querySelector: (selector: string) => elements.get(selector),
+    };
+    const deck = { addEventListener: () => {}, setAttribute: () => {} };
     const timers = new Map<number, () => void>();
     const motion = {
       matches: false,
@@ -109,7 +124,8 @@ describe('hosted public landing', () => {
     runInNewContext(landingScript, {
       document: {
         querySelector: () => ({
-          querySelector: () => chooser,
+          querySelector: (selector: string) =>
+            selector === '.demo-slides' ? deck : controls,
           querySelectorAll: (selector: string) =>
             selector === '[data-demo-scene]'
               ? [first, second]
@@ -129,7 +145,7 @@ describe('hosted public landing', () => {
       },
     });
 
-    expect(chooser.hidden).toBe(false);
+    expect(controls.hidden).toBe(false);
     expect(first.play.hidden).toBe(false);
     first.play.click();
     expect(first.play.textContent).toBe('Stop demo');
@@ -137,10 +153,11 @@ describe('hosted public landing', () => {
     expect(first.matches.has('matched')).toBe(false);
     timers.get(1100)?.();
     expect(first.progress.textContent).toBe('Checking…');
-    buttons[1].click();
-    expect(first.hidden).toBe(true);
-    expect(second.hidden).toBe(false);
-    expect(buttons.map(({ pressed }) => pressed)).toEqual(['false', 'true']);
+    next.click();
+    expect(first.hidden && first.inert).toBe(true);
+    expect(second.hidden || second.inert).toBe(false);
+    expect(position.textContent).toBe('2 of 2');
+    expect(title.textContent).toBe('demo-draft');
     expect(first.typed.textContent).toBe('What expires next?');
     expect(first.matches.has('matched')).toBe(true);
     expect(timers.size).toBe(0);
@@ -161,7 +178,12 @@ describe('hosted public landing', () => {
     expect(second.play.hidden).toBe(true);
     expect(second.playing.size).toBe(0);
     expect(timers.size).toBe(0);
-    buttons[0].click();
+    next.click();
+    expect(first.hidden).toBe(false);
+    expect(position.textContent).toBe('1 of 2');
+    previous.click();
+    expect(second.hidden).toBe(false);
+    previous.click();
     expect(first.hidden).toBe(false);
     expect(first.play.hidden).toBe(true);
     expect(first.matches.has('matched')).toBe(true);

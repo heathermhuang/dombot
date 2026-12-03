@@ -9,8 +9,7 @@ const external = '<span aria-hidden="true">↗</span>';
 const portfolio = [
   { name: 'data.app', registrar: 'Dynadot', days: 12, autoRenew: false },
   { name: 'mail.app', registrar: 'Cloudflare', days: 28, autoRenew: false },
-  { name: 'sdk.io', registrar: 'Spaceship', days: 46, autoRenew: true },
-  { name: 'capital.markets', registrar: 'GoDaddy', days: 123, autoRenew: true },
+  { name: 'sdk.io', registrar: 'Spaceship', days: 21, autoRenew: true },
 ];
 
 export const landingStyles = landingAStyles;
@@ -33,15 +32,14 @@ export const portfolioClip =
 
 const renewalScene = {
   id: 'renewals',
-  label: 'Renewals',
+  label: 'Before you travel',
   title: 'Domain inventory',
-  context: 'Sample portfolio',
-  question: 'Which domains expire in 30 days with auto-renew off?',
-  result: '2 domains need review',
-  detail: 'data.app in 12 days and mail.app in 28 days.',
-  tool: 'portfolio_query',
+  question: 'I’m away for a month. What should I renew before I go?',
+  result: 'Renew data.app first',
+  detail:
+    'It expires in 12 days, then mail.app in 28. Auto-renew is off for both.',
   play: 'Play renewal check',
-  evidence: `<table class="portfolio-table" aria-label="Sample portfolio">
+  evidence: `<table class="portfolio-table" aria-label="Domain inventory">
     <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
     <tbody>${portfolio
       .map(
@@ -60,39 +58,34 @@ const renewalScene = {
 
 const marketplaceScene = {
   id: 'marketplaces',
-  label: 'Marketplace listings',
-  title: 'Connected marketplaces',
-  context: 'Last synced',
-  question: 'Where is sdk.io listed, and are both listings active?',
-  result: '1 active · 1 pending',
-  detail: 'Afternic is active. Atom is still pending.',
-  tool: 'domain_listing_get',
+  label: 'Before you share a listing',
+  title: 'sdk.io across marketplaces',
+  question: 'A buyer asked about sdk.io. Which link should I send them?',
+  result: 'Send the Afternic listing',
+  detail: 'It’s active and has Buy Now. Atom is still pending.',
   play: 'Play listing check',
-  evidence: `<table class="portfolio-table" aria-label="Sample marketplace listings">
-    <thead><tr><th scope="col">Domain</th><th scope="col">Marketplace</th><th scope="col">Status</th></tr></thead>
+  evidence: `<table class="portfolio-table" aria-label="Connected marketplace listings">
+    <thead><tr><th scope="col">Marketplace</th><th scope="col">Status</th><th scope="col">Terms</th></tr></thead>
     <tbody>
-      <tr class="matched" data-demo-match><th scope="row">sdk.io</th><td>Afternic</td><td><span class="renew renew-on">Active</span></td></tr>
-      <tr class="matched" data-demo-match><th scope="row">sdk.io</th><td>Atom</td><td><span class="renew renew-off">Pending</span></td></tr>
-      <tr><th scope="row">data.app</th><td>Afternic</td><td><span class="renew renew-on">Active</span></td></tr>
+      <tr class="matched" data-demo-match><th scope="row">Afternic</th><td><span class="renew renew-on">Active</span></td><td>Buy Now</td></tr>
+      <tr><th scope="row">Atom</th><td><span class="renew renew-off">Pending</span></td><td>—</td></tr>
     </tbody>
   </table>`,
 };
 
 const draftScene = {
   id: 'draft',
-  label: 'Public page draft',
+  label: 'Give a domain its own page',
   title: 'Proposed listing page',
-  context: 'Private preview',
-  question: 'Suggest a public page for sdk.io using my Afternic listing.',
-  result: 'Proposal ready to review',
+  question: 'Can sdk.io have its own page and still send buyers to Afternic?',
+  result: 'Here’s a draft for sdk.io',
   detail:
-    'Review the marketplace terms and verify domain control before publishing.',
-  tool: 'market_public_page_propose',
+    'It points buyers to Afternic. Verify domain control before publishing.',
   play: 'Play draft proposal',
   evidence: `<div class="demo-listing matched" data-demo-match>
     <div class="demo-listing-title"><strong>sdk.io</strong><span>Unsaved proposal</span></div>
     <dl>
-      <div><dt>Terms and destination</dt><dd>Afternic listing</dd></div>
+      <div><dt>Where buyers go</dt><dd>Afternic listing</dd></div>
       <div><dt>Domain control</dt><dd>Review required</dd></div>
     </dl>
   </div>`,
@@ -100,37 +93,25 @@ const draftScene = {
 
 const buyerScene = {
   id: 'catalog',
-  label: 'Buyer catalog',
-  title: 'Public listing',
-  context: 'Public catalog',
-  question: 'Find 015.io in the public catalog and check its asking price.',
-  result: 'Price on request',
-  detail: 'Open the public listing to inquire.',
-  tool: 'domain_search + domain_price',
+  label: 'Find a domain to inquire about',
+  title: 'Your shortlist',
+  question: 'Can you find me a three-character .io and tell me who to contact?',
+  result: '015.io fits',
+  detail:
+    'The seller takes inquiries through a broker. Ask for the price on the listing.',
   play: 'Play public price check',
   evidence: `<div class="demo-listing matched" data-demo-match>
     <div class="demo-listing-title"><strong>015.io</strong><span>Open to inquiries</span></div>
     <dl>
       <div><dt>Asking price</dt><dd>On request</dd></div>
-      <div><dt>Public page</dt><dd><a href="/015.io">domains.domains/015.io ${external}</a></dd></div>
+      <div><dt>Contact</dt><dd><a href="/015.io?from=agent">Ask about 015.io ${external}</a></dd></div>
     </dl>
   </div>`,
 };
 
 function demoScene(scene: typeof renewalScene, index: number) {
-  const {
-    id,
-    label,
-    title,
-    context,
-    question,
-    result,
-    detail,
-    tool,
-    play,
-    evidence,
-  } = scene;
-  return `<figure class="showcase" id="demo-${id}" data-demo-scene aria-label="${label} example"${index ? ' hidden' : ''}>
+  const { id, label, title, question, result, detail, play, evidence } = scene;
+  return `<figure class="showcase" id="demo-${id}" data-demo-scene data-demo-label="${label}" aria-label="${label} example"${index ? ' hidden inert' : ''}>
     <div class="folio">
       <div class="querycard">
         <div class="query-header"><span aria-hidden="true" class="query-glyph">↳</span><span class="query-title">${id === 'catalog' ? 'Buyer assistant' : 'Portfolio assistant'}</span><small>MCP</small></div>
@@ -146,28 +127,38 @@ function demoScene(scene: typeof renewalScene, index: number) {
       <div class="ledger">
         <div class="browser-chrome" aria-hidden="true"><i></i><i></i><i></i><span>domains.domains</span></div>
         <div class="ledger-content">
-          <div class="ledger-title"><small>${context}</small><div>${title}</div></div>
+          <div class="ledger-title">${title}</div>
           ${evidence}
         </div>
       </div>
     </div>
     <figcaption class="showcase-caption">
-      <div><span>Sample data · No registrar calls</span><code>${tool}</code></div>
-      <div>${id === 'catalog' ? '<a href="/connect-agent">Connect public catalog →</a>' : ''}<button type="button" data-demo-play="${play}" hidden>${play}</button></div>
+      ${id === 'catalog' ? '<a href="/connect-agent">Connect public catalog →</a>' : ''}<button type="button" data-demo-play="${play}" hidden>${play}</button>
     </figcaption>
   </figure>`;
 }
 
 export function portfolioDemo(expanded = false, agentCatalog = false): string {
   const scenes = expanded
-    ? [renewalScene, marketplaceScene, draftScene]
+    ? [marketplaceScene, draftScene, renewalScene]
     : [renewalScene];
   if (expanded && agentCatalog) scenes.push(buyerScene);
+  const slides = scenes.map(demoScene).join('');
   return `<section class="demo-section" id="mcp" aria-labelledby="demo-title" data-demo-stage>
-    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2><p>${expanded ? 'Ask about renewals, listings, and public pages.' : 'One question across your connected registrars.'}</p></div>
+    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2>${expanded ? '' : '<p>One question across your connected registrars.</p>'}</div>
     <div class="container">
-      ${expanded ? `<div class="demo-scenarios" role="group" aria-label="Choose an MCP example" data-demo-choices hidden>${scenes.map(({ id, label }, index) => `<button type="button" aria-controls="demo-${id}" aria-pressed="${index === 0}">${label}</button>`).join('')}</div>` : ''}
-      ${scenes.map(demoScene).join('')}
+      ${
+        expanded
+          ? `<div role="group" aria-roledescription="carousel" aria-label="MCP examples">
+        <div class="demo-controls" role="group" aria-label="Slide navigation" data-demo-controls hidden>
+          <div class="demo-slide-heading" role="status" aria-atomic="true"><span data-demo-position>1 of ${scenes.length}</span><strong data-demo-title>${scenes[0].label}</strong></div>
+          <button type="button" aria-label="Previous slide" aria-controls="demo-slides" data-demo-prev><span aria-hidden="true">←</span></button>
+          <button type="button" aria-label="Next slide" aria-controls="demo-slides" data-demo-next>${arrow}</button>
+        </div>
+        <div class="demo-slides" id="demo-slides">${slides}</div>
+      </div>`
+          : slides
+      }
     </div>
   </section>`;
 }
@@ -181,7 +172,7 @@ const readiness = `<section class="container readiness" id="readiness" aria-labe
   <ol class="setup-steps">
     <li><b>Bring in your domains</b><span>Connect a supported registrar or import a CSV into your portfolio.</span></li>
     <li><b>Enable MCP in Settings</b><span>Add this remote MCP address in your assistant.</span><code>https://domains.domains/mcp</code></li>
-    <li><b>Sign in and approve access</b><span>Ask your assistant which of your domains expire in the next 30 days.</span></li>
+    <li><b>Sign in and approve access</b><span>Try asking which domains you should renew before your next trip.</span></li>
   </ol>
 </section>`;
 
