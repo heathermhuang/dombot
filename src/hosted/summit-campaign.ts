@@ -43,7 +43,7 @@ export function summitLanding(source: Source, now: number) {
       <p class="summit-terms">Claim December 5–31, 2026 (Bangkok time). Verify your email once to keep platform access free for the lifetime of your account. Registrar fees are separate.</p>
     </div><div class="summit-print">${portfolioClip}</div></div></section>
     ${portfolioDemo()}
-    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a><a href="/#features">See supported registrars →</a></section>
+    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a><a href="/#readiness">Connect your AI to your portfolio →</a></section>
     <script src="${landingScriptPath}" defer></script>`,
     undefined,
     undefined,

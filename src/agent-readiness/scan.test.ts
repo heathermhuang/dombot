@@ -38,6 +38,33 @@ function mockPublicSite() {
 }
 
 describe('public portfolio scanner', () => {
+  it('explains unverified signals without prescribing a fix for unavailable evidence', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('source unavailable');
+      }),
+    );
+    try {
+      const response = await scanner.fetch(
+        new Request(origin, {
+          method: 'POST',
+          headers: { Origin: origin },
+          body: new URLSearchParams({ domains: website }),
+        }),
+        { SCAN_LIMIT: { limit: async () => ({ success: true }) } },
+      );
+      const html = await response.text();
+      expect(html).toContain('Unverified');
+      expect(html).toContain('could not be confirmed from public evidence');
+      expect(html).not.toContain('Portfolio score 0/100');
+      expect(html).toContain(
+        'href="https://domains.domains/account/agent-listings"',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('scores the advertised price, discovery and offer path without fetching a write endpoint', async () => {
     const send = mockPublicSite();
     const result = await scanReadiness(website, send);
@@ -118,7 +145,7 @@ describe('public portfolio scanner', () => {
       SCAN_LIMIT: limiter,
     });
     expect(await landing.text()).toContain(
-      'Can agents find and price your domains?',
+      'What can a buyer’s AI <em>see?</em>',
     );
     vi.stubGlobal('fetch', mockPublicSite());
     try {
@@ -145,7 +172,10 @@ describe('public portfolio scanner', () => {
         }),
         { SCAN_LIMIT: limiter },
       );
-      expect(await html.text()).toContain('Fix this in Domains.Domains');
+      const body = await html.text();
+      expect(body).toContain('Your listing results');
+      expect(body).toContain('7 of 7 signals found');
+      expect(body).toContain('https://domains.domains/#readiness');
     } finally {
       vi.unstubAllGlobals();
     }

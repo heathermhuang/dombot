@@ -1503,3 +1503,29 @@ describe('passkeys and fresh authentication', () => {
     },
   );
 });
+
+it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async () => {
+  const origin = 'https://domains.domains';
+  const anonymous = await gateway.fetch(
+    new Request(origin + '/account/mcp'),
+    env,
+  );
+  expect(anonymous.status).toBe(303);
+  expect(anonymous.headers.get('Location')).toBe(
+    '/login?next=%2Faccount%2Fmcp',
+  );
+  const { token, user } = await owner();
+  const authenticated = (path: string) =>
+    gateway.fetch(
+      new Request(origin + path, { headers: { Cookie: cookie(token) } }),
+      env,
+    );
+  expect(
+    (await authenticated(anonymous.headers.get('Location')!)).headers.get(
+      'Location',
+    ),
+  ).toBe('/account/mcp');
+  expect((await authenticated('/account/mcp')).headers.get('Location')).toBe(
+    '/w/' + user.workspace_id + '/settings?tab=mcp',
+  );
+});

@@ -6,7 +6,6 @@ const scanner = 'https://scan.domains.domains/';
 const demo = 'https://demo.dombot.ai/';
 const arrow = '<span aria-hidden="true">→</span>';
 const external = '<span aria-hidden="true">↗</span>';
-const check = '<span aria-hidden="true">✓</span>';
 const portfolio = [
   { name: 'data.app', registrar: 'Dynadot', days: 12, autoRenew: false },
   { name: 'mail.app', registrar: 'Cloudflare', days: 28, autoRenew: false },
@@ -22,7 +21,7 @@ export const landingHeader = (
 ) => `<header class="container site-nav">
   <a class="brand" href="/" aria-label="domains.domains">domains<span>.</span>domains</a>
   <nav class="nav-center" aria-label="Product">
-    <a href="${summit ? '/' : ''}#readiness">Agent readiness</a>
+    <a href="${summit ? '/' : ''}#readiness">Connect your AI</a>
     <a href="${summit ? '/' : ''}#features">Workflow</a>
     <a href="/security">Security</a>
   </nav>
@@ -69,19 +68,15 @@ export function portfolioDemo(): string {
 
 const readiness = `<section class="container readiness" id="readiness" aria-labelledby="ready-title">
   <div class="ready-copy">
-    <h2 id="ready-title">Can a buyer’s AI <em>read your listing?</em></h2>
-    <p>Can an AI agent discover your listing, read your asking price, and find where to make an offer?</p>
-    <a class="btn" href="${scanner}">Check a domain ${external}</a>
-    <small>Free for up to 5 public domains. No registrar connection needed.</small>
+    <h2 id="ready-title">Connect your AI to <em>your portfolio.</em></h2>
+    <p>Bring in your domains, then let a compatible assistant read their renewal dates across registrars. You choose which assistant gets access and can revoke it in Settings.</p>
+    <a class="btn" href="/account/mcp">Open MCP settings →</a>
   </div>
-  <div class="sample-report" aria-label="Illustrative Agent Readiness report">
-    <div class="report-header"><span>Sample report</span><span>data.app</span></div>
-    <div class="report-body">
-      <div class="report-score"><strong>85<span>/100</span></strong><span class="score-meter" aria-hidden="true"></span></div>
-      <ul><li>${check} Listing discoverable</li><li>${check} Asking price readable</li></ul>
-      <div class="report-fix"><strong>Offer route missing</strong><p>Add an offer or inquiry link to the listing.</p></div>
-    </div>
-  </div>
+  <ol class="setup-steps">
+    <li><b>Bring in your domains</b><span>Connect a supported registrar or import a CSV into your portfolio.</span></li>
+    <li><b>Enable MCP in Settings</b><span>Add this remote MCP address in your assistant.</span><code>https://domains.domains/mcp</code></li>
+    <li><b>Sign in and approve access</b><span>Ask your assistant which of your domains expire in the next 30 days.</span></li>
+  </ol>
 </section>`;
 
 const workflow = `<section class="container workflow" id="features" aria-labelledby="workflow-title">
@@ -97,7 +92,7 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
     </article>
     <article id="inquiries">
       <div class="miniart listingart" aria-hidden="true"><div class="sample-listing"><small>Domain listing</small><b>sdk.io</b><span>Get in touch ${external}</span></div></div>
-      <h3>Publish on your terms.</h3><p>Choose which domains to list publicly and receive buyer inquiries.</p>
+      <h3>Publish on your terms.</h3><p>Choose which names to publish and where buyers can inquire.</p><a class="listing-check-link" href="${scanner}">Check a public listing ${external}</a>
     </article>
   </div>
   <details class="registrar-details"><summary>See supported registrars</summary><p>${registrarLogos.map(({ label }) => label).join(', ')}.</p></details>

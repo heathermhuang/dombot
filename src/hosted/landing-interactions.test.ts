@@ -10,13 +10,13 @@ const production = 'https://domains.domains';
 describe('hosted public landing', () => {
   it('offers a live readiness check without collecting any domain or credential on the landing page', () => {
     const html = home(true, true, true);
-    expect(html).toContain('Can a buyer’s AI <em>read your listing?</em>');
+    expect(html).toContain('Connect your AI to <em>your portfolio.</em>');
     expect(html).toContain(
-      'href="https://scan.domains.domains/">Check a domain',
+      'href="https://scan.domains.domains/">Check a public listing',
     );
-    expect(html).toContain('Sample report');
-    expect(html).toContain('Offer route missing');
-    expect(html).toContain('No registrar connection needed.');
+    expect(html).toContain('https://domains.domains/mcp');
+    expect(html).toContain('href="/account/mcp"');
+    expect(html).toContain('Sign in and approve access');
     expect(html).toContain('href="/connect-agent"');
     expect(html).toContain('href="/domains"');
     expect(html).toContain('href="/security"');
