@@ -85,8 +85,8 @@ export const landingAStyles = `
 .browser-chrome i { display: block; width: 8px; height: 8px; border-radius: 50%; background: #cdd7d9; }
 .browser-chrome span { flex: 1; margin-left: 8px; border-radius: 5px; padding: 3px 8px; background: #eef0ee; color: #5a6961; font-size: 11px; }
 .ledger-content { padding: 16px 30px 15px 21%; }
-.ledger-title, .query-header, .showcase-caption, .report-header, .report-score { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.ledger-title small, .portfolio-table thead, .report-header, .section-caption, .showcase-caption > span { font-family: var(--mono); }
+.ledger-title, .query-header, .showcase-caption { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ledger-title small, .portfolio-table thead, .section-caption, .showcase-caption > span { font-family: var(--mono); }
 .ledger-title small { color: #5a6a60; font-size: 10px; text-transform: uppercase; letter-spacing: .1em; }
 .landing-page .ledger-title h2 { font-size: 27px; line-height: 1.2; letter-spacing: -.05em; }
 .ledger-title > span { padding: 4px 9px; border: 1px solid #d0dbcd; border-radius: 5px; font-size: 11px; }
@@ -143,18 +143,14 @@ export const landingAStyles = `
 .landing-page .ready-copy h2 { font-size: clamp(34px, 3.8vw, 55px); font-weight: 650; line-height: 1; letter-spacing: -.065em; }
 .ready-copy em { display: block; }
 .landing-page .ready-copy p { margin: 14px 0 17px; max-width: 390px; line-height: 1.45; }
-.ready-copy small { display: block; margin-top: 8px; color: var(--muted); font-size: 12px; }
-.sample-report { background: #fbfcf7; border: 1px solid #bdcbb1; border-radius: 8px; box-shadow: 3px 5px #d1ddc5; color: #233b29; }
-.report-header { padding: 11px 17px; border-bottom: 1px solid #d9e1d0; font-size: 11px; }
-.report-body { padding: 14px 17px; }
-.report-score strong { font-size: 43px; letter-spacing: -.065em; line-height: 1; }
-.report-score strong span { font: 13px var(--mono); margin-left: 6px; color: #53664e; }
-.score-meter { position: relative; width: min(48%, 170px); height: 21px; background: #dfe7d8; mask: repeating-linear-gradient(to right, black 0 65%, transparent 65% 100%) left / 5% 100%; }
-.score-meter::after { content: ''; display: block; width: 85%; height: 100%; background: #688d5b; }
-.report-body ul { list-style: none; padding: 0; margin: 9px 0 11px; font-size: 13px; }
-.report-body li span { color: #476a41; margin-right: 4px; }
-.report-fix { padding: 9px 12px; background: #f6f0db; border: 1px solid #e5dbb5; border-radius: 5px; color: #59491f; font-size: 13px; }
-.landing-page .report-fix p { font-size: 12px; color: inherit; }
+.setup-steps {margin:0;padding-left:24px;}
+.setup-steps li {padding:11px 0 11px 5px;border-bottom:1px solid #d7d1bd;}
+.setup-steps li:last-child {border:0;}
+.setup-steps li::marker {color:var(--orange);font-weight:750;}
+.setup-steps b,.setup-steps span {display:block;}
+.setup-steps span {color:var(--muted);font-size:14px;line-height:1.45;margin-top:3px;}
+.setup-steps code {display:inline-block;overflow-wrap:anywhere;user-select:all;color:var(--ink);font:600 14px/1.5 var(--mono);margin-top:6px;}
+.listing-check-link {display:inline-flex;align-items:center;min-height:44px;font-size:14px;font-weight:700;text-decoration:underline;text-underline-offset:4px;}
 .workflow { padding: 50px 0 39px; }
 .section-caption { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; }
 .landing-page .workflow h2 { margin: 5px 0 22px; font-size: clamp(31px, 3.4vw, 46px); letter-spacing: -.057em; }
@@ -225,10 +221,11 @@ export const landingAStyles = `
   .querycard { position: relative; inset: auto; width: auto; order:-1;margin:0; padding: 14px; }
   .query-text { min-height: 62px; }
   .readiness { margin-top: 25px; grid-template-columns: 1fr; gap: 22px; padding: 22px 16px 20px; }
-  .readiness .report-body, .readiness .report-header { padding-inline: 12px; }
+
   .workflow { padding-block: 35px 25px; }
   .workflow-steps { grid-template-columns: 1fr; gap: 22px; }
   .workflow-steps article { display: grid; grid-template-columns: minmax(100px, 36%) 1fr; gap: 3px 13px; }
+  .listing-check-link { grid-column:2; }
   .workflow-steps .miniart { grid-row: span 2; height: 108px; }
   .landing-page .workflow-steps h3 { margin-top: 3px; font-size: 17px; }
   .workflow-steps p { font-size: 13px; }

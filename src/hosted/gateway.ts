@@ -245,6 +245,7 @@ const safeNext = (value: unknown) =>
         value === '/account' ||
         value === '/account/close' ||
         value === '/account/agent-listings' ||
+        value === '/account/mcp' ||
         summitReturn(value) ||
         value === addOneDomainPath ||
         value === importCsvPath ||
@@ -1513,6 +1514,15 @@ app.get('/app', async (c) => {
   return user
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
     : c.redirect('/login', 303);
+});
+app.get('/account/mcp', async (c) => {
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  return c.redirect(
+    user
+      ? `/w/${user.workspace_id}/settings?tab=mcp`
+      : '/login?next=%2Faccount%2Fmcp',
+    303,
+  );
 });
 app.route('/', setupReminderRoutes());
 

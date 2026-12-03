@@ -138,7 +138,7 @@ describe('public website brand and product clarity', () => {
     const html = home(true);
     expect(html).toContain('Sample data');
     expect(html).toContain('aria-label="Sample portfolio"');
-    expect(html).toContain('Sample report');
+    expect(html).toContain('https://domains.domains/mcp');
     expect(html).toContain('See supported registrars');
     expect(html).not.toContain('.example');
     expect(html).toContain('href="https://demo.dombot.ai/"');

@@ -216,7 +216,8 @@ Connect your AI to all your domains across registrars with one MCP. Ask about re
 - [${registrationOpen ? 'Get started' : 'Request access'}](/signup)
 - [Sign in](/login)
 - [Open the live demo](https://demo.dombot.ai/)
-- [Check whether agents can discover a domain listing](https://scan.domains.domains/)
+- [Set up your AI to read your own portfolio](/#readiness)
+- [Check whether agents can discover a public domain listing](https://scan.domains.domains/)
 
 ## From inventory to inquiry
 

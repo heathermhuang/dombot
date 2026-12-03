@@ -33,7 +33,7 @@ describe('responsive landing product previews', () => {
       expect(image.path).toMatch(/^\/product\//);
     }
     expect(html).toContain('Sample data · No registrar calls');
-    expect(html).toContain('Sample report');
+    expect(html).toContain('https://domains.domains/mcp');
     expect(html).toContain('Get in touch');
     expect(html).not.toContain('<form');
     expect(html).not.toContain('alt="Illustrative Sales pages');
