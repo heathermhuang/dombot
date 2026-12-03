@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-c072947a7b8c7d1baec8672cfe026709937a4495-72",
+      "date": "2026-12-03",
+      "layer": "saas",
+      "title": "Hosted service update observed: Lead portfolio readiness into MCP setup and put listing checks in context",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/c072947a7b8c7d1baec8672cfe026709937a4495"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-278",
       "date": "2026-12-03",
       "layer": "saas",
