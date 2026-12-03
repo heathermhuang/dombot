@@ -18,11 +18,13 @@ export const landingStyles = landingAStyles;
 export const landingHeader = (
   summit: boolean,
   registrationOpen: boolean,
+  agentCatalog: boolean,
 ) => `<header class="container site-nav">
   <a class="brand" href="/" aria-label="domains.domains">domains<span>.</span>domains</a>
   <nav class="nav-center" aria-label="Product">
     <a href="${summit ? '/' : ''}#readiness">Connect your AI</a>
     <a href="${summit ? '/' : ''}#features">Workflow</a>
+    ${agentCatalog ? '<a href="/catalog">Browse domains</a>' : ''}
     <a href="/security">Security</a>
   </nav>
   <div class="nav-actions"><a href="/login">Sign in</a>${summit ? '' : `<a href="/signup" class="btn">${registrationOpen ? 'Get started' : 'Request access'} ${external}</a>`}</div>
@@ -38,7 +40,7 @@ export function portfolioDemo(): string {
       <div class="ledger">
         <div class="browser-chrome" aria-hidden="true"><i></i><i></i><i></i><span>domains.domains</span></div>
         <div class="ledger-content">
-          <div class="ledger-title"><div><small>Sample portfolio</small><h2>Domain inventory</h2></div><span>Inventory</span></div>
+          <div class="ledger-title"><div><small>Sample portfolio</small><h2>Domain inventory</h2></div></div>
           <table class="portfolio-table" aria-label="Sample portfolio">
             <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
             <tbody>${portfolio
@@ -119,7 +121,7 @@ export function landingContent(
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
     <div class="landing-close"><h2>Bring your domains together.</h2><a href="${demo}">Open live demo ${external}</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
-    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/connect-agent">Connect your agent to the public catalog →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
+    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/catalog">Browse domains →</a><a href="/connect-agent">Connect your agent to the public catalog</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
   </section>
   <script src="${landingScriptPath}" defer></script>`;
 }

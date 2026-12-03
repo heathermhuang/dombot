@@ -2,14 +2,19 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { onboardingScript } from './on-demand-views';
 
-async function submit(result: unknown, ok = true, registrar = 'dynadot') {
+async function submit(
+  result: unknown,
+  ok = true,
+  registrar = 'dynadot',
+  guided = false,
+) {
   let handler: () => Promise<void> = async () => {};
   const button = { disabled: true };
   const status = { textContent: '' };
   const select = { value: registrar, addEventListener: vi.fn() };
   const form = {
     action: '/w/stable/api/connectRegistrarAccount',
-    dataset: { base: '/w/stable' },
+    dataset: { base: '/w/stable', continueSetup: guided ? 'true' : undefined },
     reportValidity: () => true,
     querySelector: (selector: string) =>
       selector.startsWith('select')
@@ -72,6 +77,15 @@ describe('first registrar browser submission', () => {
       result: { success: true, account: { accountId: 'existing' } },
     });
     expect(state.assign).toHaveBeenCalledExactlyOnceWith('/w/stable/');
+  });
+  it('returns a guided connection to setup only after a successful save', async () => {
+    const state = await submit(
+      { result: { success: true } },
+      true,
+      'dynadot',
+      true,
+    );
+    expect(state.assign).toHaveBeenCalledExactlyOnceWith('/account/setup');
   });
   it('keeps retry available for HTTP and malformed replies', async () => {
     for (const [reply, ok] of [

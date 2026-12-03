@@ -13,6 +13,7 @@ import {
 } from './agent-connect';
 import { partnerListings } from './agent-referrals';
 import { agentOpenApi } from './agent-openapi';
+import { browserCatalog, browserCatalogPath } from './browser-catalog';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -114,19 +115,42 @@ for (const path of [
   catalogMcpPath,
   agentConnectPath,
   agentCopyScriptPath,
+  browserCatalogPath,
 ]) {
   agentRoutes.use(path, async (c, next) => {
-    if (!agentCatalogEnabled(c.env)) return error(404, 'Catalog unavailable.');
+    const browse = c.req.path === browserCatalogPath;
+    if (!agentCatalogEnabled(c.env))
+      return browse
+        ? c.html(
+            browserCatalog({}, undefined, 'The catalog is unavailable.'),
+            404,
+            catalogHeaders,
+          )
+        : error(404, 'Catalog unavailable.');
     if (new URL(c.req.url).origin !== c.env.CANONICAL_ORIGIN)
       return error(421, 'Use the canonical service origin.');
     if (
       !(await agentAdmission(
         c.env,
         c.req.raw,
-        c.req.path.endsWith('/inquiries') ? 'submit' : 'read',
+        browse
+          ? 'browse'
+          : c.req.path.endsWith('/inquiries')
+            ? 'submit'
+            : 'read',
       ))
     )
-      return error(429, 'Rate limit reached. Try again later.');
+      return browse
+        ? c.html(
+            browserCatalog(
+              {},
+              undefined,
+              'Too many searches. Wait and try again.',
+            ),
+            429,
+            catalogHeaders,
+          )
+        : error(429, 'Rate limit reached. Try again later.');
     await next();
   });
 }
@@ -149,6 +173,77 @@ agentRoutes.get(agentCopyScriptPath, (c) =>
 agentRoutes.get(agentOpenApiPath, (c) =>
   c.json(agentOpenApi(c.env.CANONICAL_ORIGIN!), 200, readHeaders),
 );
+
+agentRoutes.get(browserCatalogPath, async (c) => {
+  const { q, currency, minPrice, maxPrice, cursor } = c.req.query();
+  const parsed = agentSearchSchema.safeParse({
+    q,
+    currency: currency?.trim() || undefined,
+    minPrice: minPrice?.trim() || undefined,
+    maxPrice: maxPrice?.trim() || undefined,
+    cursor,
+  });
+  const filters = {
+    q: q?.slice(0, 120),
+    currency: currency?.slice(0, 3),
+    minPrice: minPrice?.slice(0, 17),
+    maxPrice: maxPrice?.slice(0, 17),
+  };
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = issue.path[0];
+    const message =
+      field === 'minPrice' || field === 'maxPrice'
+        ? 'Enter a price using digits and a decimal point.'
+        : field === 'currency'
+          ? 'Choose a currency from the list.'
+          : field === 'q'
+            ? 'Use 120 characters or fewer in your search.'
+            : issue.path.length
+              ? 'Start the search again with the current filters.'
+              : issue.message;
+    return c.html(
+      browserCatalog(filters, undefined, message),
+      400,
+      catalogHeaders,
+    );
+  }
+  try {
+    const { matches, nextCursor, partial } = await searchAgentListings(
+      c.env,
+      parsed.data,
+    );
+    return c.html(
+      browserCatalog(filters, {
+        listings: matches.map((match) => match.listing),
+        nextCursor,
+        partial,
+      }),
+      200,
+      catalogHeaders,
+    );
+  } catch (error) {
+    return error instanceof AgentCursorError
+      ? c.html(
+          browserCatalog(
+            filters,
+            undefined,
+            'This page link expired or no longer matches your filters. Search again to start at the first page.',
+          ),
+          400,
+          catalogHeaders,
+        )
+      : c.html(
+          browserCatalog(
+            filters,
+            undefined,
+            'The catalog is temporarily unavailable. Try again shortly.',
+          ),
+          503,
+          catalogHeaders,
+        );
+  }
+});
 
 agentRoutes.get('/api/agent', (c) =>
   c.json(

@@ -2,6 +2,14 @@ import { escapeHtml as e } from '../shared/html-escape';
 import { page } from './views';
 import { legalVersion } from './legal';
 import { setupReminderChoice } from './setup-reminder-store';
+import { summitReturn } from './summit-campaign';
+
+function signInTask(next: string): string | null {
+  if (summitReturn(next)) return 'claim your Summit offer';
+  if (next === '/account/mcp') return 'set up portfolio MCP';
+  return null;
+}
+
 export const withAuthScript = (html: string) =>
   html.replace(
     '</head>',
@@ -15,10 +23,16 @@ export const emailStart = (
   mode: 'login' | 'signup' = 'login',
 ) => {
   const signup = mode === 'signup';
+  const task = signInTask(next);
+  const heading = signup
+    ? 'Create your account.'
+    : task
+      ? `Sign in to ${task}.`
+      : 'Continue with email.';
   return withAuthScript(
     page(
       signup ? 'Create your account' : 'Sign in or create an account',
-      `<form action="/auth/email/request" method="post"><span class="eyebrow">Your domain portfolio</span><h1>${signup ? 'Create your account.' : 'Continue with email.'}</h1><p>${signup ? 'Verify your email and accept the Terms to create your account, subject to early-access capacity. We’ll send a link and a six-digit code.' : 'One email address for your portfolio. We’ll send a sign-in link and a six-digit code. No password or Google account needed.'}</p>${notice ? `<p class="notice" role="status">${e(notice)}</p>` : ''}<input type="hidden" name="next" value="${e(next)}"><label>Email<input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label><button type="submit">${signup ? 'Verify my email' : 'Email me a sign-in link'}</button>${signup ? '<p><a href="/login">Already have an account? Sign in</a></p>' : '<p class="note">New here? Your account is created after you verify your email and accept the Terms, subject to early-access capacity.</p>'}<p><button type="button" data-passkey="login">Use a passkey</button></p><p id="auth-status" role="status" aria-live="polite"></p><details><summary>Other sign-in options</summary><p><a href="/login/password?next=${encodeURIComponent(next)}">Sign in with a password you previously set</a></p></details></form>`,
+      `<form action="/auth/email/request" method="post"><span class="eyebrow">Your domain portfolio</span><h1>${heading}</h1><p>${signup ? 'Verify your email and accept the Terms to create your account, subject to early-access capacity. We’ll send a link and a six-digit code.' : 'We’ll send a sign-in link and a six-digit code. No password or Google account needed.'}</p>${notice ? `<p class="notice" role="status">${e(notice)}</p>` : ''}<input type="hidden" name="next" value="${e(next)}"><label>Email<input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label><button type="submit">${signup ? 'Verify my email' : 'Email me a sign-in link'}</button>${signup ? '<p><a href="/login">Already have an account? Sign in</a></p>' : '<p class="note">New here? Verify your email and accept the Terms to create an account, subject to early-access capacity.</p>'}<p><button type="button" data-passkey="login">Use a passkey</button></p><p id="auth-status" role="status" aria-live="polite"></p><details><summary>Other sign-in options</summary><p><a href="/login/password?next=${encodeURIComponent(next)}">Sign in with a password you previously set</a></p></details></form>`,
       undefined,
       { href: '/', label: 'Product home' },
     ),
@@ -39,13 +53,21 @@ export const emailConfirm = (
   error = '',
   proofKind: 'token' | 'code' = 'token',
   offerSetupReminder = false,
-) =>
-  withAuthScript(
+  next = '/app',
+) => {
+  const task = signInTask(next);
+  const outcome = task
+    ? `After signing in, you can ${task}.`
+    : 'Your account opens after you continue.';
+  const switchEmail =
+    next === '/app' ? '/login' : '/login?next=' + encodeURIComponent(next);
+  return withAuthScript(
     page(
       'Confirm your sign-in',
-      `<form action="/auth/email/confirm" method="post"><h1>${isNew ? 'Create your account.' : 'Continue to your portfolio.'}</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${isNew && proofKind === 'code' ? '<p class="notice" role="status">Email confirmed. Review the Terms below to finish creating your account.</p>' : ''}<p>Continue as <strong>${e(email)}</strong>. Only continue if this is your email address.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="${proofKind}" value="${e(token)}">${isNew ? legal(true) : ''}${isNew && offerSetupReminder ? setupReminderChoice : ''}<button type="submit">${isNew ? 'Create account' : 'Continue'}</button><p class="note">This confirmation can be used once. Your account opens after you continue.</p><p><a href="/login">Use another email</a></p></form>`,
+      `<form action="/auth/email/confirm" method="post"><h1>${isNew ? 'Create your account.' : task ? 'Confirm your sign-in.' : 'Continue to your portfolio.'}</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${isNew && proofKind === 'code' ? '<p class="notice" role="status">Email confirmed. Review the Terms below to finish creating your account.</p>' : ''}<p>Continue as <strong>${e(email)}</strong>. Only continue if this is your email address.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="${proofKind}" value="${e(token)}">${isNew ? legal(true) : ''}${isNew && offerSetupReminder ? setupReminderChoice : ''}<button type="submit">${isNew ? 'Create account' : 'Continue'}</button><p class="note">This confirmation can be used once. ${outcome}</p><p><a href="${switchEmail}">Use another email</a></p></form>`,
     ),
   );
+};
 export const authUnavailable = () =>
   page(
     'Sign-in link unavailable',
