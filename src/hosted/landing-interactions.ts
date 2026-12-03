@@ -2,58 +2,83 @@ import { createHash } from 'node:crypto';
 
 export const landingScript = String.raw`
 (() => {
-  const button = document.querySelector('[data-renewal-play]');
-  const question = document.querySelector('[data-renewal-question]');
-  const status = document.querySelector('[data-renewal-status]');
-  const domains = document.querySelector('[data-renewal-domains]');
-  if (!button || !question || !status || !domains) return;
+  const stage = document.querySelector('[data-demo-stage]');
+  if (!stage) return;
 
-  const rows = [...document.querySelectorAll('[data-renewal-match]')];
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const poster = { question: question.textContent, status: status.textContent, domains: domains.textContent };
-  const timers = new Set();
+  const scenes = [...stage.querySelectorAll('[data-demo-scene]')];
+  const choices = stage.querySelector('[data-demo-choices]');
+  const buttons = [...(choices?.querySelectorAll('button') ?? [])];
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let stopPlayback;
 
-  function after(delay, update) {
-    const timer = window.setTimeout(() => {
-      timers.delete(timer);
-      update();
-    }, delay);
-    timers.add(timer);
+  function select(button) {
+    stopPlayback?.();
+    const id = button.getAttribute('aria-controls');
+    for (const choice of buttons) choice.setAttribute('aria-pressed', String(choice === button));
+    for (const scene of scenes) scene.hidden = scene.id !== id;
   }
 
-  function showResult() {
-    for (const timer of timers) window.clearTimeout(timer);
-    timers.clear();
-    button.textContent = 'Play renewal check';
-    question.textContent = poster.question;
-    status.textContent = poster.status;
-    domains.textContent = poster.domains;
-    for (const row of rows) row.classList.add('matched');
+  for (const button of buttons) {
+    button.addEventListener('click', () => select(button));
   }
+  if (choices) choices.hidden = false;
 
-  button.addEventListener('click', () => {
-    if (timers.size > 0 || reducedMotion.matches) {
-      showResult();
-      return;
+  for (const scene of scenes) {
+    const button = scene.querySelector('[data-demo-play]');
+    const question = scene.querySelector('[data-demo-typed]');
+    const progress = scene.querySelector('[data-demo-progress]');
+    const rows = [...scene.querySelectorAll('[data-demo-match]')];
+    const prompt = question.textContent;
+    const playLabel = button.textContent;
+    const timers = new Set();
+
+    function after(delay, update) {
+      const timer = window.setTimeout(() => {
+        timers.delete(timer);
+        update();
+      }, delay);
+      timers.add(timer);
     }
-    button.textContent = 'Stop demo';
-    question.textContent = 'Ask about your domains…';
-    status.textContent = 'Ready to query';
-    domains.textContent = '';
-    for (const row of rows) row.classList.remove('matched');
-    const words = poster.question.split(' ');
-    words.forEach((_, index) => after(275 + (520 * index / words.length), () => {
-      question.textContent = words.slice(0, index + 1).join(' ');
-    }));
-    after(1050, () => { status.textContent = 'Checking portfolio…'; });
-    rows.forEach((row, index) => after(1700 + index * 190, () => row.classList.add('matched')));
-    after(2150, showResult);
+
+    function showResult() {
+      for (const timer of timers) window.clearTimeout(timer);
+      timers.clear();
+      stopPlayback = undefined;
+      scene.classList.remove('is-playing');
+      button.textContent = playLabel;
+      question.textContent = prompt;
+      progress.textContent = '';
+      for (const row of rows) row.classList.add('matched');
+    }
+
+    button.addEventListener('click', () => {
+      if (timers.size) {
+        showResult();
+        return;
+      }
+      if (motion.matches) return;
+      stopPlayback = showResult;
+      scene.classList.add('is-playing');
+      button.textContent = 'Stop demo';
+      question.textContent = '';
+      progress.textContent = '';
+      for (const row of rows) row.classList.remove('matched');
+
+      const words = prompt.split(' ');
+      words.forEach((_, index) => after(200 + (860 * index / words.length), () => {
+        question.textContent = words.slice(0, index + 1).join(' ');
+      }));
+      after(1100, () => { progress.textContent = 'Checking…'; });
+      rows.forEach((row, index) => after(1710 + index * 190, () => row.classList.add('matched')));
+      after(2300, showResult);
+    });
+    button.hidden = motion.matches;
+  }
+
+  motion.addEventListener('change', () => {
+    stopPlayback?.();
+    for (const button of stage.querySelectorAll('[data-demo-play]')) button.hidden = motion.matches;
   });
-  reducedMotion.addEventListener('change', () => {
-    showResult();
-    button.hidden = reducedMotion.matches;
-  });
-  button.hidden = reducedMotion.matches;
 })();`;
 
 export const landingScriptPath = `/product/landing-demo-${createHash('sha256').update(landingScript).digest('hex').slice(0, 12)}.js`;

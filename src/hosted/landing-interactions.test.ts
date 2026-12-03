@@ -26,31 +26,78 @@ describe('hosted public landing', () => {
     );
   });
 
-  it('replays and stops the sample locally and honors reduced motion', () => {
-    const button = {
-      hidden: true,
-      textContent: 'Play renewal check',
-      click: () => {},
-      addEventListener(_name: string, listener: () => void) {
-        this.click = listener;
-      },
-    };
-    const question = { textContent: 'Question' };
-    const status = { textContent: '2 domains need review' };
-    const domains = { textContent: 'data.app · mail.app' };
-    const rows = [new Set(['matched']), new Set(['matched'])];
-    const elements = [button, question, status, domains].map(
-      (item, index) =>
-        [
-          [
-            '[data-renewal-play]',
-            '[data-renewal-question]',
-            '[data-renewal-status]',
-            '[data-renewal-domains]',
-          ][index],
-          item,
-        ] as const,
+  it('renders one poster, includes a catalog example only when enabled, and starts without a chooser', () => {
+    const html = home(true, true, true);
+    expect(html).toContain('data-demo-choices hidden');
+    expect(html).toContain(
+      'id="demo-renewals" data-demo-scene aria-label="Renewals example">',
     );
+    for (const [id, label, tool] of [
+      ['marketplaces', 'Marketplace listings', 'domain_listing_get'],
+      ['draft', 'Public page draft', 'market_public_page_propose'],
+      ['catalog', 'Buyer catalog', 'domain_search + domain_price'],
+    ]) {
+      expect(html).toContain(`aria-controls="demo-${id}" aria-pressed="false"`);
+      expect(html).toContain(
+        `id="demo-${id}" data-demo-scene aria-label="${label} example" hidden`,
+      );
+      expect(html).toContain(`<code>${tool}</code>`);
+    }
+    expect(html).toContain('Unsaved proposal');
+    expect(home(true, true, false)).not.toContain('id="demo-catalog"');
+  });
+
+  it('cancels playback when switching examples and preserves the result with reduced motion', () => {
+    function control(id: string, textContent = '') {
+      return {
+        hidden: true,
+        pressed: 'false',
+        textContent,
+        click: () => {},
+        getAttribute: () => id,
+        setAttribute(_name: string, value: string) {
+          this.pressed = value;
+        },
+        addEventListener(_name: string, listener: () => void) {
+          this.click = listener;
+        },
+      };
+    }
+
+    function example(id: string, text: string) {
+      const play = control(id, 'Play example');
+      const typed = { textContent: text };
+      const progress = { textContent: '' };
+      const matches = new Set(['matched']);
+      const playing = new Set<string>();
+      const classList = (classes: Set<string>) => ({
+        add: classes.add.bind(classes),
+        remove: classes.delete.bind(classes),
+      });
+      const elements = new Map<string, { textContent: string }>([
+        ['[data-demo-play]', play],
+        ['[data-demo-typed]', typed],
+        ['[data-demo-progress]', progress],
+      ]);
+      return {
+        id,
+        hidden: true,
+        play,
+        typed,
+        progress,
+        matches,
+        playing,
+        classList: classList(playing),
+        querySelector: (selector: string) => elements.get(selector),
+        querySelectorAll: () => [{ classList: classList(matches) }],
+      };
+    }
+
+    const first = example('demo-renewals', 'What expires next?');
+    first.hidden = false;
+    const second = example('demo-draft', 'Can you suggest a draft?');
+    const buttons = [control(first.id), control(second.id)];
+    const chooser = { hidden: true, querySelectorAll: () => buttons };
     const timers = new Map<number, () => void>();
     const motion = {
       matches: false,
@@ -61,41 +108,63 @@ describe('hosted public landing', () => {
     };
     runInNewContext(landingScript, {
       document: {
-        querySelector: (selector: string) => new Map(elements).get(selector),
-        querySelectorAll: () =>
-          rows.map((classes) => ({
-            classList: {
-              add: classes.add.bind(classes),
-              remove: classes.delete.bind(classes),
-            },
-          })),
+        querySelector: () => ({
+          querySelector: () => chooser,
+          querySelectorAll: (selector: string) =>
+            selector === '[data-demo-scene]'
+              ? [first, second]
+              : [first.play, second.play],
+        }),
       },
       window: {
         matchMedia: () => motion,
         setTimeout: (callback: () => void, delay: number) => {
-          timers.set(delay, callback);
+          timers.set(delay, () => {
+            timers.delete(delay);
+            callback();
+          });
           return delay;
         },
         clearTimeout: (timer: number) => timers.delete(timer),
       },
     });
-    expect(button.hidden).toBe(false);
-    button.click();
-    expect(button.textContent).toBe('Stop demo');
-    expect(rows.every((row) => !row.has('matched'))).toBe(true);
-    timers.get(1050)?.();
-    expect(status.textContent).toBe('Checking portfolio…');
-    for (const callback of timers.values()) callback();
-    expect(status.textContent).toBe('2 domains need review');
-    expect(rows.every((row) => row.has('matched'))).toBe(true);
-    button.click();
-    button.click();
+
+    expect(chooser.hidden).toBe(false);
+    expect(first.play.hidden).toBe(false);
+    first.play.click();
+    expect(first.play.textContent).toBe('Stop demo');
+    expect(first.playing.has('is-playing')).toBe(true);
+    expect(first.matches.has('matched')).toBe(false);
+    timers.get(1100)?.();
+    expect(first.progress.textContent).toBe('Checking…');
+    buttons[1].click();
+    expect(first.hidden).toBe(true);
+    expect(second.hidden).toBe(false);
+    expect(buttons.map(({ pressed }) => pressed)).toEqual(['false', 'true']);
+    expect(first.typed.textContent).toBe('What expires next?');
+    expect(first.matches.has('matched')).toBe(true);
     expect(timers.size).toBe(0);
-    expect(button.textContent).toBe('Play renewal check');
+    second.play.click();
+    timers.get(2300)?.();
+    expect(second.playing.size).toBe(0);
+    expect(second.typed.textContent).toBe('Can you suggest a draft?');
+    expect(second.matches.has('matched')).toBe(true);
+
+    second.play.click();
+    second.play.click();
+    expect(timers.size).toBe(0);
+    expect(second.play.textContent).toBe('Play example');
+
+    second.play.click();
     motion.matches = true;
     motion.change();
-    expect(button.hidden).toBe(true);
-    expect(status.textContent).toBe('2 domains need review');
+    expect(second.play.hidden).toBe(true);
+    expect(second.playing.size).toBe(0);
+    expect(timers.size).toBe(0);
+    buttons[0].click();
+    expect(first.hidden).toBe(false);
+    expect(first.play.hidden).toBe(true);
+    expect(first.matches.has('matched')).toBe(true);
   });
 
   it('serves exact versioned JavaScript under the restrictive landing policy', async () => {

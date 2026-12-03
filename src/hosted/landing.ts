@@ -31,39 +31,145 @@ export const landingHeader = (
 export const portfolioClip =
   '<img class="portfolio-clip" src="/summit/portfolio-clip.svg" alt="An orange MCP clip brings domains, renewals and listings together." width="1448" height="1086">';
 
-export function portfolioDemo(): string {
-  return `<section class="demo-section" id="mcp" aria-labelledby="demo-title"><div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2><p>One question across your connected registrars.</p></div>
-  <figure class="container showcase" aria-labelledby="mcp-heading">
+const renewalScene = {
+  id: 'renewals',
+  label: 'Renewals',
+  title: 'Domain inventory',
+  context: 'Sample portfolio',
+  question: 'Which domains expire in 30 days with auto-renew off?',
+  result: '2 domains need review',
+  detail: 'data.app in 12 days and mail.app in 28 days.',
+  tool: 'portfolio_query',
+  play: 'Play renewal check',
+  evidence: `<table class="portfolio-table" aria-label="Sample portfolio">
+    <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
+    <tbody>${portfolio
+      .map(
+        ({
+          name,
+          registrar,
+          days,
+          autoRenew,
+        }) => `<tr${!autoRenew && days <= 30 ? ' class="matched" data-demo-match' : ''}>
+          <th scope="row">${name}</th><td class="registrar">${registrar}</td><td>${days} days</td><td><span class="renew renew-${autoRenew ? 'on' : 'off'}">${autoRenew ? 'On' : 'Off'}</span></td>
+        </tr>`,
+      )
+      .join('')}</tbody>
+  </table>`,
+};
+
+const marketplaceScene = {
+  id: 'marketplaces',
+  label: 'Marketplace listings',
+  title: 'Connected marketplaces',
+  context: 'Last synced',
+  question: 'Where is sdk.io listed, and are both listings active?',
+  result: '1 active · 1 pending',
+  detail: 'Afternic is active. Atom is still pending.',
+  tool: 'domain_listing_get',
+  play: 'Play listing check',
+  evidence: `<table class="portfolio-table" aria-label="Sample marketplace listings">
+    <thead><tr><th scope="col">Domain</th><th scope="col">Marketplace</th><th scope="col">Status</th></tr></thead>
+    <tbody>
+      <tr class="matched" data-demo-match><th scope="row">sdk.io</th><td>Afternic</td><td><span class="renew renew-on">Active</span></td></tr>
+      <tr class="matched" data-demo-match><th scope="row">sdk.io</th><td>Atom</td><td><span class="renew renew-off">Pending</span></td></tr>
+      <tr><th scope="row">data.app</th><td>Afternic</td><td><span class="renew renew-on">Active</span></td></tr>
+    </tbody>
+  </table>`,
+};
+
+const draftScene = {
+  id: 'draft',
+  label: 'Public page draft',
+  title: 'Proposed listing page',
+  context: 'Private preview',
+  question: 'Suggest a public page for sdk.io using my Afternic listing.',
+  result: 'Proposal ready to review',
+  detail:
+    'Review the marketplace terms and verify domain control before publishing.',
+  tool: 'market_public_page_propose',
+  play: 'Play draft proposal',
+  evidence: `<div class="demo-listing matched" data-demo-match>
+    <div class="demo-listing-title"><strong>sdk.io</strong><span>Unsaved proposal</span></div>
+    <dl>
+      <div><dt>Terms and destination</dt><dd>Afternic listing</dd></div>
+      <div><dt>Domain control</dt><dd>Review required</dd></div>
+    </dl>
+  </div>`,
+};
+
+const buyerScene = {
+  id: 'catalog',
+  label: 'Buyer catalog',
+  title: 'Public listing',
+  context: 'Public catalog',
+  question: 'Find 015.io in the public catalog and check its asking price.',
+  result: 'Price on request',
+  detail: 'Open the public listing to inquire.',
+  tool: 'domain_search + domain_price',
+  play: 'Play public price check',
+  evidence: `<div class="demo-listing matched" data-demo-match>
+    <div class="demo-listing-title"><strong>015.io</strong><span>Open to inquiries</span></div>
+    <dl>
+      <div><dt>Asking price</dt><dd>On request</dd></div>
+      <div><dt>Public page</dt><dd><a href="/015.io">domains.domains/015.io ${external}</a></dd></div>
+    </dl>
+  </div>`,
+};
+
+function demoScene(scene: typeof renewalScene, index: number) {
+  const {
+    id,
+    label,
+    title,
+    context,
+    question,
+    result,
+    detail,
+    tool,
+    play,
+    evidence,
+  } = scene;
+  return `<figure class="showcase" id="demo-${id}" data-demo-scene aria-label="${label} example"${index ? ' hidden' : ''}>
     <div class="folio">
+      <div class="querycard">
+        <div class="query-header"><span aria-hidden="true" class="query-glyph">↳</span><span class="query-title">${id === 'catalog' ? 'Buyer assistant' : 'Portfolio assistant'}</span><small>MCP</small></div>
+        <div class="query-text"><p data-demo-question="${question}"><span data-demo-typed>${question}</span></p><span aria-hidden="true">↑</span></div>
+        <div class="query-result">
+          <span class="result-icon" aria-hidden="true">✓</span>
+          <div class="query-answer" role="status" aria-atomic="true">
+            <div data-demo-answer><strong>${result}</strong><span>${detail}</span></div>
+            <div data-demo-progress aria-hidden="true"></div>
+          </div>
+        </div>
+      </div>
       <div class="ledger">
         <div class="browser-chrome" aria-hidden="true"><i></i><i></i><i></i><span>domains.domains</span></div>
         <div class="ledger-content">
-          <div class="ledger-title"><div><small>Sample portfolio</small><h2>Domain inventory</h2></div><span>Inventory</span></div>
-          <table class="portfolio-table" aria-label="Sample portfolio">
-            <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
-            <tbody>${portfolio
-              .map(
-                ({
-                  name,
-                  registrar,
-                  days,
-                  autoRenew,
-                }) => `<tr${!autoRenew && days <= 30 ? ' class="matched" data-renewal-match' : ''}>
-                <th scope="row">${name}</th><td class="registrar">${registrar}</td><td>${days} days</td><td><span class="renew renew-${autoRenew ? 'on' : 'off'}">${autoRenew ? 'On' : 'Off'}</span></td>
-              </tr>`,
-              )
-              .join('')}</tbody>
-          </table>
+          <div class="ledger-title"><small>${context}</small><div>${title}</div></div>
+          ${evidence}
         </div>
       </div>
-      <div class="querycard">
-        <div class="query-header"><span aria-hidden="true" class="query-glyph">↳</span><h2 id="mcp-heading">Portfolio assistant</h2><small>MCP</small></div>
-        <div class="query-text"><p data-renewal-question>Which domains expire in 30 days with auto-renew off?</p><span aria-hidden="true">↑</span></div>
-        <div class="query-result" role="status" aria-atomic="true"><span class="result-icon" aria-hidden="true">✓</span><div><strong data-renewal-status>2 domains need review</strong><span data-renewal-domains>data.app in 12 days and mail.app in 28 days.</span></div></div>
-      </div>
     </div>
-    <figcaption class="showcase-caption"><span>Sample data · No registrar calls</span><button type="button" data-renewal-play hidden>Play renewal check</button></figcaption>
-  </figure></section>`;
+    <figcaption class="showcase-caption">
+      <div><span>Sample data · No registrar calls</span><code>${tool}</code></div>
+      <div>${id === 'catalog' ? '<a href="/connect-agent">Connect public catalog →</a>' : ''}<button type="button" data-demo-play="${play}" hidden>${play}</button></div>
+    </figcaption>
+  </figure>`;
+}
+
+export function portfolioDemo(expanded = false, agentCatalog = false): string {
+  const scenes = expanded
+    ? [renewalScene, marketplaceScene, draftScene]
+    : [renewalScene];
+  if (expanded && agentCatalog) scenes.push(buyerScene);
+  return `<section class="demo-section" id="mcp" aria-labelledby="demo-title" data-demo-stage>
+    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2><p>${expanded ? 'Ask about renewals, listings, and public pages.' : 'One question across your connected registrars.'}</p></div>
+    <div class="container">
+      ${expanded ? `<div class="demo-scenarios" role="group" aria-label="Choose an MCP example" data-demo-choices hidden>${scenes.map(({ id, label }, index) => `<button type="button" aria-controls="demo-${id}" aria-pressed="${index === 0}">${label}</button>`).join('')}</div>` : ''}
+      ${scenes.map(demoScene).join('')}
+    </div>
+  </section>`;
 }
 
 const readiness = `<section class="container readiness" id="readiness" aria-labelledby="ready-title">
@@ -113,7 +219,7 @@ export function landingContent(
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'}</small>
     </div>${portfolioClip}
   </section>
-  ${portfolioDemo()}
+  ${portfolioDemo(true, agentCatalog)}
   ${readiness}
   ${workflow}
   <section class="container landing-end">

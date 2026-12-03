@@ -86,7 +86,7 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
   );
   const offerPage = await (await get('/summit?via=flyer')).text();
   expect(offerPage).toContain('/summit/redeem/flyer');
-  expect(offerPage).toContain('data-renewal-play');
+  expect(offerPage).toContain('data-demo-play');
   expect(offerPage).toContain('Sample data · No registrar calls');
   expect(summitReturn('/summit/redeem/banner')).toBe(true);
   expect(summitReturn('/summit/redeem/banner?next=bad')).toBe(false);
