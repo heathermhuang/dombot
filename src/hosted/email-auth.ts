@@ -34,7 +34,10 @@ interface EmailProof {
   code_hash: string;
 }
 export class TermsAcceptanceRequired extends Error {
-  constructor(readonly email: string) {
+  constructor(
+    readonly email: string,
+    readonly next: string,
+  ) {
     super(
       'Accept the Terms and acknowledge the Privacy Policy to create your account.',
     );
@@ -190,7 +193,7 @@ export class EmailAuth {
         )
         .bind(id)
         .run();
-      throw new TermsAcceptanceRequired(row.email);
+      throw new TermsAcceptanceRequired(row.email, row.next_path);
     }
     if (!row.user_id && !registrationReady(this.env)) return null;
     if (

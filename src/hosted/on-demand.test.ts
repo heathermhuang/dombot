@@ -575,8 +575,15 @@ describe('one-time empty portfolio reminder', () => {
     accounts: [],
     operations: [],
   });
-  const signupThroughForm = async (optIn: boolean) => {
-    await new EmailAuth(env).issue('reminder-owner@example.test', '/app');
+  const signupThroughForm = async (optIn: boolean, next = '/app') => {
+    expect(
+      (
+        await formPost('/auth/email/request', {
+          email: 'reminder-owner@example.test',
+          next,
+        })
+      ).status,
+    ).toBe(202);
     const link = new URL(messages.at(-1)!.text!.match(/https:\/\/\S+/)![0]);
     const confirmation = await gateway.fetch(new Request(link), env);
     expect(await confirmation.text()).toContain(
@@ -590,6 +597,7 @@ describe('one-time empty portfolio reminder', () => {
       ...(optIn ? { setupReminder: 'yes' } : {}),
     });
     expect(complete.status).toBe(303);
+    expect(complete.headers.get('Location')).toBe(next);
     const token = complete.headers
       .get('Set-Cookie')!
       .match(/__Host-dd_session=([^;]+)/)![1];
@@ -651,6 +659,59 @@ describe('one-time empty portfolio reminder', () => {
       expect(await entry.text()).toContain(marker);
     }
     expect(provision).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first import inside the setup journey without provisioning on navigation', async () => {
+    const { token } = await signupThroughForm(false);
+    const entry = await request('/account/setup');
+    expect(entry.headers.get('Location')).toBe(
+      '/login?next=%2Faccount%2Fsetup',
+    );
+    const guide = await request('/account/setup', token);
+    const html = await guide.text();
+    expect(guide.status).toBe(200);
+    expect(html).toContain('Set up your portfolio.');
+    expect(html).toContain('href="/account/setup/import?continue=setup"');
+    expect(html).toContain('Which of my domains expire in the next 30 days?');
+    expect((await request('/account/mcp', token)).headers.get('Location')).toBe(
+      '/account/setup',
+    );
+    const editor = await request('/account/setup/import?continue=setup', token);
+    expect(await editor.text()).toContain('data-continue-setup');
+    const ordinary = await request('/account/setup/import', token);
+    expect(await ordinary.text()).not.toContain('data-continue-setup');
+    expect(provision).not.toHaveBeenCalled();
+  });
+
+  it('carries a new Summit attendee from verified email through the claim to portfolio setup', async () => {
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.parse('2026-12-06T02:00:00Z'));
+    try {
+      const claim = '/summit/redeem/banner';
+      expect(await (await request('/summit?via=banner')).text()).toContain(
+        claim,
+      );
+      expect((await request(claim)).headers.get('Location')).toBe(
+        '/login?next=' + encodeURIComponent(claim),
+      );
+      const { user, token } = await signupThroughForm(false, claim);
+      expect((await formPost(claim, {}, token)).status).toBe(303);
+      const receipt = await request(claim, token);
+      expect(await receipt.text()).toContain(
+        'href="/account/setup">Set up your portfolio',
+      );
+      expect(
+        await db
+          .prepare('SELECT source FROM summit_lifetime_access WHERE user_id=?')
+          .bind(user.id)
+          .first('source'),
+      ).toBe('banner');
+      expect((await request('/account/setup', token)).status).toBe(200);
+      expect(provision).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('keeps signup unchecked and only schedules an existing account after explicit opt-in', async () => {

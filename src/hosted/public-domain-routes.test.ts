@@ -324,6 +324,7 @@ beforeEach(async () => {
   delete env.AGENT_REFERRAL_SIGNING_KEY;
   syntheticIntake = null;
   delete env.PUBLIC_DOMAIN_DIRECTORY_READY;
+  delete env.PUBLIC_LISTING_NOINDEX_DOMAINS;
   broken = -1;
   delete env.PLATFORM_ENABLED;
   delete env.DISPATCHER;
@@ -860,6 +861,57 @@ describe('public agent catalog', () => {
     },
   };
 
+  it('lets browser buyers search current terms and open the approved listing', async () => {
+    expect((await fetchGateway('/catalog')).status).toBe(404);
+    env.AGENT_CATALOG_ENABLED = 'true';
+    env.PUBLIC_LISTING_NOINDEX_DOMAINS = ' Working.IO ';
+    await publish(0, 'working.io', offerDraft);
+    await publish(1, 'seller-ready.com', offerDraft);
+    await publish(1, 'request-a-price.com', {
+      ...offerDraft,
+      priceSource: null,
+    });
+    await refreshAgentCatalog(env);
+
+    const browse = await fetchGateway('/catalog');
+    const html = await browse.text();
+    expect(browse.status).toBe(200);
+    expect(browse.headers.get('Content-Type')).toContain('text/html');
+    expect(html).toContain('Browse domains');
+    expect(html).toContain(
+      `href="${origin}/seller-ready.com">seller-ready.com</a>`,
+    );
+    expect(html).toContain('USD 1200.99');
+    expect(html).toContain('Price on request');
+    expect(html).not.toContain('working.io');
+    expect(
+      (await fetchGateway('/catalog?q=payments&currency=USD&maxPrice=1300'))
+        .status,
+    ).toBe(200);
+    const priced = await (
+      await fetchGateway('/catalog?currency=USD&minPrice=1000')
+    ).text();
+    expect(priced).toContain('seller-ready.com');
+    expect(priced).not.toContain('request-a-price.com');
+    const invalid = await fetchGateway('/catalog?minPrice=1000');
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain(
+      'Choose a currency for price filters.',
+    );
+    const stale = await fetchGateway('/catalog?cursor=expired');
+    expect(stale.status).toBe(400);
+    expect(await stale.text()).toContain(
+      'Search again to start at the first page.',
+    );
+    expect((await fetchGateway('/api/agent/listings/working.io')).status).toBe(
+      404,
+    );
+    expect((await fetchGateway('/working.io/llms.txt')).status).toBe(404);
+    const direct = await fetchGateway('/working.io');
+    expect(direct.status).toBe(200);
+    expect(direct.headers.get('X-Robots-Tag')).toContain('noindex');
+  });
+
   it('renders only the allowlisted buyer help pages in the sitemap with portfolio routing enabled', async () => {
     const productionEnv = { ...env, PUBLIC_SITE_ADDRESSES_ENABLED: 'true' };
     const get = (path: string) =>
@@ -876,6 +928,9 @@ describe('public agent catalog', () => {
       expect(page.headers.get('X-Robots-Tag')).toBeNull();
       expect(await page.text()).toContain(content);
     }
+    const find = await (await get('/help/find-a-domain')).text();
+    expect(find).toContain('connect your AI assistant to the buyer catalog');
+    expect(find).toContain('catalog API (JSON)');
     expect((await get('/help/unpublished')).status).toBe(404);
     const sitemap = await get('/sitemap-help.xml');
     expect(sitemap.headers.get('Content-Type')).toContain('application/xml');
@@ -1202,6 +1257,8 @@ describe('public agent catalog', () => {
     expect(html).toContain('codex mcp add domains-domains-catalog --url');
     expect(html).toContain('claude mcp add --transport http');
     expect(html).toContain('gemini mcp add --transport http');
+    expect(html).toContain('Does this domain have a current asking price?');
+    expect(html).toContain('how to contact the seller if I need a quote');
     const install = html.match(/href="(cursor:[^"]+)"/)![1];
     const cursor = new URL(install.replaceAll('&amp;', '&'));
     expect(JSON.parse(atob(cursor.searchParams.get('config')!))).toEqual({

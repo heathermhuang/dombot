@@ -5,11 +5,14 @@ The portfolio scanner is configured for `scan.domains.domains`. Paste up to five
 In Sales, review and publish the name and its terms. The existing publication action makes eligible terms available to agents. Update an asking price in Sales and publish the reviewed revision to replace the price. The catalog reports the owner’s publication timestamp and withholds an asking price after 30 days or at the earlier source expiry.
 
 - `/connect-agent` gives buyer setup instructions for Claude, ChatGPT, Cursor, Codex, Claude Code and Gemini CLI. Agents can also follow the public catalog and listing links directly.
+- `/catalog` lets buyers search in a browser, filter by currency or price, see the seller’s confirmation date, and open the approved listing. It uses the same current-price and pagination rules as the API. Currency and price filters exclude listings that have no current asking price.
 - `GET /api/agent` documents the public API and submission schema. `GET /api/agent/openapi.json` describes the anonymous search and price operations.
 - `GET /api/agent/listings` searches seller-approved names by keyword, business concept, currency and price range. Follow `nextCursor` with the same filters. Search terms use full-text matching and a business vocabulary. A bounded scheduled job indexes public terms. Exact-name lookups and the prices in search results read the current eligible publication.
 - `GET /api/agent/listings/{domain}` returns the current terms and buyer handoff. The public lander advertises this JSON and its discovery file. The file is available at `/{domain}/llms.txt` on Domains.Domains and at `/llms.txt` on an active managed sale hostname.
 - `/mcp/catalog` supports stateless Streamable HTTP with the `domain_search` and `domain_price` tools. The owner’s separate authenticated MCP service retains its own access controls.
 - `Account → Agent listings` shows readiness, recent catalog activity and transaction stages for that owner. Client names are self-reported. Linked sale evidence in the activity summary matches exact offer or brief receipts. Per-listing totals include all channels. Activity is retained for 30 days.
+
+Names in `PUBLIC_LISTING_NOINDEX_DOMAINS` remain available at their direct qualification links and stay out of public catalog search and exact lookups across the browser, API and MCP.
 
 An optional TXT record at `_mcp.<domain>` advertises the public MCP catalog. The seller dashboard supplies the record value and checks public DNS. The owner adds the record at their authoritative DNS provider. See [IETF discovery draft revision 10](https://datatracker.ietf.org/doc/draft-morrison-mcp-dns-discovery/10/).
 

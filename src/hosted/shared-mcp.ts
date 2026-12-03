@@ -434,7 +434,7 @@ export function sharedMcpRoutes() {
       return c.html(
         page(
           'Enable MCP',
-          `<section class="account"><h1>Enable AI access first.</h1><p>Turn on MCP in your portfolio settings, then return to approve this connection.</p><p><a class="button" href="/w/${user.workspace_id}/settings?tab=mcp">Open MCP settings</a></p><p><a href="${e(next)}">Continue connection →</a></p></section>`,
+          `<section class="account"><h1>Enable AI access first.</h1><p>Turn on MCP in your portfolio settings, then return to approve this connection.</p><p><a class="button" href="/account/mcp">Open MCP settings</a></p><p><a href="${e(next)}">Continue connection →</a></p></section>`,
         ),
       );
     const csrf = opaqueToken();

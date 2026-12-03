@@ -73,6 +73,15 @@ export function mcpDiscoveryUrl(raw: string): string | null {
   }
 }
 
+function hasForSaleVersion(txt: string): boolean {
+  // RFC 10023 permits a version-only indicator. Its TXT record is a single
+  // character string, unlike the concatenated strings allowed for MCP.
+  const value = txt.startsWith('"')
+    ? /^"((?:[^"\\]|\\.)*)"$/.exec(txt)?.[1]
+    : txt;
+  return value?.startsWith('v=FORSALE1;') ?? false;
+}
+
 type Page = { text: string; url: URL; type: string; links: string };
 function publicV6(ip: string) {
   // Admit global unicast only. Exclude IETF special assignments, documentation and 6to4.
@@ -248,7 +257,7 @@ export const readinessChecks = [
     id: 'dns',
     label: 'Machine-parseable DNS discovery',
     points: 5,
-    fix: 'Publish a valid MCP TXT, HTTPS, or agent service binding record.',
+    fix: 'Publish an RFC 10023 sale signal, MCP TXT record, HTTPS record, or agent service binding.',
   },
 ] as const;
 type CheckId = (typeof readinessChecks)[number]['id'];
@@ -277,12 +286,13 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
   const signal = AbortSignal.timeout(8000);
   const home = new URL('https://' + scanDomain(domain));
   const inspect = (url: URL) => readPage(url, send, signal, dns);
-  const [landing, llms, txt, https, aid] = await Promise.allSettled([
+  const [landing, llms, txt, https, aid, saleTxt] = await Promise.allSettled([
     inspect(home),
     inspect(new URL('/llms.txt', home)),
     lookup('_mcp.' + home.hostname, 'TXT', send, signal),
     lookup(home.hostname, 'HTTPS', send, signal),
     lookup('_agent.' + home.hostname, 'SVCB', send, signal),
+    lookup('_for-sale.' + home.hostname, 'TXT', send, signal),
   ]);
   const evidence: Evidence = {};
   const unknown: CheckId[] = [];
@@ -298,9 +308,16 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
   const svcRecord =
     aid.status === 'fulfilled' &&
     aid.value.some((item) => /^\d+\s+\S+/.test(item.data));
-  if (discovery || httpsRecord || svcRecord)
+  if (
+    saleTxt.status === 'fulfilled' &&
+    saleTxt.value.some((item) => hasForSaleVersion(item.data))
+  )
+    evidence.dns = 'Found an RFC 10023 _for-sale TXT record.';
+  else if (discovery || httpsRecord || svcRecord)
     evidence.dns = 'A parseable public discovery record was found.';
-  else if ([txt, https, aid].some((result) => result.status === 'rejected'))
+  else if (
+    [txt, https, aid, saleTxt].some((result) => result.status === 'rejected')
+  )
     unknown.push('dns');
 
   const page = landing.status === 'fulfilled' ? landing.value : null;

@@ -7,6 +7,7 @@ import { recipientEmailHash } from './verified-recipient';
 import { portfolioClip, portfolioDemo } from './landing';
 import { landingScriptPath } from './landing-interactions';
 import { page } from './views';
+import { portfolioSetupPath } from './setup-reminder-store';
 
 type Source = 'banner' | 'flyer' | 'direct';
 const sourceOf = (input?: string): Source =>
@@ -89,7 +90,7 @@ export function summitRoutes() {
       return c.html(
         page(
           'Summit lifetime access',
-          '<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><a class="button" href="/app">Open your portfolio →</a></section>',
+          `<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><p><a class="button" href="${portfolioSetupPath}">Set up your portfolio →</a></p><p><a href="/app">Open your portfolio</a></p></section>`,
         ),
       );
     const now = Date.now();

@@ -18,6 +18,8 @@ describe('hosted public landing', () => {
     expect(html).toContain('href="/account/mcp"');
     expect(html).toContain('Sign in and approve access');
     expect(html).toContain('href="/connect-agent"');
+    expect(html).toContain('href="/catalog">Browse domains</a>');
+    expect(home(false, true, false)).not.toContain('href="/catalog"');
     expect(html).toContain('href="/domains"');
     expect(html).toContain('href="/security"');
     expect(html).not.toMatch(/<(form|input)\b/i);

@@ -87,13 +87,12 @@ export const landingAStyles = `
 .ledger-content { padding: 16px 30px 15px 21%; }
 .ledger-title, .query-header, .showcase-caption { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ledger-title small, .portfolio-table thead, .section-caption, .showcase-caption > span { font-family: var(--mono); }
-.ledger-title small { color: #5a6a60; font-size: 10px; text-transform: uppercase; letter-spacing: .1em; }
+.ledger-title small { color: #5a6a60; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
 .landing-page .ledger-title h2 { font-size: 27px; line-height: 1.2; letter-spacing: -.05em; }
-.ledger-title > span { padding: 4px 9px; border: 1px solid #d0dbcd; border-radius: 5px; font-size: 11px; }
 .portfolio-table { margin-top: 14px; border-collapse: separate; border-spacing: 0; width: 100%; text-align: left; }
 .portfolio-table th, .portfolio-table td { padding: 9px 10px; white-space: nowrap; }
 .portfolio-table thead th, .portfolio-table td { color: #45574a; font-size: 12px; font-weight: 400; }
-.portfolio-table thead th { font-size: 10px; border-bottom: 1px solid #d5dfd1; }
+.portfolio-table thead th { font-size: 11px; border-bottom: 1px solid #d5dfd1; }
 .portfolio-table tbody th { font-size: 14px; }
 .portfolio-table tbody :is(th, td) { border-bottom: 1px solid #e0e7dd; transition: background .28s ease; }
 .portfolio-table .matched :is(th, td) { background: #e5efda; }
@@ -116,7 +115,7 @@ export const landingAStyles = `
 }
 .query-header { justify-content: flex-start; }
 .landing-page .query-header h2 { font-size: 13px; letter-spacing: 0; font-weight: 650; }
-.query-header small { margin-left: auto; padding: 1px 5px; border: 1px solid #6f8b76; border-radius: 3px; color: #e2ecd9; font: 10px var(--mono); }
+.query-header small { margin-left: auto; padding: 1px 5px; border: 1px solid #6f8b76; border-radius: 3px; color: #e2ecd9; font: 11px var(--mono); }
 .query-glyph, .result-icon { display: grid; flex: 0 0 25px; width: 25px; height: 25px; place-items: center; border-radius: 6px; background: #d8ecae; color: #193b2a; }
 .query-text { display: flex; min-height: 70px; align-items: center; gap: 8px; padding: 12px 0; }
 .query-text p { color: inherit; font-size: 17px; line-height: 1.35; }
@@ -126,7 +125,7 @@ export const landingAStyles = `
 .query-result strong { font-size: 14px; }
 .query-result [data-renewal-domains] { display: block; min-height: 16px; color: #e1eadd; font-size: 13px;line-height:1.45; }
 .showcase-caption { padding: 2px 15px; min-height: 38px; border-top: 1px solid #bac9ad; background: #e8eddf; color: #324837; font-size: 11px; }
-.showcase-caption button { border: 0; min-height: 36px; background: transparent; color: inherit; padding: 6px 1px; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.showcase-caption button { border: 0; min-height: 44px; background: transparent; color: inherit; padding: 6px 1px; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .showcase-caption button:hover { text-decoration: underline; }
 .readiness {
   margin-top: 46px;
@@ -240,6 +239,14 @@ export const landingAStyles = `
   .date-next { right: 8%; }
   .sample-listing { padding: 6px 8px; }
   .security-summary, .landing-close { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 420px) {
+  .portfolio-table { table-layout: fixed; }
+  .portfolio-table thead { font-family: inherit; }
+  .portfolio-table :is(th, td) { white-space: normal; padding-inline: 3px; }
+  .portfolio-table thead th:first-child { width: 38%; }
+  .portfolio-table thead .registrar { width: 27%; }
+  .portfolio-table tbody th { font-size: 11px; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
   .portfolio-table tbody :is(th, td) { transition: none; }

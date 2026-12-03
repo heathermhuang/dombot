@@ -114,5 +114,7 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
   const confirmed = await get('/summit/redeem/direct', {
     headers: { cookie: '__Host-dd_session=' + token },
   });
-  expect(await confirmed.text()).toContain('Your lifetime access is active');
+  const receipt = await confirmed.text();
+  expect(receipt).toContain('Your lifetime access is active');
+  expect(receipt).toContain('href="/account/setup">Set up your portfolio');
 });

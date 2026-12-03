@@ -12,7 +12,11 @@ export function page(
     href: '/app',
     label: 'Your portfolio →',
   },
-  marketing?: { summit?: boolean; registrationOpen?: boolean },
+  marketing?: {
+    summit?: boolean;
+    registrationOpen?: boolean;
+    agentCatalog?: boolean;
+  },
 ): string {
   const landing = Boolean(canonical || marketing?.summit);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)} · domains.domains</title>${canonical ? `<link rel="canonical" href="${e(canonical)}"><meta property="og:url" content="${e(canonical)}"><meta name="description" content="Manage domains and renewals across registrars. Connect your AI over MCP and check whether agents can discover your domain listings.">` : ''}<style>
@@ -21,7 +25,7 @@ export function page(
   ${accountStyles}
   ${landing ? landingStyles : ''}
   .legal{max-width:740px;margin:40px auto 80px}.legal h1{font-size:48px}.legal p{max-width:none}.check{display:flex;align-items:flex-start;gap:10px}.check input{width:18px;min-height:18px;flex-shrink:0;margin-top:4px}.site-footer{display:flex;align-items:flex-start;flex-wrap:wrap;gap:20px 36px}.site-footer .software-credit{flex:1 1 440px;max-width:720px;margin:0;font-size:12px;line-height:1.7}.site-footer nav{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font-size:12px}.site-footer a{color:var(--green)}.collection-link{margin:0 40px 28px;font-size:13px}@media(max-width:600px){.site-footer{gap:18px}.collection-link{margin-left:22px;margin-right:22px}}
-  </style></head><body id="top"${landing ? ` class="landing-page${marketing?.summit ? ' summit-page' : ''}"` : ''}><a class="skip-link" href="#main-content">Skip to content</a>${landing ? landingHeader(!!marketing?.summit, !!marketing?.registrationOpen) : `<header><a class="brand" href="/" aria-label="domains.domains">domains<span class="brand-dot">.</span>domains</a><a href="${e(headerLink.href)}">${e(headerLink.label)}</a></header>`}<main id="main-content">${content}</main><footer class="${landing ? 'container site-footer' : 'site-footer'}">${softwareCredit}<nav aria-label="Footer">${canonical ? '<a href="https://demo.dombot.ai/" target="_blank" rel="noopener noreferrer">Product demo ↗</a>' : ''}<a href="/changelog">Changelog</a><a href="/source">SaaS source · AGPL</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="mailto:domains@domains.domains">Support</a></nav></footer></body></html>`;
+  </style></head><body id="top"${landing ? ` class="landing-page${marketing?.summit ? ' summit-page' : ''}"` : ''}><a class="skip-link" href="#main-content">Skip to content</a>${landing ? landingHeader(!!marketing?.summit, !!marketing?.registrationOpen, !!marketing?.agentCatalog) : `<header><a class="brand" href="/" aria-label="domains.domains">domains<span class="brand-dot">.</span>domains</a><a href="${e(headerLink.href)}">${e(headerLink.label)}</a></header>`}<main id="main-content">${content}</main><footer class="${landing ? 'container site-footer' : 'site-footer'}">${softwareCredit}<nav aria-label="Footer">${canonical ? '<a href="https://demo.dombot.ai/" target="_blank" rel="noopener noreferrer">Product demo ↗</a>' : ''}<a href="/changelog">Changelog</a><a href="/source">SaaS source · AGPL</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="mailto:domains@domains.domains">Support</a></nav></footer></body></html>`;
 }
 export const home = (
   hasPortfolio = false,
@@ -33,7 +37,7 @@ export const home = (
     landingContent(hasPortfolio, registrationOpen, agentCatalog),
     'https://domains.domains/',
     undefined,
-    { registrationOpen },
+    { registrationOpen, agentCatalog },
   );
 
 export function hostedSecurity(): string {

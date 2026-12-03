@@ -716,6 +716,60 @@ describe('one email flow for sign-in and signup', () => {
     );
   });
 
+  it('keeps the Summit claim visible and recoverable through both email confirmation paths', async () => {
+    const next = '/summit/redeem/banner';
+    const loginPath = '/login?next=' + encodeURIComponent(next);
+    const get = (path: string | URL) =>
+      gateway.fetch(new Request(new URL(path, 'https://domains.domains')), env);
+
+    const login = await get(loginPath);
+    expect(await login.text()).toContain('Sign in to claim your Summit offer.');
+
+    expect(
+      (
+        await post('/auth/email/request', {
+          email: 'attendee@example.test',
+          next,
+        })
+      ).status,
+    ).toBe(202);
+    const proof = delivered();
+    const useAnotherEmail = `href="${loginPath}">Use another email`;
+    expect(await (await get(proof.url)).text()).toContain(useAnotherEmail);
+    const confirmation = await post('/auth/email/confirm', {
+      id: proof.id,
+      code: proof.code,
+    });
+    const html = await confirmation.text();
+    expect(html).toContain(
+      'After signing in, you can claim your Summit offer.',
+    );
+    expect(html).toContain(useAnotherEmail);
+  });
+
+  it('explains the portfolio MCP destination before asking for an email', async () => {
+    const response = await gateway.fetch(
+      new Request('https://domains.domains/login?next=%2Faccount%2Fmcp'),
+      env,
+    );
+    const html = await response.text();
+    expect(html).toContain('Sign in to set up portfolio MCP.');
+    expect(html).toContain('name="next" value="/account/mcp"');
+  });
+
+  it('keeps the claim destination when sign-in email is temporarily unavailable', async () => {
+    env.EMAIL_DELIVERY_VERIFIED = 'false';
+    const next = '/summit/redeem/flyer';
+    const response = await post('/auth/email/request', {
+      email: 'attendee@example.test',
+      next,
+    });
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain(
+      `href="/login?next=${encodeURIComponent(next)}">Back to email sign-in`,
+    );
+  });
+
   it('shows password-change confirmation at the sign-in destination after revoking the session', async () => {
     const { token, accounts } = await owner();
     const changed = await post(
@@ -1526,6 +1580,6 @@ it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async
     ),
   ).toBe('/account/mcp');
   expect((await authenticated('/account/mcp')).headers.get('Location')).toBe(
-    '/w/' + user.workspace_id + '/settings?tab=mcp',
+    '/w/' + user.workspace_id + '/#/settings?tab=mcp',
   );
 });

@@ -10,6 +10,7 @@ import { FIELD_INFO, type ImportField } from '../src/shared/import-columns';
 import { RATE_CURRENCIES } from '../src/shared/currencies';
 import type { ImportRow } from '../src/shared/ipc';
 import { assertDomainName } from '../src/shared/domain-name';
+import { portfolioSetupPath } from '../src/hosted/setup-reminder-store';
 
 const form = document.querySelector<HTMLFormElement>('[data-first-import]');
 if (form) start(form);
@@ -259,7 +260,11 @@ function start(form: HTMLFormElement) {
         status.textContent = `Saving domains ${offset + 1}–${Math.min(offset + 2000, rows.length)} of ${rows.length}…`;
         await saveImport(form, rows.slice(offset, offset + 2000), importId);
       }
-      location.assign(form.dataset.base + '/');
+      location.assign(
+        form.hasAttribute('data-continue-setup')
+          ? portfolioSetupPath
+          : form.dataset.base + '/',
+      );
     } catch (error) {
       status.textContent =
         error instanceof Error

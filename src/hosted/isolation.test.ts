@@ -1157,6 +1157,29 @@ describe('real gateway and isolated Worker instances', () => {
       );
     for (let i = 0; i < 2; i++) {
       await api(i, 'updateSettings', [{ mcpEnabled: true }]);
+      const firstRenewal = 'guide-renewal-' + i + '.example';
+      const laterRenewal = 'guide-later-' + i + '.example';
+      const daysFromNow = (days: number) =>
+        new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+      expect(
+        (
+          await api(i, 'importDomains', [
+            [
+              {
+                line: 1,
+                domain: firstRenewal,
+                registration: { expirationDate: daysFromNow(10) },
+              },
+              {
+                line: 2,
+                domain: laterRenewal,
+                registration: { expirationDate: daysFromNow(40) },
+              },
+            ],
+            { importId: 'launch-renewal-fixture-' + i },
+          ])
+        ).status,
+      ).toBe(200);
       await api(i, 'createFolder', [
         { name: 'Shared sentinel ' + i, description: '', color: 'blue' },
       ]);
@@ -1246,6 +1269,23 @@ describe('real gateway and isolated Worker instances', () => {
       );
       expect(tools.result.tools.some((t) => t.name === 'domain_dns_set')).toBe(
         false,
+      );
+      const renewalResponse = await mcp(token, 'tools/call', {
+        name: 'portfolio_query',
+        arguments: {
+          expiringWithinDays: 30,
+          expiresAfter: daysFromNow(0),
+          sort: 'expirationDate',
+          order: 'asc',
+        },
+      });
+      expect(renewalResponse.status).toBe(200);
+      const renewalText = await renewalResponse.text();
+      expect(renewalText).toContain(firstRenewal);
+      expect(renewalText).toContain(daysFromNow(10));
+      expect(renewalText).not.toContain(laterRenewal);
+      expect(renewalText).not.toContain(
+        'guide-renewal-' + (1 - i) + '.example',
       );
       const folders = await (
         await mcp(

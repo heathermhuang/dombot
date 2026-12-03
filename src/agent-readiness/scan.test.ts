@@ -84,6 +84,44 @@ describe('public portfolio scanner', () => {
     ).toBe(true);
   });
 
+  it.each([
+    ['"v=FORSALE1;furi=https://seller.example.com/listing"', 'pass'],
+    ['v=FORSALE1;', 'pass'],
+    ['"v=FORSALE1;" "ftxt=two strings"', 'missing'],
+    ['"v=FORSALE2;"', 'missing'],
+    ['"ftxt=For sale"', 'missing'],
+    [null, 'unverified'],
+  ])(
+    'checks RFC 10023 sale DNS independently of MCP (%s)',
+    async (data, status) => {
+      const send = vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input));
+        if (url.hostname !== 'cloudflare-dns.com')
+          return new Response(null, { status: 404 });
+        if (url.searchParams.get('name') !== '_for-sale.' + website)
+          return dns([]);
+        if (data === null) throw new Error('Public DNS unavailable');
+        return dns([{ type: 16, data }]);
+      });
+      const result = await scanReadiness(website, send);
+      expect(result.checks.find((check) => check.id === 'dns')).toMatchObject({
+        status,
+        ...(status === 'pass'
+          ? { detail: 'Found an RFC 10023 _for-sale TXT record.' }
+          : {}),
+      });
+      expect(result.checks.find((check) => check.id === 'mcp')?.status).toBe(
+        'missing',
+      );
+      expect(result.score).toBe(status === 'pass' ? 5 : 0);
+      expect(
+        send.mock.calls.some(([url]) =>
+          String(url).includes('seller.example.com'),
+        ),
+      ).toBe(false);
+    },
+  );
+
   it('revalidates redirect destinations and skips hosts with non-public address answers', async () => {
     const send = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
@@ -174,6 +212,7 @@ describe('public portfolio scanner', () => {
       );
       const body = await html.text();
       expect(body).toContain('Your listing results');
+      expect(body).toContain('Connect an AI to the buyer catalog');
       expect(body).toContain('7 of 7 signals found');
       expect(body).toContain('https://domains.domains/#readiness');
     } finally {

@@ -41,7 +41,7 @@ export function agentConnectPage(origin: string) {
 </style>
 <div class="agent-connect">
 <h1>Connect your agent</h1>
-<p>Search published domains and check seller-confirmed prices. Open the listing to make an offer in your browser.</p>
+<p>Search published domains, see asking prices when sellers confirm them, and open a listing to see how to proceed.</p>
 <div class="agent-url"><label for="catalog-url">Public MCP URL</label>${copy('catalog-url', 'public MCP URL', mcp)}</div>
 <section aria-labelledby="claude"><h2 id="claude">Claude</h2><p>In Customize → Connectors, choose Add custom connector. Name it Domains.Domains and paste the MCP URL. No sign in to Domains.Domains is required. Team and Enterprise members can ask an owner to add the connector.</p><a class="docs" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude connector instructions</a></section>
 <section aria-labelledby="chatgpt"><h2 id="chatgpt">ChatGPT</h2><p>On ChatGPT web, use a workspace that allows custom MCP servers. Go to Plugins → + → Add custom MCP server. Enter Domains.Domains and the MCP URL, choose <strong>No authentication</strong>, and create and install the plugin. In a new Work chat, select the plugin with @.</p><a class="docs" href="https://developers.openai.com/plugins/quickstart">ChatGPT plugin instructions</a></section>
@@ -51,9 +51,9 @@ export function agentConnectPage(origin: string) {
 <div><label for="claude-command">Claude Code</label>${copy('claude-command', 'Claude Code command', `claude mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 <div><label for="gemini-command">Gemini CLI</label>${copy('gemini-command', 'Gemini CLI command', `gemini mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 </div></section>
-<section aria-labelledby="try-catalog"><h2 id="try-catalog">Try a search</h2><p>Ask your agent “Find a domain for a design studio. Check the current asking price and give me the public listing link.”</p><p>Without an MCP connection, share the <a href="/api/agent/listings">public catalog link</a> or open a listing directly. Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
+<section aria-labelledby="try-catalog"><h2 id="try-catalog">Try a search</h2><p>Ask your connected assistant to find a domain by name or keyword. Then ask “Does this domain have a current asking price? Give me the public listing link and tell me how to contact the seller if I need a quote.”</p><p>Developers can use the <a href="/api/agent/listings">catalog API (JSON)</a> and <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
 </div><script src="${agentCopyScriptPath}" defer></script>`,
     undefined,
-    { href: '/api/agent/listings', label: 'Public catalog →' },
+    { href: '/catalog', label: 'Browse domains →' },
   );
 }

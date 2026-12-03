@@ -7,6 +7,7 @@ import { Accounts } from './accounts';
 import { type DomainRoute } from './public-domain-directory';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
+import { noIndexListingDomains } from './listing-discovery-policy';
 import {
   agentListing,
   agentRetention,
@@ -30,11 +31,11 @@ export const agentCatalogEnabled = (env: HostedEnv) =>
 export async function agentAdmission(
   env: HostedEnv,
   request: Request,
-  action: 'read' | 'submit',
+  action: 'read' | 'browse' | 'submit',
 ) {
   return new Accounts(env.CONTROL_DB, env.AUTH_PEPPER).rateLimit(
     `agent-catalog:${action}:${request.headers.get('cf-connecting-ip') ?? 'local'}`,
-    action === 'read' ? 60 : 10,
+    action === 'browse' ? 300 : action === 'read' ? 60 : 10,
   );
 }
 
@@ -43,6 +44,10 @@ export async function readAgentListing(
   domain: string,
   options: { expected?: DomainRoute; owner?: string } = {},
 ) {
+  if (
+    noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS).includes(domain)
+  )
+    return null;
   const currentRoute = () =>
     env.CONTROL_DB.prepare(
       `${candidateSelect} WHERE r.domain=?1 AND (?2 IS NULL OR r.workspace_id=?2) AND ${admitted}`,
@@ -213,6 +218,7 @@ export async function searchAgentListings(env: HostedEnv, filter: AgentSearch) {
     `
     ${candidateSelect}
     WHERE r.domain>?1 AND ${admitted}
+    AND r.domain NOT IN (SELECT value FROM json_each(?5))
     AND (?2='' OR r.domain=?3 OR r.domain IN (
       SELECT i.domain FROM agent_catalog_search s JOIN agent_catalog_index i ON i.rowid=s.rowid
       JOIN public_domain_routes indexed_route ON indexed_route.domain=i.domain AND indexed_route.revision=i.revision
@@ -221,7 +227,13 @@ export async function searchAgentListings(env: HostedEnv, filter: AgentSearch) {
     ORDER BY r.domain LIMIT ?4
   `,
   )
-    .bind(after, match, exact, maxProbes + 1)
+    .bind(
+      after,
+      match,
+      exact,
+      maxProbes + 1,
+      JSON.stringify(noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS)),
+    )
     .all<DomainRoute>();
   const matches: LiveAgentListing[] = [];
   let checked = 0;
@@ -275,11 +287,17 @@ export async function refreshAgentCatalog(env: HostedEnv) {
     ${candidateSelect}
     LEFT JOIN agent_catalog_index i ON i.domain=r.domain
     WHERE ${admitted}
+    AND r.domain NOT IN (SELECT value FROM json_each(?4))
     AND (i.domain IS NULL OR (i.revision!=r.revision AND i.checked_at<?3) OR (i.ready=0 AND i.checked_at<?1) OR i.checked_at<?2)
     ORDER BY i.checked_at,r.domain LIMIT 10
   `,
   )
-    .bind(now - 60 * 60_000, now - 24 * 60 * 60_000, now - 60_000)
+    .bind(
+      now - 60 * 60_000,
+      now - 24 * 60 * 60_000,
+      now - 60_000,
+      JSON.stringify(noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS)),
+    )
     .all<DomainRoute>();
 
   for (let offset = 0; offset < candidates.results.length; offset += 5) {
@@ -386,9 +404,16 @@ export async function ownerAgentRows(
 ) {
   const [rows, recent, counts] = await Promise.all([
     env.CONTROL_DB.prepare(
-      `${candidateSelect} WHERE r.workspace_id=? AND r.domain>? AND ${admitted} ORDER BY r.domain LIMIT 11`,
+      `${candidateSelect} WHERE r.workspace_id=?1 AND r.domain>?2 AND ${admitted}
+       AND r.domain NOT IN (SELECT value FROM json_each(?3)) ORDER BY r.domain LIMIT 11`,
     )
-      .bind(owner, cursor)
+      .bind(
+        owner,
+        cursor,
+        JSON.stringify(
+          noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS),
+        ),
+      )
       .all<DomainRoute>(),
     env.CONTROL_DB.prepare(
       `

@@ -25,7 +25,7 @@ export default function DemoBanner() {
           –
         </span>
         <span className="hidden md:inline">
-          Fake domains and credentials, nothing leaves browser.
+          Sample domains and credentials. Registrar actions are simulated.
         </span>
       </p>
       <Button
