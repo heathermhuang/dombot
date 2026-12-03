@@ -26,31 +26,93 @@ describe('hosted public landing', () => {
     );
   });
 
-  it('replays and stops the sample locally and honors reduced motion', () => {
-    const button = {
-      hidden: true,
-      textContent: 'Play renewal check',
-      click: () => {},
-      addEventListener(_name: string, listener: () => void) {
-        this.click = listener;
-      },
-    };
-    const question = { textContent: 'Question' };
-    const status = { textContent: '2 domains need review' };
-    const domains = { textContent: 'data.app · mail.app' };
-    const rows = [new Set(['matched']), new Set(['matched'])];
-    const elements = [button, question, status, domains].map(
-      (item, index) =>
-        [
-          [
-            '[data-renewal-play]',
-            '[data-renewal-question]',
-            '[data-renewal-status]',
-            '[data-renewal-domains]',
-          ][index],
-          item,
-        ] as const,
+  it('renders the first slide and gates the buyer example', () => {
+    const html = home(true, true, true);
+    expect(html).toContain('data-demo-controls hidden');
+    expect(html).toContain('data-demo-position>1 of 4');
+    expect(html).toContain(
+      'id="demo-marketplaces" data-demo-scene data-demo-label="Before you share a listing" aria-label="Before you share a listing example">',
     );
+    for (const [id, label] of [
+      ['draft', 'Give a domain its own page'],
+      ['renewals', 'Before you travel'],
+      ['catalog', 'Find a domain to inquire about'],
+    ]) {
+      expect(html).toContain(
+        `id="demo-${id}" data-demo-scene data-demo-label="${label}" aria-label="${label} example" hidden inert`,
+      );
+    }
+    expect(html).toContain('Unsaved proposal');
+    expect(html).not.toMatch(
+      /Sample data|No registrar calls|Sample portfolio/i,
+    );
+    const withoutCatalog = home(true, true, false);
+    expect(withoutCatalog).toContain('data-demo-position>1 of 3');
+    expect(withoutCatalog).not.toContain('id="demo-catalog"');
+  });
+
+  it('cancels playback when switching examples and preserves the result with reduced motion', () => {
+    function control(textContent = '') {
+      return {
+        hidden: true,
+        textContent,
+        click: () => {},
+        addEventListener(_name: string, listener: () => void) {
+          this.click = listener;
+        },
+      };
+    }
+
+    function example(id: string, text: string) {
+      const play = control('Play example');
+      const typed = { textContent: text };
+      const progress = { textContent: '' };
+      const matches = new Set(['matched']);
+      const playing = new Set<string>();
+      const classList = (classes: Set<string>) => ({
+        add: classes.add.bind(classes),
+        remove: classes.delete.bind(classes),
+      });
+      const elements = new Map<string, { textContent: string }>([
+        ['[data-demo-play]', play],
+        ['[data-demo-typed]', typed],
+        ['[data-demo-progress]', progress],
+      ]);
+      return {
+        dataset: { demoLabel: id },
+        hidden: true,
+        inert: true,
+        contains: () => false,
+        play,
+        typed,
+        progress,
+        matches,
+        playing,
+        classList: classList(playing),
+        querySelector: (selector: string) => elements.get(selector),
+        querySelectorAll: () => [{ classList: classList(matches) }],
+      };
+    }
+
+    const first = example('demo-renewals', 'What expires next?');
+    first.hidden = first.inert = false;
+    const second = example('demo-draft', 'Can you suggest a draft?');
+    const previous = control();
+    const next = control();
+    const position = { textContent: '1 of 2' };
+    const title = { textContent: 'demo-renewals' };
+    const elements = new Map<string, unknown>([
+      ['[data-demo-prev]', previous],
+      ['[data-demo-next]', next],
+      ['[data-demo-position]', position],
+      ['[data-demo-title]', title],
+    ]);
+    const controls = {
+      hidden: true,
+      addEventListener: () => {},
+      querySelector: (selector: string) => elements.get(selector),
+    };
+    const deck = { addEventListener: () => {}, setAttribute: () => {} };
     const timers = new Map<number, () => void>();
     const motion = {
       matches: false,
@@ -61,41 +123,70 @@ describe('hosted public landing', () => {
     };
     runInNewContext(landingScript, {
       document: {
-        querySelector: (selector: string) => new Map(elements).get(selector),
-        querySelectorAll: () =>
-          rows.map((classes) => ({
-            classList: {
-              add: classes.add.bind(classes),
-              remove: classes.delete.bind(classes),
-            },
-          })),
+        querySelector: () => ({
+          querySelector: (selector: string) =>
+            selector === '.demo-slides' ? deck : controls,
+          querySelectorAll: (selector: string) =>
+            selector === '[data-demo-scene]'
+              ? [first, second]
+              : [first.play, second.play],
+        }),
       },
       window: {
         matchMedia: () => motion,
         setTimeout: (callback: () => void, delay: number) => {
-          timers.set(delay, callback);
+          timers.set(delay, () => {
+            timers.delete(delay);
+            callback();
+          });
           return delay;
         },
         clearTimeout: (timer: number) => timers.delete(timer),
       },
     });
-    expect(button.hidden).toBe(false);
-    button.click();
-    expect(button.textContent).toBe('Stop demo');
-    expect(rows.every((row) => !row.has('matched'))).toBe(true);
-    timers.get(1050)?.();
-    expect(status.textContent).toBe('Checking portfolio…');
-    for (const callback of timers.values()) callback();
-    expect(status.textContent).toBe('2 domains need review');
-    expect(rows.every((row) => row.has('matched'))).toBe(true);
-    button.click();
-    button.click();
+
+    expect(controls.hidden).toBe(false);
+    expect(first.play.hidden).toBe(false);
+    first.play.click();
+    expect(first.play.textContent).toBe('Stop demo');
+    expect(first.playing.has('is-playing')).toBe(true);
+    expect(first.matches.has('matched')).toBe(false);
+    timers.get(1100)?.();
+    expect(first.progress.textContent).toBe('Checking…');
+    next.click();
+    expect(first.hidden && first.inert).toBe(true);
+    expect(second.hidden || second.inert).toBe(false);
+    expect(position.textContent).toBe('2 of 2');
+    expect(title.textContent).toBe('demo-draft');
+    expect(first.typed.textContent).toBe('What expires next?');
+    expect(first.matches.has('matched')).toBe(true);
     expect(timers.size).toBe(0);
-    expect(button.textContent).toBe('Play renewal check');
+    second.play.click();
+    timers.get(2300)?.();
+    expect(second.playing.size).toBe(0);
+    expect(second.typed.textContent).toBe('Can you suggest a draft?');
+    expect(second.matches.has('matched')).toBe(true);
+
+    second.play.click();
+    second.play.click();
+    expect(timers.size).toBe(0);
+    expect(second.play.textContent).toBe('Play example');
+
+    second.play.click();
     motion.matches = true;
     motion.change();
-    expect(button.hidden).toBe(true);
-    expect(status.textContent).toBe('2 domains need review');
+    expect(second.play.hidden).toBe(true);
+    expect(second.playing.size).toBe(0);
+    expect(timers.size).toBe(0);
+    next.click();
+    expect(first.hidden).toBe(false);
+    expect(position.textContent).toBe('1 of 2');
+    previous.click();
+    expect(second.hidden).toBe(false);
+    previous.click();
+    expect(first.hidden).toBe(false);
+    expect(first.play.hidden).toBe(true);
+    expect(first.matches.has('matched')).toBe(true);
   });
 
   it('serves exact versioned JavaScript under the restrictive landing policy', async () => {

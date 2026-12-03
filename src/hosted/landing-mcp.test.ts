@@ -10,16 +10,15 @@ import {
 } from './landing-mcp';
 
 describe('public MCP walkthrough', () => {
-  it('renders the portfolio assistant result without script and labels the data as illustrative', () => {
+  it('renders the first listing decision without script', () => {
     const html = home(false, true);
     expect(html).toContain('id="mcp"');
     expect(html).toContain('Is your domain<br><em>agent ready?</em>');
-    expect(html).toContain('aria-labelledby="mcp-heading"');
+    expect(html).toContain('aria-label="Before you share a listing example"');
     expect(html).toContain(
-      'Which domains expire in 30 days with auto-renew off?',
+      'A buyer asked about sdk.io. Which link should I send them?',
     );
-    expect(html).toContain('2 domains need review');
-    expect(html).toContain('Sample data · No registrar calls');
+    expect(html).toContain('Send the Afternic listing');
     expect(html).toContain(
       'Paid registrations, renewals and transfers stay off',
     );
