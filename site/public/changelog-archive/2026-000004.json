@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-278",
+      "date": "2026-12-03",
+      "layer": "saas",
+      "title": "Lead portfolio readiness into MCP setup and put listing checks in context",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #278 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #278",
+          "url": "https://github.com/heathermhuang/dombot/pull/278"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-d044715a55a8b020fff5e87fa544bbc5f90d299d-70",
       "date": "2026-12-02",
       "layer": "saas",
