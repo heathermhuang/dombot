@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-280",
+      "date": "2026-12-03",
+      "layer": "saas",
+      "title": "Turn Bring your own AI into a slide walkthrough",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #280 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #280",
+          "url": "https://github.com/heathermhuang/dombot/pull/280"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-d044715a55a8b020fff5e87fa544bbc5f90d299d-70",
       "date": "2026-12-02",
       "layer": "saas",
