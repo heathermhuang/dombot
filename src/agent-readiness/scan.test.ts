@@ -114,11 +114,10 @@ describe('public portfolio scanner', () => {
         'missing',
       );
       expect(result.score).toBe(status === 'pass' ? 5 : 0);
-      expect(
-        send.mock.calls.some(([url]) =>
-          String(url).includes('seller.example.com'),
-        ),
-      ).toBe(false);
+      const hosts = send.mock.calls.map(
+        ([url]) => new URL(String(url)).hostname,
+      );
+      expect(hosts).not.toContain('seller.example.com');
     },
   );
 
