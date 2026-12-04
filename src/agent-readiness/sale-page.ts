@@ -164,8 +164,8 @@ function sellerPanel(screen: Screen, copy: string | null) {
       <label for="sale-txt">TXT value</label>
       <textarea id="sale-txt" rows="2" readonly>${escape(copy)}</textarea>
       <div class="form-actions"><button type="button" class="sale-copy" data-copy="sale-txt">Copy TXT</button>
-      <button type="submit" form="sale-form"><span data-scan-label>Check public DNS</span> <span aria-hidden="true">→</span></button></div>
-      <span class="scan-progress" data-copy-status role="status"></span>`
+      <button type="submit" form="sale-form"><span data-scan-label>Check public DNS</span> <span aria-hidden="true">→</span></button>
+      <span class="scan-progress" data-copy-status role="status"></span></div>`
         : `<p>${screen.destination && screen.domain ? 'Use a public HTTPS listing link short enough to fit in one TXT record.' : 'Enter your domain and public HTTPS listing link to see what to copy.'}</p>`
     }
     ${

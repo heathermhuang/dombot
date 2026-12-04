@@ -269,7 +269,8 @@ export async function agentOwnerPage(
         <p>${e(row.dnsStatus)}</p>
         <p>Add a TXT record at your DNS provider. Use <code>_mcp</code> as the record name and paste this value.</p>
         <input type="text" aria-label="TXT record value for ${e(listing.domain)}" readonly value="${e(record)}">
-        <p><a href="?cursor=${encodeURIComponent(cursor)}&amp;dns=${encodeURIComponent(listing.domain)}">Check DNS</a> ·
+        <p><a href="?cursor=${encodeURIComponent(cursor)}&amp;dns=${encodeURIComponent(listing.domain)}">Check MCP DNS</a> ·
+        <a href="https://scan.domains.domains/verify?domain=${encodeURIComponent(listing.domain)}">Check for-sale DNS</a> ·
         <a href="${e(listing.urls.detail)}">View listing JSON</a> · <a href="${e(listing.urls.discovery)}">Discovery file</a></p>
       </details>
       ${referralForm}

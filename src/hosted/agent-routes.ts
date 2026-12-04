@@ -5,6 +5,10 @@ import {
 } from './agent-discovery';
 import { jsonToolResult } from '../shared/mcp-json';
 import {
+  readSaleSignal,
+  saleSignalDomain,
+} from '../agent-readiness/sale-signal';
+import {
   agentConnectPage,
   agentConnectPath,
   agentCopyScript,
@@ -168,6 +172,12 @@ agentRoutes.get('/api/agent', (c) =>
         },
       },
       listing: { method: 'GET', path: '/api/agent/listings/{domain}' },
+      saleSignal: {
+        method: 'GET',
+        url: 'https://scan.domains.domains/api/for-sale',
+        parameters: { domain: 'One exact public domain name.' },
+        source: 'Public DNS. Published amounts are indicative.',
+      },
       mcp: { transport: 'streamable-http', path: catalogMcpPath },
       connect: agentConnectPath,
       openapi: agentOpenApiPath,
@@ -428,6 +438,39 @@ agentRoutes.post(catalogMcpPath, bodyLimit({ maxSize: 16384 }), async (c) => {
         };
       await track(c, recordAgentEvent(c.env, [live], 'price', source));
       return jsonToolResult(live.listing, 0);
+    },
+  );
+  server.registerTool(
+    'domain_sale_signal',
+    {
+      description:
+        'Look up public DNS sale intent for one exact domain. Results include observed contact routes and indicative prices from DNS.',
+      inputSchema: { domain: z.string().trim().min(1).max(253) },
+      annotations: readOnly,
+    },
+    async ({ domain }) => {
+      let canonical: string;
+      try {
+        canonical = saleSignalDomain(domain);
+      } catch {
+        return {
+          ...jsonToolResult({ error: 'Enter a public domain name.' }, 0),
+          isError: true,
+        };
+      }
+      const { dns, ...result } = await readSaleSignal(canonical);
+      return jsonToolResult(
+        {
+          ...result,
+          dns: {
+            name: dns.name,
+            dnssecAuthenticated: dns.dnssecAuthenticated,
+            ttl: dns.ttl,
+            ignoredContent: dns.ignoredContent,
+          },
+        },
+        0,
+      );
     },
   );
   const transport = new WebStandardStreamableHTTPServerTransport({

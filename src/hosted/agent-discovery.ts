@@ -8,7 +8,7 @@ export const catalogMcpInfo = {
   version: '1.0.0',
 };
 export const catalogInstructions =
-  'Search seller-approved domain listings and read fresh asking prices. Send a human to the published route to proceed.';
+  'Search seller-approved domain listings and read fresh asking prices. For an exact domain, domain_sale_signal can also read its public DNS advertisement. DNS prices are indicative. Give the buyer the published destination to review.';
 
 const apiCatalogPath = '/.well-known/api-catalog';
 const mcpCardPath = catalogMcpPath + '/server-card';
@@ -33,6 +33,8 @@ description: ${skillDescription}
 2. Use \`domain_search\` with a name, keyword or business type. If asked for a price range, supply its currency. Keep the search filters when following a cursor.
 3. Use \`domain_price\` with the exact domain to confirm its current asking price, currency and publication terms. If the catalog withholds a price or the listing is unavailable, say so.
 4. Give the buyer the URL in \`urls.listing\` and describe the published next step. The buyer can open the listing to inquire, make an offer or follow the seller’s selected provider.
+
+For an exact domain, use the domain_sale_signal tool or the [public DNS lookup](https://scan.domains.domains/). Label those prices as DNS advertisements and give the buyer the published contact destination to review.
 
 See [Buyer help](../../../help) for examples.
 `;
