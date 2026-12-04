@@ -1,4 +1,11 @@
-import { agentUrls } from './agent-projection';
+import { prefersMarkdown } from './agent-discovery';
+import {
+  isLanderDiscoveryPath,
+  landerDiscovery,
+  landerHtml,
+  landerLinks,
+  landerMarkdown,
+} from './lander-discovery';
 import {
   previousSalesFormScript,
   previousSalesFormScriptPath,
@@ -145,20 +152,17 @@ export default {
     }
     const agentDiscovery =
       env.AGENT_CATALOG_ENABLED === 'true' && row.status === 'active';
-    const agent = agentUrls('https://domains.domains', row.domain);
-    if (
+    const read = ['GET', 'HEAD'].includes(incoming.method);
+    const discoveryFile =
+      agentDiscovery && read && isLanderDiscoveryPath(url.pathname);
+    const listingRoot = read && url.pathname === '/';
+    const markdown =
       agentDiscovery &&
-      url.pathname === '/llms.txt' &&
-      ['GET', 'HEAD'].includes(incoming.method)
-    ) {
-      if (!env.PORTFOLIO_GATEWAY) return missing();
-      return env.PORTFOLIO_GATEWAY.fetch(
-        new Request(agent.discovery, { method: incoming.method }),
-      );
-    }
+      listingRoot &&
+      prefersMarkdown(incoming.headers.get('Accept') ?? undefined);
     // The listing may be an apex with an explicitly configured www alias.
     const path =
-      url.pathname === '/'
+      listingRoot || discoveryFile
         ? `/d/${row.domain}`
         : url.pathname === '/provider'
           ? `/d/${row.domain}/provider`
@@ -167,7 +171,8 @@ export default {
             : url.pathname;
     // No arbitrary /d, /sales, login, assets or POST forwarding on customer hosts.
     if (
-      !(url.pathname === '/' && ['GET', 'HEAD'].includes(incoming.method)) &&
+      !listingRoot &&
+      !discoveryFile &&
       !(url.pathname === '/inquiries' && incoming.method === 'POST') &&
       !(
         url.pathname === '/provider' &&
@@ -192,9 +197,13 @@ export default {
         )
       )
         headers.delete(name);
+    const discoveryRequest = discoveryFile
+      ? new Request(url, { method: incoming.method })
+      : null;
     url.pathname = path;
+    if (discoveryFile) url.search = '';
     const request = new Request(url, {
-      method: incoming.method,
+      method: discoveryFile || markdown ? 'HEAD' : incoming.method,
       headers,
       body: ['GET', 'HEAD'].includes(incoming.method)
         ? undefined
@@ -217,24 +226,48 @@ export default {
     const response = await workspaceService(env, configured.binding).fetch(
       request,
     );
+    const published =
+      response.ok && response.headers.has('X-Domains-Sales-Revision');
+    if (discoveryRequest) {
+      if (!published) return missing();
+      return landerDiscovery(
+        discoveryRequest,
+        row.domain,
+        env.PORTFOLIO_GATEWAY,
+      );
+    }
     const out = new Headers(response.headers);
     out.delete('set-cookie');
     out.set('Cache-Control', 'no-store, no-transform');
     out.set('Referrer-Policy', 'same-origin');
-    if (
-      agentDiscovery &&
-      url.pathname === '/d/' + row.domain &&
-      response.ok &&
-      out.has('X-Domains-Sales-Revision')
-    ) {
-      out.append(
-        'Link',
-        '<' + agent.detail + '>; rel="alternate"; type="application/json"',
-      );
-      out.append(
-        'Link',
-        '<https://' + host + '/llms.txt>; rel="llms-txt"; type="text/plain"',
-      );
+    if (agentDiscovery && listingRoot) out.append('Vary', 'Accept');
+    if (agentDiscovery && listingRoot && published) {
+      const origin = url.origin;
+      out.append('Link', landerLinks(origin));
+      out.delete('X-Robots-Tag');
+      if (markdown) {
+        out.set('Content-Type', 'text/markdown; charset=utf-8');
+        out.delete('Content-Length');
+        return new Response(
+          incoming.method === 'HEAD'
+            ? null
+            : landerMarkdown(origin, row.domain),
+          { headers: out },
+        );
+      }
+      if (
+        incoming.method === 'GET' &&
+        out.get('Content-Type')?.startsWith('text/html')
+      ) {
+        out.delete('Content-Length');
+        return landerHtml(
+          new Response(response.body, {
+            status: response.status,
+            headers: out,
+          }),
+          origin,
+        );
+      }
     }
     return new Response(response.body, {
       status: response.status,
