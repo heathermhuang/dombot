@@ -31,11 +31,13 @@ const listing: Pick<
 function render(
   overrides: Partial<typeof listing> = {},
   publicOrigin = 'https://domains.domains/w/00000000-0000-4000-8000-000000000003/',
+  hostedVerification = false,
 ) {
   return renderToStaticMarkup(
     createElement(ForSaleDnsRecord, {
       listing: { ...listing, ...overrides },
       publicOrigin,
+      hostedVerification,
     }),
   );
 }
@@ -52,6 +54,19 @@ describe('for-sale DNS record builder', () => {
     expect(html).toMatch(/300\s+seconds/);
     expect(html).not.toContain('fval=');
     expect(html).not.toContain('/w/');
+  });
+
+  it('offers verification with the public domain only on the managed host', () => {
+    const html = render({}, undefined, true);
+    expect(html).toContain(
+      'https://scan.domains.domains/verify?domain=working.io',
+    );
+    expect(html).toContain('Check public DNS');
+    expect(html).not.toContain('/w/');
+    expect(render()).not.toContain('scan.domains.domains');
+    expect(render({ availability: 'paused' }, undefined, true)).not.toContain(
+      'Check public DNS',
+    );
   });
 
   it('uses the existing public route on an HTTPS self-hosted installation', () => {

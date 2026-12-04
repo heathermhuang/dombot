@@ -13,7 +13,7 @@ import {
   useSalesAction,
   useSalesData,
 } from '../../lib/sales-client';
-import { hostPath } from '../../lib/platform';
+import { hostPath, webAuthMode } from '../../lib/platform';
 import { SalesShell, SalesFeedback, Field, listingState } from './shared';
 import { ForSaleDnsRecord } from './ForSaleDnsRecord';
 
@@ -594,6 +594,7 @@ function ListingEditorView() {
               <ForSaleDnsRecord
                 key={remote.data.published?.revision}
                 listing={remote.data}
+                hostedVerification={webAuthMode() === 'gateway'}
                 publicOrigin={window.location.origin + hostPath('/')}
               />
             </section>
