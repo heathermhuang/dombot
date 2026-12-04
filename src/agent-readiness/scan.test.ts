@@ -38,158 +38,29 @@ function mockPublicSite() {
 }
 
 describe('public portfolio scanner', () => {
-  it('gives sellers a direct listing check and publishing steps when the domain can’t be reached', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        throw new Error('source unavailable');
-      }),
-    );
-    try {
-      const response = await scanner.fetch(
-        new Request(origin, {
-          method: 'POST',
-          headers: { Origin: origin },
-          body: new URLSearchParams({ domains: website }),
-        }),
-        { SCAN_LIMIT: { limit: async () => ({ success: true }) } },
-      );
-      const html = await response.text();
-      expect(html).toContain('We couldn’t verify what opens at this address');
-      expect(html).toContain('Check hosted listing');
-      expect(html).toContain('value="https://domains.domains/' + website + '"');
-      expect(html).toContain('Create sales pages');
-      expect(html).toContain('Review changes');
-      expect(html).toContain(
-        'href="https://domains.domains/account/agent-listings"',
-      );
-      for (const jargon of [
-        'Technical evidence',
-        'MCP DNS discovery',
-        'Anonymous pricing API',
-        'unverified',
-      ]) {
-        expect(html).not.toContain(jargon);
-      }
-    } finally {
-      vi.unstubAllGlobals();
+  it('shows one search at each old browser entry point', async () => {
+    const limiter = { limit: vi.fn(async () => ({ success: true })) };
+    for (const path of ['/verify', '/listing-check']) {
+      const alias = await scanner.fetch(new Request(origin + path), {
+        SCAN_LIMIT: limiter,
+      });
+      expect(alias.status).toBe(302);
+      expect(alias.headers.get('Location')).toBe(origin + '/');
     }
-  });
-  it('gives each domain its own seller action for a mixed batch', async () => {
-    const mock = mockPublicSite();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>(async (input, options) => {
-        const url = new URL(String(input));
-        if (url.host === 'dns-only.example.com' && url.pathname === '/')
-          return new Response('<title>Example site</title>', {
-            headers: { 'Content-Type': 'text/html' },
-          });
-        if (url.host === 'inquiry-only.example.com' && url.pathname === '/')
-          return new Response(
-            '<h1>Domain inquiries</h1><a href="/inquiries">Contact</a>',
-            {
-              headers: { 'Content-Type': 'text/html' },
-            },
-          );
-        if (url.host === 'no-contact.example.com' && url.pathname === '/')
-          return new Response('<h1>Domain inquiries</h1>', {
-            headers: { 'Content-Type': 'text/html' },
-          });
-        return mock(input, options);
-      }),
-    );
-    try {
-      const response = await scanner.fetch(
-        new Request(origin, {
-          method: 'POST',
-          headers: { Origin: origin },
-          body: new URLSearchParams({
-            domains:
-              'dns-only.example.com,no-contact.example.com,inquiry-only.example.com',
-          }),
-        }),
-        { SCAN_LIMIT: { limit: async () => ({ success: true }) } },
-      );
-      const html = await response.text();
-      expect(html).toContain('aria-label="Jump to a domain"');
-      expect(html).toContain('href="#listing-3">inquiry-only.example.com</a>');
-      const reports = html.split('<article class="scan-result"').slice(1);
-      expect(reports).toHaveLength(3);
-      expect(reports[0]).toContain(
-        'We didn’t find a sale page at this address',
-      );
-      expect(reports[0]).toContain('Create sales pages');
-      expect(reports[1]).toContain('Check how buyers can contact you');
-      expect(reports[1]).toContain('Send an inquiry');
-      expect(reports[2]).toContain('Your sale page gives buyers a next step');
-      expect(reports[2]).toContain(
-        'Leave the price open if you prefer to receive inquiries.',
-      );
-      expect(html).not.toContain('Machine-parseable DNS discovery');
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('checks the hosted listing separately when the domain website fails', async () => {
-    const send = vi.fn<typeof fetch>(async (input) => {
-      const url = new URL(String(input));
-      if (url.hostname === 'cloudflare-dns.com') {
-        return url.searchParams.get('type') === 'A'
-          ? dns([{ type: 1, data: '8.8.4.4' }])
-          : dns([]);
-      }
-      if (url.hostname === website) throw new Error('HTTPS unavailable');
-      if (url.href === 'https://domains.domains/' + website)
-        return new Response(
-          `<h1>Domain inquiries</h1><form action="/${website}/inquiries"></form>`,
-          { headers: { 'Content-Type': 'text/html' } },
-        );
-      return new Response(null, { status: 404 });
+    const landing = await scanner.fetch(new Request(origin), {
+      SCAN_LIMIT: limiter,
     });
-    vi.stubGlobal('fetch', send);
-    const env = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
-    try {
-      const url = 'https://domains.domains/' + website;
-      const response = await scanner.fetch(
-        new Request(origin, {
-          method: 'POST',
-          headers: { Origin: origin },
-          body: new URLSearchParams({ domains: website + '\n' + url }),
-        }),
-        env,
-      );
-      const html = await response.text();
-      expect(html).toContain('We couldn’t verify what opens at this address');
-      expect(html).toContain('Your sale page gives buyers a next step');
-      expect(html).toContain('href="' + url + '" target="_blank"');
-      const requested = send.mock.calls.map(([input]) => String(input));
-      expect(requested).toContain(url + '/llms.txt');
-      expect(requested).not.toContain(url + '/inquiries');
-
-      const api = await scanner.fetch(
-        new Request(origin + '/api/scan', {
-          method: 'POST',
-          body: JSON.stringify({ domains: [url] }),
-        }),
-        env,
-      );
-      expect(api.status).toBe(400);
-      const invalid = await scanner.fetch(
-        new Request(origin, {
-          method: 'POST',
-          headers: { Origin: origin },
-          body: new URLSearchParams({
-            domains: 'https://domains.domains.example.net/' + website,
-          }),
-        }),
-        env,
-      );
-      expect(invalid.status).toBe(400);
-    } finally {
-      vi.unstubAllGlobals();
+    const html = await landing.text();
+    expect(html).toContain('What can buyers find about your domain?');
+    expect(html.match(/id="domain-search"/g)).toHaveLength(1);
+    for (const label of [
+      'Buyer lookup',
+      'Seller verification',
+      'Check buyer page',
+    ]) {
+      expect(html).not.toContain(label);
     }
+    expect(limiter.limit).not.toHaveBeenCalled();
   });
 
   it('retains the submitted domain list when a browser scan reaches its rate limit', async () => {
@@ -204,7 +75,7 @@ describe('public portfolio scanner', () => {
     expect(response.status).toBe(429);
     const html = await response.text();
     expect(html).toContain('Scan limit reached. Try again in a minute.');
-    expect(html).toContain(website + '</textarea>');
+    expect(html).toContain('value="' + website + '"');
     expect(html).not.toContain(' aria-invalid="true"');
   });
 
@@ -284,16 +155,12 @@ describe('public portfolio scanner', () => {
 
   it('renders the free form and returns portfolio scores for multiple domains', async () => {
     const limiter = { limit: vi.fn(async () => ({ success: true })) };
-    const landing = await scanner.fetch(
-      new Request(origin + '/listing-check'),
-      {
-        SCAN_LIMIT: limiter,
-      },
-    );
+    const landing = await scanner.fetch(new Request(origin), {
+      SCAN_LIMIT: limiter,
+    });
     const entry = await landing.text();
-    expect(entry).toContain('Can buyers reach you?');
-    expect(entry).toContain('Try a real listing');
-    expect(entry).toContain('value="https://domains.domains/working.io"');
+    expect(entry).toContain('What can buyers find about your domain?');
+    expect(entry).toContain('See a real report for 015.io');
     expect(limiter.limit).not.toHaveBeenCalled();
     vi.stubGlobal('fetch', mockPublicSite());
     try {
@@ -321,13 +188,11 @@ describe('public portfolio scanner', () => {
         { SCAN_LIMIT: limiter },
       );
       const body = await html.text();
-      expect(body).toContain('What buyers can do');
-      expect(body).toContain('Your sale page gives buyers a next step');
-      expect(body).toContain(
-        'We also found a public price that buyer tools can read.',
-      );
+      expect(body).toContain('What buyers see');
+      expect(body).toContain('Buyers have a page they can use');
+      expect(body).toContain('What agents can read');
       expect(body).not.toContain('Technical evidence');
-      expect(body).not.toContain('Try a real listing');
+      expect(body).not.toContain('See a real report for 015.io');
     } finally {
       vi.unstubAllGlobals();
     }
