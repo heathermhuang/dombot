@@ -322,6 +322,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-296",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Verify public marketplace offers separately from DNS",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #296 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #296",
+          "url": "https://github.com/heathermhuang/dombot/pull/296"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
