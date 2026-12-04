@@ -1,4 +1,12 @@
-import { beforeAll, beforeEach, afterAll, describe, it, expect } from 'vitest';
+import {
+  beforeAll,
+  beforeEach,
+  afterAll,
+  describe,
+  it,
+  expect,
+  vi,
+} from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
@@ -544,6 +552,89 @@ describe('controlled hostname lifecycle', () => {
         )
       ).status,
     ).toBe(404);
+  });
+  it('exposes discovery only while the verified custom lander still has a published listing', async () => {
+    const e = env();
+    e.AGENT_CATALOG_ENABLED = 'true';
+    let published = true;
+    Reflect.set(e, 'WORKSPACE_0', {
+      fetch: async (request: Request) => {
+        expect(new URL(request.url).pathname).toBe('/d/fixture.example');
+        expect(request.method).toBe('HEAD');
+        expect(request.headers.has('cookie')).toBe(false);
+        return published
+          ? new Response(null, {
+              headers: {
+                'X-Domains-Sales-Revision': 'published-revision',
+                'X-Robots-Tag': 'noindex, nofollow',
+              },
+            })
+          : new Response(null, { status: 404 });
+      },
+    });
+    const publicCatalog = vi.fn(async (request: Request) => {
+      expect(request.url).toBe(
+        'https://domains.domains/.well-known/api-catalog',
+      );
+      expect(request.headers.has('authorization')).toBe(false);
+      return Response.json({ linkset: [] });
+    });
+    Reflect.set(e, 'PORTFOLIO_GATEWAY', { fetch: publicCatalog });
+    await db
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,2,'active','hash','{}',?,?)",
+      )
+      .bind(
+        'fixture.example',
+        workspace,
+        listing,
+        'fixture.example',
+        Date.now(),
+        Date.now() + 3600000,
+      )
+      .run();
+    await claimHostname(
+      db,
+      'fixture.example',
+      'sales',
+      workspace,
+      `${workspace}:${listing}:2`,
+    );
+    const read = (path: string, init?: RequestInit) =>
+      edge.fetch(new Request('https://fixture.example' + path, init), e);
+    const page = await read('/', { headers: { Accept: 'text/markdown' } });
+    expect(page.headers.get('Content-Type')).toContain('text/markdown');
+    expect(page.headers.get('Vary')).toContain('Accept');
+    expect(page.headers.get('X-Robots-Tag')).toBeNull();
+    expect(await page.text()).toContain('# fixture.example');
+    expect(await (await read('/robots.txt')).text()).toContain(
+      'https://fixture.example/sitemap.xml',
+    );
+    expect(await (await read('/sitemap.xml')).text()).toContain(
+      '<loc>https://fixture.example/</loc>',
+    );
+    expect(await (await read('/llms.txt')).text()).toContain(
+      '# fixture.example',
+    );
+    expect(await (await read('/listing.json')).json()).toEqual({
+      domain: 'fixture.example',
+      listingUrl: 'https://fixture.example/',
+    });
+    expect(await (await read('/listing.json', { method: 'HEAD' })).text()).toBe(
+      '',
+    );
+    expect(
+      (
+        await read('/.well-known/api-catalog?private=discarded', {
+          headers: { Authorization: 'Bearer discard' },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await read('/mcp/catalog', { method: 'POST' })).status).toBe(404);
+    published = false;
+    expect((await read('/listing.json')).status).toBe(404);
+    expect((await read('/.well-known/api-catalog')).status).toBe(404);
+    expect(publicCatalog).toHaveBeenCalledTimes(1);
   });
   it('a public edge key cannot grant an owner or internal notification admission', async () => {
     const r = new Request('https://fixture.example/sales/inbox');
