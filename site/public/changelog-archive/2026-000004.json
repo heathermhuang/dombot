@@ -178,6 +178,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-290",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Make domain agent readiness the scanner’s primary job",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #290 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #290",
+          "url": "https://github.com/heathermhuang/dombot/pull/290"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
