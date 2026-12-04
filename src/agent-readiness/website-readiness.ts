@@ -1,3 +1,4 @@
+import { getDomain } from 'tldts';
 import { readinessProbe, type ProbeFetch } from './scan';
 import {
   connectionEvidence,
@@ -12,13 +13,21 @@ const searchCrawlers = [
   { name: 'Claude Search', agent: 'Claude-SearchBot' },
 ] as const;
 type State = 'pass' | 'fix' | 'unknown' | 'skipped';
+type CheckEvidence = {
+  label: string;
+  url: string;
+  response: string;
+  destination?: string;
+};
 type Check = {
   title: string;
   state: State;
   detail: string;
+  evidence?: CheckEvidence[];
   fix?: {
     label: string;
     steps: string;
+    retest: string;
     resource?: string;
     resourceLabel?: string;
   };
@@ -157,7 +166,52 @@ function sameSiteUrl(raw: string, base: URL) {
   }
 }
 
+function evidenceFor(label: string, url: string, probe: Probe): CheckEvidence {
+  return {
+    label,
+    url: publicAddress(new URL(url)),
+    response:
+      probe.status === null ? 'No HTTP response' : 'HTTP ' + probe.status,
+    destination: probe.stoppedRedirect?.hostname || undefined,
+  };
+}
+
+function homepageRedirectAllowed(domain: string, target: URL) {
+  if (target.hostname === domain) return true;
+  const bare = domain.replace(/^www\./, '');
+  if (target.hostname !== (bare === domain ? 'www.' + bare : bare))
+    return false;
+  const registrable = getDomain(domain, { allowPrivateDomains: true });
+  return (
+    registrable !== null &&
+    registrable === getDomain(target.hostname, { allowPrivateDomains: true })
+  );
+}
+
 function homepageCheck(home: Probe, initial: string): Check {
+  const evidence = [evidenceFor('Homepage', initial, home)];
+  const retest =
+    'Request ' +
+    initial +
+    ' over HTTPS without signing in. Confirm the intended public homepage opens successfully.';
+  if (home.stoppedRedirect)
+    return {
+      title: 'Open the homepage',
+      state: 'fix',
+      detail: 'The homepage redirects to a different site.',
+      evidence,
+      fix: {
+        label: 'Review the redirect on your domain',
+        steps:
+          'Check the redirect configured on your domain and ask the owner whether it is intentional. If this domain should serve its own site, repair its redirect or routing in the original host configuration.',
+        retest:
+          'Request ' +
+          initial +
+          ' and inspect where its redirect goes. If this domain should host its own site, confirm the request stays on this domain or its www address and opens the intended homepage.',
+        resource: initial,
+        resourceLabel: 'Open homepage',
+      },
+    };
   if (home.challenge || home.status === 403 || home.status === 401)
     return {
       title: 'Open the homepage',
@@ -165,10 +219,12 @@ function homepageCheck(home: Probe, initial: string): Check {
       detail: home.challenge
         ? 'The homepage returned a browser challenge.'
         : 'The homepage returned HTTP ' + home.status + '.',
+      evidence,
       fix: {
         label: 'Make the public homepage accessible',
         steps:
           'Check the homepage in a signed-out browser and review the access rules on your host or CDN. If the homepage is intended to be public, serve it over HTTPS without an interactive challenge or a sign-in. Keep protected pages behind their existing access controls.',
+        retest,
         resource: initial,
         resourceLabel: 'Open homepage',
       },
@@ -184,10 +240,12 @@ function homepageCheck(home: Probe, initial: string): Check {
         home.status === null
           ? 'The HTTPS request could not complete.'
           : 'The homepage returned HTTP ' + home.status + '.',
+      evidence,
       fix: {
         label: 'Check the public HTTPS address',
         steps:
-          'Open the domain over HTTPS in a private browser window. If the page fails, check that the domain points to the right host, the certificate covers the domain, and the homepage returns HTTP 200. Then run the check again.',
+          'Open the domain over HTTPS in a private browser window. If the page fails, check that the domain points to the right host, the certificate covers the domain, and the homepage returns HTTP 200.',
+        retest,
         resource: initial,
         resourceLabel: 'Open homepage',
       },
@@ -209,7 +267,9 @@ export async function checkWebsiteReadiness(
   const probe = readinessProbe(send);
   const initial = 'https://' + domain + '/';
   const [home, nameservers] = await Promise.all([
-    probe(initial, 'text/html, text/plain, text/markdown'),
+    probe(initial, 'text/html, text/plain, text/markdown', (target) =>
+      homepageRedirectAllowed(domain, target),
+    ),
     nameserversFor(domain, send),
   ]);
   const connection = connectionEvidence(home, nameservers, initial);
@@ -235,18 +295,20 @@ export async function checkWebsiteReadiness(
     };
   const base = home.url;
   const at = (path: string) => new URL(path, base).href;
+  const probeHere = (address: string, accept: string) =>
+    probe(address, accept, (target) => target.origin === base.origin);
   const [markdown, robots, sitemap, guide, catalog, mcp, a2a] =
     await Promise.all([
-      probe(base.href, 'text/markdown'),
-      probe(at('/robots.txt'), 'text/plain'),
-      probe(at('/sitemap.xml'), 'application/xml, text/xml'),
-      probe(at('/llms.txt'), 'text/plain, text/markdown'),
-      probe(
+      probeHere(base.href, 'text/markdown'),
+      probeHere(at('/robots.txt'), 'text/plain'),
+      probeHere(at('/sitemap.xml'), 'application/xml, text/xml'),
+      probeHere(at('/llms.txt'), 'text/plain, text/markdown'),
+      probeHere(
         at('/.well-known/api-catalog'),
         'application/linkset+json, application/json',
       ),
-      probe(at('/.well-known/mcp/server-card.json'), 'application/json'),
-      probe(at('/.well-known/agent-card.json'), 'application/json'),
+      probeHere(at('/.well-known/mcp/server-card.json'), 'application/json'),
+      probeHere(at('/.well-known/agent-card.json'), 'application/json'),
     ]);
   const markdownWords =
     markdown.page &&
@@ -274,10 +336,26 @@ export async function checkWebsiteReadiness(
           detail: home.page
             ? 'The public response contains little readable text.'
             : 'The request opened the homepage, but its content could not be checked.',
+          evidence: [
+            evidenceFor(
+              'Homepage · ' + words + ' readable words',
+              base.href,
+              home,
+            ),
+            evidenceFor(
+              'Markdown request · ' + markdownWords + ' readable words',
+              base.href,
+              markdown,
+            ),
+          ],
           fix: {
             label: 'Put your key information in the page response',
             steps:
               'Add a visible heading and a short description of what the site does in the HTML served by your host. If your current site loads this content only after JavaScript runs, render those sections on the server or serve an equivalent Markdown response.',
+            retest:
+              'Fetch ' +
+              publicAddress(base) +
+              ' without running JavaScript. Confirm its HTML or its text/markdown response contains the main heading and a readable description.',
             resource: publicAddress(base),
             resourceLabel: 'Open homepage',
           },
@@ -302,6 +380,7 @@ export async function checkWebsiteReadiness(
           blocked.map(({ name }) => name).join(' and ') +
           (blocked.length === 1 ? ' is' : ' are') +
           ' blocked by the homepage rules in robots.txt.',
+        evidence: [evidenceFor('Crawler rules', at('/robots.txt'), robots)],
         fix: {
           label: 'Review the blocked search crawlers',
           steps:
@@ -310,6 +389,14 @@ export async function checkWebsiteReadiness(
             ', update the rules for ' +
             blocked.map(({ agent }) => agent).join(' and ') +
             ' so they can fetch this URL. Keep unrelated crawl and training rules in place.',
+          retest:
+            'Fetch ' +
+            at('/robots.txt') +
+            ' and evaluate the rules for ' +
+            blocked.map(({ agent }) => agent).join(' and ') +
+            ' against ' +
+            publicAddress(base) +
+            '. Confirm the owner-approved access policy is in effect.',
           resource: at('/robots.txt'),
           resourceLabel: 'Open robots.txt',
         },
@@ -325,11 +412,18 @@ export async function checkWebsiteReadiness(
       : {
           title: 'Allow AI search crawlers',
           state: 'unknown',
-          detail: 'The public robots.txt rules could not be read.',
+          detail: robots.stoppedRedirect
+            ? 'The robots.txt address redirects away from this site.'
+            : 'The public robots.txt rules could not be read.',
+          evidence: [evidenceFor('Crawler rules', at('/robots.txt'), robots)],
           fix: {
             label: 'Check your public robots.txt file',
             steps:
               'Open the robots.txt URL below. If your site uses crawler rules, serve them as a plain-text response at that address. Check that the URL is reachable without signing in.',
+            retest:
+              'Request ' +
+              at('/robots.txt') +
+              ' without signing in and confirm the public plain-text crawler rules can be read on this site.',
             resource: at('/robots.txt'),
             resourceLabel: 'Open robots.txt',
           },
@@ -339,7 +433,7 @@ export async function checkWebsiteReadiness(
     .find((entry) => entry && entry !== at('/sitemap.xml'));
   const extra =
     declared && !validSitemap(sitemap) && !validGuide(guide)
-      ? await probe(declared, 'application/xml, text/xml')
+      ? await probeHere(declared, 'application/xml, text/xml')
       : null;
   const sitemapFound =
     validSitemap(sitemap) || Boolean(extra && validSitemap(extra));
@@ -360,16 +454,32 @@ export async function checkWebsiteReadiness(
           title: 'Find other pages',
           state: [sitemap, guide, ...(extra ? [extra] : [])].some(
             (file) =>
-              file.status === null || file.status === 429 || file.status >= 500,
+              file.stoppedRedirect ||
+              file.status === null ||
+              file.status === 429 ||
+              file.status >= 500,
           )
             ? 'unknown'
             : 'fix',
           detail:
             'We could not find a sitemap or an llms.txt guide with public page links.',
+          evidence: [
+            evidenceFor('Sitemap', at('/sitemap.xml'), sitemap),
+            evidenceFor('Page guide', at('/llms.txt'), guide),
+            ...(extra && declared
+              ? [evidenceFor('Sitemap declared in robots.txt', declared, extra)]
+              : []),
+          ],
           fix: {
             label: 'Publish a sitemap with your important pages',
             steps:
               'Enable sitemap generation in your site builder or publish a sitemap.xml file listing the canonical URLs of the public pages you want agents to find. If your sitemap uses a different path, add its full HTTPS URL as a Sitemap line in robots.txt.',
+            retest:
+              'Fetch ' +
+              at('/sitemap.xml') +
+              ' or the sitemap advertised by this site. Confirm it returns sitemap XML and lists the expected public page URLs. If the site uses ' +
+              at('/llms.txt') +
+              ' for discovery, confirm that guide is reachable and lists those public URLs.',
             resource: 'https://www.sitemaps.org/protocol.html',
             resourceLabel: 'Read the sitemap guide',
           },

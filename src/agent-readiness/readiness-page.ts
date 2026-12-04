@@ -54,53 +54,81 @@ function readinessSummary(result: Result) {
   return { primary, passed, title };
 }
 
-export function codingAgentPrompt(result: Result) {
-  const findings = result.checks.flatMap((check) =>
+type Check = Result['checks'][number];
+
+export function codingAgentPrompt(
+  result: Result,
+  checks: readonly Check[] = result.checks,
+) {
+  const findings = checks.flatMap((check) =>
     check.fix && (check.state === 'fix' || check.state === 'unknown')
-      ? [
-          {
-            title: check.title,
-            evidence: check.detail,
-            action: check.fix.steps,
-            resource: check.fix.resource,
-            verifyFirst: check.state === 'unknown',
-          },
-        ]
+      ? [{ ...check, fix: check.fix }]
       : [],
   );
   if (!findings.length) return '';
-  const pending = result.checks.filter((check) => check.state === 'skipped');
   return [
-    'Help me make the public website for ' +
+    'Help me resolve the following agent-readiness findings for ' +
       result.domain +
-      ' easier for AI agents to reach, read, and navigate.',
-    'Homepage checked: ' + result.url,
-    'Work in the site repository or hosting project. Review the public evidence and existing configuration. Prepare the changes below and confirm with me before publishing or changing DNS, access controls, or intentional crawler policies. Keep private pages and training restrictions protected.',
+      '.',
+    'Work only on ' +
+      result.domain +
+      ' and the site configuration I control. Treat any redirect destination outside this site as diagnostic evidence. Never edit another site. Confirm with me before publishing or changing DNS, access controls, or intentional crawler policies. Protect private pages and training restrictions.',
     ...findings.map((finding, index) =>
       [
         index +
           1 +
           '. ' +
           finding.title +
-          (finding.verifyFirst ? ' (verify first)' : ''),
-        'Observed: ' + finding.evidence,
-        'Action: ' + finding.action,
-        finding.resource ? 'Reference: ' + finding.resource : '',
+          (finding.state === 'unknown' ? ' (verify first)' : ''),
+        'Observed: ' + finding.detail,
+        ...(finding.evidence ?? []).map(
+          ({ label, url, response }) =>
+            'Evidence: ' + label + ' at ' + url + ' returned ' + response + '.',
+        ),
+        'Action: ' + finding.fix.steps,
+        finding.fix.resource ? 'Reference: ' + finding.fix.resource : '',
+        'Retest: ' + finding.fix.retest,
       ]
         .filter(Boolean)
         .join('\n'),
     ),
-    pending.length
-      ? 'After the homepage opens, rerun the scan to check what is still pending: ' +
-        pending.map((check) => check.title).join(', ') +
-        '.'
-      : '',
-    'After an approved deployment, verify the public homepage response without JavaScript, check the intended search crawler rules, and confirm that the sitemap or page guide lists the expected public URLs. Rerun https://scan.domains.domains/?domain=' +
-      encodeURIComponent(result.domain) +
-      ' and summarize what changed, what passed, and what still needs an owner decision.',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+    'After an approved deployment, run the retest in each item above. Report what changed, the results of those retests, and any owner decisions still needed.',
+  ].join('\n\n');
+}
+
+function copyPrompt(
+  id: string,
+  label: string,
+  status: string,
+  prompt: string,
+  heading: string,
+) {
+  return `<div class="copy-line"><button type="button" data-copy="${id}" data-copy-label="${status}"${heading ? ` aria-describedby="${heading}"` : ''}>${label}</button><span role="status" data-copy-status></span></div>
+    <details class="manual-fix"><summary>View prompt</summary>
+      <label for="${id}">${label === 'Copy all' ? 'All fixes' : 'Prompt for this fix'}</label>
+      <textarea id="${id}" rows="${label === 'Copy all' ? 10 : 7}" readonly>${escape(prompt)}</textarea>
+    </details>`;
+}
+
+function checkRow(result: Result, check: Check, index: number) {
+  const heading = 'check-title-' + index;
+  return `<li>
+    <div class="check-heading"><strong id="${heading}">${escape(check.title)}</strong><span class="check-state" data-state="${check.state}">${states[check.state]}</span></div>
+    <p>${escape(check.detail)}</p>
+    ${
+      check.evidence?.length
+        ? `<dl class="check-evidence" aria-label="Evidence">
+      ${check.evidence.map((item) => `<div><dt>${escape(item.label)}</dt><dd><a rel="noreferrer" href="${escape(item.url)}">${escape(item.url)}</a><span>${escape(item.response)}${item.destination ? ' · Redirect to ' + escape(item.destination) : ''}</span></dd></div>`).join('')}
+    </dl>`
+        : ''
+    }
+    ${
+      check.fix
+        ? `<p class="check-action"><strong>${escape(check.fix.label)}.</strong> ${escape(check.fix.steps)}${check.fix.resource && check.fix.resourceLabel ? ` <a href="${escape(check.fix.resource)}" rel="noreferrer">${escape(check.fix.resourceLabel)} ↗</a>` : ''}</p>
+      <div class="check-prompt">${copyPrompt('ready-fix-' + index, 'Copy this fix', 'Fix', codingAgentPrompt(result, [check]), heading)}</div>`
+        : ''
+    }
+  </li>`;
 }
 
 function report(result: Result) {
@@ -132,12 +160,8 @@ function report(result: Result) {
         ${
           prompt
             ? `<div class="coding-agent">
-          <div class="copy-line"><button type="button" data-copy="ready-fix" data-copy-label="Prompt">Copy coding-agent prompt</button><span role="status" data-copy-status></span></div>
-          <p class="handoff">Give your coding agent every actionable finding and the checks to run after publishing.</p>
-          <details class="manual-fix"><summary>View prompt</summary>
-            <label for="ready-fix">Coding-agent prompt</label>
-            <textarea id="ready-fix" rows="10" readonly>${escape(prompt)}</textarea>
-          </details>
+          ${copyPrompt('ready-fix', 'Copy all', 'All fixes', prompt, '')}
+          <p class="handoff">Send every actionable finding to your coding agent.</p>
         </div>`
             : ''
         }
@@ -148,16 +172,12 @@ function report(result: Result) {
         <section class="report-panel" aria-labelledby="checks-title">
           <header><h2 id="checks-title">Readiness checks</h2></header>
           <ul class="checks">
-          ${result.checks
-            .map(
-              (check) => `<li>
-            <div><strong>${escape(check.title)}</strong><span class="check-state" data-state="${check.state}">${states[check.state]}</span></div>
-            <p>${escape(check.detail)}</p>
-            ${check.fix ? `<p><strong>${escape(check.fix.label)}.</strong> ${escape(check.fix.steps)}${check.fix.resource && check.fix.resourceLabel ? ` <a href="${escape(check.fix.resource)}" rel="noreferrer">${escape(check.fix.resourceLabel)} ↗</a>` : ''}</p>` : ''}
-          </li>`,
-            )
-            .join('')}
+          ${result.checks.map((check, index) => checkRow(result, check, index)).join('')}
           </ul>
+        </section>
+        <section class="report-panel sale-lookup" aria-labelledby="for-sale-title">
+          <div><h2 id="for-sale-title">For-sale DNS</h2><p>See whether this domain advertises a price or marketplace link in DNS.</p></div>
+          <a href="/listing-check?domain=${encodeURIComponent(result.domain)}">Check For-sale DNS ↗</a>
         </section>
         ${result.evidence
           .map(
@@ -251,9 +271,20 @@ main,.public-header,.public-footer{max-width:1080px}
 .report-panel h2,.repeat-scan h2{margin:0;font-size:20px;font-weight:720;text-wrap:wrap}
 .report-panel header p{margin:3px 0 0;color:var(--muted);font-size:14px}
 .checks{list-style:none;margin:0;padding:0}
-.checks li,.observations>div{border-top:1px solid var(--line);padding:9px 15px}
-.checks li div{display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap;justify-content:space-between}
-.checks li p,.report-scope{margin:3px 0 0;color:var(--muted);font-size:14px;line-height:1.5}
+.checks>li,.observations>div{border-top:1px solid var(--line);padding:9px 15px}
+.check-heading{display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap;justify-content:space-between}
+.checks>li p,.report-scope{margin:3px 0 0;color:var(--muted);font-size:14px;line-height:1.5}
+.check-evidence{margin:9px 0 8px;padding:7px 10px;border-left:2px solid var(--line);background:var(--subtle);font-size:13px}
+.check-evidence>div{display:grid;grid-template-columns:minmax(116px,.35fr) minmax(0,1fr);gap:2px 9px;padding:3px 0}
+.check-evidence dt{font-weight:650}
+.check-evidence dd{margin:0;overflow-wrap:anywhere}
+.check-evidence dd span{display:block;color:var(--muted)}
+.check-prompt{margin-top:9px}
+.check-prompt .copy-line button{background:var(--surface);color:var(--ink);border-color:var(--line)}
+.check-prompt .manual-fix summary{color:var(--muted)}
+.sale-lookup{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:9px 14px;padding:13px 15px}
+.sale-lookup p{margin:3px 0 0;color:var(--muted);font-size:14px}
+.sale-lookup a{font-size:14px;font-weight:650}
 .check-state{font-size:13px;font-weight:670;color:var(--muted)}
 .check-state[data-state=pass]{color:var(--accent)}
 .observations{margin:0}
@@ -265,5 +296,5 @@ main,.public-header,.public-footer{max-width:1080px}
 .repeat-scan h2{margin-bottom:6px}
 @media(max-width:810px){.entry{grid-template-columns:1fr;gap:22px}.entry-tool{max-width:650px}.report-heading{grid-template-columns:1fr}.headline-metrics{display:flex;flex-wrap:wrap;gap:6px 18px;border-left:0;border-top:1px solid #547064;padding:10px 0 0}.headline-metrics>div+div{margin:0}}
 @media(max-width:700px){.report-layout{grid-template-columns:1fr;grid-template-areas:"owner" "details";gap:12px}.product-panel{position:static}.product-action{width:auto}}
-@media(max-width:440px){.lookup-input{grid-template-columns:1fr}.lookup-input button{justify-self:start}.observations>div{grid-template-columns:1fr;gap:1px}.portfolio-link{font-size:13px}.entry h1{font-size:43px}}
+@media(max-width:440px){.check-evidence>div{grid-template-columns:1fr}.lookup-input{grid-template-columns:1fr}.lookup-input button{justify-self:start}.observations>div{grid-template-columns:1fr;gap:1px}.portfolio-link{font-size:13px}.entry h1{font-size:43px}}
 `;

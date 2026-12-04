@@ -128,7 +128,8 @@ async function readPage(
   dns: Map<string, Promise<boolean>>,
   options?: {
     accept?: string;
-    sameOriginOnly?: boolean;
+    allowRedirect?: (url: URL) => boolean;
+    stoppedRedirect?: (url: URL) => void;
     observe: (response: Response, url: URL) => void;
   },
 ): Promise<Page | null> {
@@ -164,8 +165,13 @@ async function readPage(
     const location = response.headers.get('Location');
     if ([301, 302, 303, 307, 308].includes(response.status) && location) {
       await response.body?.cancel();
-      url = new URL(location, url);
-      if (options?.sameOriginOnly && url.origin !== initial.origin) return null;
+      const target = new URL(location, url);
+      if (options?.allowRedirect && !options.allowRedirect(target)) {
+        options.observe(response, url);
+        options.stoppedRedirect?.(target);
+        return null;
+      }
+      url = target;
       continue;
     }
     options?.observe(response, url);
@@ -195,19 +201,30 @@ export function readinessProbe(
 ) {
   const dns = new Map<string, Promise<boolean>>();
   const signal = AbortSignal.timeout(7500);
-  return async (address: string, accept?: string) => {
+  return async (
+    address: string,
+    accept?: string,
+    allowRedirect?: (target: URL) => boolean,
+  ) => {
+    const initial = new URL(address);
     const observation = {
       status: null as number | null,
       url: null as URL | null,
       challenge: false,
       indexPolicy: '',
       mediaType: '',
+      stoppedRedirect: null as URL | null,
     };
     let page: Page | null = null;
     try {
-      page = await readPage(new URL(address), send, signal, dns, {
+      page = await readPage(initial, send, signal, dns, {
         accept,
-        sameOriginOnly: options?.sameOriginOnly,
+        allowRedirect: options?.sameOriginOnly
+          ? (target) => target.origin === initial.origin
+          : allowRedirect,
+        stoppedRedirect(target) {
+          observation.stoppedRedirect = target;
+        },
         observe(response, url) {
           observation.status = response.status;
           observation.indexPolicy = response.headers.get('x-robots-tag') ?? '';
