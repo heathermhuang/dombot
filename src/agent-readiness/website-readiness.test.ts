@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { codingAgentPrompt } from './readiness-page';
 import { checkWebsiteReadiness } from './website-readiness';
 import scanner from './worker';
 
@@ -171,9 +172,36 @@ describe('public website readiness', () => {
     expect(html).toContain(
       '/account/setup/agent-ready?domain=' + domain + '&amp;task=content',
     );
-    expect(html).toContain('Copy instructions');
+    expect(html).toContain('Copy coding-agent prompt');
     expect(html).not.toContain('seller');
     expect(http.headers.get('X-Robots-Tag')).toContain('noindex');
+  });
+  it('writes one coding-agent prompt with all proven and unverified issues', async () => {
+    const result = await checkWebsiteReadiness(
+      domain,
+      site({
+        body: '<html><div id="app"></div></html>',
+        robots: 'User-agent: OAI-SearchBot\nDisallow: /',
+      }),
+    );
+    expect(codingAgentPrompt(result)).toMatch(
+      /1\. Read the homepage[\s\S]*2\. Allow AI search crawlers[\s\S]*3\. Find other pages/,
+    );
+    expect(codingAgentPrompt(result)).toContain(
+      'training restrictions protected',
+    );
+    const unavailable = await checkWebsiteReadiness(
+      domain,
+      site({
+        homepage: new Response(null, { status: 503 }),
+      }),
+    );
+    expect(codingAgentPrompt(unavailable)).toContain(
+      'Open the homepage (verify first)',
+    );
+    expect(codingAgentPrompt(unavailable)).toContain(
+      'what is still pending: Read the homepage, Allow AI search crawlers, Find other pages',
+    );
   });
   it('carries the domain to Domains.Domains sitemap setup for a discovery gap', async () => {
     vi.stubGlobal('fetch', site());

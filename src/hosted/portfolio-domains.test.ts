@@ -1013,6 +1013,32 @@ describe('portfolio custom domains', () => {
       ))!.status,
     ).toBe(404);
   });
+  it('publishes the sitemap only while the custom host serves a published portfolio', async () => {
+    const url = 'https://' + hostname + '/sitemap.xml';
+    const read = (method = 'GET') =>
+      portfolioDomainPublicRequest(new Request(url, { method }), env());
+    const { domain } = await checking();
+    expect((await read())!.status).toBe(404);
+    expect(
+      (await portfolioDomainPublicRequest(
+        new Request(domain.verificationUrl!),
+        env(),
+      ))!.status,
+    ).toBe(303);
+    const sitemap = (await read())!;
+    expect(sitemap.status).toBe(200);
+    expect(sitemap.headers.get('content-type')).toContain('application/xml');
+    expect(sitemap.headers.get('set-cookie')).toBeNull();
+    const xml = await sitemap.text();
+    expect(xml.match(/<loc>[^<]+<\/loc>/g)).toEqual([
+      '<loc>https://' + hostname + '/</loc>',
+      '<loc>https://' + hostname + '/c/selected</loc>',
+    ]);
+    expect(await (await read('HEAD'))!.text()).toBe('');
+    expect((await read('POST'))!.status).toBe(405);
+    await db.exec('DELETE FROM published_portfolios');
+    expect((await read())!.status).toBe(404);
+  });
   it('uses the custom domain as the canonical share address and keeps the short link as a safe redirect', async () => {
     await active();
     expect((await addressState(env(), workspace)).address!.url).toBe(
@@ -1067,6 +1093,14 @@ describe('portfolio custom domains', () => {
     );
     expect(response.status).toBe(200);
     expect(gatewayFetch).toHaveBeenCalledOnce();
+    const sitemap = await edge.fetch(
+      new Request('https://' + hostname + '/sitemap.xml', {
+        headers: { Cookie: 'private' },
+      }),
+      { ...env(), PORTFOLIO_GATEWAY: { fetch: gatewayFetch } } as HostedEnv,
+    );
+    expect(sitemap.status).toBe(200);
+    expect(gatewayFetch).toHaveBeenCalledTimes(2);
   });
   it('keeps closed/disabled accounts unavailable and stops serving expired control leases', async () => {
     await active();

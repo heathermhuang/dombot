@@ -1,9 +1,20 @@
 import {
   agentReadySetupPath,
   agentReadySitemapPath,
+  agentReadySitemapVerifyPath,
   parseAgentReadySetup,
 } from '../agent-readiness/setup-link';
-import { downloadSitemap } from '../agent-readiness/sitemap';
+import {
+  downloadSitemap,
+  readSitemapForm,
+  sitemapOrigin,
+  sitemapPages,
+  sitemapStatuses,
+  sitemapVerifyApiPath,
+  type SitemapVerification,
+} from '../agent-readiness/sitemap';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
+import { activePortfolioHostname } from './portfolio-domains';
 import { agentReadySetupPage } from './agent-ready-setup';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -26,6 +37,42 @@ const session = (env: HostedEnv, request: Request) =>
     readSessionCookie(request),
   );
 
+async function verifyPublicSitemap(
+  site: string,
+  urls: string,
+  expected: string[],
+): Promise<SitemapVerification> {
+  try {
+    const response = await fetch(
+      'https://scan.domains.domains' + sitemapVerifyApiPath,
+      {
+        method: 'POST',
+        body: new URLSearchParams({ site, urls }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { status: 'unavailable', missing: [] };
+    }
+    const result: SitemapVerification = JSON.parse(
+      await readBoundedUtf8(response.body, 48 * 1024),
+    );
+    if (
+      !sitemapStatuses.includes(result.status) ||
+      !Array.isArray(result.missing)
+    )
+      return { status: 'unavailable', missing: [] };
+    return {
+      status: result.status,
+      missing: expected.filter((url) => result.missing.includes(url)),
+    };
+  } catch {
+    return { status: 'unavailable', missing: [] };
+  }
+}
+
 export function setupReminderRoutes() {
   const app = new Hono<{ Bindings: HostedEnv }>();
   app.get(agentReadySetupPath, async (c) => {
@@ -41,7 +88,12 @@ export function setupReminderRoutes() {
     return c.html(
       setup.task === 'add'
         ? addOneDomainStart(user.workspace_id, setup.domain)
-        : agentReadySetupPage(user.workspace_id, setup.domain, setup.task),
+        : agentReadySetupPage(user.workspace_id, setup.domain, setup.task, {
+            managed:
+              setup.task === 'discovery' &&
+              (await activePortfolioHostname(c.env, user.workspace_id))
+                ?.hostname === setup.domain,
+          }),
     );
   });
 
@@ -52,6 +104,65 @@ export function setupReminderRoutes() {
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });
+  });
+
+  app.post(agentReadySitemapVerifyPath, async (c) => {
+    const url = new URL(c.req.url);
+    if (c.req.header('origin') !== url.origin)
+      return c.text('Open readiness setup and submit the form again.', 403);
+    const accounts = new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER);
+    const user = await accounts.session(readSessionCookie(c.req.raw));
+    if (!user) return c.text('Sign in to verify a sitemap.', 401);
+    let form: Awaited<ReturnType<typeof readSitemapForm>>;
+    let site: string;
+    try {
+      form = await readSitemapForm(c.req.raw);
+      site = sitemapOrigin(form.site);
+    } catch {
+      return c.text('Enter a public HTTPS address and valid page URLs.', 400);
+    }
+    const domain = new URL(site).hostname;
+    const managed =
+      (await activePortfolioHostname(c.env, user.workspace_id))?.hostname ===
+      domain;
+    const urls = managed ? site + '/' : form.urls;
+    try {
+      const expected = sitemapPages(site, urls);
+      if (
+        !(await accounts.rateLimit(
+          'sitemap:workspace:' + user.workspace_id,
+          20,
+        ))
+      )
+        return c.html(
+          agentReadySetupPage(user.workspace_id, domain, 'discovery', {
+            managed,
+            urls,
+            error: 'You reached the verification limit. Try again later.',
+          }),
+          429,
+        );
+      const verification = await verifyPublicSitemap(site, urls, expected);
+      return c.html(
+        agentReadySetupPage(user.workspace_id, domain, 'discovery', {
+          managed,
+          urls,
+          verification,
+        }),
+      );
+    } catch (error) {
+      return c.html(
+        agentReadySetupPage(user.workspace_id, domain, 'discovery', {
+          managed,
+          urls,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Check the page URLs and try again.',
+        }),
+        400,
+      );
+    }
   });
 
   for (const path of [addOneDomainPath, importCsvPath]) {

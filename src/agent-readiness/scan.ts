@@ -128,6 +128,7 @@ async function readPage(
   dns: Map<string, Promise<boolean>>,
   options?: {
     accept?: string;
+    sameOriginOnly?: boolean;
     observe: (response: Response, url: URL) => void;
   },
 ): Promise<Page | null> {
@@ -164,6 +165,7 @@ async function readPage(
     if ([301, 302, 303, 307, 308].includes(response.status) && location) {
       await response.body?.cancel();
       url = new URL(location, url);
+      if (options?.sameOriginOnly && url.origin !== initial.origin) return null;
       continue;
     }
     options?.observe(response, url);
@@ -187,7 +189,10 @@ async function readPage(
   return null;
 }
 
-export function readinessProbe(send: ProbeFetch = fetch) {
+export function readinessProbe(
+  send: ProbeFetch = fetch,
+  options?: { sameOriginOnly?: boolean },
+) {
   const dns = new Map<string, Promise<boolean>>();
   const signal = AbortSignal.timeout(7500);
   return async (address: string, accept?: string) => {
@@ -202,6 +207,7 @@ export function readinessProbe(send: ProbeFetch = fetch) {
     try {
       page = await readPage(new URL(address), send, signal, dns, {
         accept,
+        sameOriginOnly: options?.sameOriginOnly,
         observe(response, url) {
           observation.status = response.status;
           observation.indexPolicy = response.headers.get('x-robots-tag') ?? '';

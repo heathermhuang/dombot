@@ -54,19 +54,61 @@ function readinessSummary(result: Result) {
   return { primary, passed, title };
 }
 
+export function codingAgentPrompt(result: Result) {
+  const findings = result.checks.flatMap((check) =>
+    check.fix && (check.state === 'fix' || check.state === 'unknown')
+      ? [
+          {
+            title: check.title,
+            evidence: check.detail,
+            action: check.fix.steps,
+            resource: check.fix.resource,
+            verifyFirst: check.state === 'unknown',
+          },
+        ]
+      : [],
+  );
+  if (!findings.length) return '';
+  const pending = result.checks.filter((check) => check.state === 'skipped');
+  return [
+    'Help me make the public website for ' +
+      result.domain +
+      ' easier for AI agents to reach, read, and navigate.',
+    'Homepage checked: ' + result.url,
+    'Work in the site repository or hosting project. Review the public evidence and existing configuration. Prepare the changes below and confirm with me before publishing or changing DNS, access controls, or intentional crawler policies. Keep private pages and training restrictions protected.',
+    ...findings.map((finding, index) =>
+      [
+        index +
+          1 +
+          '. ' +
+          finding.title +
+          (finding.verifyFirst ? ' (verify first)' : ''),
+        'Observed: ' + finding.evidence,
+        'Action: ' + finding.action,
+        finding.resource ? 'Reference: ' + finding.resource : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    ),
+    pending.length
+      ? 'After the homepage opens, rerun the scan to check what is still pending: ' +
+        pending.map((check) => check.title).join(', ') +
+        '.'
+      : '',
+    'After an approved deployment, verify the public homepage response without JavaScript, check the intended search crawler rules, and confirm that the sitemap or page guide lists the expected public URLs. Rerun https://scan.domains.domains/?domain=' +
+      encodeURIComponent(result.domain) +
+      ' and summarize what changed, what passed, and what still needs an owner decision.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 function report(result: Result) {
   const { primary, passed, title } = readinessSummary(result);
   const task = primary ? (tasks[primary.title] ?? 'domain') : 'connect';
   const next = hostedOrigin + agentReadySetupLink(result.domain, task);
   const fix = primary?.fix;
-  const prompt =
-    fix &&
-    [
-      'Help me make ' + result.domain + ' ready for agents.',
-      'Finding: ' + primary.detail,
-      'Suggested change: ' + fix.steps,
-      'Confirm the finding against the public URL before making changes. Then verify the fix on the published site.',
-    ].join('\n\n');
+  const prompt = codingAgentPrompt(result);
   return `<section class="report" aria-labelledby="ready-verdict">
     <div class="report-heading">
       <div>
@@ -88,14 +130,15 @@ function report(result: Result) {
         <a class="cta product-action" href="${escape(next)}">${primary ? 'Fix in Domains.Domains' : 'Connect my portfolio to agents'} <span aria-hidden="true">→</span></a>
         <p class="handoff">Your domain carries into setup after sign-in.</p>
         ${
-          fix
-            ? `<details class="manual-fix"><summary>Repair instructions</summary>
-          <p>${escape(fix.steps)}</p>
-          ${fix.resource ? `<p><a href="${escape(fix.resource)}" rel="noreferrer">${escape(fix.resourceLabel ?? 'Open source')} ↗</a></p>` : ''}
-          <label for="ready-fix">Instructions for your developer or coding agent</label>
-          <textarea id="ready-fix" rows="7" readonly>${escape(prompt)}</textarea>
-          <div class="copy-line"><button type="button" data-copy="ready-fix" data-copy-label="Instructions">Copy instructions</button><span role="status" data-copy-status></span></div>
-        </details>`
+          prompt
+            ? `<div class="coding-agent">
+          <div class="copy-line"><button type="button" data-copy="ready-fix" data-copy-label="Prompt">Copy coding-agent prompt</button><span role="status" data-copy-status></span></div>
+          <p class="handoff">Give your coding agent every actionable finding and the checks to run after publishing.</p>
+          <details class="manual-fix"><summary>View prompt</summary>
+            <label for="ready-fix">Coding-agent prompt</label>
+            <textarea id="ready-fix" rows="10" readonly>${escape(prompt)}</textarea>
+          </details>
+        </div>`
             : ''
         }
         <button class="ready-recheck" type="submit" form="readiness-form"><span data-scan-label>Check again</span></button>
@@ -110,7 +153,7 @@ function report(result: Result) {
               (check) => `<li>
             <div><strong>${escape(check.title)}</strong><span class="check-state" data-state="${check.state}">${states[check.state]}</span></div>
             <p>${escape(check.detail)}</p>
-            ${check !== primary && check.fix ? `<p><strong>${escape(check.fix.label)}.</strong> ${escape(check.fix.steps)}</p>` : ''}
+            ${check.fix ? `<p><strong>${escape(check.fix.label)}.</strong> ${escape(check.fix.steps)}${check.fix.resource && check.fix.resourceLabel ? ` <a href="${escape(check.fix.resource)}" rel="noreferrer">${escape(check.fix.resourceLabel)} ↗</a>` : ''}</p>` : ''}
           </li>`,
             )
             .join('')}
@@ -196,8 +239,10 @@ main,.public-header,.public-footer{max-width:1080px}
 .product-panel p:not(.product-brand){margin:6px 0 0}
 .product-action{width:100%;margin-top:12px}
 .handoff{font-size:13px;color:var(--muted)}
-.manual-fix{margin-top:12px;border-top:1px solid var(--line);padding-top:6px}
-.manual-fix summary{cursor:pointer;min-height:44px;padding:8px 0;font-weight:660}
+.coding-agent{margin-top:13px;border-top:1px solid var(--line);padding-top:13px}
+.coding-agent .copy-line button{background:var(--surface);color:var(--ink);border-color:var(--line);text-align:left}
+.manual-fix{margin-top:2px}
+.manual-fix summary{cursor:pointer;min-height:44px;padding:8px 0;font-weight:660;font-size:14px}
 .manual-fix textarea{width:100%;resize:vertical;font-size:14px}
 .copy-line{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .ready-recheck{margin-top:10px;background:var(--surface);color:var(--ink);border-color:var(--line)}

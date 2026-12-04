@@ -1,12 +1,20 @@
+import { XMLParser } from 'fast-xml-parser';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { salesEscape as escape } from '../shared/render-sales-lander';
-import { scanDomain } from './scan';
+import { readinessProbe, scanDomain, type ProbeFetch } from './scan';
 
 export const sitemapPath = '/readiness/sitemap';
+export const sitemapVerifyApiPath = '/api/readiness/sitemap';
+export const sitemapNamespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 export const maxSitemapInput = 8000;
 
-function publicOrigin(value: string) {
-  const url = new URL(value);
+export function sitemapOrigin(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('Enter your site’s HTTPS address.');
+  }
   if (
     url.protocol !== 'https:' ||
     url.username ||
@@ -21,8 +29,8 @@ function publicOrigin(value: string) {
   return url.origin;
 }
 
-export function buildSitemap(site: string, urls: string) {
-  const origin = publicOrigin(site);
+export function sitemapPages(site: string, urls: string) {
+  const origin = sitemapOrigin(site);
   const entries = urls
     .split(/\r?\n/u)
     .map((entry) => entry.trim())
@@ -50,13 +58,119 @@ export function buildSitemap(site: string, urls: string) {
       return page.href;
     }),
   );
+  return [...pages];
+}
+
+export function renderSitemap(pages: string[]) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-    ...[...pages].map((page) => '  <url><loc>' + escape(page) + '</loc></url>'),
+    '<urlset xmlns="' + sitemapNamespace + '">',
+    ...pages.map((page) => '  <url><loc>' + escape(page) + '</loc></url>'),
     '</urlset>',
     '',
   ].join('\n');
+}
+
+export function buildSitemap(site: string, urls: string) {
+  return renderSitemap(sitemapPages(site, urls));
+}
+
+export async function readSitemapForm(request: Request) {
+  const form = new URLSearchParams(
+    await readBoundedUtf8(request.body, maxSitemapInput * 9 + 1024),
+  );
+  const site = form.get('site') ?? '';
+  const urls = form.get('urls') ?? '';
+  if (site.length > 260 || urls.length > maxSitemapInput)
+    throw new Error('The sitemap input is too long.');
+  return { site, urls };
+}
+
+export const sitemapStatuses = [
+  'verified',
+  'missing',
+  'invalid',
+  'incomplete',
+  'unavailable',
+  'index',
+] as const;
+export type SitemapVerification = {
+  status: (typeof sitemapStatuses)[number];
+  missing: string[];
+};
+
+function sitemapLocations(xml: string): string[] | 'index' | null {
+  if (/<!DOCTYPE|<!ENTITY/iu.test(xml)) return null;
+  try {
+    const parsed = new XMLParser({
+      ignoreAttributes: false,
+      ignoreDeclaration: true,
+      ignorePiTags: true,
+      maxNestedTags: 20,
+      parseTagValue: false,
+      isArray: (_name, path) => path === 'urlset.url',
+    }).parse(xml, true);
+    if (Object.keys(parsed).length !== 1) return null;
+    if (parsed.sitemapindex?.['@_xmlns'] === sitemapNamespace) return 'index';
+    const root = parsed.urlset;
+    if (root?.['@_xmlns'] !== sitemapNamespace || !Array.isArray(root.url))
+      return null;
+    return root.url.flatMap((entry: { loc?: unknown }) =>
+      typeof entry?.loc === 'string' ? [entry.loc] : [],
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function verifySitemap(
+  site: string,
+  urls: string,
+  send: ProbeFetch = fetch,
+): Promise<SitemapVerification> {
+  const origin = sitemapOrigin(site);
+  const expected = sitemapPages(site, urls);
+  const url = origin + '/sitemap.xml';
+  const result: SitemapVerification = { status: 'unavailable', missing: [] };
+  const response = await readinessProbe(send, { sameOriginOnly: true })(
+    url,
+    'application/xml, text/xml',
+  );
+  if (response.status === 404 || response.status === 410)
+    return { ...result, status: 'missing' };
+  if (
+    !response.status ||
+    response.status < 200 ||
+    response.status >= 300 ||
+    response.challenge
+  )
+    return result;
+  if (
+    !response.page ||
+    !/^(?:application|text)\/xml(?:;|$)/i.test(response.page.type)
+  )
+    return { ...result, status: 'invalid' };
+  const locations = sitemapLocations(response.page.text);
+  if (locations === 'index') return { ...result, status: 'index' };
+  if (!locations?.length) return { ...result, status: 'invalid' };
+
+  const advertised = new Set<string>();
+  for (const location of locations) {
+    try {
+      const page = new URL(location);
+      if (
+        page.origin === origin &&
+        !page.username &&
+        !page.password &&
+        !page.hash
+      )
+        advertised.add(page.href);
+    } catch {
+      // Compare only well-formed URLs on the expected site.
+    }
+  }
+  const missing = expected.filter((page) => !advertised.has(page));
+  return { status: missing.length ? 'incomplete' : 'verified', missing };
 }
 
 export async function downloadSitemap(request: Request, headers: HeadersInit) {
@@ -69,13 +183,7 @@ export async function downloadSitemap(request: Request, headers: HeadersInit) {
     });
   let xml: string;
   try {
-    const form = new URLSearchParams(
-      await readBoundedUtf8(request.body, maxSitemapInput * 9 + 1024),
-    );
-    const site = form.get('site') ?? '';
-    const urls = form.get('urls') ?? '';
-    if (site.length > 260 || urls.length > maxSitemapInput)
-      throw new Error('The sitemap input is too long.');
+    const { site, urls } = await readSitemapForm(request);
     xml = buildSitemap(site, urls);
   } catch (error) {
     return new Response(
