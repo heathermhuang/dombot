@@ -386,6 +386,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-300",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Verify For-sale DNS pages and recover after control refresh",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #300 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #300",
+          "url": "https://github.com/heathermhuang/dombot/pull/300"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
