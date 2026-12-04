@@ -6,6 +6,7 @@ import { readDomainReport, salePage } from './sale-page';
 import { readinessPage } from './readiness-page';
 import { readSaleVisibility, saleVisibility } from './sale-visibility';
 import { verifyMarketplaceListings } from './marketplace-listings';
+import { marketplaceBrowser } from './marketplace-browser';
 import {
   downloadSitemap,
   readSitemapForm,
@@ -18,6 +19,8 @@ import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
 import { listingTarget, scanDomain, scanReadiness } from './scan';
 
 type ScanEnv = {
+  MARKET_BROWSER?: BrowserRun;
+  MARKET_BROWSER_DB?: D1Database;
   SCAN_LIMIT: { limit(input: { key: string }): Promise<{ success: boolean }> };
 };
 const headers = {
@@ -221,7 +224,11 @@ async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
   const [result, sale, marketplaces] = await Promise.all([
     checkWebsiteReadiness(domain),
     readSaleVisibility(domain),
-    verifyMarketplaceListings(domain),
+    verifyMarketplaceListings(
+      domain,
+      fetch,
+      marketplaceBrowser(env.MARKET_BROWSER, env.MARKET_BROWSER_DB),
+    ),
   ]);
   const listings = result.spaceshipListing
     ? [...marketplaces, result.spaceshipListing]

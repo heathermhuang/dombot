@@ -200,7 +200,7 @@ function salePanel(domain: string, sale: SaleVisibility) {
           return `<li>
           <div class="listing-check-heading"><a href="${escape(listing.url)}" rel="noreferrer">${escape(listing.marketplace)} <span aria-hidden="true">↗</span></a>
             <span class="listing-status" data-state="${listing.status}">${state}</span></div>
-          <div class="listing-check-detail"><span>${escape(listing.detail)}</span>
+          <div class="listing-check-detail"><span>${escape(listing.detail)}${listing.checkedAt ? ` <time datetime="${escape(listing.checkedAt)}">· ${escape(listing.checkedAt.slice(11, 16))} UTC</time>` : ''}</span>
           ${listing.price ? `<strong>${escape(listing.price.currency)} ${escape(listing.price.amount)}</strong>` : ''}
           </div>
         </li>`;

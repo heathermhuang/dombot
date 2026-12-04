@@ -1,10 +1,12 @@
-import {
-  readinessProbe,
-  scanDomain,
-  structuredPageData,
-  type ProbeFetch,
-} from './scan';
+import { readinessProbe, structuredPageData, type ProbeFetch } from './scan';
 import type { AskingPrice } from './sale-signal';
+import type { MarketplaceBrowser } from './marketplace-browser';
+import {
+  askingPrice,
+  exactDomain,
+  record,
+  sedoBuyNowPrice,
+} from './marketplace-prices';
 
 type Probe = Awaited<ReturnType<ReturnType<typeof readinessProbe>>>;
 type Marketplace =
@@ -16,25 +18,11 @@ export type MarketplaceListing = {
   status: 'active' | 'not-shown' | 'unverified';
   detail: string;
   price?: AskingPrice;
+  checkedAt?: string;
 };
 
 export function isSpaceshipSaleNameserver(host: string) {
   return host === 'launch1.spaceship.net' || host === 'launch2.spaceship.net';
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function exactDomain(value: unknown, domain: string) {
-  if (typeof value !== 'string') return false;
-  try {
-    return scanDomain(value) === domain;
-  } catch {
-    return false;
-  }
 }
 
 function exactHttpsUrl(value: unknown, accepts: (url: URL) => boolean) {
@@ -53,22 +41,6 @@ function exactHttpsUrl(value: unknown, accepts: (url: URL) => boolean) {
   } catch {
     return false;
   }
-}
-
-function askingPrice(
-  currency: unknown,
-  amount: unknown,
-): AskingPrice | undefined {
-  const value = typeof amount === 'number' ? String(amount) : amount;
-  if (
-    typeof currency !== 'string' ||
-    !/^[A-Z]{3}$/.test(currency) ||
-    typeof value !== 'string' ||
-    !/^\d{1,14}(?:\.\d{1,3})?$/.test(value) ||
-    Number(value) <= 0
-  )
-    return undefined;
-  return { currency, amount: value.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') };
 }
 
 function productOffer(
@@ -165,32 +137,13 @@ function sedoOffer(probe: Probe, domain: string) {
     !/^application\/json(?:;|$)/i.test(probe.page.type)
   )
     return undefined;
-  try {
-    const data = record(JSON.parse(probe.page.text));
-    if (
-      !exactDomain(data?.nameAce, domain) ||
-      data?.domainType !== 'domain' ||
-      data.domainPriceType !== 'buynow'
-    )
-      return undefined;
-    const price = record(record(data.buynow)?.priceOptions);
-    const currency = record(price?.currency)?.name;
-    if (
-      typeof price?.price !== 'number' ||
-      !Number.isSafeInteger(price.price) ||
-      typeof currency !== 'string' ||
-      !['usd', 'eur', 'gbp'].includes(currency.toLowerCase())
-    )
-      return undefined;
-    return askingPrice(currency.toUpperCase(), (price.price / 100).toFixed(2));
-  } catch {
-    return undefined;
-  }
+  return sedoBuyNowPrice(probe.page.text, domain);
 }
 
 export async function verifyMarketplaceListings(
   domain: string,
   send: ProbeFetch = fetch,
+  browser?: MarketplaceBrowser,
 ) {
   const probe = readinessProbe(send, { sameOriginOnly: true });
   const registered = encodeURIComponent(domain);
@@ -212,8 +165,29 @@ export async function verifyMarketplaceListings(
         target.hostname === 'forsale.godaddy.com') &&
       target.pathname === '/forsale/' + registered,
   );
-  return [
+  const results = [
     offerResult('GoDaddy / Afternic', godaddy, go, goPrice),
     offerResult('Sedo', sedo, se, sedoOffer(se, domain)),
   ];
+  if (!browser) return results;
+
+  return Promise.all(
+    results.map(async (listing) => {
+      if (
+        listing.status !== 'unverified' ||
+        (listing.marketplace !== 'GoDaddy / Afternic' &&
+          listing.marketplace !== 'Sedo')
+      )
+        return listing;
+      const offer = await browser(listing.marketplace, domain);
+      return offer
+        ? {
+            ...listing,
+            status: 'active' as const,
+            detail: 'Buyer page verified in browser',
+            ...offer,
+          }
+        : listing;
+    }),
+  );
 }
