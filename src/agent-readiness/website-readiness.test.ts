@@ -167,12 +167,16 @@ describe('public website readiness', () => {
       'Allow AI search crawlers',
       'Find other pages',
     ])
-      expect(html).toContain('<strong>' + check + '</strong>');
+      expect(html).toContain('>' + check + '</strong>');
     expect(html).toContain('Fix in Domains.Domains');
     expect(html).toContain(
       '/account/setup/agent-ready?domain=' + domain + '&amp;task=content',
     );
-    expect(html).toContain('Copy coding-agent prompt');
+    expect(html).toContain('>Copy all</button>');
+    expect(html.match(/>Copy this fix<\/button>/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="Evidence"');
+    expect(html).toContain('HTTP 404');
+    expect(html).toContain('/listing-check?domain=' + domain);
     expect(html).not.toContain('seller');
     expect(http.headers.get('X-Robots-Tag')).toContain('noindex');
   });
@@ -188,7 +192,7 @@ describe('public website readiness', () => {
       /1\. Read the homepage[\s\S]*2\. Allow AI search crawlers[\s\S]*3\. Find other pages/,
     );
     expect(codingAgentPrompt(result)).toContain(
-      'training restrictions protected',
+      'Protect private pages and training restrictions.',
     );
     const unavailable = await checkWebsiteReadiness(
       domain,
@@ -199,10 +203,93 @@ describe('public website readiness', () => {
     expect(codingAgentPrompt(unavailable)).toContain(
       'Open the homepage (verify first)',
     );
-    expect(codingAgentPrompt(unavailable)).toContain(
-      'what is still pending: Read the homepage, Allow AI search crawlers, Find other pages',
+    const pending = codingAgentPrompt(unavailable);
+    expect(pending.match(/^Retest:/gm)).toHaveLength(1);
+    expect(pending).not.toMatch(
+      /Read the homepage|Allow AI search crawlers|Find other pages/,
+    );
+    const all = codingAgentPrompt(result);
+    expect(all.match(/^Retest:/gm)).toHaveLength(3);
+    expect(all).not.toContain('Open the homepage');
+    const policyOnly = codingAgentPrompt(result, [result.checks[2]]);
+    expect(policyOnly).toContain('1. Allow AI search crawlers');
+    expect(policyOnly).toContain('OAI-SearchBot');
+    expect(policyOnly).not.toMatch(
+      /Claude-SearchBot|Read the homepage|Find other pages|sitemap/,
+    );
+    const discoveryOnly = codingAgentPrompt(result, [result.checks[3]]);
+    expect(discoveryOnly).toContain(
+      'Evidence: Sitemap at ' + origin + '/sitemap.xml returned HTTP 404.',
+    );
+    expect(discoveryOnly).toContain('Retest: Fetch ' + origin + '/sitemap.xml');
+    expect(discoveryOnly.match(/^Retest:/gm)).toHaveLength(1);
+    expect(discoveryOnly).not.toMatch(
+      /without running JavaScript|OAI-SearchBot|Rerun https/,
     );
   });
+  it('reports an outside homepage redirect without contacting or targeting the destination', async () => {
+    const foreign = 'https://another-site.com/fallback?secret=do-not-show';
+    const send = site({ homepage: Response.redirect(foreign, 302) });
+    const result = await checkWebsiteReadiness(domain, send);
+    expect(result.checks.map((check) => check.state)).toEqual([
+      'fix',
+      'skipped',
+      'skipped',
+      'skipped',
+    ]);
+    expect(result.url).toBe(origin + '/');
+    expect(result.checks[0].evidence).toEqual([
+      {
+        label: 'Homepage',
+        url: origin + '/',
+        response: 'HTTP 302',
+        destination: 'another-site.com',
+      },
+    ]);
+    expect(send.mock.calls.map(([url]) => String(url)).join(' ')).not.toMatch(
+      /another-site|robots\.txt/,
+    );
+    const prompt = codingAgentPrompt(result);
+    expect(prompt).toContain('Work only on ' + domain);
+    expect(prompt).toContain('Retest: Request ' + origin + '/');
+    expect(prompt).not.toMatch(/another-site|secret=|robots\.txt|sitemap\.xml/);
+  });
+
+  it('continues through a www alias and stops a robots.txt redirect to another site', async () => {
+    const root = 'https://example.com/';
+    const canonical = 'https://www.example.com';
+    const fixture = site();
+    const send = vi.fn<typeof fetch>(async (input, init) => {
+      const address = new URL(String(input));
+      if (address.href === root) return Response.redirect(canonical + '/', 308);
+      if (address.origin === canonical) {
+        if (address.pathname === '/robots.txt')
+          return Response.redirect('https://other.example.net/robots.txt', 301);
+        return fixture(new URL(address.pathname, origin), init);
+      }
+      return fixture(input, init);
+    });
+    const result = await checkWebsiteReadiness('example.com', send);
+    expect(result.url).toBe(canonical + '/');
+    expect(result.checks.map((check) => check.state)).toEqual([
+      'pass',
+      'pass',
+      'unknown',
+      'fix',
+    ]);
+    expect(result.checks[2].evidence?.[0]).toMatchObject({
+      destination: 'other.example.net',
+      response: 'HTTP 301',
+    });
+    expect(send.mock.calls.map(([url]) => String(url)).join(' ')).not.toContain(
+      'other.example.net',
+    );
+    const prompt = codingAgentPrompt(result, [result.checks[2]]);
+    expect(prompt).toContain('Retest: Request ' + canonical + '/robots.txt');
+    expect(prompt).not.toContain('other.example.net');
+    expect(prompt).not.toContain('sitemap.xml');
+  });
+
   it('carries the domain to Domains.Domains sitemap setup for a discovery gap', async () => {
     vi.stubGlobal('fetch', site());
     const http = await scanner.fetch(

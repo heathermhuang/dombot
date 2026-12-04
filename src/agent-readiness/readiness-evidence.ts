@@ -44,9 +44,13 @@ export function connectionEvidence(
       { label: 'Requested address', value: initial },
       {
         label: 'Final address',
-        value: href ?? 'Not reached',
+        value: home.stoppedRedirect?.hostname
+          ? 'Redirect stopped at ' + home.stoppedRedirect.hostname
+          : (href ?? 'Not reached'),
         detail:
-          href && href !== initial ? 'Followed a public redirect.' : undefined,
+          !home.stoppedRedirect && href && href !== initial
+            ? 'Followed a public redirect.'
+            : undefined,
       },
       {
         label: 'Homepage response',
