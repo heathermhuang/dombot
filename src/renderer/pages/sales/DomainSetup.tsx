@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { SalesListingDetail } from '../../../shared/sales-api';
-import { hostPath, webAuthMode } from '../../lib/platform';
 import {
   salesRequest,
   useSalesAction,
@@ -9,7 +8,7 @@ import {
   downloadSales,
 } from '../../lib/sales-client';
 import { SalesShell, SalesFeedback, Field } from './shared';
-import { ForSaleDnsRecord } from './ForSaleDnsRecord';
+import { SaleDnsDiscovery } from './SaleDnsDiscovery';
 
 interface Plan {
   controlMethod?: 'managed-worker' | 'operator-worker' | 'dns-txt';
@@ -83,11 +82,10 @@ function DomainSetupView({ id }: { id: string }) {
               retry={() => void listing.reload()}
             />
             {listing.data && !listing.loading && !listing.error && (
-              <ForSaleDnsRecord
+              <SaleDnsDiscovery
                 key={listing.data.published?.revision}
                 listing={listing.data}
-                hostedVerification={webAuthMode() === 'gateway'}
-                publicOrigin={window.location.origin + hostPath('/')}
+                listingId={id}
               />
             )}
           </>

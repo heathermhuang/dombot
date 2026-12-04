@@ -43,6 +43,7 @@ import { getListPrices } from '../core/services/list-prices';
 import { getCachedPortfolio } from '../core/services/registrars';
 import { getImportedDomains } from '../core/services/imported-domains';
 import { SalesStore } from './sales-store';
+import { ForSaleDns } from './for-sale-dns';
 import { SalesInquiryStore } from './sales-inquiry-store';
 import {
   observeSale,
@@ -364,6 +365,32 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       saved = await db.get(c.req.param('id'));
     return c.json(
       await prepareMarketPage(db, saved, input.accountId, input.revision),
+    );
+  });
+  const forSaleDns = async (env: Env) =>
+    new ForSaleDns(
+      await SalesStore.from(env),
+      env.DOMBOT_SALES_ORIGIN,
+      env.DOMBOT_SALES_V1 === 'true'
+        ? env.DOMBOT_FOR_SALE_DNS_PROVIDERS
+        : undefined,
+    );
+  app.get('/listings/:id/for-sale-dns', async (c) =>
+    c.json(
+      await (await forSaleDns(c.env)).check(revision.parse(c.req.param('id'))),
+    ),
+  );
+  app.post('/listings/:id/for-sale-dns', async (c) => {
+    const { token } = z
+      .object({
+        token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json(
+      await (
+        await forSaleDns(c.env)
+      ).add(revision.parse(c.req.param('id')), token),
     );
   });
   app.get('/listings/:id', async (c) => {

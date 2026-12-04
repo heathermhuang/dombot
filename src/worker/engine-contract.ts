@@ -19,6 +19,8 @@ export interface DomBotEnvironment {
   SALES_DNS_CONTROL_ENABLED?: string;
   DOMBOT_SALES_V1?: string;
   DOMBOT_LANDER_DNS_PROVIDERS?: string;
+  /** JSON array of native DNS providers qualified for sale TXT appends. */
+  DOMBOT_FOR_SALE_DNS_PROVIDERS?: string;
   DYNDNS_SETUP_FIXTURE?: string;
   DOMBOT_NOTIFICATION_V1?: string;
   SALES_INQUIRIES_ENABLED?: string;

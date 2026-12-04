@@ -1,66 +1,60 @@
 import { useState } from 'react';
-import type { SalesListing } from '../../../shared/sales-api';
-import { publicDomainUrl } from '../../../shared/public-publishing-links';
-
-type RecordListing = Pick<
-  SalesListing,
-  'published' | 'availability' | 'controlExpiresAt'
->;
-
-function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
-  const { published, availability, controlExpiresAt } = listing;
-  const now = Date.now();
-  if (
-    !published ||
-    availability !== 'available' ||
-    controlExpiresAt <= now ||
-    (published.sourceValidUntil != null && published.sourceValidUntil <= now)
-  ) {
-    return null;
-  }
-  const host = '_for-sale';
-  const name = `${host}.${published.domain}`;
-  if (name.length > 253 || /\.(arpa|onion|alt)$/.test(published.domain)) {
-    return null;
-  }
-  try {
-    const url = publicDomainUrl(publicOrigin, published.domain);
-    const value = `v=FORSALE1;furi=${url}`;
-    if (new TextEncoder().encode(value).length > 255) return null;
-    const verificationUrl =
-      url === `https://domains.domains/${published.domain}`
-        ? `https://scan.domains.domains/verify?domain=${encodeURIComponent(published.domain)}`
-        : null;
-    return { host, name, value, verificationUrl };
-  } catch {
-    return null;
-  }
-}
+import {
+  saleDnsRecord,
+  eligibleSaleDnsPublication,
+  type RecordListing,
+  type ForSaleDnsRecordData,
+} from '../../../shared/for-sale-dns';
 
 export function ForSaleDnsRecord({
   listing,
   publicOrigin,
   hostedVerification = false,
+  generatedRecord,
+  onCheck,
 }: {
   listing: RecordListing;
   publicOrigin: string;
   hostedVerification?: boolean;
+  generatedRecord?: ForSaleDnsRecordData | null;
+  onCheck?: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
-  const record = saleDnsRecord(listing, publicOrigin);
-  const copy = async (field: 'host' | 'name' | 'value') => {
-    const current = saleDnsRecord(listing, publicOrigin);
+  const [copyFallback, setCopyFallback] = useState('');
+  const currentRecord = () =>
+    generatedRecord === undefined
+      ? saleDnsRecord(listing, publicOrigin)
+      : eligibleSaleDnsPublication(listing) && generatedRecord;
+  const record = currentRecord();
+  const copy = async (field: 'host' | 'name' | 'value' | 'instructions') => {
+    const current = currentRecord();
     if (!current) {
       setCopyStatus('Reload this page before copying the record.');
       return;
     }
-    const label = { host: 'Short name', name: 'Full name', value: 'TXT value' }[
-      field
-    ];
+    const label = {
+      host: 'Short name',
+      name: 'Full name',
+      value: 'TXT value',
+      instructions: 'DNS instructions',
+    }[field];
+    const text =
+      field === 'instructions'
+        ? [
+            `Please add one TXT record for ${current.domain}.`,
+            `Name: ${current.host} (full name: ${current.name})`,
+            `Value: ${current.value}`,
+            'Keep existing TXT values and their TTL. For a new name, use 300 seconds if available.',
+            'If another sale link is already there, check with me before changing it.',
+            'Let me know once the record is saved so I can check public DNS.',
+          ].join('\n')
+        : current[field];
+    setCopyFallback('');
     try {
-      await navigator.clipboard.writeText(current[field]);
+      await navigator.clipboard.writeText(text);
       setCopyStatus(`${label} copied.`);
     } catch {
+      if (field === 'instructions') setCopyFallback(text);
       setCopyStatus(`Select and copy the ${label.toLowerCase()} manually.`);
     }
   };
@@ -103,7 +97,25 @@ export function ForSaleDnsRecord({
           <p className="sales-dns-status" role="status">
             {copyStatus}
           </p>
-          {hostedVerification && record.verificationUrl && (
+          <div className="sales-dns-copy-actions">
+            <button type="button" onClick={() => void copy('instructions')}>
+              Copy instructions for my DNS manager
+            </button>
+            {onCheck && (
+              <button type="button" onClick={onCheck}>
+                I’ve added it · Check now
+              </button>
+            )}
+          </div>
+          {copyFallback && (
+            <textarea
+              aria-label="DNS instructions to copy"
+              value={copyFallback}
+              onFocus={(event) => event.currentTarget.select()}
+              readOnly
+            />
+          )}
+          {!onCheck && hostedVerification && record.verificationUrl && (
             <p>
               After saving the record,{' '}
               <a
