@@ -210,6 +210,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-292",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Expand readiness evidence and add the product setup handoff",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #292 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #292",
+          "url": "https://github.com/heathermhuang/dombot/pull/292"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
