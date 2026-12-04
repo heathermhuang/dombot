@@ -1,20 +1,16 @@
 # Domains.Domains agent listings
 
-The [sale lookup](https://scan.domains.domains/) checks one exact domain’s
-RFC 10023 record. It displays contact routes and indicative asking prices, with
-the DNS lookup time and authentication status in the evidence. An absent DNS
-record means no sale signal was observed at that name.
+The [domain report](https://scan.domains.domains/) checks one exact domain.
+It compares the domain website, the published seller page, and the public
+RFC 10023 record. Buyers see the best available contact link and the source
+of any asking prices. Owners see the next action and can compare or copy a
+DNS pointer from the same report.
 
-- `GET /api/for-sale?domain=015.io` on the scanner returns `published`, `absent`,
-  `invalid`, or `unavailable`, with contact routes, decimal asking prices, and DNS
-  evidence. An unavailable lookup returns HTTP 503.
-- **Seller verification** compares the public DNS link with a seller’s listing.
-  Sellers can copy the TXT value, publish it at their DNS provider, and check
-  public DNS again.
-- **Check buyer page** checks up to five domains or Domains.Domains listing
-  links. Technical clients can submit `POST /api/scan` with
-  `{"domains":["…"]}`. The scanner reads public HTTPS and DNS and identifies
-  inquiry or purchase links without submitting to those routes.
+- `GET /api/for-sale?domain=015.io` on the scanner returns DNS sale intent,
+  contact routes, decimal asking prices, and DNS evidence.
+- Technical clients can send `POST /api/scan` with an array of up to five domain
+  names for the existing readiness-check response. The report checks public
+  pages without submitting inquiries or offers.
 
 In Sales, review and publish the name and its terms. The existing publication action makes eligible terms available to agents. Update an asking price in Sales and publish the reviewed revision to replace the price. The catalog reports the owner’s publication timestamp and withholds an asking price after 30 days or at the earlier source expiry.
 

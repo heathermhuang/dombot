@@ -162,6 +162,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-289",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Replace three scanner screens with one domain report",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #289 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #289",
+          "url": "https://github.com/heathermhuang/dombot/pull/289"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
