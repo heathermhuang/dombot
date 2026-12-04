@@ -27,13 +27,14 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', async () => {
     const field = document.getElementById(button.dataset.copy);
     const status = button.parentElement.querySelector('[data-copy-status]');
+    const label = button.dataset.copyLabel || 'TXT value';
     try {
       await navigator.clipboard.writeText(field.value);
-      status.textContent = 'TXT value copied.';
+      status.textContent = label + ' copied.';
     } catch {
       field.focus();
       field.select();
-      status.textContent = 'TXT value selected. Use your copy shortcut.';
+      status.textContent = label + ' selected. Use your copy shortcut.';
     }
   });
 }

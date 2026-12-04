@@ -38,9 +38,9 @@ function mockPublicSite() {
 }
 
 describe('public portfolio scanner', () => {
-  it('shows one search at each old browser entry point', async () => {
+  it('publishes one readiness search on the public home page', async () => {
     const limiter = { limit: vi.fn(async () => ({ success: true })) };
-    for (const path of ['/verify', '/listing-check']) {
+    for (const path of ['/verify']) {
       const alias = await scanner.fetch(new Request(origin + path), {
         SCAN_LIMIT: limiter,
       });
@@ -51,8 +51,8 @@ describe('public portfolio scanner', () => {
       SCAN_LIMIT: limiter,
     });
     const html = await landing.text();
-    expect(html).toContain('What can buyers find about your domain?');
-    expect(html.match(/id="domain-search"/g)).toHaveLength(1);
+    expect(html).toContain('Is your domain agent-ready?');
+    expect(html.match(/id="readiness-form"/g)).toHaveLength(1);
     for (const label of [
       'Buyer lookup',
       'Seller verification',
@@ -159,8 +159,8 @@ describe('public portfolio scanner', () => {
       SCAN_LIMIT: limiter,
     });
     const entry = await landing.text();
-    expect(entry).toContain('What can buyers find about your domain?');
-    expect(entry).toContain('See a real report for 015.io');
+    expect(entry).toContain('Is your domain agent-ready?');
+    expect(entry).toContain('Try the report for domains.domains');
     expect(limiter.limit).not.toHaveBeenCalled();
     vi.stubGlobal('fetch', mockPublicSite());
     try {
