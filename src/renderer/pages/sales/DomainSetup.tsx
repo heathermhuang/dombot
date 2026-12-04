@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { SalesListingDetail } from '../../../shared/sales-api';
-import { hostPath } from '../../lib/platform';
+import { hostPath, webAuthMode } from '../../lib/platform';
 import {
   salesRequest,
   useSalesAction,
@@ -86,6 +86,7 @@ function DomainSetupView({ id }: { id: string }) {
               <ForSaleDnsRecord
                 key={listing.data.published?.revision}
                 listing={listing.data}
+                hostedVerification={webAuthMode() === 'gateway'}
                 publicOrigin={window.location.origin + hostPath('/')}
               />
             )}

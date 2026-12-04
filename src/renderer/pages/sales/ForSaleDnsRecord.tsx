@@ -40,9 +40,11 @@ function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
 export function ForSaleDnsRecord({
   listing,
   publicOrigin,
+  hostedVerification = false,
 }: {
   listing: RecordListing;
   publicOrigin: string;
+  hostedVerification?: boolean;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
   const record = saleDnsRecord(listing, publicOrigin);
@@ -101,7 +103,7 @@ export function ForSaleDnsRecord({
           <p className="sales-dns-status" role="status">
             {copyStatus}
           </p>
-          {record.verificationUrl && (
+          {hostedVerification && record.verificationUrl && (
             <p>
               After saving the record,{' '}
               <a
