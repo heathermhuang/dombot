@@ -1565,6 +1565,44 @@ it('resumes a readiness repair in the product with the scanned domain after sign
   expect(file.headers.get('Content-Disposition')).toContain('sitemap.xml');
   expect(await file.text()).toContain('<loc>https://example.com/</loc>');
 
+  expect(markup).toContain('Verify published sitemap');
+  const verifyPath = '/account/setup/agent-ready/sitemap/verify';
+  const pages = {
+    site: 'https://example.com',
+    urls: 'https://example.com/\nhttps://example.com/guide',
+  };
+  expect((await post(verifyPath, pages)).status).toBe(401);
+  expect(
+    (await post(verifyPath, pages, token, 'https://example.com')).status,
+  ).toBe(403);
+  const upstream = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (input, init) => {
+      expect(input).toBe('https://scan.domains.domains/api/readiness/sitemap');
+      expect(init?.body).toEqual(new URLSearchParams(pages));
+      expect(init?.headers).toBeUndefined();
+      return Response.json({
+        status: 'incomplete',
+        missing: ['https://example.com/guide'],
+      });
+    });
+  try {
+    const checked = await post(verifyPath, pages, token);
+    expect(checked.status).toBe(200);
+    const result = await checked.text();
+    expect(result).toContain('Some pages are missing');
+    expect(result).toContain('<li>https://example.com/guide</li>');
+    expect(result).toContain('https://example.com/sitemap.xml');
+    upstream.mockResolvedValueOnce(
+      Response.json({ status: 'verified', missing: [] }),
+    );
+    expect(await (await post(verifyPath, pages, token)).text()).toContain(
+      'Sitemap verified',
+    );
+  } finally {
+    upstream.mockRestore();
+  }
+
   const add = await authenticated(
     '/account/setup/agent-ready?domain=example.com&task=add',
   );

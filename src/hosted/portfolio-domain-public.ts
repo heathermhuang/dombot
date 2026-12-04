@@ -1,3 +1,5 @@
+import { renderSitemap } from '../agent-readiness/sitemap';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { timingSafeEqual } from 'node:crypto';
 import {
   portfolioDomainsEnabled,
@@ -15,6 +17,58 @@ const noStore = {
 };
 const missing = () =>
   new Response('Profile not found', { status: 404, headers: noStore });
+async function portfolioSitemap(
+  env: HostedEnv,
+  row: PortfolioHostnameRow,
+  origin: string,
+  method: string,
+) {
+  const home = await forwardPublicSite(
+    env,
+    row.workspace_id,
+    new URL('/', origin),
+  );
+  if (!home.ok || !home.headers.get('X-Domains-Public-Revision')) {
+    await home.body?.cancel();
+    return missing();
+  }
+  let body: string;
+  try {
+    body = await readBoundedUtf8(home.body, 768 * 1024);
+  } catch {
+    return new Response('Sitemap temporarily unavailable', {
+      status: 503,
+      headers: noStore,
+    });
+  }
+  // Match only the generated collection links in the public profile. Draft
+  // data and owner-supplied external links are outside this public projection.
+  const featured = Array.from(
+    body.matchAll(
+      /<section class="collection"><h3><a href="(\/c\/[a-z0-9-]+)">/g,
+    ),
+    (match) => match[1],
+  );
+  const more =
+    body.match(/<nav aria-label="More collections">([^]*?)<\/nav>/)?.[1] ?? '';
+  const paths = new Set([
+    '/',
+    ...featured,
+    ...Array.from(
+      more.matchAll(/<a href="(\/c\/[a-z0-9-]+)">/g),
+      (match) => match[1],
+    ),
+  ]);
+  return new Response(
+    method === 'HEAD'
+      ? null
+      : renderSitemap(Array.from(paths, (path) => origin + path)),
+    {
+      headers: { ...noStore, 'Content-Type': 'application/xml; charset=utf-8' },
+    },
+  );
+}
+
 function validNonce(value: string | null, expected: string | null) {
   return (
     !!value &&
@@ -49,7 +103,8 @@ export async function portfolioDomainPublicRequest(
       status: 405,
       headers: noStore,
     });
-  if (url.port || !/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(url.pathname))
+  const sitemap = url.pathname === '/sitemap.xml';
+  if (url.port || (!sitemap && !/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(url.pathname)))
     return missing();
   if (url.protocol !== 'https:') {
     url.protocol = 'https:';
@@ -78,6 +133,10 @@ export async function portfolioDomainPublicRequest(
     ))
   )
     return missing();
+  if (sitemap)
+    return row.status === 'active'
+      ? portfolioSitemap(env, row, url.origin, request.method)
+      : missing();
   const nonce = url.searchParams.get('__portfolio_check');
   if (row.status === 'checking' && !validNonce(nonce, row.probe_hash))
     return missing();

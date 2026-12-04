@@ -2,6 +2,7 @@ import { scanDomain } from './scan';
 
 export const agentReadySetupPath = '/account/setup/agent-ready';
 export const agentReadySitemapPath = agentReadySetupPath + '/sitemap';
+export const agentReadySitemapVerifyPath = agentReadySitemapPath + '/verify';
 const tasks = [
   'domain',
   'content',

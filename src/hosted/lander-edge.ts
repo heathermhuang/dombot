@@ -78,7 +78,8 @@ export default {
       if (portfolio) {
         if (
           !['GET', 'HEAD'].includes(incoming.method) ||
-          !/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(url.pathname)
+          (url.pathname !== '/sitemap.xml' &&
+            !/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(url.pathname))
         )
           return missing();
         const headers = new Headers();

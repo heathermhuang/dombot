@@ -32,6 +32,8 @@ for (const button of document.querySelectorAll('[data-copy]')) {
       await navigator.clipboard.writeText(field.value);
       status.textContent = label + ' copied.';
     } catch {
+      const details = field.closest('details');
+      if (details) details.open = true;
       field.focus();
       field.select();
       status.textContent = label + ' selected. Use your copy shortcut.';

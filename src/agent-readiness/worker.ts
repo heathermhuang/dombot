@@ -4,7 +4,13 @@ import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { scannerScript, scannerScriptPath } from './page';
 import { readDomainReport, salePage } from './sale-page';
 import { readinessPage } from './readiness-page';
-import { downloadSitemap, sitemapPath } from './sitemap';
+import {
+  downloadSitemap,
+  readSitemapForm,
+  sitemapPath,
+  sitemapVerifyApiPath,
+  verifySitemap,
+} from './sitemap';
 import { checkWebsiteReadiness } from './website-readiness';
 import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
 import { listingTarget, scanDomain, scanReadiness } from './scan';
@@ -74,6 +80,21 @@ async function legacyApi(request: Request, env: ScanEnv) {
     domains.map((domain) => scanReadiness(domain)),
   );
   return json({ results, fixUrl: 'https://domains.domains/' });
+}
+
+async function sitemapApi(request: Request, env: ScanEnv) {
+  if (request.method !== 'POST')
+    return json({ error: 'Method not allowed' }, 405);
+  if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
+  try {
+    const { site, urls } = await readSitemapForm(request);
+    return json(await verifySitemap(site, urls));
+  } catch {
+    return json(
+      { error: 'Enter the HTTPS site and its public page URLs.' },
+      400,
+    );
+  }
 }
 
 async function saleApi(request: Request, url: URL, env: ScanEnv) {
@@ -211,6 +232,7 @@ export default {
         },
       });
     if (url.pathname === sitemapPath) return downloadSitemap(request, headers);
+    if (url.pathname === sitemapVerifyApiPath) return sitemapApi(request, env);
     if (url.pathname === '/api/scan') return legacyApi(request, env);
     if (url.pathname === '/api/for-sale') return saleApi(request, url, env);
     if (request.method === 'GET') {
