@@ -1,3 +1,10 @@
+import {
+  agentReadySetupPath,
+  agentReadySitemapPath,
+  parseAgentReadySetup,
+} from '../agent-readiness/setup-link';
+import { downloadSitemap } from '../agent-readiness/sitemap';
+import { agentReadySetupPage } from './agent-ready-setup';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { Accounts } from './accounts';
@@ -21,6 +28,32 @@ const session = (env: HostedEnv, request: Request) =>
 
 export function setupReminderRoutes() {
   const app = new Hono<{ Bindings: HostedEnv }>();
+  app.get(agentReadySetupPath, async (c) => {
+    const url = new URL(c.req.url);
+    const setup = parseAgentReadySetup(url.pathname + url.search);
+    if (!setup)
+      return c.text('Enter a public domain to start readiness setup.', 400);
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Robots-Tag', 'noindex, nofollow');
+    const user = await session(c.env, c.req.raw);
+    if (!user)
+      return c.redirect('/login?next=' + encodeURIComponent(setup.next), 303);
+    return c.html(
+      setup.task === 'add'
+        ? addOneDomainStart(user.workspace_id, setup.domain)
+        : agentReadySetupPage(user.workspace_id, setup.domain, setup.task),
+    );
+  });
+
+  app.post(agentReadySitemapPath, async (c) => {
+    if (!(await session(c.env, c.req.raw)))
+      return c.text('Sign in to build a sitemap.', 401);
+    return downloadSitemap(c.req.raw, {
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+  });
+
   for (const path of [addOneDomainPath, importCsvPath]) {
     app.get(path, async (c) => {
       const user = await session(c.env, c.req.raw);
