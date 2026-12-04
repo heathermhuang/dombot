@@ -1,142 +1,155 @@
 import { brandFontPath } from '../shared/brand-font';
 import { publicPageStyles } from '../shared/public-page-style';
 import { salesEscape as escape } from '../shared/render-sales-lander';
-import type { scanReadiness } from './scan';
+import {
+  hostedOrigin as home,
+  listingAddress,
+  type ListingTarget,
+  type scanReadiness,
+} from './scan';
 import { scannerStyles } from './styles';
 
-type Result = Awaited<ReturnType<typeof scanReadiness>>;
+type Result = Awaited<ReturnType<typeof scanReadiness>> & ListingTarget;
 type Status = Result['checks'][number]['status'];
 
-const home = 'https://domains.domains';
 const manageListings = home + '/account/agent-listings';
 
 export const scannerScriptPath = '/scanner.js';
 export const scannerScript = `
-const form = document.querySelector('#listing-check');
-const progress = document.querySelector('#scan-progress');
-form.addEventListener('submit', (event) => {
-  progress.textContent = 'Checking public pages and DNS…';
-  const label = event.submitter?.querySelector('[data-scan-label]');
-  if (label) {
-    label.dataset.scanLabel = label.textContent;
-    label.textContent = 'Checking…';
-  }
-  for (const control of form.elements) {
-    if (control.type === 'submit') control.disabled = true;
-  }
-});
-window.addEventListener('pageshow', () => {
-  progress.textContent = '';
-  for (const control of form.elements) {
-    if (control.type !== 'submit') continue;
-    control.disabled = false;
-    const label = control.querySelector('[data-scan-label]');
-    if (label?.dataset.scanLabel) label.textContent = label.dataset.scanLabel;
-  }
-});
+for (const form of document.querySelectorAll('[data-scan-form]')) {
+  const progress = form.querySelector('[role=status]');
+  form.addEventListener('submit', (event) => {
+    progress.textContent = 'Checking the public page…';
+    const label = event.submitter?.querySelector('[data-scan-label]');
+    if (label) {
+      label.dataset.scanLabel = label.textContent;
+      label.textContent = 'Checking…';
+    }
+    for (const control of form.elements) {
+      if (control.type === 'submit') control.disabled = true;
+    }
+  });
+  window.addEventListener('pageshow', () => {
+    progress.textContent = '';
+    for (const control of form.elements) {
+      if (control.type !== 'submit') continue;
+      control.disabled = false;
+      const label = control.querySelector('[data-scan-label]');
+      if (label?.dataset.scanLabel) label.textContent = label.dataset.scanLabel;
+    }
+  });
+}
 `;
 
-const statusText = {
-  pass: 'Found',
-  missing: 'Not found',
-  unverified: 'Couldn’t verify',
-};
-const statusSymbol = { pass: '✓', missing: '−', unverified: '?' };
-
-function outcome(label: string, status: Status, detail: string) {
-  return `<li class="outcome">
-    <span class="signal" data-status="${status}" aria-hidden="true">${statusSymbol[status]}</span>
-    <div><strong>${label}</strong><span class="outcome-detail">${detail}</span></div>
-  </li>`;
+function scanButton(label: string, url: string, className = 'inline-scan') {
+  return `<form class="${className}" method="post" action="/" data-scan-form>
+    <input type="hidden" name="domains" value="${escape(url)}">
+    <button type="submit"><span data-scan-label>${label}</span> <span aria-hidden="true">→</span></button>
+    <span class="scan-progress" role="status"></span>
+  </form>`;
 }
 
-function nextStep(lander: Status, contact: Status, price: Status) {
-  const manage = `<a class="cta" href="${manageListings}">Manage my listings <span aria-hidden="true">↗</span></a>`;
-  if (lander === 'unverified' || contact === 'unverified')
+const sellerLink = `<a class="cta" href="${manageListings}">Open listing dashboard <span aria-hidden="true">↗</span></a>`;
+const publishSteps = `<ol>
+  <li>Choose <strong>Manage published listings</strong>. If your domain has no draft, choose <strong>Create sales pages</strong>.</li>
+  <li>Under <strong>What can a buyer do?</strong>, choose <strong>Send an inquiry</strong> or <strong>Make an offer</strong>.</li>
+  <li>Save, choose <strong>Review changes</strong>, then publish. Open the public page to check the button.</li>
+</ol>`;
+
+function sellerPlan(
+  result: Result,
+  lander: Status,
+  contact: Status,
+  price: Status,
+) {
+  const address = escape(listingAddress(result));
+  const buyerLink = (label: string) =>
+    `<a href="${address}" target="_blank" rel="noreferrer">${label} <span aria-hidden="true">↗</span></a>`;
+
+  if (lander !== 'pass') {
+    if (result.source === 'hosted')
+      return {
+        title: 'Check whether this listing is published',
+        detail: `We couldn’t confirm a sale page at this link. ${buyerLink('Open buyer page')} and see what it displays. If the page is missing and you’re selling this name, publish it from your dashboard.`,
+        action: sellerLink + publishSteps,
+        tone: 'review',
+      };
+    const hostedAddress = listingAddress({
+      domain: result.domain,
+      source: 'hosted',
+    });
     return {
-      title: 'Try the scan again',
-      detail:
-        'We couldn’t verify the public listing or its inquiry link. Recheck before changing your listing.',
-      action:
-        '<button type="submit" form="listing-check"><span data-scan-label>Run scan again</span> <span aria-hidden="true">↻</span></button>',
+      title:
+        lander === 'missing'
+          ? 'We didn’t find a sale page at this address'
+          : 'We couldn’t verify what opens at this address',
+      detail: `If you’re selling this domain, ${buyerLink('open the address')} to see where buyers land. A sale page can work at a separate link even when this address doesn’t open it.`,
+      action: `<div class="seller-paths">
+        <section><h4>Already listed?</h4><p>Check your Domains.Domains listing directly. If you use another marketplace, open your published link and look for its offer or contact button.</p>
+        ${scanButton('Check hosted listing', hostedAddress)}</section>
+        <section><h4>Need a sale page?</h4><p>You can start by accepting inquiries. Set an asking price only if you want buyers to see one.</p>
+        ${sellerLink}${publishSteps}</section>
+      </div>`,
       tone: 'review',
     };
-  if (lander === 'missing')
+  }
+
+  if (contact !== 'pass')
     return {
-      title: 'Publish a public listing first',
-      detail:
-        'If you want inquiries for this domain, publish a listing and have the domain open that page. Then scan again.',
-      action: manage,
+      title:
+        contact === 'missing'
+          ? 'Check how buyers can contact you'
+          : 'Confirm that your contact button works',
+      detail: `We found a sale page. ${buyerLink('Open buyer page')} and look for a button such as “Make an offer” or “Contact seller.” If you don’t see one, add it using the steps below.`,
+      action: `<div class="seller-paths">
+        <section><h4>On Domains.Domains</h4><p>Open your listing and set <strong>What can a buyer do?</strong> to <strong>Send an inquiry</strong> or <strong>Make an offer</strong>. Save, review, and publish the change.</p>${sellerLink}</section>
+        <section><h4>On another website</h4><p>Turn on the marketplace’s inquiry or offer option. If you manage the page yourself, add a contact button that opens your inquiry form.</p></section>
+      </div>`,
       tone: 'review',
     };
-  if (contact === 'missing')
-    return {
-      title: 'Add a clear way to get in touch',
-      detail:
-        'Add an inquiry form or a link to your offer or broker page, then run the scan again.',
-      action: manage,
-      tone: 'review',
-    };
+
   return {
-    title: 'Your listing advertises a way to get in touch',
+    title: 'Your sale page gives buyers a next step',
     detail:
+      'We found your sale page and an inquiry, offer, or purchase option. Open the page and confirm the button goes where you expect.',
+    action: `<div class="seller-actions">${buyerLink('Open buyer page')}</div>${
       price === 'pass'
-        ? 'We also found a machine-readable asking price. Rescan after changes to your listing.'
-        : price === 'unverified'
-          ? 'We couldn’t verify the asking price. Rescan if you publish a firm price.'
-          : 'If you want buyers to see a firm asking price, publish it in a format their assistants can read.',
-    action: '',
+        ? '<p class="price-note">We also found a public price that buyer tools can read.</p>'
+        : `<details class="seller-help"><summary>How to show an asking price</summary>
+        <p>Leave the price open if you prefer to receive inquiries. To show a price on Domains.Domains, set <strong>Public price source</strong> to <strong>Owner asking price</strong> or <strong>Public/channel price override</strong>. Save, review, and publish the change.</p>
+        ${sellerLink}
+      </details>`
+    }`,
     tone: 'confirmed',
   };
 }
 
 function report(result: Result, index: number) {
-  const checks = new Map(
-    result.checks.map((check) => [check.id, check.status]),
+  const status = (id: Result['checks'][number]['id']) =>
+    result.checks.find((check) => check.id === id)?.status ?? 'unverified';
+  const plan = sellerPlan(
+    result,
+    status('lander'),
+    status('completion'),
+    status('structuredPrice'),
   );
-  const lander = checks.get('lander') ?? 'unverified';
-  const contact = checks.get('completion') ?? 'unverified';
-  const price = checks.get('structuredPrice') ?? 'unverified';
-  const next = nextStep(lander, contact, price);
-  const found = result.checks.filter((check) => check.status === 'pass').length;
-  const unknown = result.checks.filter(
-    (check) => check.status === 'unverified',
-  ).length;
-
-  const evidence = result.checks
-    .map(
-      (check) => `<li>
-    <strong>${escape(check.label)}</strong><span>${statusText[check.status]}</span>
-    <p>${check.status === 'unverified' ? 'We couldn’t confirm this from public evidence. Try again later.' : escape(check.detail)}</p>
-  </li>`,
-    )
-    .join('');
+  const address = escape(listingAddress(result));
 
   return `<article class="scan-result" id="listing-${index + 1}" aria-labelledby="domain-${index + 1}">
     <h2 id="domain-${index + 1}">${escape(result.domain)}</h2>
-    <div class="next-step" data-tone="${next.tone}">
-      <div><h3>${next.title}</h3><p>${next.detail}</p></div>
-      ${next.action}
+    <p class="scanned-address">Checked <span>${address}</span></p>
+    <div class="next-step" data-tone="${plan.tone}">
+      <h3>${plan.title}</h3>
+      <p>${plan.detail}</p>
     </div>
-    <ul class="outcomes" aria-label="What buyers’ assistants can read">
-      ${outcome('Public listing', lander, statusText[lander])}
-      ${outcome('Asking price', price, price === 'missing' ? 'Not found · optional for inquiry-only listings' : statusText[price])}
-      ${outcome('Inquiry or offer link', contact, lander === 'missing' ? 'No listing page found' : statusText[contact])}
-    </ul>
-    <details class="evidence"><summary><span>Technical evidence</span>
-      <span class="evidence-count">${found} of ${result.checks.length} signals found${unknown ? ` · ${unknown} unverified` : ''}</span>
-    </summary><ul>${evidence}</ul></details>
+    ${plan.action}
   </article>`;
 }
 
-const sample = `<aside class="scan-sample" aria-labelledby="sample-title">
-  <div class="sample-header"><h2 id="sample-title">Example report</h2><span>Sample data</span></div>
-  <ul class="outcomes">
-    ${outcome('Public listing', 'pass', 'Found')}
-    ${outcome('Asking price', 'pass', 'Found')}
-    ${outcome('Inquiry or offer link', 'missing', 'Not found')}
-  </ul>
-  <p class="sample-action"><strong>Add an inquiry link</strong><span>Give interested buyers a way to reach you.</span></p>
+const exampleListing = `<aside class="scan-sample" aria-labelledby="sample-title">
+  <h2 id="sample-title">Try a real listing</h2>
+  <p>See what the scanner finds on the public Domains.Domains page for <strong>working.io</strong>.</p>
+  ${scanButton('Check working.io’s listing', home + '/working.io')}
 </aside>`;
 
 export function scannerPage(
@@ -144,31 +157,32 @@ export function scannerPage(
   results: Result[],
   error: string,
   maxDomains: number,
+  maxBrowserInput: number,
   invalidInput: boolean,
 ) {
   const hasReports = results.length > 0;
-  const form = `<form class="scan-form" method="post" action="/" id="listing-check">
-    <label for="domains">Domain names</label>
-    <p id="scan-hint">Up to ${maxDomains}, one per line or separated by commas. Use names without https://.</p>
-    <textarea id="domains" name="domains" rows="3" required maxlength="1300" spellcheck="false" autocapitalize="off" autocomplete="off"
+  const form = `<form class="scan-form" method="post" action="/" id="listing-check" data-scan-form>
+    <label for="domains">Domain names or listing links</label>
+    <p id="scan-hint">Enter a domain name or paste a Domains.Domains listing link. Add up to ${maxDomains}, one per line or separated by commas.</p>
+    <textarea id="domains" name="domains" rows="3" required maxlength="${maxBrowserInput}" spellcheck="false" autocapitalize="off" autocomplete="off"
       placeholder="yourdomain.com" aria-describedby="scan-hint${error ? ' scan-error' : ''}"${invalidInput ? ' aria-invalid="true"' : ''}>${escape(domains)}</textarea>
     ${error ? `<p class="error" id="scan-error" role="alert" tabindex="-1" autofocus>${escape(error)}</p>` : ''}
     <div class="form-actions">
-      <button type="submit"><span data-scan-label>${hasReports ? 'Run scan again' : 'Check listings'}</span> <span aria-hidden="true">→</span></button>
-      <span id="scan-progress" role="status"></span>
+      <button type="submit"><span data-scan-label>${hasReports ? 'Check again' : 'Check my listing'}</span> <span aria-hidden="true">→</span></button>
+      <span id="scan-progress" class="scan-progress" role="status"></span>
     </div>
   </form>`;
 
   const reports = `<div class="results-header">
-    <div><h1 tabindex="-1" autofocus>Listing report</h1><p>Checked the public pages and DNS for ${results.length} ${results.length === 1 ? 'domain' : 'domains'}.</p></div>
-    <a href="#listing-check">Edit and rescan ↓</a>
+    <h1 tabindex="-1" autofocus>What buyers can do</h1>
+    <a href="#listing-check">Check another address ↓</a>
   </div>
   ${
     results.length > 1
       ? `<nav class="report-index" aria-label="Jump to a domain">${results
           .map(
             (result, index) =>
-              `<a href="#listing-${index + 1}">${escape(result.domain)}</a>`,
+              `<a href="#listing-${index + 1}">${escape(result.domain)}${result.source === 'hosted' ? ' · hosted' : ''}</a>`,
           )
           .join('')}</nav>`
       : ''
@@ -180,8 +194,8 @@ export function scannerPage(
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>${hasReports ? 'Listing report' : 'Domain listing checker'} · Domains.Domains</title>
-  <meta name="description" content="See what buyers’ assistants can find on your public domain listing and what to fix next.">
+  <title>${hasReports ? 'What buyers can do' : 'Domain listing checker'} · Domains.Domains</title>
+  <meta name="description" content="Check whether your public domain listing gives buyers a way to contact you, and see how to fix it.">
   <link rel="preload" as="font" type="font/woff2" href="${brandFontPath}" crossorigin>
   <style>${publicPageStyles}${scannerStyles}</style>
   <script src="${scannerScriptPath}" defer></script>
@@ -198,12 +212,11 @@ export function scannerPage(
         ? reports
         : `<div class="scan-grid">
       <section class="scan-intro">
-        <h1>Check your<br class="wide-break"> domain listing.</h1>
-        <p>See if a buyer’s AI can find your listing, read an asking price, and find a way to reach you.</p>
+        <h1>Can buyers reach you?</h1>
+        <p>Selling a domain? Check the page buyers see and find out what to fix so they can get in touch.</p>
         ${form}
-        <p class="scan-scope">We check each domain’s public website and DNS, including where the homepage redirects.</p>
       </section>
-      ${sample}
+      ${exampleListing}
     </div>`
     }
   </main>

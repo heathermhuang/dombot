@@ -22,6 +22,26 @@ export function scanDomain(raw: string) {
   return domain;
 }
 
+export type ListingTarget = {
+  domain: string;
+  source: 'website' | 'hosted';
+};
+
+export const hostedOrigin = 'https://domains.domains';
+
+export function listingTarget(raw: string): ListingTarget {
+  const hosted = /^https:\/\/domains\.domains\/([^/]+)\/?$/i.exec(raw);
+  return hosted
+    ? { domain: scanDomain(hosted[1]), source: 'hosted' }
+    : { domain: scanDomain(raw), source: 'website' };
+}
+
+export function listingAddress({ domain, source }: ListingTarget) {
+  return source === 'hosted'
+    ? hostedOrigin + '/' + domain
+    : 'https://' + domain;
+}
+
 export async function lookup(
   name: string,
   type: DnsType,
@@ -272,17 +292,26 @@ export function scoreReadiness(evidence: Evidence, unknown: CheckId[] = []) {
   };
 }
 
-export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
+export async function scanReadiness(
+  domain: string,
+  send: ProbeFetch = fetch,
+  source: ListingTarget['source'] = 'website',
+) {
   const dns = new Map<string, Promise<boolean>>();
   const signal = AbortSignal.timeout(8000);
-  const home = new URL('https://' + scanDomain(domain));
+  const name = scanDomain(domain);
+  const home = new URL(listingAddress({ domain: name, source }));
+  const discoveryPage = new URL(
+    source === 'hosted' ? home.pathname + '/llms.txt' : '/llms.txt',
+    home,
+  );
   const inspect = (url: URL) => readPage(url, send, signal, dns);
   const [landing, llms, txt, https, aid] = await Promise.allSettled([
     inspect(home),
-    inspect(new URL('/llms.txt', home)),
-    lookup('_mcp.' + home.hostname, 'TXT', send, signal),
-    lookup(home.hostname, 'HTTPS', send, signal),
-    lookup('_agent.' + home.hostname, 'SVCB', send, signal),
+    inspect(discoveryPage),
+    lookup('_mcp.' + name, 'TXT', send, signal),
+    lookup(name, 'HTTPS', send, signal),
+    lookup('_agent.' + name, 'SVCB', send, signal),
   ]);
   const evidence: Evidence = {};
   const unknown: CheckId[] = [];
@@ -395,5 +424,5 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
   } else {
     unknown.push('lander', 'structuredPrice', 'anonymousPrice', 'completion');
   }
-  return { domain: home.hostname, ...scoreReadiness(evidence, unknown) };
+  return { domain: name, ...scoreReadiness(evidence, unknown) };
 }
