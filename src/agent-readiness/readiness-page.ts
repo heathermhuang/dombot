@@ -171,18 +171,14 @@ function destinationList(destinations: SaleVisibility['destinations']) {
 
 function salePanel(domain: string, sale: SaleVisibility) {
   const status = sale.dns?.status ?? 'unavailable';
-  const title = sale.marketplaceCount
-    ? sale.marketplaceCount +
-      (sale.marketplaceCount === 1
-        ? ' marketplace found'
-        : ' marketplaces found')
-    : sale.destinations.length || status === 'published'
-      ? 'Public sale signal found'
-      : status === 'unavailable'
-        ? 'Sale DNS could not be checked'
-        : status === 'invalid'
-          ? 'Sale DNS record needs attention'
-          : 'No public sale signal found';
+  const active = sale.listings.filter((listing) => listing.status === 'active');
+  const other = sale.listings.filter((listing) => listing.status !== 'active');
+  const title = active.length
+    ? active.length +
+      (active.length === 1
+        ? ' active listing verified'
+        : ' active listings verified')
+    : 'No active listing verified';
   const dnsLabel = {
     published: 'Published',
     absent: 'No TXT record',
@@ -192,6 +188,26 @@ function salePanel(domain: string, sale: SaleVisibility) {
   const setup = hostedOrigin + agentReadySetupLink(domain, 'sale');
   return `<section class="report-panel sale-panel" aria-labelledby="for-sale-title">
     <header><h2 id="for-sale-title">Sale visibility</h2><p class="sale-verdict">${escape(title)}</p></header>
+    <ul class="sale-destinations buyer-listings" aria-label="Marketplace listing checks">
+      ${[...active, ...other]
+        .map((listing) => {
+          const state =
+            listing.status === 'active'
+              ? 'Active'
+              : listing.status === 'not-shown'
+                ? 'No listing shown'
+                : 'Couldn’t verify';
+          return `<li>
+          <div class="listing-check-heading"><a href="${escape(listing.url)}" rel="noreferrer">${escape(listing.marketplace)} <span aria-hidden="true">↗</span></a>
+            <span class="listing-status" data-state="${listing.status}">${state}</span></div>
+          <div class="listing-check-detail"><span>${escape(listing.detail)}</span>
+          ${listing.price ? `<strong>${escape(listing.price.currency)} ${escape(listing.price.amount)}</strong>` : ''}
+          </div>
+        </li>`;
+        })
+        .join('')}
+    </ul>
+    <h3 class="sale-signal-heading">DNS and routing signals</h3>
     <dl class="sale-dns"><div><dt>For-sale DNS</dt><dd>${dnsLabel}${sale.dns?.dns.dnssecAuthenticated ? ' · DNSSEC authenticated' : ''}</dd></div>
       <div><dt>Record checked</dt><dd><code>${escape(sale.dns?.dns.name ?? '_for-sale.' + domain)}</code></dd></div>
     </dl>
@@ -209,13 +225,13 @@ function salePanel(domain: string, sale: SaleVisibility) {
     ${
       status !== 'published' || !sale.destinations.length
         ? `<div class="sale-next">
-      <h3>${sale.destinations.length ? 'Make your sale link discoverable' : status === 'published' ? 'Add a way for buyers to reach you' : 'Selling this domain?'}</h3>
+      <h3>${active.length || sale.destinations.length ? 'Make your sale link discoverable' : status === 'published' ? 'Add a way for buyers to reach you' : 'Selling this domain?'}</h3>
       <p>Open or create a Sales page, then build the For-sale DNS record for your domain.</p>
       <a class="cta sale-action" href="${escape(setup)}">Set up in Domains.Domains <span aria-hidden="true">→</span></a>
     </div>`
         : ''
     }
-    <p class="sale-scope">Based on public DNS, the homepage redirect and the Domains.Domains catalog. A marketplace may list the domain without a public signal here.</p>
+    <p class="sale-scope">Active listings reflect public buyer offers or a published Domains.Domains listing. DNS and routing signals show where a domain points. Other marketplaces and offer formats may be unavailable to this check.</p>
   </section>`;
 }
 
@@ -359,6 +375,13 @@ main,.public-header,.public-footer{max-width:1080px}
 .sale-panel header{background:var(--subtle)}
 .sale-panel header h2{font-size:14px;font-weight:690;letter-spacing:0}
 .sale-panel header .sale-verdict{font-size:clamp(22px,2.6vw,30px);font-weight:740;letter-spacing:-.042em;color:var(--ink);line-height:1.13;margin-top:5px}
+.sale-signal-heading{margin:0;padding:11px clamp(14px,2.5vw,21px) 0;border-top:1px solid var(--line);font-size:14px;font-weight:710}
+.listing-check-heading,.listing-check-detail{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 10px}
+.listing-check-heading>a{font-size:15px;font-weight:710}
+.listing-status,.listing-check-detail{font-size:13px;color:var(--muted)}
+.listing-status[data-state=active]{color:var(--accent);font-weight:700}
+.listing-check-detail{margin-top:3px}
+.listing-check-detail strong{color:var(--ink);font-variant-numeric:tabular-nums}
 .sale-dns,.sale-prices{margin:0;padding:12px clamp(14px,2.5vw,21px);font-size:13px;line-height:1.4}
 .sale-dns>div,.sale-prices>div{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 10px}
 .sale-dns>div+div,.sale-prices>div+div{margin-top:8px}

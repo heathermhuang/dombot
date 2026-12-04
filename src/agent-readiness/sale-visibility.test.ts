@@ -76,7 +76,8 @@ describe('sale visibility within the readiness report', () => {
     );
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain('3 marketplaces found');
+    expect(html).toContain('No active listing verified');
+    expect(html).toContain('DNS and routing signals');
     expect(html.match(/<strong>Afternic<\/strong>/g)).toHaveLength(1);
     expect(html.match(/<strong>Sedo<\/strong>/g)).toHaveLength(1);
     expect(html).toContain('DNSSEC authenticated');
@@ -88,9 +89,9 @@ describe('sale visibility within the readiness report', () => {
     expect(html).toContain('www.' + domain + ' → forsale.afternic.com');
     expect(html).toContain('The homepage redirects to a different site.');
     expect(html).not.toContain('Check For-sale DNS ↗');
-    expect(
-      send.mock.calls.map(([input]) => new URL(String(input)).hostname),
-    ).not.toContain('sedo.com');
+    expect(send.mock.calls.map(([input]) => String(input))).not.toContain(
+      'https://sedo.com/parking/' + domain,
+    );
   });
 
   it('labels unavailable DNS separately and keeps a verified hosted listing visible', async () => {
@@ -99,16 +100,16 @@ describe('sale visibility within the readiness report', () => {
       null,
     );
     expect(visibility.dns?.status).toBe('unavailable');
-    expect(visibility.destinations).toContainEqual(
-      expect.objectContaining({
-        title: 'Domains.Domains',
-        source: 'Published listing',
-      }),
+    expect(visibility.destinations).not.toContainEqual(
+      expect.objectContaining({ title: 'Domains.Domains' }),
     );
-    expect(visibility.prices).toEqual([
+    expect(visibility.listings).toEqual([
       {
-        amount: { amount: '8250', currency: 'USD' },
-        source: 'Domains.Domains listing',
+        marketplace: 'Domains.Domains',
+        url: 'https://domains.domains/' + domain,
+        status: 'active',
+        detail: 'Catalog listing is published',
+        price: { amount: '8250', currency: 'USD' },
       },
     ]);
   });

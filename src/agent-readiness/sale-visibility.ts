@@ -1,6 +1,10 @@
 import { hostedOrigin, lookup, scanDomain, type ProbeFetch } from './scan';
 import { hostedListing } from './sale-page';
 import {
+  isSpaceshipSaleNameserver,
+  type MarketplaceListing,
+} from './marketplace-listings';
+import {
   readSaleSignal,
   type AskingPrice,
   type SaleSignal,
@@ -17,6 +21,7 @@ const marketplaces = [
 ] as const;
 
 function marketplace(host: string) {
+  if (isSpaceshipSaleNameserver(host)) return 'Spaceship';
   return marketplaces.find(([, domains]) =>
     domains.some((domain) => host === domain || host.endsWith('.' + domain)),
   )?.[0];
@@ -24,12 +29,7 @@ function marketplace(host: string) {
 
 type Destination = {
   title: string;
-  source:
-    | 'For-sale DNS'
-    | 'Homepage redirect'
-    | 'DNS alias'
-    | 'Nameservers'
-    | 'Published listing';
+  source: 'For-sale DNS' | 'Homepage redirect' | 'DNS alias' | 'Nameservers';
   address: string;
   href?: string;
   marketplace?: string;
@@ -106,13 +106,14 @@ export type SaleVisibility = {
   dns: SaleSignal | null;
   destinations: Destination[];
   prices: { amount: AskingPrice; source: string }[];
-  marketplaceCount: number;
+  listings: MarketplaceListing[];
 };
 
 export function saleVisibility(
   { dns, hosted, aliases }: Awaited<ReturnType<typeof readSaleVisibility>>,
   redirect: URL | null,
   nameservers: string[] | null = null,
+  marketplaceListings: MarketplaceListing[] = [],
 ): SaleVisibility {
   const destinations = new Map<string, Destination>();
   const add = (item: Destination | null) => {
@@ -151,28 +152,28 @@ export function saleVisibility(
         marketplace: market,
       });
   }
-  if (hosted)
-    add({
-      title: 'Domains.Domains',
-      source: 'Published listing',
-      address: hosted.address,
-      href: hosted.address,
-    });
-  const entries = [...destinations.values()];
   return {
     dns,
-    destinations: entries,
-    prices: [
-      ...(dns?.prices ?? []).map((amount) => ({
-        amount,
-        source: 'For-sale DNS',
-      })),
-      ...(hosted?.price
-        ? [{ amount: hosted.price, source: 'Domains.Domains listing' }]
+    destinations: [...destinations.values()],
+    prices: (dns?.prices ?? []).map((amount) => ({
+      amount,
+      source: 'For-sale DNS',
+    })),
+    listings: [
+      ...marketplaceListings,
+      ...(hosted
+        ? [
+            {
+              marketplace: 'Domains.Domains' as const,
+              url: hosted.address,
+              status: 'active' as const,
+              detail: hosted.priceNeedsReview
+                ? 'Published listing · price awaiting review'
+                : 'Catalog listing is published',
+              ...(hosted.price ? { price: hosted.price } : {}),
+            },
+          ]
         : []),
     ],
-    marketplaceCount: new Set(
-      entries.flatMap((item) => (item.marketplace ? [item.marketplace] : [])),
-    ).size,
   };
 }

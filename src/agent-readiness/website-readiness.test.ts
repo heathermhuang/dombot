@@ -176,7 +176,7 @@ describe('public website readiness', () => {
     expect(html.match(/>Copy this fix<\/button>/g)).toHaveLength(2);
     expect(html).toContain('aria-label="Evidence"');
     expect(html).toContain('HTTP 404');
-    expect(html).toContain('No public sale signal found');
+    expect(html).toContain('No active listing verified');
     expect(html).toContain(
       '/account/setup/agent-ready?domain=' + domain + '&amp;task=sale',
     );
