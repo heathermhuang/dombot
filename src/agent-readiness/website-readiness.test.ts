@@ -158,8 +158,36 @@ describe('public website readiness', () => {
     expect(html).toContain('Is your domain agent-ready?');
     expect(html).toContain('Needs attention');
     expect(html).toContain('Put your key information in the page response');
+    expect(html).toContain('<section class="ready-checks"');
+    expect(html).not.toContain('See what we checked');
+    for (const check of [
+      'Open the homepage',
+      'Read the homepage',
+      'Allow AI search crawlers',
+      'Find other pages',
+    ])
+      expect(html).toContain('<strong>' + check + '</strong>');
+    expect(html).toContain('Continue in Domains.Domains');
+    expect(html).toContain(
+      'href="https://domains.domains/account/setup/add-domain"',
+    );
     expect(html).toContain('Copy instructions');
     expect(html).not.toContain('seller');
     expect(http.headers.get('X-Robots-Tag')).toContain('noindex');
+  });
+  it('offers a sitemap builder as the product action for a discovery gap', async () => {
+    vi.stubGlobal('fetch', site());
+    const http = await scanner.fetch(
+      new Request(scanOrigin + '/?domain=' + domain),
+      {
+        SCAN_LIMIT: { limit: async () => ({ success: true }) },
+      },
+    );
+    const html = await http.text();
+    expect(html).toContain('Build a sitemap in Domains.Domains');
+    expect(html).toContain('href="#sitemap-builder"');
+    expect(html).toContain('action="/readiness/sitemap"');
+    expect(html).toContain('Download sitemap.xml');
+    expect(html).toContain('<section class="ready-checks"');
   });
 });
