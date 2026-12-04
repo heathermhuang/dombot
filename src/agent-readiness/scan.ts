@@ -130,7 +130,7 @@ async function readPage(
     accept?: string;
     allowRedirect?: (url: URL) => boolean;
     stoppedRedirect?: (url: URL) => void;
-    observe: (response: Response, url: URL) => void;
+    observe?: (response: Response, url: URL) => void;
   },
 ): Promise<Page | null> {
   let url = initial;
@@ -167,20 +167,21 @@ async function readPage(
       await response.body?.cancel();
       const target = new URL(location, url);
       if (options?.allowRedirect && !options.allowRedirect(target)) {
-        options.observe(response, url);
+        options.observe?.(response, url);
         options.stoppedRedirect?.(target);
         return null;
       }
       url = target;
       continue;
     }
-    options?.observe(response, url);
+    options?.observe?.(response, url);
     const type = response.headers.get('Content-Type') ?? '';
     const conventional =
       /^(?:text\/(?:html|plain|markdown)|application\/(?:json|[^;]+\+json))(?:;|$)/i.test(
         type,
       );
-    const xml = options && /^(?:application|text)\/xml(?:;|$)/i.test(type);
+    const xml =
+      options?.observe && /^(?:application|text)\/xml(?:;|$)/i.test(type);
     if (!response.ok || (!conventional && !xml)) {
       await response.body?.cancel();
       return null;
@@ -363,7 +364,9 @@ export function listingPageProbe(send: ProbeFetch = fetch) {
   const pages = new Map<string, Promise<BuyerPage>>();
   async function inspect(address: string): Promise<BuyerPage> {
     try {
-      const page = await readPage(new URL(address), send, signal, dns);
+      const page = await readPage(new URL(address), send, signal, dns, {
+        accept: 'text/html',
+      });
       if (page && /^text\/html(?:;|$)/i.test(page.type))
         return { address, finalAddress: page.url.href, ...pageFacts(page) };
     } catch {

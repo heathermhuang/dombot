@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mcpDiscoveryUrl, scanDomain, scanReadiness } from './scan';
+import {
+  listingPageProbe,
+  mcpDiscoveryUrl,
+  scanDomain,
+  scanReadiness,
+} from './scan';
 import scanner from './worker';
 
 const origin = 'https://scan.domains.domains';
@@ -38,6 +43,40 @@ function mockPublicSite() {
 }
 
 describe('public portfolio scanner', () => {
+  it('requests browser HTML when confirming a seller inquiry route', async () => {
+    const address = `https://${website}/`;
+    const send = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'cloudflare-dns.com') {
+        return dns(
+          url.searchParams.get('type') === 'A'
+            ? [{ type: 1, data: '8.8.4.4' }]
+            : [],
+        );
+      }
+      if (new Headers(init?.headers).get('Accept')?.includes('text/markdown')) {
+        return new Response('# Domain for sale', {
+          headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+        });
+      }
+      return new Response(
+        '<title>Domain inquiries</title><form action="/inquiries"></form>',
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    });
+
+    expect(await listingPageProbe(send)(address)).toMatchObject({
+      finalAddress: address,
+      action: true,
+      offer: true,
+      price: null,
+    });
+    expect(send).toHaveBeenCalledWith(
+      address,
+      expect.objectContaining({ headers: { Accept: 'text/html' } }),
+    );
+  });
+
   it('publishes one readiness search on the public home page', async () => {
     const limiter = { limit: vi.fn(async () => ({ success: true })) };
     for (const path of ['/verify']) {
