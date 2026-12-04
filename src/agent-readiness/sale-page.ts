@@ -1,7 +1,12 @@
 import { publicPageStyles } from '../shared/public-page-style';
 import { salesEscape as escape } from '../shared/render-sales-lander';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
-import { hostedOrigin, listingPageProbe, type BuyerPage } from './scan';
+import {
+  hostedOrigin,
+  listingPageProbe,
+  type BuyerPage,
+  type ProbeFetch,
+} from './scan';
 import { scannerScriptPath } from './page';
 import {
   listingUrl,
@@ -26,10 +31,11 @@ type Screen = {
 };
 export async function hostedListing(
   domain: string,
+  send: ProbeFetch = fetch,
 ): Promise<HostedListing | null> {
   try {
     const address = hostedOrigin + '/' + domain;
-    const response = await fetch(
+    const response = await send(
       hostedOrigin + '/api/agent/listings/' + domain,
       {
         redirect: 'manual',

@@ -8,6 +8,43 @@ import {
 import type { SitemapVerification } from '../agent-readiness/sitemap';
 import { page } from './views';
 
+export const saleSetupScriptPath = '/account/setup/agent-ready/sale.js';
+export const saleSetupScript = `
+const setup = document.querySelector('[data-sale-setup]');
+if (setup) {
+  const button = setup.querySelector('button');
+  const status = setup.querySelector('[role=status]');
+  button.disabled = false;
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    status.textContent = 'Opening your Sales editor…';
+    try {
+      const response = await fetch(setup.dataset.endpoint, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domains: [setup.dataset.domain] }),
+      });
+      const result = await response.json();
+      if (result.code === 'NOT_IN_INVENTORY') {
+        status.textContent = 'Add this domain to your portfolio, then try again.';
+        return;
+      }
+      const listing = result.items?.[0]?.draft;
+      if (!response.ok || listing?.domain !== setup.dataset.domain ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(listing?.id ?? '')) {
+        throw new Error('Could not open the Sales editor');
+      }
+      window.location.assign(setup.dataset.portfolio + '/#/sales/listings/' + listing.id);
+    } catch {
+      status.textContent = 'The Sales editor could not be opened. Try again or open Sales pages.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+`;
+
 const paths: Record<
   Exclude<ReadinessTask, 'add'>,
   { heading: string; guidance: string }
@@ -31,6 +68,11 @@ const paths: Record<
     heading: 'Build your sitemap',
     guidance:
       'List your important public pages. Publish the file as /sitemap.xml with your website host, then verify that the live file includes those pages.',
+  },
+  sale: {
+    heading: 'Make your sale listing discoverable',
+    guidance:
+      'Open your Sales editor for this domain. If you don’t have a Sales page yet, Domains.Domains creates a private draft for you to review.',
   },
   connect: {
     heading: 'Connect your portfolio to agents',
@@ -108,8 +150,19 @@ export function agentReadySetupPage(
   const portfolio = '/w/' + encodeURIComponent(workspace);
   const add = agentReadySetupLink(domain, 'add');
   const action =
-    task === 'discovery'
-      ? `${sitemapResult(sitemapUrl, setup)}
+    task === 'sale'
+      ? `<section class="sale-setup-guide" data-sale-setup data-domain="${e(domain)}" data-portfolio="${portfolio}" data-endpoint="${portfolio}/sales/listings">
+        <button type="button" disabled>Open or create Sales draft</button>
+        <p role="status"></p>
+        <ol>
+          <li>Review the page and publish it with a way for buyers to contact you.</li>
+          <li>In the editor, open <strong>Build a for-sale DNS record</strong> and copy the TXT value.</li>
+          <li>At your DNS provider, add that value at <code>_for-sale.${e(domain)}</code>. Run the readiness check again to verify it.</li>
+        </ol>
+        <div class="setup-links"><a href="${e(add)}">Add this domain to my portfolio</a><a href="${portfolio}/#/sales/listings">Open Sales pages</a></div>
+      </section><script src="${saleSetupScriptPath}" defer></script>`
+      : task === 'discovery'
+        ? `${sitemapResult(sitemapUrl, setup)}
         <form method="post" action="${agentReadySitemapPath}">
           ${
             managed
@@ -124,19 +177,20 @@ export function agentReadySetupPage(
             <button type="submit" formaction="${agentReadySitemapVerifyPath}">Verify published sitemap</button>
           </div>
         </form>`
-      : task === 'content'
-        ? `<a class="primary" href="${portfolio}/#/public-page">Open Your site</a>`
-        : task === 'connect'
-          ? '<a class="primary" href="/account/mcp">Open MCP settings</a>'
-          : task === 'domain'
-            ? `<a class="primary" href="${e(add)}">Add ${e(domain)} to my portfolio</a>`
-            : `<a class="primary" href="${portfolio}/">Open my portfolio</a>`;
+        : task === 'content'
+          ? `<a class="primary" href="${portfolio}/#/public-page">Open Your site</a>`
+          : task === 'connect'
+            ? '<a class="primary" href="/account/mcp">Open MCP settings</a>'
+            : task === 'domain'
+              ? `<a class="primary" href="${e(add)}">Add ${e(domain)} to my portfolio</a>`
+              : `<a class="primary" href="${portfolio}/">Open my portfolio</a>`;
   return page(
     'Agent readiness setup',
     `<style>
     .readiness-setup{max-width:680px;margin:38px auto 65px}.readiness-setup h1{margin:4px 0 10px}.readiness-setup p{margin:8px 0 14px}.readiness-setup textarea{display:block;width:100%;font:inherit}.readiness-setup form{margin:16px 0}.readiness-setup form button{margin-top:10px}.readiness-setup .setup-domain{color:var(--muted);font-weight:650}.readiness-setup .setup-links{display:flex;flex-wrap:wrap;gap:9px 20px;margin-top:20px}
     .readiness-setup .setup-actions{display:flex;flex-wrap:wrap;gap:0 12px}.sitemap-result{margin:20px 0;padding:15px 18px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}.sitemap-result h2{margin:0}.sitemap-result[data-result=verified]{border-color:var(--accent)}
-    </style><section class="readiness-setup"><p class="setup-domain">${e(domain)}</p><h1>${e(managed ? 'Verify your sitemap' : target.heading)}</h1><p>${e(managed ? 'Domains.Domains publishes a sitemap for your live homepage and collections. Verify that it is reachable on your domain and includes your homepage.' : target.guidance)}</p>${action}
+    .readiness-setup-sale h1{font-size:clamp(34px,5.5vw,58px)}.sale-setup-guide{margin:22px 0;padding:clamp(16px,4vw,25px);border:1px solid var(--line);border-radius:12px;background:#fff}.sale-setup-guide [role=status]:empty{display:none}.sale-setup-guide ol{margin:16px 0 0;padding-left:24px}.sale-setup-guide li{padding:3px 0}.sale-setup-guide code{overflow-wrap:anywhere}.sale-setup-guide .setup-links{margin-top:14px}
+    </style><section class="readiness-setup${task === 'sale' ? ' readiness-setup-sale' : ''}"><p class="setup-domain">${e(domain)}</p><h1>${e(managed ? 'Verify your sitemap' : target.heading)}</h1><p>${e(managed ? 'Domains.Domains publishes a sitemap for your live homepage and collections. Verify that it is reachable on your domain and includes your homepage.' : target.guidance)}</p>${action}
     <div class="setup-links">${managed ? `<a href="${portfolio}/#/public-page">Open Your site</a>` : `<a href="${portfolio}/">My portfolio</a>`}<a href="${e(back)}">Run the full readiness check ↗</a></div></section>`,
   );
 }
