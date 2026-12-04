@@ -19,7 +19,7 @@ export const scannerScript = `
 for (const form of document.querySelectorAll('[data-scan-form]')) {
   const progress = form.querySelector('[role=status]');
   form.addEventListener('submit', (event) => {
-    progress.textContent = 'Checking the public page…';
+    progress.textContent = 'Checking public information…';
     const label = event.submitter?.querySelector('[data-scan-label]');
     if (label) {
       label.dataset.scanLabel = label.textContent;
@@ -36,6 +36,19 @@ for (const form of document.querySelectorAll('[data-scan-form]')) {
       control.disabled = false;
       const label = control.querySelector('[data-scan-label]');
       if (label?.dataset.scanLabel) label.textContent = label.dataset.scanLabel;
+    }
+  });
+}
+for (const button of document.querySelectorAll('[data-copy]')) {
+  button.addEventListener('click', async () => {
+    const field = document.getElementById(button.dataset.copy);
+    const status = button.parentElement.querySelector('[data-copy-status]');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = 'TXT value copied.';
+    } catch {
+      field.select();
+      status.textContent = 'TXT value selected. Use your copy shortcut.';
     }
   });
 }
@@ -221,7 +234,7 @@ export function scannerPage(
     }
   </main>
   <footer class="public-footer">
-    <nav aria-label="More from Domains.Domains"><a href="${manageListings}">Manage my listings</a><a href="${home}/connect-agent">Buyer catalog</a><a href="${home}/source">Source · AGPL</a></nav>
+    <nav aria-label="More from Domains.Domains"><a href="/">Check sale status</a><a href="${manageListings}">Manage my listings</a><a href="${home}/connect-agent">Buyer catalog</a><a href="${home}/source">Source · AGPL</a></nav>
     <p class="attribution">domains.domains is a hosted, multi-tenant version of <a href="https://github.com/aoxborrow/dombot">aoxborrow/dombot</a>.</p>
   </footer>
 </body>
