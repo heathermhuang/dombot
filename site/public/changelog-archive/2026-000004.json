@@ -274,6 +274,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-294",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Show per-check evidence and scoped readiness fixes",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #294 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #294",
+          "url": "https://github.com/heathermhuang/dombot/pull/294"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
