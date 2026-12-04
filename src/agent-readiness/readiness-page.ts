@@ -122,7 +122,7 @@ function report(result: Result) {
               group,
               index,
             ) => `<section class="report-panel" aria-labelledby="evidence-${index}">
-          <header><h2 id="evidence-${index}">${escape(group.title)}</h2>${group.title === 'Agent services' ? '<p>Public descriptors tell agents where to start. They do not establish tool access.</p>' : ''}</header>
+          <header><h2 id="evidence-${index}">${escape(group.title)}</h2>${group.title === 'Agent services' ? '<p>Public descriptors tell agents where to start. Tool access depends on the service’s permissions.</p>' : ''}</header>
           <dl class="observations">${group.observations.map((row) => `<div><dt>${escape(row.label)}</dt><dd>${escape(row.value)}${row.detail ? `<span>${escape(row.detail)}</span>` : ''}</dd></div>`).join('')}</dl>
         </section>`,
           )
