@@ -175,6 +175,35 @@ describe('public sale scanner', () => {
     ).toBe(false);
   });
 
+  it('checks the advertised destination while the domain homepage is still loading', async () => {
+    const homepage = Promise.withResolvers<Response>();
+    const fixture = reportFixture(false);
+    const send = vi.fn<typeof fetch>(async (input) =>
+      String(input) === 'https://' + domain + '/'
+        ? homepage.promise
+        : fixture(input),
+    );
+    vi.stubGlobal('fetch', send);
+    const report = worker.fetch(
+      new Request(origin + '/?domain=' + domain),
+      env,
+    );
+    try {
+      await vi.waitFor(
+        () =>
+          expect(
+            send.mock.calls.some(
+              ([input]) => String(input) === 'https://seller.example.com/old',
+            ),
+          ).toBe(true),
+        { timeout: 1000 },
+      );
+    } finally {
+      homepage.resolve(new Response(null, { status: 404 }));
+      await report;
+    }
+  });
+
   it('prioritizes inconsistent asking prices and preserves the source of each', async () => {
     vi.stubGlobal('fetch', reportFixture(true));
     const response = await worker.fetch(

@@ -70,16 +70,20 @@ export async function hostedListing(
 
 export async function readDomainReport(domain: string) {
   const inspect = listingPageProbe();
-  const [dns, hosted, home, hostedPage] = await Promise.all([
-    readSaleSignal(domain),
+  const saleSignal = readSaleSignal(domain);
+  const advertised = saleSignal.then((dns) => {
+    const link = dns.contacts.find((contact) =>
+      contact.uri.startsWith('https://'),
+    );
+    return link ? inspect(link.uri) : null;
+  });
+  const [dns, hosted, home, hostedPage, advertisedPage] = await Promise.all([
+    saleSignal,
     hostedListing(domain),
     inspect('https://' + domain),
     inspect(hostedOrigin + '/' + domain),
+    advertised,
   ]);
-  const advertised = dns.contacts.find((contact) =>
-    contact.uri.startsWith('https://'),
-  );
-  const advertisedPage = advertised ? await inspect(advertised.uri) : null;
   const prices = [
     ...dns.prices.map((price) => ({ ...price, source: 'Public DNS' })),
     ...(hosted?.price
