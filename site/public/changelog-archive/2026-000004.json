@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-c30f21ef98c2013bcb5fc702d4c61a7df139b97a-79",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Group marketplaces and keep sale setup visible on phones",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/c30f21ef98c2013bcb5fc702d4c61a7df139b97a"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-281",
       "date": "2026-12-04",
       "layer": "saas",
@@ -286,6 +302,22 @@
         {
           "label": "Change #294",
           "url": "https://github.com/heathermhuang/dombot/pull/294"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-295",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Show sale destinations in the readiness report",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #295 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #295",
+          "url": "https://github.com/heathermhuang/dombot/pull/295"
         }
       ]
     },
