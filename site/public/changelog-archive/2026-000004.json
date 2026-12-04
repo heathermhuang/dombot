@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-051b78a2ecb12bd6786451556826bbfd11734f82-75",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Route A2A through the public catalog API (#283)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/051b78a2ecb12bd6786451556826bbfd11734f82"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-2f61d52dcba994761a39f30875dad5f1fa9d6d82-74",
       "date": "2026-12-04",
       "layer": "saas",
@@ -62,6 +78,22 @@
         {
           "label": "Change #283",
           "url": "https://github.com/heathermhuang/dombot/pull/283"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-284",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Guide sellers to a working listing",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #284 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #284",
+          "url": "https://github.com/heathermhuang/dombot/pull/284"
         }
       ]
     },
