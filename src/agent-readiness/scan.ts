@@ -197,18 +197,20 @@ function objects(input: unknown, depth = 0): Record<string, unknown>[] {
     ].flatMap((key) => objects(item[key], depth + 1)),
   ];
 }
-function structuredPrice(input: unknown) {
-  return objects(input).some((item) => {
+function structuredAskingPrice(input: unknown) {
+  for (const item of objects(input)) {
     const amount = item.price ?? item.amount;
     const currency = item.priceCurrency ?? item.currency;
-    return (
+    if (
       (typeof amount === 'string' || typeof amount === 'number') &&
       /^\d{1,16}(?:\.\d{1,8})?$/.test(String(amount)) &&
       Number(amount) > 0 &&
       typeof currency === 'string' &&
       /^[A-Z]{3}$/.test(currency)
-    );
-  });
+    )
+      return { amount: String(amount), currency };
+  }
+  return null;
 }
 function parseJson(value: string): unknown {
   try {
@@ -245,6 +247,83 @@ function pricingUrl(page: Page): URL | null {
     return null;
   }
 }
+
+function pageFacts(page: Page) {
+  const payloads = [
+    ...page.text.matchAll(
+      /<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi,
+    ),
+  ]
+    .filter(
+      (match) =>
+        attr('<script ' + match[1], 'type').toLowerCase() ===
+        'application/ld+json',
+    )
+    .map((match) => parseJson(match[2]));
+  const structuredSale = payloads
+    .flatMap((data) => objects(data))
+    .some(
+      (item) => item.additionalType === 'DomainName' && item.forSale === true,
+    );
+  const markup = page.text
+    .replace(
+      /<(script|style|template)\b[^>]*>[\s\S]*?<\/\1(?=[\s/>])[^>]*>/gi,
+      ' ',
+    )
+    .replace(/<!--[^]*?-->/g, ' ');
+  const visible = markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  const offer =
+    structuredSale ||
+    /(?:domain (?:name )?(?:is )?for sale|buy this domain|domain inquiries|make an offer on this domain)/i.test(
+      visible,
+    );
+  const action =
+    /<(?:form|a)\b[^>]*(?:action|href)\s*=\s*["'][^"']*(?:\/inquiries|\/offers|\/checkout|\/provider|\/broker)(?:[/?#"']|$)/i.test(
+      markup,
+    );
+  const price = offer
+    ? (payloads.map(structuredAskingPrice).find((amount) => amount !== null) ??
+      null)
+    : null;
+  return { offer, action, price };
+}
+
+export function listingPageProbe(send: ProbeFetch = fetch) {
+  const dns = new Map<string, Promise<boolean>>();
+  const signal = AbortSignal.timeout(7000);
+  const pages = new Map<string, Promise<BuyerPage>>();
+  async function inspect(address: string): Promise<BuyerPage> {
+    try {
+      const page = await readPage(new URL(address), send, signal, dns);
+      if (page && /^text\/html(?:;|$)/i.test(page.type))
+        return { address, finalAddress: page.url.href, ...pageFacts(page) };
+    } catch {
+      // Unreachable pages don't establish whether the domain is for sale.
+    }
+    return {
+      address,
+      finalAddress: null,
+      offer: false,
+      action: false,
+      price: null,
+    };
+  }
+  return (address: string) => {
+    const url = new URL(address).href;
+    let pending = pages.get(url);
+    if (!pending) {
+      pending = inspect(url);
+      pages.set(url, pending);
+    }
+    return pending;
+  };
+}
+
+export type BuyerPage = ReturnType<typeof pageFacts> & {
+  address: string;
+  finalAddress: string | null;
+};
 
 export const readinessChecks = [
   {
@@ -380,46 +459,14 @@ export async function scanReadiness(
   if (!evidence.llms && llms.status === 'rejected') unknown.push('llms');
 
   if (page) {
-    const payloads = [
-      ...page.text.matchAll(
-        /<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi,
-      ),
-    ]
-      .filter(
-        (match) =>
-          attr('<script ' + match[1], 'type').toLowerCase() ===
-          'application/ld+json',
-      )
-      .map((match) => parseJson(match[2]));
-    const structuredSale = payloads
-      .flatMap((data) => objects(data))
-      .some(
-        (item) => item.additionalType === 'DomainName' && item.forSale === true,
-      );
-    const visible = page.text
-      .replace(
-        /<(script|style|template)\b[^>]*>[\s\S]*?<\/\1(?=[\s/>])[^>]*>/gi,
-        ' ',
-      )
-      .replace(/<!--[^]*?-->|<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ');
-    if (
-      structuredSale ||
-      /(?:domain (?:name )?(?:is )?for sale|buy this domain|domain inquiries|make an offer on this domain)/i.test(
-        visible,
-      )
-    )
+    const landingFacts = pageFacts(page);
+    if (landingFacts.offer)
       evidence.lander =
         'The public landing page advertises a domain transaction.';
-    if (evidence.lander && payloads.some(structuredPrice))
+    if (landingFacts.price)
       evidence.structuredPrice =
         'The lander publishes a structured asking amount and currency.';
-    if (
-      evidence.lander &&
-      /<(?:form|a)\b[^>]*(?:action|href)\s*=\s*["'][^"']*(?:\/inquiries|\/offers|\/checkout|\/provider|\/broker)(?:[/?#"']|$)/i.test(
-        page.text,
-      )
-    )
+    if (landingFacts.offer && landingFacts.action)
       evidence.completion =
         'The lander advertises a transaction or inquiry route.';
     const endpoint = pricingUrl(page);
@@ -429,7 +476,7 @@ export async function scanReadiness(
         if (
           result &&
           /^application\/(?:[^;]+\+)?json/i.test(result.type) &&
-          structuredPrice(parseJson(result.text))
+          structuredAskingPrice(parseJson(result.text))
         ) {
           evidence.anonymousPrice =
             'The advertised JSON endpoint returned a price without credentials.';

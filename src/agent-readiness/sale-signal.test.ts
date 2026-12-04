@@ -118,75 +118,99 @@ describe('RFC 10023 lookup', () => {
 });
 
 describe('public sale scanner', () => {
-  it('shows the DNS and hosted prices separately and reports conflicting values', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>(async (input) => {
-        const url = new URL(String(input));
-        if (url.hostname === 'cloudflare-dns.com')
+  function reportFixture(withPriceConflict: boolean) {
+    return vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'cloudflare-dns.com') {
+        if (url.searchParams.get('type') === 'A')
+          return Response.json({
+            Status: 0,
+            Answer: [{ type: 1, data: '8.8.4.4' }],
+          });
+        if (url.searchParams.get('name') === name)
           return result([
-            '"v=FORSALE1;furi=https://domains.domains/test.example.com"',
-            '"v=FORSALE1;fval=USD1200"',
+            '"v=FORSALE1;furi=https://seller.example.com/old"',
+            ...(withPriceConflict ? ['"v=FORSALE1;fval=USD1200"'] : []),
           ]);
-        expect(url.href).toBe(
-          'https://domains.domains/api/agent/listings/' + domain,
-        );
+        return Response.json({ Status: 0, Answer: [] });
+      }
+      if (url.href === 'https://domains.domains/api/agent/listings/' + domain)
         return Response.json({
           domain,
           forSale: true,
           availability: 'published',
           urls: { listing: 'https://domains.domains/' + domain },
           askingPrice: { currency: 'USD', amount: '1600' },
+          route: { type: 'broker-brief' },
         });
-      }),
-    );
+      if (url.href === 'https://domains.domains/' + domain)
+        return new Response(
+          '<h1>Domain inquiries</h1><form action="/inquiries"></form>',
+          {
+            headers: { 'Content-Type': 'text/html' },
+          },
+        );
+      return new Response(null, { status: 404 });
+    });
+  }
+
+  it('explains that a working hosted listing and a broken DNS destination are different', async () => {
+    const send = reportFixture(false);
+    vi.stubGlobal('fetch', send);
     const response = await worker.fetch(
       new Request(origin + '/?domain=' + domain),
       env,
     );
     const html = await response.text();
-    expect(html).toContain('Sale signal found');
-    expect(html).toContain('Asking price in public DNS · USD 1200');
-    expect(html).toContain('Asking price on Domains.Domains · USD 1600');
-    expect(html).toContain('Different asking prices are published.');
-    expect(html).toContain('Open seller page');
+    expect(html).toContain('Buyers have a page they can use');
+    expect(html).toContain('We couldn’t open the advertised page over HTTPS.');
+    expect(html).toContain('Update the seller link in DNS');
+    expect(html).toContain('v=FORSALE1;furi=https://domains.domains/' + domain);
+    expect(html).toContain('USD 1600');
+    expect(html).not.toContain('Seller verification');
+    expect(
+      send.mock.calls.some(
+        ([input]) => new URL(String(input)).pathname === '/inquiries',
+      ),
+    ).toBe(false);
+  });
+
+  it('prioritizes inconsistent asking prices and preserves the source of each', async () => {
+    vi.stubGlobal('fetch', reportFixture(true));
+    const response = await worker.fetch(
+      new Request(origin + '/?domain=' + domain),
+      env,
+    );
+    const html = await response.text();
+    expect(html).toContain('USD 1200 <span>· Public DNS</span>');
+    expect(html).toContain('USD 1600 <span>· Domains.Domains listing</span>');
+    expect(html).toContain('Make the asking prices agree');
     expect(response.headers.get('x-robots-tag')).toContain('noindex');
   });
 
-  it('prefills owner verification and checks the expected URL without fetching it', async () => {
+  it('opens the same domain report from old owner links and checks the matching record', async () => {
     const expected = 'https://domains.domains/' + domain;
-    const send = vi.fn<typeof fetch>(async () =>
-      result([
-        '"v=FORSALE1;furi=https://example.com/sale"',
-        '"v=FORSALE1;furi=' + expected + '"',
-        '"v=FORSALE1;fval=USD200"',
-      ]),
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input));
+        if (url.searchParams.get('name') === name)
+          return result(['"v=FORSALE1;furi=' + expected + '"']);
+        return new Response(null, { status: 404 });
+      }),
     );
-    vi.stubGlobal('fetch', send);
-    const landing = await worker.fetch(
+    const alias = await worker.fetch(
       new Request(origin + '/verify?domain=' + domain),
       env,
     );
-    expect(await landing.text()).toContain('v=FORSALE1;furi=' + expected);
-    expect(send).not.toHaveBeenCalled();
-    const request = (listing: string) =>
-      new Request(origin + '/verify', {
-        method: 'POST',
-        headers: { Origin: origin },
-        body: new URLSearchParams({ domain, listing }),
-      });
-    const match = await worker.fetch(request(expected), env);
-    expect(await match.text()).toContain('Record matches your listing');
-    const mismatch = await worker.fetch(
-      request('https://other.example.com/list'),
-      env,
-    );
-    expect(await mismatch.text()).toContain('Record points somewhere else');
-    expect(
-      send.mock.calls.every(
-        ([input]) => new URL(String(input)).hostname === 'cloudflare-dns.com',
-      ),
-    ).toBe(true);
+    const location = alias.headers.get('Location');
+    expect(location).toBe(origin + '/?domain=' + domain + '&owner=1#owner');
+    const response = await worker.fetch(new Request(location!), env);
+    const html = await response.text();
+    expect(html).toContain('What buyers see');
+    expect(html).toContain('What agents can read');
+    expect(html).toContain('The public DNS record matches this listing.');
+    expect(html).toContain('<details class="report-details" open>');
   });
 
   it('rate limits anonymous exact lookups and returns resolver failures as unavailable', async () => {
