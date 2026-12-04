@@ -6,7 +6,11 @@ import { readDomainReport, salePage } from './sale-page';
 import { readinessPage } from './readiness-page';
 import { readSaleVisibility, saleVisibility } from './sale-visibility';
 import { verifyMarketplaceListings } from './marketplace-listings';
-import { marketplaceBrowser } from './marketplace-browser';
+import {
+  marketplaceBrowser,
+  type MarketplaceBrowserBinding,
+  type MarketplaceBudgetDatabase,
+} from './marketplace-browser';
 import {
   downloadSitemap,
   readSitemapForm,
@@ -19,8 +23,8 @@ import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
 import { listingTarget, scanDomain, scanReadiness } from './scan';
 
 type ScanEnv = {
-  MARKET_BROWSER?: BrowserRun;
-  MARKET_BROWSER_DB?: D1Database;
+  MARKET_BROWSER?: MarketplaceBrowserBinding;
+  MARKET_BROWSER_DB?: MarketplaceBudgetDatabase;
   SCAN_LIMIT: { limit(input: { key: string }): Promise<{ success: boolean }> };
 };
 const headers = {

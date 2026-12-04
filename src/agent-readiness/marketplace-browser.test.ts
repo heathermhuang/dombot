@@ -9,7 +9,10 @@ import {
   it,
   vi,
 } from 'vitest';
-import { marketplaceBrowser } from './marketplace-browser';
+import {
+  marketplaceBrowser,
+  type MarketplaceScrapeOptions,
+} from './marketplace-browser';
 import { verifyMarketplaceListings } from './marketplace-listings';
 
 const domain = 'transac.si';
@@ -19,7 +22,7 @@ const ddl = readFileSync(
   'utf8',
 );
 let miniflare: Miniflare;
-let database: D1Database;
+let database: Awaited<ReturnType<Miniflare['getD1Database']>>;
 
 beforeAll(async () => {
   miniflare = new Miniflare(
@@ -42,12 +45,12 @@ beforeEach(async () => {
 
 const browserFixture = (head = domain, checkout = domain, shown = true) => {
   const quickAction = vi.fn(
-    async (action: string, options: BrowserRunScrapeOptions) => {
+    async (action: string, options: MarketplaceScrapeOptions) => {
       expect(action).toBe('scrape');
       expect(options.allowRequestPattern?.length).toBeGreaterThan(0);
       expect(options).not.toHaveProperty('cookies');
       expect(options).not.toHaveProperty('authenticate');
-      const isSedo = new URL(options.url!).hostname === 'sedo.com';
+      const isSedo = new URL(options.url).hostname === 'sedo.com';
       const texts = isSedo
         ? [
             JSON.stringify({

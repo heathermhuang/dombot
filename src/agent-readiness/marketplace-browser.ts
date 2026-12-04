@@ -6,6 +6,33 @@ import {
 } from './marketplace-prices';
 import type { AskingPrice } from './sale-signal';
 
+export type MarketplaceScrapeOptions = {
+  url: string;
+  allowRequestPattern: string[];
+  gotoOptions: { waitUntil: 'domcontentloaded'; timeout: number };
+  waitForSelector: { selector: string; visible: true; timeout: number };
+  actionTimeout: number;
+  waitForTimeout: number;
+  cacheTTL: number;
+  elements: { selector: string }[];
+};
+
+export type MarketplaceBrowserBinding = {
+  quickAction(
+    action: 'scrape',
+    options: MarketplaceScrapeOptions,
+  ): Promise<Response>;
+};
+
+export type MarketplaceBudgetDatabase = {
+  prepare(sql: string): {
+    bind(...values: (string | number)[]): {
+      first<T = unknown>(): Promise<T | null>;
+      run(): Promise<unknown>;
+    };
+  };
+};
+
 type BrowserMarketplace = 'GoDaddy / Afternic' | 'Sedo';
 type BrowserOffer = { price: AskingPrice; checkedAt: string };
 export type MarketplaceBrowser = (
@@ -107,8 +134,8 @@ function priceFromPage(
 }
 
 export function marketplaceBrowser(
-  browser: Pick<BrowserRun, 'quickAction'> | undefined,
-  database: D1Database | undefined,
+  browser: MarketplaceBrowserBinding | undefined,
+  database: MarketplaceBudgetDatabase | undefined,
 ): MarketplaceBrowser | undefined {
   if (!browser || !database) return undefined;
   return async (marketplace, domain) => {
