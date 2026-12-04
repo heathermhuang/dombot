@@ -4,6 +4,7 @@ import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { scannerScript, scannerScriptPath } from './page';
 import { readDomainReport, salePage } from './sale-page';
 import { readinessPage } from './readiness-page';
+import { downloadSitemap, sitemapPath } from './sitemap';
 import { checkWebsiteReadiness } from './website-readiness';
 import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
 import { listingTarget, scanDomain, scanReadiness } from './scan';
@@ -194,6 +195,7 @@ export default {
           'Content-Type': 'text/javascript; charset=utf-8',
         },
       });
+    if (url.pathname === sitemapPath) return downloadSitemap(request, headers);
     if (url.pathname === '/api/scan') return legacyApi(request, env);
     if (url.pathname === '/api/for-sale') return saleApi(request, url, env);
     if (request.method === 'GET') {
