@@ -61,6 +61,8 @@ const infrastructure = new Set([
   // Historical aggregate counters do not schedule background work.
   'sales_journey_daily',
   'sales_journey_receipts',
+  // Sellers reconcile sale DNS on demand. The retained attempts do not schedule work.
+  'sale_dns_attempts',
   'publication_dependencies',
   'publication_authority',
   'docs',
