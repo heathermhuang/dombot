@@ -2,6 +2,7 @@ import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import {
   askingPrice,
   exactDomain,
+  record,
   sedoBuyNowPrice,
 } from './marketplace-prices';
 import type { AskingPrice } from './sale-signal';
@@ -34,11 +35,13 @@ export type MarketplaceBudgetDatabase = {
 };
 
 type BrowserMarketplace = 'GoDaddy / Afternic' | 'Sedo';
-type BrowserOffer = { price: AskingPrice; checkedAt: string };
+type BrowserFinding =
+  | { status: 'active'; price: AskingPrice; checkedAt: string }
+  | { status: 'not-shown'; checkedAt: string };
 export type MarketplaceBrowser = (
   marketplace: BrowserMarketplace,
   domain: string,
-) => Promise<BrowserOffer | null>;
+) => Promise<BrowserFinding | null>;
 
 const dailyBrowserLimit = 36;
 const offerLifetimeMs = 5 * 60_000;
@@ -75,7 +78,11 @@ type Element = {
   height: number;
   attributes?: { name: string; value: string }[];
 };
-type Scrape = { result?: { selector: string; results: Element[] }[] };
+type Scrape = {
+  success?: boolean;
+  meta?: { status?: number; finalUrl?: string };
+  result?: { selector: string; results: Element[] }[];
+};
 
 function visible(data: Scrape, selector: string) {
   return data.result
@@ -86,6 +93,21 @@ function visible(data: Scrape, selector: string) {
         element.height > 0 &&
         typeof element.text === 'string',
     );
+}
+
+function sedoListingNotShown(data: Scrape, url: string) {
+  // The outer response is from Browser Run. Its navigation metadata and
+  // the rendered Sedo response together identify an exact listing miss.
+  if (
+    data.success !== true ||
+    data.meta?.status !== 404 ||
+    data.meta.finalUrl !== url
+  )
+    return false;
+  const body = visible(data, 'pre')?.text;
+  if (!body) return false;
+  const problem = record(JSON.parse(body));
+  return problem?.status === 404 && problem.detail === 'Not Found';
 }
 
 function afternicCheckoutMatches(action: Element, domain: string) {
@@ -150,6 +172,7 @@ export function marketplaceBrowser(
         .first<AskingPrice & { checked_at: number }>();
       if (cached)
         return {
+          status: 'active',
           price: { currency: cached.currency, amount: cached.amount },
           checkedAt: new Date(cached.checked_at).toISOString(),
         };
@@ -164,8 +187,9 @@ export function marketplaceBrowser(
       if (!slot) return null;
 
       const { page, origins, heading, price, action } = providers[marketplace];
+      const url = page(domain);
       const response = await browser.quickAction('scrape', {
-        url: page(domain),
+        url,
         allowRequestPattern: origins,
         gotoOptions: { waitUntil: 'domcontentloaded', timeout: 6500 },
         waitForSelector: { selector: action, visible: true, timeout: 7000 },
@@ -183,6 +207,9 @@ export function marketplaceBrowser(
       const parsed = JSON.parse(
         await readBoundedUtf8(response.body, 64 * 1024),
       ) as Scrape;
+      if (marketplace === 'Sedo' && sedoListingNotShown(parsed, url))
+        return { status: 'not-shown', checkedAt: new Date().toISOString() };
+
       const verifiedPrice = priceFromPage(parsed, marketplace, domain);
       if (!verifiedPrice) return null;
 
@@ -200,6 +227,7 @@ export function marketplaceBrowser(
         )
         .run();
       return {
+        status: 'active',
         price: verifiedPrice,
         checkedAt: new Date(checkedAt).toISOString(),
       };

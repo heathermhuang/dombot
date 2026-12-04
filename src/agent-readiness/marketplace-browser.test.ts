@@ -176,4 +176,75 @@ describe('bounded browser offer verification', () => {
       ['Sedo', 'active', 'Buyer page verified in browser'],
     ]);
   });
+
+  it.each([
+    { upstream: 404, exactUrl: true, bodyStatus: 404, expected: 'not-shown' },
+    { upstream: 503, exactUrl: true, bodyStatus: 404, expected: 'unverified' },
+    { upstream: 404, exactUrl: false, bodyStatus: 404, expected: 'unverified' },
+    { upstream: 404, exactUrl: true, bodyStatus: 503, expected: 'unverified' },
+  ])(
+    'uses only the exact Sedo listing response for a confirmed miss ($upstream, $exactUrl, $bodyStatus)',
+    async ({ upstream, exactUrl, bodyStatus, expected }) => {
+      const domain = 'ontn.com';
+      const browser = {
+        quickAction: vi.fn(
+          async (_kind: string, options: MarketplaceScrapeOptions) => {
+            const url = new URL(options.url);
+            if (url.hostname !== 'sedo.com')
+              return new Response(null, { status: 503 });
+            return Response.json({
+              success: true,
+              meta: {
+                status: upstream,
+                finalUrl: exactUrl
+                  ? url.href
+                  : 'https://sedo.com/brokerage?domain=ontn.com',
+              },
+              result: [
+                {
+                  selector: 'pre',
+                  results: [
+                    {
+                      width: 400,
+                      height: 40,
+                      text: JSON.stringify({
+                        status: bodyStatus,
+                        detail: 'Not Found',
+                      }),
+                    },
+                  ],
+                },
+              ],
+            });
+          },
+        ),
+      };
+      const send = vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(String(input));
+        if (url.hostname === 'cloudflare-dns.com')
+          return Response.json({
+            Status: 0,
+            Answer:
+              url.searchParams.get('type') === 'A'
+                ? [{ type: 1, data: '8.8.4.4' }]
+                : [],
+          });
+        return new Response(null, { status: 503 });
+      });
+      const result = await verifyMarketplaceListings(
+        domain,
+        send,
+        marketplaceBrowser(browser, database),
+      );
+      expect(
+        result.find(({ marketplace }) => marketplace === 'Sedo'),
+      ).toMatchObject({
+        status: expected,
+        detail:
+          expected === 'not-shown'
+            ? 'Sedo listing endpoint returned HTTP 404 in browser'
+            : 'The listing check returned HTTP 503',
+      });
+    },
+  );
 });
