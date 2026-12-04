@@ -176,7 +176,11 @@ describe('public website readiness', () => {
     expect(html.match(/>Copy this fix<\/button>/g)).toHaveLength(2);
     expect(html).toContain('aria-label="Evidence"');
     expect(html).toContain('HTTP 404');
-    expect(html).toContain('/listing-check?domain=' + domain);
+    expect(html).toContain('No public sale signal found');
+    expect(html).toContain(
+      '/account/setup/agent-ready?domain=' + domain + '&amp;task=sale',
+    );
+    expect(html).not.toContain('/listing-check?domain=' + domain);
     expect(html).not.toContain('seller');
     expect(http.headers.get('X-Robots-Tag')).toContain('noindex');
   });

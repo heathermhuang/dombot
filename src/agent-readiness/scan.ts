@@ -2,7 +2,7 @@ import { canonicalDomain } from '../shared/publication';
 import { isPublicIpv4 } from '../shared/proxy';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
-const types = { A: 1, AAAA: 28, TXT: 16, NS: 2, HTTPS: 65, SVCB: 64 };
+const types = { A: 1, AAAA: 28, CNAME: 5, TXT: 16, NS: 2, HTTPS: 65, SVCB: 64 };
 type DnsType = keyof typeof types;
 type DnsAnswer = { type: number; data: string; name?: string; TTL?: number };
 export type ProbeFetch = typeof fetch;

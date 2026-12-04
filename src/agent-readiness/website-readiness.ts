@@ -285,6 +285,7 @@ export async function checkWebsiteReadiness(
       domain,
       url: home.url ? publicAddress(home.url) : initial,
       checkedAt: checkedAt(),
+      homepageRedirect: home.stoppedRedirect,
       evidence: [connection],
       checks: [
         access,
@@ -488,6 +489,7 @@ export async function checkWebsiteReadiness(
     domain,
     url: publicAddress(base),
     checkedAt: checkedAt(),
+    homepageRedirect: null,
     checks: [access, readable, policy, discovery],
     evidence: [
       connection,

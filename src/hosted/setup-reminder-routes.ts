@@ -15,7 +15,11 @@ import {
 } from '../agent-readiness/sitemap';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { activePortfolioHostname } from './portfolio-domains';
-import { agentReadySetupPage } from './agent-ready-setup';
+import {
+  agentReadySetupPage,
+  saleSetupScript,
+  saleSetupScriptPath,
+} from './agent-ready-setup';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { Accounts } from './accounts';
@@ -75,6 +79,12 @@ async function verifyPublicSitemap(
 
 export function setupReminderRoutes() {
   const app = new Hono<{ Bindings: HostedEnv }>();
+  app.get(saleSetupScriptPath, (c) =>
+    c.body(saleSetupScript, 200, {
+      'Content-Type': 'text/javascript; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    }),
+  );
   app.get(agentReadySetupPath, async (c) => {
     const url = new URL(c.req.url);
     const setup = parseAgentReadySetup(url.pathname + url.search);

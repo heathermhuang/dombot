@@ -4,6 +4,7 @@ import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { scannerScript, scannerScriptPath } from './page';
 import { readDomainReport, salePage } from './sale-page';
 import { readinessPage } from './readiness-page';
+import { readSaleVisibility, saleVisibility } from './sale-visibility';
 import {
   downloadSitemap,
   readSitemapForm,
@@ -216,7 +217,15 @@ async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
   }
   if (!(await admitted(request, env)))
     return response({ domain, error: rateMessage }, 429);
-  return response({ domain, result: await checkWebsiteReadiness(domain) });
+  const [result, sale] = await Promise.all([
+    checkWebsiteReadiness(domain),
+    readSaleVisibility(domain),
+  ]);
+  return response({
+    domain,
+    result,
+    sale: saleVisibility(sale, result.homepageRedirect),
+  });
 }
 
 export default {

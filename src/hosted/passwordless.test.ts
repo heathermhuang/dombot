@@ -1617,3 +1617,32 @@ it('resumes a readiness repair in the product with the scanned domain after sign
     ).status,
   ).toBe(400);
 });
+
+it('carries the sale setup domain through login and points the draft action to the signed-in workspace', async () => {
+  const origin = 'https://domains.domains';
+  const path = '/account/setup/agent-ready?domain=example.com&task=sale';
+  const anonymous = await gateway.fetch(new Request(origin + path), env);
+  expect(anonymous.status).toBe(303);
+  const login = anonymous.headers.get('Location')!;
+  expect(new URL(login, origin).searchParams.get('next')).toBe(path);
+  const { token, user } = await owner();
+  const authenticated = (at: string) =>
+    gateway.fetch(
+      new Request(origin + at, { headers: { Cookie: cookie(token) } }),
+      env,
+    );
+  expect((await authenticated(login)).headers.get('Location')).toBe(path);
+  const setup = await authenticated(path);
+  expect(setup.status).toBe(200);
+  const html = await setup.text();
+  expect(html).toContain('data-domain="example.com"');
+  expect(html).toContain(
+    'data-endpoint="/w/' + user.workspace_id + '/sales/listings"',
+  );
+  expect(html).toContain('Open or create Sales draft');
+  expect(html).toContain('Build a for-sale DNS record');
+  expect(html).toContain('_for-sale.example.com');
+  const script = await authenticated('/account/setup/agent-ready/sale.js');
+  expect(script.status).toBe(200);
+  expect(script.headers.get('Content-Type')).toContain('text/javascript');
+});

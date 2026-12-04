@@ -8,6 +8,7 @@ const tasks = [
   'content',
   'crawlers',
   'discovery',
+  'sale',
   'connect',
   'add',
 ] as const;

@@ -5,8 +5,15 @@ import { scannerScriptPath } from './page';
 import { agentReadySetupLink, type ReadinessTask } from './setup-link';
 import type { checkWebsiteReadiness } from './website-readiness';
 
+import type { SaleVisibility } from './sale-visibility';
+
 type Result = Awaited<ReturnType<typeof checkWebsiteReadiness>>;
-type Screen = { domain: string; result?: Result; error?: string };
+type Screen = {
+  domain: string;
+  result?: Result;
+  sale?: SaleVisibility;
+  error?: string;
+};
 
 const states = {
   pass: 'Passed',
@@ -131,11 +138,74 @@ function checkRow(result: Result, check: Check, index: number) {
   </li>`;
 }
 
-function report(result: Result) {
+function salePanel(domain: string, sale: SaleVisibility) {
+  const status = sale.dns?.status ?? 'unavailable';
+  const title = sale.marketplaceCount
+    ? sale.marketplaceCount +
+      (sale.marketplaceCount === 1
+        ? ' marketplace found'
+        : ' marketplaces found')
+    : sale.destinations.length || status === 'published'
+      ? 'Public sale signal found'
+      : status === 'unavailable'
+        ? 'Sale DNS could not be checked'
+        : status === 'invalid'
+          ? 'Sale DNS record needs attention'
+          : 'No public sale signal found';
+  const dnsLabel = {
+    published: 'Published',
+    absent: 'No TXT record',
+    invalid: 'Record not recognized',
+    unavailable: 'Couldn’t verify',
+  }[status];
+  const setup = hostedOrigin + agentReadySetupLink(domain, 'sale');
+  return `<section class="report-panel sale-panel" aria-labelledby="for-sale-title">
+    <header><h2 id="for-sale-title">Sale visibility</h2><p class="sale-verdict">${escape(title)}</p></header>
+    <dl class="sale-dns"><div><dt>For-sale DNS</dt><dd>${dnsLabel}${sale.dns?.dns.dnssecAuthenticated ? ' · DNSSEC authenticated' : ''}</dd></div>
+      <div><dt>Record checked</dt><dd><code>${escape(sale.dns?.dns.name ?? '_for-sale.' + domain)}</code></dd></div>
+    </dl>
+    ${
+      sale.destinations.length
+        ? `<ul class="sale-destinations" aria-label="Public sale destinations">
+      ${sale.destinations
+        .map(
+          (
+            item,
+          ) => `<li><div><strong>${escape(item.title)}</strong><span>${escape(item.source)}</span></div>
+        ${item.href ? `<a href="${escape(item.href)}" rel="noreferrer">${escape(item.address)} <span aria-hidden="true">↗</span></a>` : `<span class="sale-address">${escape(item.address)}</span>`}
+      </li>`,
+        )
+        .join('')}
+    </ul>`
+        : ''
+    }
+    ${
+      sale.prices.length
+        ? `<dl class="sale-prices" aria-label="Advertised asking prices">${sale.prices
+            .map(
+              ({ amount, source }) =>
+                `<div><dt>${escape(source)}</dt><dd>${escape(amount.currency)} ${escape(amount.amount)}</dd></div>`,
+            )
+            .join('')}</dl>`
+        : ''
+    }
+    <p class="sale-scope">Based on public DNS, the homepage redirect and the Domains.Domains catalog. A marketplace may list the domain without a public signal here.</p>
+    ${
+      status !== 'published' || !sale.destinations.length
+        ? `<div class="sale-next">
+      <h3>${sale.destinations.length ? 'Make your sale link discoverable' : status === 'published' ? 'Add a way for buyers to reach you' : 'Selling this domain?'}</h3>
+      <p>Open or create a Sales page, then build the For-sale DNS record for your domain.</p>
+      <a class="cta sale-action" href="${escape(setup)}">Set up in Domains.Domains <span aria-hidden="true">→</span></a>
+    </div>`
+        : ''
+    }
+  </section>`;
+}
+
+function report(result: Result, sale?: SaleVisibility) {
   const { primary, passed, title } = readinessSummary(result);
   const task = primary ? (tasks[primary.title] ?? 'domain') : 'connect';
   const next = hostedOrigin + agentReadySetupLink(result.domain, task);
-  const fix = primary?.fix;
   const prompt = codingAgentPrompt(result);
   return `<section class="report" aria-labelledby="ready-verdict">
     <div class="report-heading">
@@ -150,34 +220,22 @@ function report(result: Result) {
       </dl>
     </div>
 
-    <div class="report-layout">
-      <aside class="product-panel" aria-labelledby="product-title">
-        <p class="product-brand">domains.domains</p>
-        <h2 id="product-title">${primary ? 'Get this domain ready' : 'Put your portfolio to work with agents'}</h2>
-        <p>${fix ? escape(fix.label) + '.' : 'Set up MCP access to your Domains.Domains portfolio.'}</p>
+    <div class="report-actions" aria-label="Readiness actions">
+      <div class="action-group">
         <a class="cta product-action" href="${escape(next)}">${primary ? 'Fix in Domains.Domains' : 'Connect my portfolio to agents'} <span aria-hidden="true">→</span></a>
-        <p class="handoff">Your domain carries into setup after sign-in.</p>
-        ${
-          prompt
-            ? `<div class="coding-agent">
-          ${copyPrompt('ready-fix', 'Copy all', 'All fixes', prompt, '')}
-          <p class="handoff">Send every actionable finding to your coding agent.</p>
-        </div>`
-            : ''
-        }
         <button class="ready-recheck" type="submit" form="readiness-form"><span data-scan-label>Check again</span></button>
-      </aside>
+      </div>
+      ${prompt ? `<div class="coding-agent">${copyPrompt('ready-fix', 'Copy all', 'All fixes', prompt, '')}</div>` : ''}
+    </div>
 
+    <div class="report-layout">
+      ${sale ? salePanel(result.domain, sale) : ''}
       <div class="report-details">
         <section class="report-panel" aria-labelledby="checks-title">
           <header><h2 id="checks-title">Readiness checks</h2></header>
           <ul class="checks">
           ${result.checks.map((check, index) => checkRow(result, check, index)).join('')}
           </ul>
-        </section>
-        <section class="report-panel sale-lookup" aria-labelledby="for-sale-title">
-          <div><h2 id="for-sale-title">For-sale DNS</h2><p>See whether this domain advertises a price or marketplace link in DNS.</p></div>
-          <a href="/listing-check?domain=${encodeURIComponent(result.domain)}">Check For-sale DNS ↗</a>
         </section>
         ${result.evidence
           .map(
@@ -196,7 +254,7 @@ function report(result: Result) {
   </section>`;
 }
 
-export function readinessPage({ domain, result, error }: Screen) {
+export function readinessPage({ domain, result, sale, error }: Screen) {
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -210,10 +268,10 @@ export function readinessPage({ domain, result, error }: Screen) {
 <main id="main-content">
   ${
     result
-      ? `${report(result)}
+      ? `${report(result, sale)}
     <section class="repeat-scan" aria-labelledby="check-another"><h2 id="check-another">Check a domain</h2>${lookup(domain, error, true)}</section>`
       : `<section class="entry" aria-labelledby="readiness-title">
-      <div><h1 id="readiness-title">Is your domain agent-ready?</h1><p>See what agents can reach, read, and discover on your domain. Get the next fix in Domains.Domains.</p></div>
+      <div><h1 id="readiness-title">Is your domain agent-ready?</h1><p>Check what agents can read on your domain and see whether it points buyers to a sale listing.</p></div>
       <div class="entry-tool">${lookup(domain, error, false)}<a class="try-domain" href="/?domain=domains.domains">View a live report for domains.domains ↗</a></div>
     </section>`
   }
@@ -239,39 +297,37 @@ main,.public-header,.public-footer{max-width:1080px}
 .lookup-progress{margin:3px 0 0;color:var(--muted)}
 .lookup-progress:empty{margin:0}
 .try-domain{display:inline-block;margin-top:12px;font-weight:650;font-size:14px}
-.report{margin-top:clamp(20px,4vw,44px)}
-.report-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(200px,.37fr);gap:20px;align-items:end;padding:clamp(17px,3.8vw,34px);border-radius:12px;background:#19392d;color:#fbfff5}
-.domain{display:flex;flex-wrap:wrap;gap:4px 10px;margin:0;color:#dcead5;font-size:14px}
-.domain strong{overflow-wrap:anywhere;color:#c9f0b6}
-.report-heading h1{margin:5px 0 0;font-size:clamp(30px,4.5vw,51px);text-wrap:wrap;font-weight:760;line-height:1.04}
+.report{margin-top:clamp(18px,3.3vw,38px)}
+.report-heading{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,.34fr);gap:24px;align-items:end;padding:clamp(20px,4vw,39px);border-radius:var(--radius) var(--radius) 0 0;background:#19392d;color:#fbfff5}
+.domain{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin:0;color:#dcead5;font-size:14px}
+.domain strong{overflow-wrap:anywhere;color:#d7eccb;font-size:clamp(20px,3vw,32px);font-weight:700;letter-spacing:-.035em}
+.report-heading h1{margin:8px 0 0;font-size:clamp(29px,4.4vw,49px);text-wrap:balance;font-weight:760;line-height:1.05}
 .report-heading h1:focus{outline:none}
-.report-heading p:last-child{margin:7px 0 0;color:#e0ebdf;line-height:1.5}
-.headline-metrics{margin:0;border-left:1px solid #547064;padding-left:16px;min-width:0}
-.headline-metrics>div+div{margin-top:9px}
+.report-heading p:last-child{margin:10px 0 0;color:#e0ebdf;line-height:1.5}
+.headline-metrics{margin:0;border-left:1px solid #547064;padding-left:20px;min-width:0}
+.headline-metrics>div+div{margin-top:10px}
 .headline-metrics dt{color:#dcead5;font-size:13px}
-.headline-metrics dd{margin:1px 0 0;font-weight:650;overflow-wrap:anywhere}
+.headline-metrics dd{margin:2px 0 0;font-weight:650;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .headline-metrics a{color:inherit}
-.report-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,.43fr);grid-template-areas:"details owner";gap:18px;align-items:start;margin-top:17px}
-.report-details{grid-area:details;min-width:0;display:grid;gap:13px}
-.product-panel{grid-area:owner;position:sticky;top:14px;padding:clamp(14px,2.8vw,23px);background:var(--subtle);border:1px solid var(--line);border-radius:10px;min-width:0}
-.product-brand{font-weight:740;letter-spacing:-.04em;font-size:19px;margin:0}
-.product-panel h2{margin:5px 0 0;font-size:clamp(22px,3vw,28px);font-weight:730;text-wrap:wrap}
-.product-panel p:not(.product-brand){margin:6px 0 0}
-.product-action{width:100%;margin-top:12px}
-.handoff{font-size:13px;color:var(--muted)}
-.coding-agent{margin-top:13px;border-top:1px solid var(--line);padding-top:13px}
-.coding-agent .copy-line button{background:var(--surface);color:var(--ink);border-color:var(--line);text-align:left}
+.report-actions{display:flex;align-items:start;justify-content:space-between;gap:12px 24px;flex-wrap:wrap;padding:13px clamp(14px,3vw,24px);background:var(--surface);border:1px solid var(--line);border-top:0;border-radius:0 0 var(--radius) var(--radius)}
+.action-group{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.coding-agent{display:flex;flex-wrap:wrap;gap:0 12px;align-items:start;max-width:100%}
+.coding-agent:has(details[open]){flex:1 1 100%}
+.coding-agent details[open]{width:100%}
+.report-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(270px,1fr);grid-template-areas:"details sale";gap:18px;align-items:start;margin-top:18px}
+.report-details{grid-area:details;min-width:0;display:grid;gap:16px}
+.coding-agent .copy-line button,.check-prompt .copy-line button,.ready-recheck{background:var(--surface);color:var(--ink);border-color:var(--line)}
 .manual-fix{margin-top:2px}
 .manual-fix summary{cursor:pointer;min-height:44px;padding:8px 0;font-weight:660;font-size:14px}
 .manual-fix textarea{width:100%;resize:vertical;font-size:14px}
 .copy-line{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.ready-recheck{margin-top:10px;background:var(--surface);color:var(--ink);border-color:var(--line)}
+
 .report-panel{overflow:hidden;min-width:0}
-.report-panel header{padding:12px 15px}
+.report-panel header{padding:16px clamp(14px,2.5vw,21px)}
 .report-panel h2,.repeat-scan h2{margin:0;font-size:20px;font-weight:720;text-wrap:wrap}
 .report-panel header p{margin:3px 0 0;color:var(--muted);font-size:14px}
 .checks{list-style:none;margin:0;padding:0}
-.checks>li,.observations>div{border-top:1px solid var(--line);padding:9px 15px}
+.checks>li,.observations>div{border-top:1px solid var(--line);padding:13px clamp(14px,2.5vw,21px)}
 .check-heading{display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap;justify-content:space-between}
 .checks>li p,.report-scope{margin:3px 0 0;color:var(--muted);font-size:14px;line-height:1.5}
 .check-evidence{margin:9px 0 8px;padding:7px 10px;border-left:2px solid var(--line);background:var(--subtle);font-size:13px}
@@ -282,11 +338,32 @@ main,.public-header,.public-footer{max-width:1080px}
 .check-prompt{margin-top:9px}
 .check-prompt .copy-line button{background:var(--surface);color:var(--ink);border-color:var(--line)}
 .check-prompt .manual-fix summary{color:var(--muted)}
-.sale-lookup{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:9px 14px;padding:13px 15px}
-.sale-lookup p{margin:3px 0 0;color:var(--muted);font-size:14px}
-.sale-lookup a{font-size:14px;font-weight:650}
-.check-state{font-size:13px;font-weight:670;color:var(--muted)}
+.sale-panel{grid-area:sale;min-width:0}
+.sale-panel header{background:var(--subtle)}
+.sale-panel header h2{font-size:14px;font-weight:690;letter-spacing:0}
+.sale-panel header .sale-verdict{font-size:clamp(22px,2.6vw,30px);font-weight:740;letter-spacing:-.042em;color:var(--ink);line-height:1.13;margin-top:5px}
+.sale-dns,.sale-prices{margin:0;padding:12px clamp(14px,2.5vw,21px);font-size:13px;line-height:1.4}
+.sale-dns>div,.sale-prices>div{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 10px}
+.sale-dns>div+div,.sale-prices>div+div{margin-top:8px}
+.sale-dns dt,.sale-prices dt{color:var(--muted)}
+.sale-dns dd,.sale-prices dd{margin:0;overflow-wrap:anywhere;font-weight:650;min-width:0}
+.sale-dns code{font:inherit}
+.sale-prices{border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.sale-destinations{margin:0;padding:0;list-style:none}
+.sale-destinations li{border-top:1px solid var(--line);padding:9px clamp(14px,2.5vw,21px);line-height:1.45}
+.sale-destinations li>div{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 9px}
+.sale-destinations li>div span,.sale-destinations a,.sale-address{font-size:13px}
+.sale-destinations li>div span,.sale-address{color:var(--muted)}
+.sale-address,.sale-destinations a{overflow-wrap:anywhere}
+.sale-scope{margin:0;padding:12px clamp(14px,2.5vw,21px);border-top:1px solid var(--line);color:var(--muted);font-size:13px;line-height:1.5}
+.sale-next{background:var(--subtle);border-top:1px solid var(--line);padding:14px clamp(14px,2.5vw,21px) 17px}
+.sale-next h3{margin:0;font-size:16px;font-weight:720}
+.sale-next p{margin:4px 0 10px;color:var(--muted);font-size:14px;line-height:1.45}
+.sale-action{font-size:14px;min-height:44px;padding:8px 13px}
+.check-state{font-size:13px;display:inline-flex;align-items:center;gap:6px;font-weight:670;color:var(--muted)}
 .check-state[data-state=pass]{color:var(--accent)}
+.check-state:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
+.check-state[data-state=fix]{color:var(--focus)}
 .observations{margin:0}
 .observations>div{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1fr);gap:5px 12px}
 .observations dt{font-size:14px;font-weight:650}
@@ -295,6 +372,6 @@ main,.public-header,.public-footer{max-width:1080px}
 .repeat-scan{margin-top:18px;padding:14px 15px;max-width:710px}
 .repeat-scan h2{margin-bottom:6px}
 @media(max-width:810px){.entry{grid-template-columns:1fr;gap:22px}.entry-tool{max-width:650px}.report-heading{grid-template-columns:1fr}.headline-metrics{display:flex;flex-wrap:wrap;gap:6px 18px;border-left:0;border-top:1px solid #547064;padding:10px 0 0}.headline-metrics>div+div{margin:0}}
-@media(max-width:700px){.report-layout{grid-template-columns:1fr;grid-template-areas:"owner" "details";gap:12px}.product-panel{position:static}.product-action{width:auto}}
+@media(max-width:720px){.report-layout{grid-template-columns:1fr;grid-template-areas:"sale" "details";gap:13px}.report-actions{gap:8px 12px}.action-group button,.action-group .cta,.coding-agent button{min-height:44px;padding:8px 12px;font-size:14px}}
 @media(max-width:440px){.check-evidence>div{grid-template-columns:1fr}.lookup-input{grid-template-columns:1fr}.lookup-input button{justify-self:start}.observations>div{grid-template-columns:1fr;gap:1px}.portfolio-link{font-size:13px}.entry h1{font-size:43px}}
 `;
