@@ -52,7 +52,7 @@ export function ForSaleDnsRecord({
       setCopyStatus('Reload this page before copying the record.');
       return;
     }
-    const label = { host: 'Host', name: 'Full name', value: 'TXT value' }[
+    const label = { host: 'Short name', name: 'Full name', value: 'TXT value' }[
       field
     ];
     try {
@@ -64,12 +64,12 @@ export function ForSaleDnsRecord({
   };
   return (
     <section className="sales-dns-record" aria-labelledby="for-sale-dns-title">
-      <h2 id="for-sale-dns-title">For-sale DNS record</h2>
+      <h2 id="for-sale-dns-title">Help buyers find your listing</h2>
       {record ? (
         <>
           <p>
-            Add a TXT record at your DNS provider so buyers and AI agents can
-            find your sales page.
+            This step is optional. To help buyers and AI agents find your
+            listing, add one record at your DNS provider.
           </p>
           <dl className="sales-dns-fields">
             <div>
@@ -82,21 +82,9 @@ export function ForSaleDnsRecord({
               <dt>Name / Host</dt>
               <dd>
                 <code>{record.host}</code>
-                <button type="button" onClick={() => void copy('host')}>
-                  Copy host
-                </button>
-              </dd>
-              <dd className="sales-dns-full-name">
-                <span>
-                  If your provider asks for the full name, use{' '}
-                  <code>{record.name}</code>.
-                </span>
-                <button type="button" onClick={() => void copy('name')}>
-                  Copy full name
-                </button>
               </dd>
             </div>
-            <div>
+            <div className="sales-dns-value">
               <dt>Value</dt>
               <dd>
                 <code>{record.value}</code>
@@ -109,33 +97,44 @@ export function ForSaleDnsRecord({
                 </button>
               </dd>
             </div>
-            <div>
-              <dt>TTL</dt>
-              <dd>300 seconds, if available</dd>
-            </div>
           </dl>
           <p className="sales-dns-status" role="status">
             {copyStatus}
           </p>
-          <p className="small">
-            If this name already has TXT records, add this as a separate value
-            and keep their TTL. Remove this value when you stop offering the
-            domain for sale.
-          </p>
           {record.verificationUrl && (
             <p>
-              After you save it at your DNS provider,{' '}
+              After saving the record,{' '}
               <a
                 className="link"
                 href={record.verificationUrl}
                 target="_blank"
                 rel="noreferrer"
               >
-                verify the record in public DNS
+                check public DNS
               </a>
               .
             </p>
           )}
+          <details className="sales-dns-help">
+            <summary>Full name, TTL and removal</summary>
+            <p>
+              Some providers ask for the full name. Use{' '}
+              <code>{record.name}</code>.
+            </p>
+            <div className="sales-dns-copy-actions">
+              <button type="button" onClick={() => void copy('host')}>
+                Copy short name
+              </button>
+              <button type="button" onClick={() => void copy('name')}>
+                Copy full name
+              </button>
+            </div>
+            <p>
+              For TTL, use 300 seconds if available. If this name already has
+              TXT records, add this as a separate value and keep their TTL.
+            </p>
+            <p>Remove this value when you stop offering the domain for sale.</p>
+          </details>
         </>
       ) : (
         <p>

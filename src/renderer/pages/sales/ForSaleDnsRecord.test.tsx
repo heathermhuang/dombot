@@ -45,9 +45,13 @@ describe('for-sale DNS record builder', () => {
     const html = render();
     expect(html).toContain('<code>_for-sale</code>');
     expect(html).toContain('<code>_for-sale.working.io</code>');
-    expect(html).toContain('Copy host');
+    expect(html).toContain('Copy short name');
     expect(html).toContain('Copy full name');
-    expect(html).not.toContain('<details');
+    const [main, help] = html.split('<details');
+    expect(main).toContain('This step is optional.');
+    expect(main).not.toContain('TTL');
+    expect(help).toMatch(/^ class="sales-dns-help">/);
+    expect(help).toContain('300 seconds');
     expect(html).toContain(
       '<code>v=FORSALE1;furi=https://domains.domains/working.io</code>',
     );
@@ -56,7 +60,6 @@ describe('for-sale DNS record builder', () => {
       'https://scan.domains.domains/verify?domain=working.io',
     );
     expect(html).toContain('add this as a separate value and keep their TTL.');
-    expect(html).toMatch(/300\s+seconds/);
     expect(html).not.toContain('fval=');
     expect(html).not.toContain('/w/');
   });
