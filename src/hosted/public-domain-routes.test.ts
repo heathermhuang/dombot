@@ -1458,7 +1458,12 @@ describe('public agent catalog', () => {
     const activity = await agentOwnerPage(env, ids[2], '', '');
     expect(activity).toContain('API · SyntheticAgent');
     expect(activity).toContain('fintech');
-    expect(await agentOwnerPage(env, ids[1], '', '')).not.toContain('fintech');
+    expect(activity).toContain(
+      'https://scan.domains.domains/verify?domain=working.io',
+    );
+    const otherOwner = await agentOwnerPage(env, ids[1], '', '');
+    expect(otherOwner).not.toContain('fintech');
+    expect(otherOwner).not.toContain('/verify?domain=working.io');
     expect((await fetchGateway('/account/agent-listings')).status).toBe(303);
 
     await dbs[2]
@@ -1612,7 +1617,13 @@ describe('public agent catalog', () => {
     });
     const tools = await send('tools/list', {});
     expect(await tools.json()).toMatchObject({
-      result: { tools: [{ name: 'domain_search' }, { name: 'domain_price' }] },
+      result: {
+        tools: [
+          { name: 'domain_search' },
+          { name: 'domain_price' },
+          { name: 'domain_sale_signal', annotations: { readOnlyHint: true } },
+        ],
+      },
     });
     const result = await send('tools/call', {
       name: 'domain_price',
@@ -1632,6 +1643,54 @@ describe('public agent catalog', () => {
       content: [{ type: 'text', text: '{"error":"Listing unavailable."}' }],
       isError: true,
     });
+
+    const invalidSignal = await send('tools/call', {
+      name: 'domain_sale_signal',
+      arguments: { domain: 'https://example.com/offers' },
+    });
+    expect((await invalidSignal.json()).result).toMatchObject({
+      isError: true,
+      content: [
+        { type: 'text', text: '{"error":"Enter a public domain name."}' },
+      ],
+    });
+
+    const external = 'outside.example.com';
+    const dnsFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        Status: 0,
+        Answer: [
+          {
+            name: '_for-sale.' + external + '.',
+            type: 16,
+            TTL: 300,
+            data: '"v=FORSALE1;furi=https://seller.example.com/external"',
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', dnsFetch);
+    try {
+      const dns = await send('tools/call', {
+        name: 'domain_sale_signal',
+        arguments: { domain: external },
+      });
+      expect(
+        JSON.parse((await dns.json()).result.content[0].text),
+      ).toMatchObject({
+        domain: external,
+        status: 'published',
+        contacts: [
+          { kind: 'website', uri: 'https://seller.example.com/external' },
+        ],
+      });
+      expect(dnsFetch).toHaveBeenCalledTimes(1);
+      expect(
+        (await fetchGateway('/api/agent/listings/' + external)).status,
+      ).toBe(404);
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     const tenant = await mf.getWorker('tenant2');
     expect(
