@@ -152,8 +152,8 @@ export async function publicDomainRequest(
       return unavailable(503);
     }
     const result = eligibility.parse(await checked.json());
-    if (!result.revision && route.state === 'active')
-      await directory.withdraw(route);
+    // A missing eligible revision can reflect expired control awaiting a fresh
+    // observation. Deny this request without permanently withdrawing the route.
     if (
       result.revision !== route.revision ||
       result.listing !== route.listing_id

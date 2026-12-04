@@ -384,6 +384,28 @@ describe('canonical public domain routing', () => {
     expect(result.status).toBe(200);
     expect(result.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
   });
+
+  it('serves the same publication again after an expired control observation is refreshed', async () => {
+    await publish();
+    expect((await route()).status).toBe(200);
+    const directory = new PublicDomainDirectory(control);
+    const active = (await directory.get('working.io'))!;
+    expect(active.state).toBe('active');
+
+    await dbs[0].exec('UPDATE sale_drafts SET control_expires_at=1');
+    expect((await route()).status).toBe(404);
+    expect(await directory.get('working.io')).toEqual(active);
+
+    await dbs[0]
+      .prepare('UPDATE sale_drafts SET control_expires_at=?')
+      .bind(Date.now() + 60_000)
+      .run();
+    expect((await route()).status).toBe(200);
+    const recovered = (await directory.get('working.io'))!;
+    expect(recovered.generation).toBe(active.generation);
+    expect(recovered.revision).toBe(active.revision);
+  });
+
   it('preserves only unmapped legacy paths during an explicit release bridge', async () => {
     env.PUBLIC_DOMAIN_DIRECTORY_READY = 'false';
     const legacy = `/w/${ids[0]}/d/working.io`;
