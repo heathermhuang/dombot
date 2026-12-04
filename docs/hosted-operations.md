@@ -15,6 +15,19 @@ For the first coordinator rollout, pause the workspace gateway row and cron sche
 allow existing operations to drain, deploy, verify, then restore its schedule and enable
 row. Roll pilot tenants before the founder. Preserve keys, data, sessions and public URLs.
 
+## Agent discovery
+
+On the canonical gateway, `/auth.md` documents the owner-approved `portfolio:read`
+claim flow for `/mcp`. Auth.md access tokens expire after one hour and can be
+revoked in MCP settings. The root OAuth resource is a separate read-only MCP
+address for clients that start discovery at the site origin. `/mcp` retains its
+own resource identifier and existing permissions.
+
+The Web Bot Auth directory appears when `WEB_BOT_AUTH_SIGNING_KEY` contains an
+Ed25519 PKCS#8 PEM stored as a Worker secret. Keep an operator-controlled copy for
+signed requests. Verify the configured identity with
+`node --experimental-strip-types scripts/probe-web-bot-auth.mjs <private-key-file>`.
+
 ## Capacity and invitations
 
 Public signup uses verified email and prequalified capacity; see

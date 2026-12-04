@@ -8,6 +8,12 @@ import {
   verifyReferral,
 } from './agent-referrals';
 import { agentConnectPath } from './agent-connect';
+import { botKeyDirectoryPath, webBotSigner } from './web-bot-auth';
+import {
+  authMdPath,
+  identityClaimPath,
+  identityPath,
+} from './agent-auth-discovery';
 import {
   discoveryDocument,
   discoveryLinks,
@@ -338,7 +344,7 @@ app.use('*', async (c, next) => {
       ? request.clone()
       : null;
   const domainResponse =
-    url.pathname === buyerHelpSitemapPath
+    url.pathname === buyerHelpSitemapPath || url.pathname === authMdPath
       ? null
       : await publicDomainRequest(request, c.env);
   if (offerRequest && domainResponse?.status === 202) {
@@ -518,6 +524,12 @@ app.get('/', (c) => {
       `<script src="${landingWebMcpPath}" defer></script></head>`,
     );
   return c.html(addHelpSearchDiscovery(html, c.env, origin));
+});
+app.get(botKeyDirectoryPath, (c) => {
+  const url = new URL(c.req.url);
+  if (url.origin !== c.env.CANONICAL_ORIGIN || !c.env.WEB_BOT_AUTH_SIGNING_KEY)
+    return c.notFound();
+  return webBotSigner(c.env.WEB_BOT_AUTH_SIGNING_KEY).directory(url.host);
 });
 for (const path of discoveryPaths) {
   app.get(path, (c) => {
@@ -1674,6 +1686,10 @@ app.post('/account/password', bodyLimit({ maxSize: 16384 }), async (c) => {
 
 // RFC 8414 and RFC 9728 issuer-path discovery forms.
 const sharedMcp = sharedMcpRoutes();
+app.on(['POST', 'OPTIONS'], '/', (c) => {
+  if (new URL(c.req.url).origin !== c.env.CANONICAL_ORIGIN) return c.notFound();
+  return sharedMcp.fetch(c.req.raw, c.env);
+});
 for (const path of [
   '/mcp',
   '/authorize',
@@ -1681,6 +1697,9 @@ for (const path of [
   '/token',
   '/revoke',
   '/oauth/consent',
+  authMdPath,
+  identityPath,
+  identityClaimPath,
   '/.well-known/oauth-authorization-server',
   '/.well-known/oauth-authorization-server/mcp',
   '/.well-known/oauth-protected-resource',

@@ -1,3 +1,4 @@
+import { a2aCardPath, catalogAgentCard } from './agent-a2a';
 import { agentConnectPath, agentOpenApiPath } from './agent-connect';
 import { agentHelpSearchPath, helpSearchAvailable } from './agent-help-search';
 
@@ -17,6 +18,8 @@ const skillName = 'domain-buyer-catalog';
 const skillDescription =
   'Find seller-approved domain listings, confirm current asking prices, and give buyers the published next step.';
 const skillPath = '/.well-known/agent-skills/' + skillName + '/SKILL.md';
+const poppyPath = '/.well-known/poppy.json';
+const poppyCurrentPath = '/.well-known/poppy-1.0.json';
 const ardPath = '/.well-known/ai-catalog.json';
 
 const skill = `---
@@ -43,6 +46,9 @@ export const discoveryLinks = [
 
 export const discoveryPaths = [
   apiCatalogPath,
+  a2aCardPath,
+  poppyPath,
+  poppyCurrentPath,
   mcpCardPath,
   legacyMcpCardPath,
   skillsIndexPath,
@@ -56,7 +62,40 @@ export async function discoveryDocument(
 ): Promise<Response> {
   const href = (relative: string) => new URL(relative, origin).href;
   const headers = { 'Access-Control-Allow-Origin': '*' };
+  const organization = {
+    name: 'Domains.Domains',
+    domain: new URL(origin).hostname,
+  };
   switch (path) {
+    case a2aCardPath:
+      return Response.json(catalogAgentCard(origin), { headers });
+    case poppyPath:
+      return Response.json(
+        {
+          protocol_version: '0.1',
+          supported_versions: { '1.0': href(poppyCurrentPath) },
+          organization,
+          web: {},
+        },
+        { headers },
+      );
+    case poppyCurrentPath:
+      return Response.json(
+        {
+          protocol_version: '1.0',
+          organization,
+          auth: { issuer: origin, disabled: true },
+          web: {},
+          apis: [
+            {
+              type: 'mcp',
+              url: href(catalogMcpPath),
+              description: catalogInstructions,
+            },
+          ],
+        },
+        { headers },
+      );
     case apiCatalogPath:
       return Response.json(
         {

@@ -83,40 +83,49 @@ beforeAll(async () => {
     bundle('src/hosted/gateway.ts'),
     bundle('src/hosted/tenant.ts'),
   ]);
+  const gatewayOptions = {
+    name: 'gateway',
+    modules: true,
+    script: gateScript,
+    compatibilityDate: '2026-09-09',
+    compatibilityFlags: ['nodejs_compat'],
+    d1Databases: { CONTROL_DB: 'control' },
+    serviceBindings: {
+      WORKSPACE_0: 'tenant0',
+      WORKSPACE_1: 'tenant1',
+      WORKSPACE_2: 'tenant2',
+      WORKSPACE_9: 'tenant2',
+    },
+    bindings: {
+      SOURCE_COMMIT: 'a'.repeat(40),
+      PUBLIC_SITE_ADDRESSES_ENABLED: 'true',
+      SALES_CUSTOM_HOSTS_ENABLED: 'true',
+      AUTH_PEPPER: 'test-only-authentication-pepper-'.repeat(3),
+      SHARED_MCP_MANAGEMENT_ENABLED: 'true',
+      WORKSPACES: JSON.stringify(
+        ids.map((id, i) => ({
+          id,
+          binding: i === 2 ? 'WORKSPACE_9' : `WORKSPACE_${i}`,
+          label: `Workspace ${i}`,
+        })),
+      ),
+      GATEWAY_KEYS: JSON.stringify(
+        Object.fromEntries(ids.slice(0, 2).map((id, i) => [id, keys[i]])),
+      ),
+      EXTRA_GATEWAY_KEYS: JSON.stringify({ [ids[2]]: keys[2] }),
+    },
+  } as const;
   mf = new Miniflare(
     convertV4MiniflareOptions({
       cf: false,
       workers: [
+        gatewayOptions,
         {
-          name: 'gateway',
-          modules: true,
-          script: gateScript,
-          compatibilityDate: '2026-09-09',
-          compatibilityFlags: ['nodejs_compat'],
-          d1Databases: { CONTROL_DB: 'control' },
-          serviceBindings: {
-            WORKSPACE_0: 'tenant0',
-            WORKSPACE_1: 'tenant1',
-            WORKSPACE_2: 'tenant2',
-            WORKSPACE_9: 'tenant2',
-          },
+          ...gatewayOptions,
+          name: 'gateway-canonical',
           bindings: {
-            SOURCE_COMMIT: 'a'.repeat(40),
-            PUBLIC_SITE_ADDRESSES_ENABLED: 'true',
-            SALES_CUSTOM_HOSTS_ENABLED: 'true',
-            AUTH_PEPPER: 'test-only-authentication-pepper-'.repeat(3),
-            SHARED_MCP_MANAGEMENT_ENABLED: 'true',
-            WORKSPACES: JSON.stringify(
-              ids.map((id, i) => ({
-                id,
-                binding: i === 2 ? 'WORKSPACE_9' : `WORKSPACE_${i}`,
-                label: `Workspace ${i}`,
-              })),
-            ),
-            GATEWAY_KEYS: JSON.stringify(
-              Object.fromEntries(ids.slice(0, 2).map((id, i) => [id, keys[i]])),
-            ),
-            EXTRA_GATEWAY_KEYS: JSON.stringify({ [ids[2]]: keys[2] }),
+            ...gatewayOptions.bindings,
+            CANONICAL_ORIGIN: 'https://localhost',
           },
         },
         ...ids.map((id, i) => ({
@@ -1091,6 +1100,161 @@ describe('real gateway and isolated Worker instances', () => {
       expect((await rpc('tools/list')).status).toBe(401);
     },
   );
+
+  it('claims read-only portfolio access with the matching account and one-use Auth.md code', async () => {
+    await api(0, 'updateSettings', [{ mcpEnabled: true }]);
+    const canonical = await mf.getWorker('gateway-canonical');
+    const origin = 'https://localhost';
+    const send = (
+      path: string,
+      body?: unknown,
+      cookie?: string,
+      token?: string,
+    ) =>
+      canonical.fetch(
+        new Request(origin + path, {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: {
+            Origin: origin,
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            ...(cookie
+              ? { Cookie: cookie.replace(/^dd_session=/, '__Host-dd_session=') }
+              : {}),
+            ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          redirect: 'manual',
+        }),
+      );
+    expect(await (await send('/auth.md')).text()).toContain('service_auth');
+    expect(
+      await (await send('/.well-known/oauth-protected-resource')).json(),
+    ).toMatchObject({ resource: origin, scopes_supported: ['portfolio:read'] });
+    expect(
+      await (await send('/.well-known/oauth-protected-resource/mcp')).json(),
+    ).toMatchObject({ resource: origin + '/mcp' });
+    expect((await send('/', {})).headers.get('WWW-Authenticate')).toContain(
+      origin + '/.well-known/oauth-protected-resource"',
+    );
+    const started = await send('/agent/identity', {
+      type: 'identity_assertion',
+      assertion_type: 'verified_email',
+      assertion: emails[0],
+      scope: 'domains:spend',
+    });
+    expect(started.status, await started.clone().text()).toBe(200);
+    const registration = (await started.json()) as {
+      claim_token: string;
+      post_claim_scopes: string[];
+      claim: { verification_uri: string; user_code: string };
+    };
+    expect(registration.post_claim_scopes).toEqual(['portfolio:read']);
+    const poll = () =>
+      send('/token', {
+        grant_type: 'urn:workos:agent-auth:grant-type:claim',
+        claim_token: registration.claim_token,
+      });
+    expect(await (await poll()).json()).toMatchObject({
+      error: 'authorization_pending',
+    });
+    const consentPath = registration.claim.verification_uri.slice(
+      origin.length,
+    );
+    expect((await send(consentPath, undefined, cookies[1])).status).toBe(403);
+    const consent = await send(consentPath, undefined, cookies[0]);
+    expect(consent.status, await consent.clone().text()).toBe(200);
+    const html = await consent.text();
+    const id = html.match(/name="id" value="([a-f0-9]+)"/)![1];
+    const csrf = html.match(/name="csrf" value="([a-f0-9]+)"/)![1];
+    const form = { id, csrf, decision: 'approve' };
+    expect((await send('/oauth/consent', form, cookies[0])).status).toBe(403);
+    expect(
+      (
+        await send(
+          '/oauth/consent',
+          { ...form, user_code: registration.claim.user_code },
+          cookies[0],
+        )
+      ).status,
+    ).toBe(200);
+    const results = await Promise.all([poll(), poll()]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
+    const granted = (await results.find((result) => result.ok)!.json()) as {
+      access_token: string;
+      scope: string;
+      expires_in: number;
+    };
+    expect(granted).toMatchObject({
+      scope: 'portfolio:read',
+      expires_in: 3600,
+    });
+    const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+    expect((await send('/', rpc, undefined, granted.access_token)).status).toBe(
+      401,
+    );
+    expect(
+      (await send('/mcp', rpc, undefined, granted.access_token)).status,
+    ).toBe(200);
+    expect(
+      (await send('/revoke', { token: granted.access_token })).status,
+    ).toBe(200);
+    expect(
+      (await send('/mcp', rpc, undefined, granted.access_token)).status,
+    ).toBe(401);
+    const redirect = 'http://127.0.0.1:4567/callback';
+    const client = (await (
+      await send('/register', { redirect_uris: [redirect] })
+    ).json()) as { client_id: string };
+    const verifier = 'a'.repeat(43);
+    const params = new URLSearchParams({
+      client_id: client.client_id,
+      redirect_uri: redirect,
+      response_type: 'code',
+      code_challenge_method: 'S256',
+      code_challenge: Buffer.from(
+        await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(verifier),
+        ),
+      ).toString('base64url'),
+      resource: origin,
+      scope: 'domains:write',
+    });
+    expect((await send('/authorize?' + params)).status).toBe(400);
+    params.set('scope', 'portfolio:read');
+    const auth = await send('/authorize?' + params);
+    const rootConsent = await (
+      await send(auth.headers.get('Location')!, undefined, cookies[0])
+    ).text();
+    const approval = await send(
+      '/oauth/consent',
+      {
+        decision: 'approve',
+        id: rootConsent.match(/name="id" value="([a-f0-9]+)"/)![1],
+        csrf: rootConsent.match(/name="csrf" value="([a-f0-9]+)"/)![1],
+      },
+      cookies[0],
+    );
+    const rootGrant = (await (
+      await send('/token', {
+        grant_type: 'authorization_code',
+        client_id: client.client_id,
+        code_verifier: verifier,
+        redirect_uri: redirect,
+        resource: origin,
+        code: new URL(approval.headers.get('Location')!).searchParams.get(
+          'code',
+        ),
+      })
+    ).json()) as { access_token: string };
+    expect(
+      (await send('/', rpc, undefined, rootGrant.access_token)).status,
+    ).toBe(200);
+    expect(
+      (await send('/mcp', rpc, undefined, rootGrant.access_token)).status,
+    ).toBe(401);
+  });
 
   it('connects two accounts through one MCP URL with isolated, revocable read-only grants', async () => {
     const control = await mf.getD1Database('CONTROL_DB', 'gateway');

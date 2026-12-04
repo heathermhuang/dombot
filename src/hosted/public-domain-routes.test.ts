@@ -939,6 +939,9 @@ describe('public agent catalog', () => {
       const result = await fetchGateway(endpoint + suffix, init);
       expect(result.status).toBe(200);
       expect(result.headers.get('Content-Type')).toContain('text/markdown');
+      expect(result.headers.get('Accept-Query')).toBe(
+        'text/plain, application/json',
+      );
       expect(await result.text()).toContain(
         `](${origin}/help/confirm-asking-price)`,
       );
@@ -1126,6 +1129,70 @@ describe('public agent catalog', () => {
     expect(skill.digest).toEqual(
       'sha256:' + createHash('sha256').update(bytes).digest('hex'),
     );
+  });
+
+  it('serves signed-out Poppy and A2A discovery and searches only published listings', async () => {
+    const cardPath = '/.well-known/agent-card.json';
+    expect((await fetchGateway(cardPath)).status).toBe(404);
+    env.AGENT_CATALOG_ENABLED = 'true';
+    await publish(2, 'working.io', offerDraft);
+    const card = await (await fetchGateway(cardPath)).json();
+    expect(card).toMatchObject({
+      supportedInterfaces: [{ url: origin + '/a2a', protocolVersion: '1.0' }],
+    });
+    const manifest = (await (
+      await fetchGateway('/.well-known/poppy.json')
+    ).json()) as { supported_versions: Record<string, string> };
+    const current = await (
+      await fetchGateway(new URL(manifest.supported_versions['1.0']).pathname)
+    ).json();
+    expect(current).toMatchObject({
+      protocol_version: '1.0',
+      auth: { disabled: true },
+      apis: [{ url: origin + '/mcp/catalog' }],
+    });
+    const send = (query: string) =>
+      fetchGateway('/a2a', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'SendMessage',
+          params: {
+            message: {
+              role: 'ROLE_USER',
+              messageId: 'test',
+              parts: [{ text: query }],
+            },
+          },
+        }),
+      });
+    expect(await (await send('working.io')).json()).toMatchObject({
+      id: 1,
+      result: {
+        message: {
+          role: 'ROLE_AGENT',
+          parts: [
+            { text: expect.any(String) },
+            { data: { listings: [{ domain: 'working.io' }] } },
+          ],
+        },
+      },
+    });
+    expect(await (await send('missing.example')).json()).toMatchObject({
+      result: {
+        message: {
+          parts: [
+            { text: expect.stringContaining('No matching listing') },
+            { data: { listings: [] } },
+          ],
+        },
+      },
+    });
+    expect(await (await send('x'.repeat(121))).json()).toMatchObject({
+      error: { code: -32602 },
+    });
   });
 
   it('registers browser tools that call only the existing public catalog', async () => {
