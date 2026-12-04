@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-2f61d52dcba994761a39f30875dad5f1fa9d6d82-74",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Complete non-commerce agent readiness discovery (#282)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/2f61d52dcba994761a39f30875dad5f1fa9d6d82"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-281",
       "date": "2026-12-04",
       "layer": "saas",
@@ -14,6 +30,22 @@
         {
           "label": "Change #281",
           "url": "https://github.com/heathermhuang/dombot/pull/281"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-282",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Complete non-commerce agent readiness discovery",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #282 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #282",
+          "url": "https://github.com/heathermhuang/dombot/pull/282"
         }
       ]
     },
