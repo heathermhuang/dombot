@@ -370,6 +370,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-299",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Report confirmed Sedo listing misses from the browser",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #299 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #299",
+          "url": "https://github.com/heathermhuang/dombot/pull/299"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",
