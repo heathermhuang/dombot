@@ -179,15 +179,16 @@ export async function verifyMarketplaceListings(
           listing.marketplace !== 'Sedo')
       )
         return listing;
-      const offer = await browser(listing.marketplace, domain);
-      return offer
-        ? {
-            ...listing,
-            status: 'active' as const,
-            detail: 'Buyer page verified in browser',
-            ...offer,
-          }
-        : listing;
+      const finding = await browser(listing.marketplace, domain);
+      if (!finding) return listing;
+      return {
+        ...listing,
+        ...finding,
+        detail:
+          finding.status === 'active'
+            ? 'Buyer page verified in browser'
+            : 'Sedo listing endpoint returned HTTP 404 in browser',
+      };
     }),
   );
 }
