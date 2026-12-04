@@ -1,5 +1,6 @@
 import { getDomain } from 'tldts';
 import { readinessProbe, type ProbeFetch } from './scan';
+import { spaceshipListing } from './marketplace-listings';
 import {
   connectionEvidence,
   contentEvidence,
@@ -273,6 +274,7 @@ export async function checkWebsiteReadiness(
     nameserversFor(domain, send),
   ]);
   const connection = connectionEvidence(home, nameservers, initial);
+  const publicSpaceshipListing = spaceshipListing(domain, nameservers, home);
   const access = homepageCheck(home, initial);
   const checkedAt = () => new Date().toISOString();
   const skipped = (title: string): Check => ({
@@ -286,6 +288,7 @@ export async function checkWebsiteReadiness(
       url: home.url ? publicAddress(home.url) : initial,
       checkedAt: checkedAt(),
       homepageRedirect: home.stoppedRedirect,
+      spaceshipListing: publicSpaceshipListing,
       nameservers,
       evidence: [connection],
       checks: [
@@ -491,6 +494,7 @@ export async function checkWebsiteReadiness(
     url: publicAddress(base),
     checkedAt: checkedAt(),
     homepageRedirect: null,
+    spaceshipListing: publicSpaceshipListing,
     nameservers,
     checks: [access, readable, policy, discovery],
     evidence: [

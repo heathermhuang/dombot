@@ -310,11 +310,9 @@ function pricingUrl(page: Page): URL | null {
   }
 }
 
-function pageFacts(page: Page) {
-  const payloads = [
-    ...page.text.matchAll(
-      /<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi,
-    ),
+function structuredPayloads(text: string) {
+  return [
+    ...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi),
   ]
     .filter(
       (match) =>
@@ -322,8 +320,16 @@ function pageFacts(page: Page) {
         'application/ld+json',
     )
     .map((match) => parseJson(match[2]));
+}
+
+export function structuredPageData(text: string): Record<string, unknown>[] {
+  return structuredPayloads(text).flatMap((item) => objects(item));
+}
+
+function pageFacts(page: Page) {
+  const payloads = structuredPayloads(page.text);
   const structuredSale = payloads
-    .flatMap((data) => objects(data))
+    .flatMap((item) => objects(item))
     .some(
       (item) => item.additionalType === 'DomainName' && item.forSale === true,
     );
