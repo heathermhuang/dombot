@@ -4,7 +4,7 @@ import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
 const types = { A: 1, AAAA: 28, TXT: 16, HTTPS: 65, SVCB: 64 };
 type DnsType = keyof typeof types;
-type DnsAnswer = { type: number; data: string };
+type DnsAnswer = { type: number; data: string; name?: string; TTL?: number };
 export type ProbeFetch = typeof fetch;
 
 export function scanDomain(raw: string) {
@@ -42,12 +42,12 @@ export function listingAddress({ domain, source }: ListingTarget) {
     : 'https://' + domain;
 }
 
-export async function lookup(
+export async function lookupPublicDns(
   name: string,
   type: DnsType,
   send: ProbeFetch = fetch,
   signal = AbortSignal.timeout(4000),
-): Promise<DnsAnswer[]> {
+) {
   const url = new URL('https://cloudflare-dns.com/dns-query');
   url.searchParams.set('name', name);
   url.searchParams.set('type', type);
@@ -63,12 +63,31 @@ export async function lookup(
   const data = JSON.parse(await readBoundedUtf8(response.body, 32768)) as {
     Status?: number;
     Answer?: DnsAnswer[];
+    AD?: boolean;
+    CD?: boolean;
+    TC?: boolean;
   };
-  if (data.Status !== 0 && data.Status !== 3)
+  if (data.TC || (data.Status !== 0 && data.Status !== 3))
     throw new Error('Public DNS returned an error');
-  return (data.Answer ?? []).filter(
-    (item) => item.type === types[type] && typeof item.data === 'string',
-  );
+  return {
+    authenticated: data.AD === true && data.CD !== true,
+    answers:
+      data.Status === 3
+        ? []
+        : (data.Answer ?? []).filter(
+            (item) =>
+              item?.type === types[type] && typeof item.data === 'string',
+          ),
+  };
+}
+
+export async function lookup(
+  name: string,
+  type: DnsType,
+  send?: ProbeFetch,
+  signal?: AbortSignal,
+) {
+  return (await lookupPublicDns(name, type, send, signal)).answers;
 }
 
 export function mcpDiscoveryUrl(raw: string): string | null {

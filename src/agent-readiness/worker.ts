@@ -2,7 +2,10 @@ import { salesHeaders } from '../shared/render-sales-lander';
 import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { scannerPage, scannerScript, scannerScriptPath } from './page';
+import { hostedListing, salePage } from './sale-page';
+import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
 import {
+  listingAddress,
   listingTarget,
   scanDomain,
   scanReadiness,
@@ -42,6 +45,98 @@ function page(domains = '', results: Result[] = [], error = '', status = 200) {
   );
 }
 
+function saleResponse(screen: Parameters<typeof salePage>[0], status = 200) {
+  const responseHeaders = new Headers(headers);
+  responseHeaders.set('Content-Type', 'text/html; charset=utf-8');
+  if (
+    screen.mode === 'buyer' &&
+    !screen.domain &&
+    !screen.error &&
+    status === 200
+  )
+    responseHeaders.delete('X-Robots-Tag');
+  return new Response(salePage(screen), { status, headers: responseHeaders });
+}
+
+async function saleRequest(request: Request, url: URL, env: ScanEnv) {
+  const api = url.pathname === '/api/for-sale';
+  const mode = url.pathname === '/verify' ? 'seller' : 'buyer';
+  const screen: Parameters<typeof salePage>[0] = { mode, domain: '' };
+  const error = (message: string, status: number) =>
+    api
+      ? Response.json({ error: message }, { status, headers })
+      : saleResponse({ ...screen, error: message }, status);
+
+  if (
+    request.method !== 'GET' &&
+    !(mode === 'seller' && request.method === 'POST')
+  )
+    return error('Method not allowed', 405);
+
+  if (request.method === 'GET') {
+    const value = url.searchParams.get('domain');
+    if (mode === 'seller') {
+      if (value) {
+        try {
+          screen.domain = saleSignalDomain(value);
+          screen.destination = listingAddress({
+            domain: screen.domain,
+            source: 'hosted',
+          });
+        } catch {
+          return error('Enter a public domain name.', 400);
+        }
+      }
+      return saleResponse(screen);
+    }
+    if (!api && value === null) return saleResponse(screen);
+    screen.domain = value?.slice(0, 253) ?? '';
+    if (!value || value.length > 253)
+      return error('Enter a public domain name.', 400);
+  } else {
+    if (request.headers.get('origin') !== url.origin)
+      return error('Open the scanner and submit the form again.', 403);
+    try {
+      const values = new URLSearchParams(
+        await readBoundedUtf8(request.body, 4096),
+      );
+      const domain = values.get('domain') ?? '';
+      const destination = values.get('listing') ?? '';
+      screen.domain = domain.slice(0, 253);
+      screen.destination = destination.slice(0, 2048);
+      const expected = listingUrl(destination);
+      if (domain.length > 253 || destination.length > 2048 || !expected)
+        return error(
+          'Enter a domain name and a public listing link beginning with https:// or http://.',
+          400,
+        );
+      screen.destination = expected;
+    } catch {
+      return error('Enter a domain name and a public listing link.', 400);
+    }
+  }
+
+  try {
+    screen.domain = saleSignalDomain(screen.domain);
+  } catch {
+    return error('Enter a public domain name, such as 015.io.', 400);
+  }
+  const ip = request.headers.get('cf-connecting-ip') ?? 'local';
+  if (!(await env.SCAN_LIMIT.limit({ key: ip })).success)
+    return error('Scan limit reached. Try again in a minute.', 429);
+
+  const [result, hosted] = await Promise.all([
+    readSaleSignal(screen.domain),
+    mode === 'buyer' && !api ? hostedListing(screen.domain) : null,
+  ]);
+  if (api)
+    return Response.json(result, {
+      status: result.status === 'unavailable' ? 503 : 200,
+      headers,
+    });
+  return saleResponse({ ...screen, result, hosted });
+}
+
 export default {
   async fetch(request: Request, env: ScanEnv) {
     const url = new URL(request.url);
@@ -54,10 +149,17 @@ export default {
           'Content-Type': 'text/javascript; charset=utf-8',
         },
       });
+    if (
+      url.pathname === '/api/for-sale' ||
+      url.pathname === '/verify' ||
+      (url.pathname === '/' && request.method === 'GET')
+    )
+      return saleRequest(request, url, env);
+    if (url.pathname === '/listing-check' && request.method === 'GET')
+      return page();
     if (url.pathname !== '/' && url.pathname !== '/api/scan')
       return new Response('Not found', { status: 404, headers });
     const json = url.pathname === '/api/scan';
-    if (!json && request.method === 'GET') return page();
     if (request.method !== 'POST')
       return new Response('Method not allowed', { status: 405, headers });
     const error = (message: string, status: number, values = '') =>

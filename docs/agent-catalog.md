@@ -1,6 +1,20 @@
 # Domains.Domains agent listings
 
-The portfolio scanner is configured for `scan.domains.domains`. Paste up to five domain names to see a portfolio score and evidence for each check. Clients can also send `POST /api/scan` with `{"domains":["…"]}`. The scanner reads public HTTPS and DNS. Unreachable checks are reported as unverified. It identifies advertised purchase or inquiry routes without submitting requests to them.
+The [sale lookup](https://scan.domains.domains/) checks one exact domain’s
+RFC 10023 record. It displays contact routes and indicative asking prices, with
+the DNS lookup time and authentication status in the evidence. An absent DNS
+record means no sale signal was observed at that name.
+
+- `GET /api/for-sale?domain=015.io` on the scanner returns `published`, `absent`,
+  `invalid`, or `unavailable`, with contact routes, decimal asking prices, and DNS
+  evidence. An unavailable lookup returns HTTP 503.
+- **Seller verification** compares the public DNS link with a seller’s listing.
+  Sellers can copy the TXT value, publish it at their DNS provider, and check
+  public DNS again.
+- **Check buyer page** checks up to five domains or Domains.Domains listing
+  links. Technical clients can submit `POST /api/scan` with
+  `{"domains":["…"]}`. The scanner reads public HTTPS and DNS and identifies
+  inquiry or purchase links without submitting to those routes.
 
 In Sales, review and publish the name and its terms. The existing publication action makes eligible terms available to agents. Update an asking price in Sales and publish the reviewed revision to replace the price. The catalog reports the owner’s publication timestamp and withholds an asking price after 30 days or at the earlier source expiry.
 

@@ -284,9 +284,12 @@ describe('public portfolio scanner', () => {
 
   it('renders the free form and returns portfolio scores for multiple domains', async () => {
     const limiter = { limit: vi.fn(async () => ({ success: true })) };
-    const landing = await scanner.fetch(new Request(origin), {
-      SCAN_LIMIT: limiter,
-    });
+    const landing = await scanner.fetch(
+      new Request(origin + '/listing-check'),
+      {
+        SCAN_LIMIT: limiter,
+      },
+    );
     const entry = await landing.text();
     expect(entry).toContain('Can buyers reach you?');
     expect(entry).toContain('Try a real listing');
