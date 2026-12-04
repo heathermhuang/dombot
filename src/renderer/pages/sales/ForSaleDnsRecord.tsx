@@ -28,7 +28,7 @@ function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
     const url = publicDomainUrl(publicOrigin, published.domain);
     const value = `v=FORSALE1;furi=${url}`;
     if (new TextEncoder().encode(value).length > 255) return null;
-    return { host, name, value };
+    return { domain: published.domain, host, name, value };
   } catch {
     return null;
   }
@@ -37,9 +37,11 @@ function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
 export function ForSaleDnsRecord({
   listing,
   publicOrigin,
+  hostedVerification = false,
 }: {
   listing: RecordListing;
   publicOrigin: string;
+  hostedVerification?: boolean;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
   const record = saleDnsRecord(listing, publicOrigin);
@@ -81,6 +83,16 @@ export function ForSaleDnsRecord({
           >
             Copy TXT value
           </button>
+          {hostedVerification && (
+            <a
+              className="link"
+              href={`https://scan.domains.domains/verify?domain=${encodeURIComponent(record.domain)}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Check public DNS
+            </a>
+          )}
           {copyStatus && <p role="status">{copyStatus}</p>}
           <p className="small">
             Remove this TXT value at your DNS provider when you stop offering
