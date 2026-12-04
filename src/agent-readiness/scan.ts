@@ -2,7 +2,7 @@ import { canonicalDomain } from '../shared/publication';
 import { isPublicIpv4 } from '../shared/proxy';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
-const types = { A: 1, AAAA: 28, TXT: 16, HTTPS: 65, SVCB: 64 };
+const types = { A: 1, AAAA: 28, TXT: 16, NS: 2, HTTPS: 65, SVCB: 64 };
 type DnsType = keyof typeof types;
 type DnsAnswer = { type: number; data: string; name?: string; TTL?: number };
 export type ProbeFetch = typeof fetch;
@@ -195,6 +195,8 @@ export function readinessProbe(send: ProbeFetch = fetch) {
       status: null as number | null,
       url: null as URL | null,
       challenge: false,
+      indexPolicy: '',
+      mediaType: '',
     };
     let page: Page | null = null;
     try {
@@ -202,6 +204,9 @@ export function readinessProbe(send: ProbeFetch = fetch) {
         accept,
         observe(response, url) {
           observation.status = response.status;
+          observation.indexPolicy = response.headers.get('x-robots-tag') ?? '';
+          observation.mediaType =
+            response.headers.get('content-type')?.split(';', 1)[0] ?? '';
           observation.url = url;
           observation.challenge =
             response.headers.get('cf-mitigated') === 'challenge';

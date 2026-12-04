@@ -1,3 +1,4 @@
+import { parseAgentReadySetup } from '../agent-readiness/setup-link';
 import { readSessionCookie, sessionCookie } from './account-session';
 import { offMarketIntake } from './off-market-intake';
 import {
@@ -241,7 +242,8 @@ const account = (env: HostedEnv) =>
 const sameOrigin = (r: Request) =>
   r.headers.get('origin') === new URL(r.url).origin;
 const safeNext = (value: unknown) =>
-  typeof value === 'string' &&
+  parseAgentReadySetup(value)?.next ??
+  (typeof value === 'string' &&
   /^\/w\/[a-f0-9-]{36}\//.test(value) &&
   !/[\r\n\\]/.test(value)
     ? value
@@ -258,7 +260,7 @@ const safeNext = (value: unknown) =>
         value === setupReminderPath ||
         sharedMcpNext(value)
       ? value
-      : '/app';
+      : '/app');
 const mcpPath = (path: string) =>
   [
     '/mcp',

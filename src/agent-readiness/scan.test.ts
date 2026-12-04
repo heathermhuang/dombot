@@ -160,7 +160,7 @@ describe('public portfolio scanner', () => {
     });
     const entry = await landing.text();
     expect(entry).toContain('Is your domain agent-ready?');
-    expect(entry).toContain('Try the report for domains.domains');
+    expect(entry).toContain('View a live report for domains.domains');
     expect(limiter.limit).not.toHaveBeenCalled();
     vi.stubGlobal('fetch', mockPublicSite());
     try {

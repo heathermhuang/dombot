@@ -1,4 +1,11 @@
 import { readinessProbe, type ProbeFetch } from './scan';
+import {
+  connectionEvidence,
+  contentEvidence,
+  nameserversFor,
+  publicAddress,
+  serviceEvidence,
+} from './readiness-evidence';
 
 const searchCrawlers = [
   { name: 'ChatGPT Search', agent: 'OAI-SearchBot' },
@@ -188,7 +195,10 @@ function homepageCheck(home: Probe, initial: string): Check {
   return {
     title: 'Open the homepage',
     state: 'pass',
-    detail: 'Reached ' + (home.url?.href ?? initial) + ' over HTTPS.',
+    detail:
+      'Reached ' +
+      (home.url ? publicAddress(home.url) : initial) +
+      ' over HTTPS.',
   };
 }
 
@@ -198,7 +208,11 @@ export async function checkWebsiteReadiness(
 ) {
   const probe = readinessProbe(send);
   const initial = 'https://' + domain + '/';
-  const home = await probe(initial, 'text/html, text/plain, text/markdown');
+  const [home, nameservers] = await Promise.all([
+    probe(initial, 'text/html, text/plain, text/markdown'),
+    nameserversFor(domain, send),
+  ]);
+  const connection = connectionEvidence(home, nameservers, initial);
   const access = homepageCheck(home, initial);
   const checkedAt = () => new Date().toISOString();
   const skipped = (title: string): Check => ({
@@ -209,8 +223,9 @@ export async function checkWebsiteReadiness(
   if (access.state !== 'pass' || !home.url)
     return {
       domain,
-      url: home.url?.href ?? initial,
+      url: home.url ? publicAddress(home.url) : initial,
       checkedAt: checkedAt(),
+      evidence: [connection],
       checks: [
         access,
         skipped('Read the homepage'),
@@ -220,12 +235,19 @@ export async function checkWebsiteReadiness(
     };
   const base = home.url;
   const at = (path: string) => new URL(path, base).href;
-  const [markdown, robots, sitemap, guide] = await Promise.all([
-    probe(base.href, 'text/markdown'),
-    probe(at('/robots.txt'), 'text/plain'),
-    probe(at('/sitemap.xml'), 'application/xml, text/xml'),
-    probe(at('/llms.txt'), 'text/plain, text/markdown'),
-  ]);
+  const [markdown, robots, sitemap, guide, catalog, mcp, a2a] =
+    await Promise.all([
+      probe(base.href, 'text/markdown'),
+      probe(at('/robots.txt'), 'text/plain'),
+      probe(at('/sitemap.xml'), 'application/xml, text/xml'),
+      probe(at('/llms.txt'), 'text/plain, text/markdown'),
+      probe(
+        at('/.well-known/api-catalog'),
+        'application/linkset+json, application/json',
+      ),
+      probe(at('/.well-known/mcp/server-card.json'), 'application/json'),
+      probe(at('/.well-known/agent-card.json'), 'application/json'),
+    ]);
   const markdownWords =
     markdown.page &&
     /^text\/markdown(?:;|$)/i.test(markdown.page.type) &&
@@ -256,7 +278,7 @@ export async function checkWebsiteReadiness(
             label: 'Put your key information in the page response',
             steps:
               'Add a visible heading and a short description of what the site does in the HTML served by your host. If your current site loads this content only after JavaScript runs, render those sections on the server or serve an equivalent Markdown response.',
-            resource: base.href,
+            resource: publicAddress(base),
             resourceLabel: 'Open homepage',
           },
         };
@@ -354,8 +376,41 @@ export async function checkWebsiteReadiness(
         };
   return {
     domain,
-    url: base.href,
+    url: publicAddress(base),
     checkedAt: checkedAt(),
     checks: [access, readable, policy, discovery],
+    evidence: [
+      connection,
+      contentEvidence(home, words, markdownWords),
+      {
+        title: 'Page discovery',
+        observations: [
+          {
+            label: 'robots.txt',
+            value: robotsFile
+              ? 'Read successfully'
+              : absent
+                ? 'No file returned'
+                : 'Could not read',
+            detail: robots.url?.pathname,
+          },
+          {
+            label: 'Sitemap',
+            value: sitemapFound ? 'Published' : 'No valid sitemap found',
+            detail: sitemapFound
+              ? validSitemap(sitemap)
+                ? sitemap.url?.pathname
+                : extra?.url?.pathname
+              : undefined,
+          },
+          {
+            label: 'llms.txt guide',
+            value: guideFound ? 'Published' : 'No guide with page links found',
+            detail: guideFound ? guide.url?.pathname : undefined,
+          },
+        ],
+      },
+      serviceEvidence(catalog, mcp, a2a),
+    ],
   };
 }

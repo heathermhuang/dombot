@@ -167,13 +167,28 @@ async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
   if (raw === null) return response({ domain: '' });
   let domain: string;
   try {
-    if (raw.length > 253) throw new Error('Invalid domain');
-    domain = scanDomain(raw);
+    if (raw.length > 2048) throw new Error('Invalid domain');
+    const value = raw.trim();
+    if (/^https?:\/\//i.test(value)) {
+      const address = new URL(value);
+      if (
+        address.username ||
+        address.password ||
+        address.port ||
+        address.search ||
+        address.hash
+      )
+        throw new Error('Enter a public homepage URL.');
+      domain = scanDomain(address.hostname);
+    } else {
+      domain = scanDomain(value);
+    }
   } catch {
     return response(
       {
-        domain: raw.slice(0, 253),
-        error: 'Enter a public domain name, such as domains.domains.',
+        domain: '',
+        error:
+          'Enter a domain or public website URL, such as https://domains.domains/.',
       },
       400,
     );

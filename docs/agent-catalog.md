@@ -2,9 +2,11 @@
 
 The [public domain readiness check](https://scan.domains.domains/) checks
 whether agents can reach the homepage, read its public content, and find other
-pages. The report checks search crawler rules for ChatGPT and Claude. It
-prioritizes a repair and provides copyable instructions for the owner or
-developer. Results are based on public homepage and discovery observations.
+pages. With the baseline checks, the report shows DNS and HTTP observations,
+homepage metadata, crawler and indexing signals, and published API, MCP and
+A2A discovery documents. Service evidence shows what the site advertises.
+The primary action carries the domain and repair into Domains.Domains setup
+after sign-in. Sitemap downloads are available from the discovery setup step.
 
 The [sale listing check](https://scan.domains.domains/listing-check) is a separate
 listing utility linked from Sales. It compares the domain website, hosted

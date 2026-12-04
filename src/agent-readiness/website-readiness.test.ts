@@ -155,10 +155,10 @@ describe('public website readiness', () => {
       },
     );
     const html = await http.text();
-    expect(html).toContain('Is your domain agent-ready?');
+    expect(html).toContain('Domain report');
     expect(html).toContain('Needs attention');
     expect(html).toContain('Put your key information in the page response');
-    expect(html).toContain('<section class="ready-checks"');
+    expect(html).toContain('id="checks-title">Readiness checks');
     expect(html).not.toContain('See what we checked');
     for (const check of [
       'Open the homepage',
@@ -167,15 +167,15 @@ describe('public website readiness', () => {
       'Find other pages',
     ])
       expect(html).toContain('<strong>' + check + '</strong>');
-    expect(html).toContain('Continue in Domains.Domains');
+    expect(html).toContain('Fix in Domains.Domains');
     expect(html).toContain(
-      'href="https://domains.domains/account/setup/add-domain"',
+      '/account/setup/agent-ready?domain=' + domain + '&amp;task=content',
     );
     expect(html).toContain('Copy instructions');
     expect(html).not.toContain('seller');
     expect(http.headers.get('X-Robots-Tag')).toContain('noindex');
   });
-  it('offers a sitemap builder as the product action for a discovery gap', async () => {
+  it('carries the domain to Domains.Domains sitemap setup for a discovery gap', async () => {
     vi.stubGlobal('fetch', site());
     const http = await scanner.fetch(
       new Request(scanOrigin + '/?domain=' + domain),
@@ -184,10 +184,77 @@ describe('public website readiness', () => {
       },
     );
     const html = await http.text();
-    expect(html).toContain('Build a sitemap in Domains.Domains');
-    expect(html).toContain('href="#sitemap-builder"');
-    expect(html).toContain('action="/readiness/sitemap"');
-    expect(html).toContain('Download sitemap.xml');
-    expect(html).toContain('<section class="ready-checks"');
+    expect(html).toContain('Fix in Domains.Domains');
+    expect(html).toContain(
+      '/account/setup/agent-ready?domain=' + domain + '&amp;task=discovery',
+    );
+    expect(html).toContain('id="checks-title">Readiness checks');
+  });
+  it('reports specific public metadata and distinguishes optional agent services', async () => {
+    const fixture = site({
+      docs: true,
+      body:
+        '<head><title>Reference Portal</title><meta name="description" content="Public guides and API documentation"><meta name="robots" content="noindex"><script type="application/ld+json">{"@type":"Organization"}</script></head><main>' +
+        content +
+        '</main>',
+    });
+    const result = await checkWebsiteReadiness(domain, async (input, init) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get('type') === 'NS')
+        return Response.json({
+          Status: 0,
+          Answer: [{ name: domain + '.', type: 2, data: 'ns.example.com.' }],
+        });
+      if (url.pathname === '/.well-known/api-catalog')
+        return Response.json({ linkset: [{ anchor: origin + '/api' }] });
+      if (url.pathname === '/.well-known/mcp/server-card.json')
+        return Response.json({
+          serverInfo: { name: 'fixtures' },
+          transport: {},
+        });
+      return fixture(input, init);
+    });
+    expect(result.evidence.flatMap((group) => group.observations)).toEqual(
+      expect.arrayContaining([
+        { label: 'Nameservers in public DNS', value: 'ns.example.com' },
+        { label: 'Page title', value: 'Reference Portal' },
+        { label: 'Structured data types', value: 'Organization' },
+        expect.objectContaining({
+          label: 'Indexing directives',
+          value: 'noindex',
+        }),
+        expect.objectContaining({ label: 'API catalog', value: 'Published' }),
+        expect.objectContaining({
+          label: 'MCP server card',
+          value: 'Published',
+        }),
+        expect.objectContaining({
+          label: 'A2A agent card',
+          value: 'No recognized descriptor found',
+        }),
+      ]),
+    );
+    expect(result.checks.every((check) => check.state === 'pass')).toBe(true);
+  });
+
+  it('accepts a pasted website URL and leaves unrelated URL credentials out of the report', async () => {
+    vi.stubGlobal('fetch', site({ docs: true }));
+    const env = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
+    const url = (value: string) =>
+      scanOrigin + '/?domain=' + encodeURIComponent(value);
+    const publicPage = await scanner.fetch(
+      new Request(url(origin + '/guide')),
+      env,
+    );
+    expect(publicPage.status).toBe(200);
+    expect(await publicPage.text()).toContain(
+      '<strong>' + domain + '</strong>',
+    );
+    const secret = await scanner.fetch(
+      new Request(url('https://user:fixture-password@' + domain + '/')),
+      env,
+    );
+    expect(secret.status).toBe(400);
+    expect(await secret.text()).not.toContain('fixture-password');
   });
 });

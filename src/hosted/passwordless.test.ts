@@ -1529,3 +1529,53 @@ it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async
     '/w/' + user.workspace_id + '/settings?tab=mcp',
   );
 });
+
+it('resumes a readiness repair in the product with the scanned domain after sign-in', async () => {
+  const origin = 'https://domains.domains';
+  const path = '/account/setup/agent-ready?domain=example.com&task=discovery';
+  const anonymous = await gateway.fetch(new Request(origin + path), env);
+  expect(anonymous.status).toBe(303);
+  const login = anonymous.headers.get('Location')!;
+  expect(new URL(login, origin).searchParams.get('next')).toBe(path);
+  const { token, user } = await owner();
+  const authenticated = (at: string, init?: RequestInit) =>
+    gateway.fetch(
+      new Request(origin + at, {
+        ...init,
+        headers: { Cookie: cookie(token), ...init?.headers },
+      }),
+      env,
+    );
+  expect((await authenticated(login)).headers.get('Location')).toBe(path);
+  const setup = await authenticated(path);
+  expect(setup.status).toBe(200);
+  const markup = await setup.text();
+  expect(markup).toContain('Build your sitemap');
+  expect(markup).toContain('https://example.com/');
+  expect(markup).toContain('/w/' + user.workspace_id + '/');
+  const file = await authenticated('/account/setup/agent-ready/sitemap', {
+    method: 'POST',
+    headers: { Origin: origin },
+    body: new URLSearchParams({
+      site: 'https://example.com',
+      urls: 'https://example.com/',
+    }),
+  });
+  expect(file.status).toBe(200);
+  expect(file.headers.get('Content-Disposition')).toContain('sitemap.xml');
+  expect(await file.text()).toContain('<loc>https://example.com/</loc>');
+
+  const add = await authenticated(
+    '/account/setup/agent-ready?domain=example.com&task=add',
+  );
+  expect(await add.text()).toContain(
+    'name="domain" type="text" value="example.com"',
+  );
+  expect(
+    (
+      await authenticated(
+        '/account/setup/agent-ready?domain=example.com&task=other',
+      )
+    ).status,
+  ).toBe(400);
+});
