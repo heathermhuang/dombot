@@ -258,14 +258,16 @@ describe('public website readiness', () => {
   it('continues through a www alias and stops a robots.txt redirect to another site', async () => {
     const root = 'https://example.com/';
     const canonical = 'https://www.example.com';
+    const fixture = site();
     const send = vi.fn<typeof fetch>(async (input, init) => {
-      const address = String(input);
-      if (address === root) return Response.redirect(canonical + '/', 308);
-      if (address === canonical + '/robots.txt')
-        return Response.redirect('https://other.example.net/robots.txt', 301);
-      if (address.startsWith(canonical))
-        return site()(address.replace(canonical, origin), init);
-      return site()(input, init);
+      const address = new URL(String(input));
+      if (address.href === root) return Response.redirect(canonical + '/', 308);
+      if (address.origin === canonical) {
+        if (address.pathname === '/robots.txt')
+          return Response.redirect('https://other.example.net/robots.txt', 301);
+        return fixture(new URL(address.pathname, origin), init);
+      }
+      return fixture(input, init);
     });
     const result = await checkWebsiteReadiness('example.com', send);
     expect(result.url).toBe(canonical + '/');
@@ -284,7 +286,8 @@ describe('public website readiness', () => {
     );
     const prompt = codingAgentPrompt(result, [result.checks[2]]);
     expect(prompt).toContain('Retest: Request ' + canonical + '/robots.txt');
-    expect(prompt).not.toMatch(/other.example.net|sitemap\.xml/);
+    expect(prompt).not.toContain('other.example.net');
+    expect(prompt).not.toContain('sitemap.xml');
   });
 
   it('carries the domain to Domains.Domains sitemap setup for a discovery gap', async () => {
