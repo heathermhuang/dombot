@@ -31,6 +31,11 @@ function fixture(lookupFails = false, listed = false) {
           })),
         });
       }
+      if (type === 'NS' && name === domain)
+        return Response.json({
+          Status: 0,
+          Answer: [{ type: 2, name: name + '.', data: 'ns1.sedoparking.com.' }],
+        });
       if (type === 'CNAME' && name === 'www.' + domain)
         return Response.json({
           Status: 0,
@@ -72,10 +77,14 @@ describe('sale visibility within the readiness report', () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('3 marketplaces found');
+    expect(html.match(/<strong>Afternic<\/strong>/g)).toHaveLength(1);
+    expect(html.match(/<strong>Sedo<\/strong>/g)).toHaveLength(1);
     expect(html).toContain('DNSSEC authenticated');
     for (const uri of records) expect(html).toContain(uri);
     expect(html).toContain('Homepage redirect');
     expect(html).toContain('DNS alias');
+    expect(html).toContain('Nameservers</span>');
+    expect(html).toContain('ns1.sedoparking.com');
     expect(html).toContain('www.' + domain + ' → forsale.afternic.com');
     expect(html).toContain('The homepage redirects to a different site.');
     expect(html).not.toContain('Check For-sale DNS ↗');

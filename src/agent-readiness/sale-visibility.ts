@@ -25,7 +25,11 @@ function marketplace(host: string) {
 type Destination = {
   title: string;
   source:
-    'For-sale DNS' | 'Homepage redirect' | 'DNS alias' | 'Published listing';
+    | 'For-sale DNS'
+    | 'Homepage redirect'
+    | 'DNS alias'
+    | 'Nameservers'
+    | 'Published listing';
   address: string;
   href?: string;
   marketplace?: string;
@@ -108,6 +112,7 @@ export type SaleVisibility = {
 export function saleVisibility(
   { dns, hosted, aliases }: Awaited<ReturnType<typeof readSaleVisibility>>,
   redirect: URL | null,
+  nameservers: string[] | null = null,
 ): SaleVisibility {
   const destinations = new Map<string, Destination>();
   const add = (item: Destination | null) => {
@@ -133,6 +138,16 @@ export function saleVisibility(
         title: market,
         source: 'DNS alias',
         address: alias.domain + ' → ' + alias.target,
+        marketplace: market,
+      });
+  }
+  for (const nameserver of nameservers ?? []) {
+    const market = marketplace(nameserver.toLowerCase());
+    if (market)
+      add({
+        title: market,
+        source: 'Nameservers',
+        address: nameserver,
         marketplace: market,
       });
   }

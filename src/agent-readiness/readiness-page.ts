@@ -138,6 +138,37 @@ function checkRow(result: Result, check: Check, index: number) {
   </li>`;
 }
 
+function destinationList(destinations: SaleVisibility['destinations']) {
+  type Item = SaleVisibility['destinations'][number];
+  const groups = new Map<
+    string,
+    Map<string, { item: Item; sources: Set<Item['source']> }>
+  >();
+  for (const item of destinations) {
+    const key = item.marketplace ?? item.title;
+    const group = groups.get(key) ?? new Map();
+    const address = item.href ?? item.address;
+    const existing = group.get(address);
+    if (existing) existing.sources.add(item.source);
+    else group.set(address, { item, sources: new Set([item.source]) });
+    groups.set(key, group);
+  }
+  return `<ul class="sale-destinations" aria-label="Public sale destinations">
+    ${Array.from(
+      groups,
+      ([title, group]) => `<li><strong>${escape(title)}</strong>
+      ${Array.from(
+        group.values(),
+        ({ item, sources }) => `<div class="sale-destination">
+        <span class="sale-source">${escape([...sources].join(' · '))}</span>
+        ${item.href ? `<a href="${escape(item.href)}" rel="noreferrer">${escape(item.address)} <span aria-hidden="true">↗</span></a>` : `<span class="sale-address">${escape(item.address)}</span>`}
+      </div>`,
+      ).join('')}
+    </li>`,
+    ).join('')}
+  </ul>`;
+}
+
 function salePanel(domain: string, sale: SaleVisibility) {
   const status = sale.dns?.status ?? 'unavailable';
   const title = sale.marketplaceCount
@@ -164,21 +195,7 @@ function salePanel(domain: string, sale: SaleVisibility) {
     <dl class="sale-dns"><div><dt>For-sale DNS</dt><dd>${dnsLabel}${sale.dns?.dns.dnssecAuthenticated ? ' · DNSSEC authenticated' : ''}</dd></div>
       <div><dt>Record checked</dt><dd><code>${escape(sale.dns?.dns.name ?? '_for-sale.' + domain)}</code></dd></div>
     </dl>
-    ${
-      sale.destinations.length
-        ? `<ul class="sale-destinations" aria-label="Public sale destinations">
-      ${sale.destinations
-        .map(
-          (
-            item,
-          ) => `<li><div><strong>${escape(item.title)}</strong><span>${escape(item.source)}</span></div>
-        ${item.href ? `<a href="${escape(item.href)}" rel="noreferrer">${escape(item.address)} <span aria-hidden="true">↗</span></a>` : `<span class="sale-address">${escape(item.address)}</span>`}
-      </li>`,
-        )
-        .join('')}
-    </ul>`
-        : ''
-    }
+    ${sale.destinations.length ? destinationList(sale.destinations) : ''}
     ${
       sale.prices.length
         ? `<dl class="sale-prices" aria-label="Advertised asking prices">${sale.prices
@@ -189,7 +206,6 @@ function salePanel(domain: string, sale: SaleVisibility) {
             .join('')}</dl>`
         : ''
     }
-    <p class="sale-scope">Based on public DNS, the homepage redirect and the Domains.Domains catalog. A marketplace may list the domain without a public signal here.</p>
     ${
       status !== 'published' || !sale.destinations.length
         ? `<div class="sale-next">
@@ -199,6 +215,7 @@ function salePanel(domain: string, sale: SaleVisibility) {
     </div>`
         : ''
     }
+    <p class="sale-scope">Based on public DNS, the homepage redirect and the Domains.Domains catalog. A marketplace may list the domain without a public signal here.</p>
   </section>`;
 }
 
@@ -351,9 +368,10 @@ main,.public-header,.public-footer{max-width:1080px}
 .sale-prices{border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
 .sale-destinations{margin:0;padding:0;list-style:none}
 .sale-destinations li{border-top:1px solid var(--line);padding:9px clamp(14px,2.5vw,21px);line-height:1.45}
-.sale-destinations li>div{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 9px}
-.sale-destinations li>div span,.sale-destinations a,.sale-address{font-size:13px}
-.sale-destinations li>div span,.sale-address{color:var(--muted)}
+.sale-destination{display:grid;gap:1px;margin-top:3px}
+.sale-destination+.sale-destination{margin-top:6px}
+.sale-source,.sale-destinations a,.sale-address{font-size:13px}
+.sale-source,.sale-address{color:var(--muted)}
 .sale-address,.sale-destinations a{overflow-wrap:anywhere}
 .sale-scope{margin:0;padding:12px clamp(14px,2.5vw,21px);border-top:1px solid var(--line);color:var(--muted);font-size:13px;line-height:1.5}
 .sale-next{background:var(--subtle);border-top:1px solid var(--line);padding:14px clamp(14px,2.5vw,21px) 17px}
@@ -373,5 +391,6 @@ main,.public-header,.public-footer{max-width:1080px}
 .repeat-scan h2{margin-bottom:6px}
 @media(max-width:810px){.entry{grid-template-columns:1fr;gap:22px}.entry-tool{max-width:650px}.report-heading{grid-template-columns:1fr}.headline-metrics{display:flex;flex-wrap:wrap;gap:6px 18px;border-left:0;border-top:1px solid #547064;padding:10px 0 0}.headline-metrics>div+div{margin:0}}
 @media(max-width:720px){.report-layout{grid-template-columns:1fr;grid-template-areas:"sale" "details";gap:13px}.report-actions{gap:8px 12px}.action-group button,.action-group .cta,.coding-agent button{min-height:44px;padding:8px 12px;font-size:14px}}
+@media(max-width:540px){.report-heading{gap:14px;padding:17px 16px}.report-heading h1{font-size:clamp(27px,7.2vw,34px);text-wrap:pretty}.headline-metrics{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1fr);gap:8px}.report-actions{padding:10px}.sale-next{padding-top:12px}}
 @media(max-width:440px){.check-evidence>div{grid-template-columns:1fr}.lookup-input{grid-template-columns:1fr}.lookup-input button{justify-self:start}.observations>div{grid-template-columns:1fr;gap:1px}.portfolio-link{font-size:13px}.entry h1{font-size:43px}}
 `;

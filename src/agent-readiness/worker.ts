@@ -224,7 +224,7 @@ async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
   return response({
     domain,
     result,
-    sale: saleVisibility(sale, result.homepageRedirect),
+    sale: saleVisibility(sale, result.homepageRedirect, result.nameservers),
   });
 }
 
