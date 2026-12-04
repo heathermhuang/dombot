@@ -1,10 +1,14 @@
 # Domains.Domains agent listings
 
-The [domain report](https://scan.domains.domains/) checks one exact domain.
-It compares the domain website, the published seller page, and the public
-RFC 10023 record. Buyers see the best available contact link and the source
-of any asking prices. Owners see the next action and can compare or copy a
-DNS pointer from the same report.
+The [public domain readiness check](https://scan.domains.domains/) checks
+whether agents can reach the homepage, read its public content, and find other
+pages. The report checks search crawler rules for ChatGPT and Claude. It
+prioritizes a repair and provides copyable instructions for the owner or
+developer. Results are based on public homepage and discovery observations.
+
+The [sale listing check](https://scan.domains.domains/listing-check) is a separate
+listing utility linked from Sales. It compares the domain website, hosted
+seller page, and RFC 10023 record.
 
 - `GET /api/for-sale?domain=015.io` on the scanner returns DNS sale intent,
   contact routes, decimal asking prices, and DNS evidence.

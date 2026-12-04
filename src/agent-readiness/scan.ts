@@ -126,6 +126,10 @@ async function readPage(
   send: ProbeFetch,
   signal: AbortSignal,
   dns: Map<string, Promise<boolean>>,
+  options?: {
+    accept?: string;
+    observe: (response: Response, url: URL) => void;
+  },
 ): Promise<Page | null> {
   let url = initial;
   for (let redirects = 0; redirects <= 2; redirects++) {
@@ -149,7 +153,9 @@ async function readPage(
     if (!(await dns.get(hostname))) return null;
     const response = await send(url.href, {
       headers: {
-        Accept: 'text/html, text/plain, text/markdown, application/json',
+        Accept:
+          options?.accept ??
+          'text/html, text/plain, text/markdown, application/json',
       },
       redirect: 'manual',
       signal,
@@ -160,13 +166,14 @@ async function readPage(
       url = new URL(location, url);
       continue;
     }
+    options?.observe(response, url);
     const type = response.headers.get('Content-Type') ?? '';
-    if (
-      !response.ok ||
-      !/^(?:text\/(?:html|plain|markdown)|application\/(?:json|[^;]+\+json))(?:;|$)/i.test(
+    const conventional =
+      /^(?:text\/(?:html|plain|markdown)|application\/(?:json|[^;]+\+json))(?:;|$)/i.test(
         type,
-      )
-    ) {
+      );
+    const xml = options && /^(?:application|text)\/xml(?:;|$)/i.test(type);
+    if (!response.ok || (!conventional && !xml)) {
       await response.body?.cancel();
       return null;
     }
@@ -178,6 +185,33 @@ async function readPage(
     };
   }
   return null;
+}
+
+export function readinessProbe(send: ProbeFetch = fetch) {
+  const dns = new Map<string, Promise<boolean>>();
+  const signal = AbortSignal.timeout(7500);
+  return async (address: string, accept?: string) => {
+    const observation = {
+      status: null as number | null,
+      url: null as URL | null,
+      challenge: false,
+    };
+    let page: Page | null = null;
+    try {
+      page = await readPage(new URL(address), send, signal, dns, {
+        accept,
+        observe(response, url) {
+          observation.status = response.status;
+          observation.url = url;
+          observation.challenge =
+            response.headers.get('cf-mitigated') === 'challenge';
+        },
+      });
+    } catch {
+      // A timeout, TLS error, or oversized response is incomplete evidence.
+    }
+    return { ...observation, page };
+  };
 }
 
 function objects(input: unknown, depth = 0): Record<string, unknown>[] {

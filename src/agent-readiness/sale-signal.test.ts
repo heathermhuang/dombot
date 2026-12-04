@@ -158,7 +158,7 @@ describe('public sale scanner', () => {
     const send = reportFixture(false);
     vi.stubGlobal('fetch', send);
     const response = await worker.fetch(
-      new Request(origin + '/?domain=' + domain),
+      new Request(origin + '/listing-check?domain=' + domain),
       env,
     );
     const html = await response.text();
@@ -185,7 +185,7 @@ describe('public sale scanner', () => {
     );
     vi.stubGlobal('fetch', send);
     const report = worker.fetch(
-      new Request(origin + '/?domain=' + domain),
+      new Request(origin + '/listing-check?domain=' + domain),
       env,
     );
     try {
@@ -207,7 +207,7 @@ describe('public sale scanner', () => {
   it('prioritizes inconsistent asking prices and preserves the source of each', async () => {
     vi.stubGlobal('fetch', reportFixture(true));
     const response = await worker.fetch(
-      new Request(origin + '/?domain=' + domain),
+      new Request(origin + '/listing-check?domain=' + domain),
       env,
     );
     const html = await response.text();
@@ -233,7 +233,9 @@ describe('public sale scanner', () => {
       env,
     );
     const location = alias.headers.get('Location');
-    expect(location).toBe(origin + '/?domain=' + domain + '&owner=1#owner');
+    expect(location).toBe(
+      origin + '/listing-check?domain=' + domain + '&owner=1#owner',
+    );
     const response = await worker.fetch(new Request(location!), env);
     const html = await response.text();
     expect(html).toContain('What buyers see');

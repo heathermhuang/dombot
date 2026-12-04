@@ -3,6 +3,8 @@ import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { scannerScript, scannerScriptPath } from './page';
 import { readDomainReport, salePage } from './sale-page';
+import { readinessPage } from './readiness-page';
+import { checkWebsiteReadiness } from './website-readiness';
 import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
 import { listingTarget, scanDomain, scanReadiness } from './scan';
 
@@ -147,6 +149,39 @@ async function reportPage(request: Request, url: URL, env: ScanEnv) {
   });
 }
 
+async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
+  const raw = url.searchParams.get('domain');
+  const response = (
+    screen: Parameters<typeof readinessPage>[0],
+    status = 200,
+  ) => {
+    const responseHeaders = new Headers(headers);
+    responseHeaders.set('Content-Type', 'text/html; charset=utf-8');
+    if (raw === null) responseHeaders.delete('X-Robots-Tag');
+    return new Response(readinessPage(screen), {
+      headers: responseHeaders,
+      status,
+    });
+  };
+  if (raw === null) return response({ domain: '' });
+  let domain: string;
+  try {
+    if (raw.length > 253) throw new Error('Invalid domain');
+    domain = scanDomain(raw);
+  } catch {
+    return response(
+      {
+        domain: raw.slice(0, 253),
+        error: 'Enter a public domain name, such as domains.domains.',
+      },
+      400,
+    );
+  }
+  if (!(await admitted(request, env)))
+    return response({ domain, error: rateMessage }, 429);
+  return response({ domain, result: await checkWebsiteReadiness(domain) });
+}
+
 export default {
   async fetch(request: Request, env: ScanEnv) {
     const url = new URL(request.url);
@@ -161,23 +196,27 @@ export default {
       });
     if (url.pathname === '/api/scan') return legacyApi(request, env);
     if (url.pathname === '/api/for-sale') return saleApi(request, url, env);
-    if (
-      request.method === 'GET' &&
-      (url.pathname === '/verify' || url.pathname === '/listing-check')
-    ) {
-      const destination = new URL('/', url.origin);
-      const domain = url.searchParams.get('domain');
-      if (domain) {
-        destination.searchParams.set('domain', domain.slice(0, 300));
-        if (url.pathname === '/verify') {
+    if (request.method === 'GET') {
+      if (
+        url.pathname === '/verify' ||
+        (url.pathname === '/' && url.searchParams.get('owner') === '1')
+      ) {
+        const domain = url.searchParams.get('domain');
+        const destination = new URL(
+          domain ? '/listing-check' : '/',
+          url.origin,
+        );
+        if (domain) {
+          destination.searchParams.set('domain', domain.slice(0, 300));
           destination.searchParams.set('owner', '1');
           destination.hash = 'owner';
         }
+        return new Response(null, {
+          status: 302,
+          headers: { ...headers, Location: destination.href },
+        });
       }
-      return new Response(null, {
-        status: 302,
-        headers: { ...headers, Location: destination.href },
-      });
+      if (url.pathname === '/') return publicReadiness(request, url, env);
     }
     if (
       url.pathname === '/' ||
