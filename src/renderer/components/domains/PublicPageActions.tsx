@@ -10,6 +10,7 @@ import { publicationRequest } from '../../lib/publication-client';
 import { salesRequest } from '../../lib/sales-client';
 import { hostPath } from '../../lib/platform';
 import { Button } from '../ui/button';
+import { SaleDnsMenuItems } from './SaleDnsMenuItems';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,7 +22,8 @@ import {
 export function PublicPageActions({ domain }: { domain: string }) {
   const [presence, setPresence] = useState<DomainPresence | null>(null),
     [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [pageMenuOpen, setPageMenuOpen] = useState(false);
   const navigate = useNavigate();
   useEffect(() => {
     const abort = new AbortController();
@@ -81,7 +83,7 @@ export function PublicPageActions({ domain }: { domain: string }) {
           {state}
         </span>
         {sale?.id ? (
-          <DropdownMenu>
+          <DropdownMenu open={pageMenuOpen} onOpenChange={setPageMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
@@ -121,6 +123,9 @@ export function PublicPageActions({ domain }: { domain: string }) {
                 >
                   Copy page link
                 </DropdownMenuItem>
+              )}
+              {pageMenuOpen && sale.actionable && (
+                <SaleDnsMenuItems key={sale.id} listingId={sale.id} />
               )}
             </DropdownMenuContent>
           </DropdownMenu>

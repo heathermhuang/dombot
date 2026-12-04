@@ -1,120 +1,162 @@
 import { useState } from 'react';
-import type { SalesListing } from '../../../shared/sales-api';
-import { publicDomainUrl } from '../../../shared/public-publishing-links';
-import { Field } from './shared';
-
-type RecordListing = Pick<
-  SalesListing,
-  'published' | 'availability' | 'controlExpiresAt'
->;
-
-function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
-  const { published, availability, controlExpiresAt } = listing;
-  const now = Date.now();
-  if (
-    !published ||
-    availability !== 'available' ||
-    controlExpiresAt <= now ||
-    (published.sourceValidUntil != null && published.sourceValidUntil <= now)
-  ) {
-    return null;
-  }
-  const host = '_for-sale';
-  const name = `${host}.${published.domain}`;
-  if (name.length > 253 || /\.(arpa|onion|alt)$/.test(published.domain)) {
-    return null;
-  }
-  try {
-    const url = publicDomainUrl(publicOrigin, published.domain);
-    const value = `v=FORSALE1;furi=${url}`;
-    if (new TextEncoder().encode(value).length > 255) return null;
-    return { domain: published.domain, host, name, value };
-  } catch {
-    return null;
-  }
-}
+import {
+  saleDnsRecord,
+  eligibleSaleDnsPublication,
+  type RecordListing,
+  type ForSaleDnsRecordData,
+} from '../../../shared/for-sale-dns';
 
 export function ForSaleDnsRecord({
   listing,
   publicOrigin,
   hostedVerification = false,
+  generatedRecord,
+  onCheck,
 }: {
   listing: RecordListing;
   publicOrigin: string;
   hostedVerification?: boolean;
+  generatedRecord?: ForSaleDnsRecordData | null;
+  onCheck?: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
-  const record = saleDnsRecord(listing, publicOrigin);
+  const [copyFallback, setCopyFallback] = useState('');
+  const currentRecord = () =>
+    generatedRecord === undefined
+      ? saleDnsRecord(listing, publicOrigin)
+      : eligibleSaleDnsPublication(listing) && generatedRecord;
+  const record = currentRecord();
+  const copy = async (field: 'host' | 'name' | 'value' | 'instructions') => {
+    const current = currentRecord();
+    if (!current) {
+      setCopyStatus('Reload this page before copying the record.');
+      return;
+    }
+    const label = {
+      host: 'Short name',
+      name: 'Full name',
+      value: 'TXT value',
+      instructions: 'DNS instructions',
+    }[field];
+    const text =
+      field === 'instructions'
+        ? [
+            `Please add one TXT record for ${current.domain}.`,
+            `Name: ${current.host} (full name: ${current.name})`,
+            `Value: ${current.value}`,
+            'Keep existing TXT values and their TTL. For a new name, use 300 seconds if available.',
+            'If another sale link is already there, check with me before changing it.',
+            'Let me know once the record is saved so I can check public DNS.',
+          ].join('\n')
+        : current[field];
+    setCopyFallback('');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus(`${label} copied.`);
+    } catch {
+      if (field === 'instructions') setCopyFallback(text);
+      setCopyStatus(`Select and copy the ${label.toLowerCase()} manually.`);
+    }
+  };
   return (
-    <details>
-      <summary>Build a for-sale DNS record</summary>
+    <section className="sales-dns-record" aria-labelledby="for-sale-dns-title">
+      <h2 id="for-sale-dns-title">Help buyers find your listing</h2>
       {record ? (
         <>
           <p>
-            Add this TXT record at your DNS provider when you want to tell
-            buyers and AI agents that this domain is for sale.
+            This step is optional. To help buyers and AI agents find your
+            listing, add one record at your DNS provider.
           </p>
-          <p>
-            Use <code>{record.host}</code> as the host if your provider adds the
-            domain automatically. If TXT records already exist at this name, add
-            a separate value and use their TTL. Otherwise, choose 300 seconds
-            when available.
+          <dl className="sales-dns-fields">
+            <div>
+              <dt>Type</dt>
+              <dd>
+                <code>TXT</code>
+              </dd>
+            </div>
+            <div>
+              <dt>Name / Host</dt>
+              <dd>
+                <code>{record.host}</code>
+              </dd>
+            </div>
+            <div className="sales-dns-value">
+              <dt>Value</dt>
+              <dd>
+                <code>{record.value}</code>
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={() => void copy('value')}
+                >
+                  Copy TXT value
+                </button>
+              </dd>
+            </div>
+          </dl>
+          <p className="sales-dns-status" role="status">
+            {copyStatus}
           </p>
-          <Field label="Full record name">
-            <input value={record.name} readOnly />
-          </Field>
-          <Field label="TXT value">
-            <input value={record.value} readOnly />
-          </Field>
-          <button
-            type="button"
-            onClick={async () => {
-              if (!saleDnsRecord(listing, publicOrigin)) {
-                setCopyStatus('Refresh the listing before copying.');
-                return;
-              }
-              try {
-                await navigator.clipboard.writeText(record.value);
-                setCopyStatus('TXT value copied.');
-              } catch {
-                setCopyStatus('Select and copy the TXT value above.');
-              }
-            }}
-          >
-            Copy TXT value
-          </button>
-          {hostedVerification && (
-            <a
-              className="link"
-              href={`https://scan.domains.domains/verify?domain=${encodeURIComponent(record.domain)}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Check public DNS
-            </a>
+          <div className="sales-dns-copy-actions">
+            <button type="button" onClick={() => void copy('instructions')}>
+              Copy instructions for my DNS manager
+            </button>
+            {onCheck && (
+              <button type="button" onClick={onCheck}>
+                I’ve added it · Check now
+              </button>
+            )}
+          </div>
+          {copyFallback && (
+            <textarea
+              aria-label="DNS instructions to copy"
+              value={copyFallback}
+              onFocus={(event) => event.currentTarget.select()}
+              readOnly
+            />
           )}
-          {copyStatus && <p role="status">{copyStatus}</p>}
-          <p className="small">
-            Remove this TXT value at your DNS provider when you stop offering
-            the domain for sale.
-          </p>
+          {!onCheck && hostedVerification && record.verificationUrl && (
+            <p>
+              After saving the record,{' '}
+              <a
+                className="link"
+                href={record.verificationUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                check public DNS
+              </a>
+              .
+            </p>
+          )}
+          <details className="sales-dns-help">
+            <summary>Full name, TTL and removal</summary>
+            <p>
+              Some providers ask for the full name. Use{' '}
+              <code>{record.name}</code>.
+            </p>
+            <div className="sales-dns-copy-actions">
+              <button type="button" onClick={() => void copy('host')}>
+                Copy short name
+              </button>
+              <button type="button" onClick={() => void copy('name')}>
+                Copy full name
+              </button>
+            </div>
+            <p>
+              For TTL, use 300 seconds if available. If this name already has
+              TXT records, add this as a separate value and keep their TTL.
+            </p>
+            <p>Remove this value when you stop offering the domain for sale.</p>
+          </details>
         </>
       ) : (
         <p>
-          The record needs an active, published HTTPS sales page for a public
-          domain.
+          {listing.published
+            ? 'This listing is currently ineligible for a for-sale record. The sales page must be active and available over HTTPS.'
+            : 'Publish the sales page first. Then return here to copy its DNS record.'}
         </p>
       )}
-      <p className="small">
-        <a
-          className="link"
-          href="https://www.rfc-editor.org/rfc/rfc10023.html"
-          target="_blank"
-          rel="noreferrer"
-        >
-          About RFC 10023
-        </a>
-      </p>
-    </details>
+    </section>
   );
 }

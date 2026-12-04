@@ -199,7 +199,8 @@ export class LanderCloudflare {
       page++;
     }
   }
-  async snapshot(domain: string, zoneId?: string): Promise<DnsSnapshot> {
+  /** Read the exact authoritative zone without asking for unrelated web routing permissions. */
+  async recordSnapshot(domain: string, zoneId?: string): Promise<DnsSnapshot> {
     domain = canonicalDomain(domain);
     const { credentials } = await this.connection.capture();
     const providerAccountId = idSchema.parse(credentials.accountId);
@@ -244,11 +245,26 @@ export class LanderCloudflare {
         'DNS_AUTHORITY',
         'Current nameservers must match this exact DNS account and zone. Empty evidence cannot authorize changes.',
       );
-    const records = await this.records(zone.id);
+    return dnsSnapshotSchema.parse({
+      provider: 'cloudflare',
+      accountId: this.accountId,
+      providerAccountId,
+      zoneId: zone.id,
+      domain,
+      observedAt: Date.now(),
+      nameservers: ns,
+      records: await this.records(zone.id),
+      dnssec: {},
+      settings: {},
+    });
+  }
+
+  async snapshot(domain: string, zoneId?: string): Promise<DnsSnapshot> {
+    const snapshot = await this.recordSnapshot(domain, zoneId);
     // Complete provider-side routing inspection is mandatory. Missing read
     // permission is a hold, never interpreted as an empty rule set.
-    const rules = await this.call(`/zones/${zone.id}/rulesets`);
-    const pageRules = await this.call(`/zones/${zone.id}/pagerules`);
+    const rules = await this.call(`/zones/${snapshot.zoneId}/rulesets`);
+    const pageRules = await this.call(`/zones/${snapshot.zoneId}/pagerules`);
     const ruleRows = z
       .array(z.object({ phase: z.string() }).passthrough())
       .parse(rules.result);
@@ -268,11 +284,12 @@ export class LanderCloudflare {
       );
     const dnssec = z
       .record(z.string(), z.unknown())
-      .parse((await this.call(`/zones/${zone.id}/dnssec`)).result);
+      .parse((await this.call(`/zones/${snapshot.zoneId}/dnssec`)).result);
     const settings = z
       .record(z.string(), z.unknown())
       .parse(
-        (await this.call(`/zones/${zone.id}/settings/cname_flattening`)).result,
+        (await this.call(`/zones/${snapshot.zoneId}/settings/cname_flattening`))
+          .result,
       );
     if (
       settings.value !== 'flatten_at_root' &&
@@ -282,18 +299,7 @@ export class LanderCloudflare {
         'DNS_APEX',
         'A qualified root-domain flattening configuration is required.',
       );
-    return dnsSnapshotSchema.parse({
-      provider: 'cloudflare',
-      accountId: this.accountId,
-      providerAccountId,
-      zoneId: zone.id,
-      domain,
-      observedAt: Date.now(),
-      nameservers: ns,
-      records,
-      dnssec,
-      settings,
-    });
+    return { ...snapshot, dnssec, settings };
   }
   async write(snapshot: DnsSnapshot, change: DnsChange): Promise<void> {
     const { credentials } = await this.connection.capture();

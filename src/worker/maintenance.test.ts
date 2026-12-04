@@ -66,6 +66,17 @@ it('keeps an account with Lander review and recovery records out of registrar ma
   });
 });
 
+it('keeps an empty account asleep when it retains a DNS attempt', async () => {
+  sqlite.exec(`
+    INSERT INTO sale_dns_attempts (listing_id,attempt_id,record_key,state)
+      VALUES('fixture-listing','fixture-attempt','fixture-key','uncertain');
+  `);
+  expect(await readMaintenanceState(env)).toMatchObject({
+    state: 'empty',
+    reason: 'no-maintenance-work',
+  });
+});
+
 it('keeps every non-work namespace out of the bounded read and empty revision', async () => {
   const empty = await readMaintenanceState(env);
   expect(empty.state).toBe('empty');
