@@ -5,7 +5,7 @@ import {
   type AgentSearch,
 } from './agent-projection';
 
-export const a2aPath = '/a2a';
+export const a2aPath = '/api/agent/a2a';
 export const a2aCardPath = '/.well-known/agent-card.json';
 
 export function catalogAgentCard(origin: string) {
