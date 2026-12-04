@@ -2,13 +2,19 @@ import { salesHeaders } from '../shared/render-sales-lander';
 import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { scannerPage, scannerScript, scannerScriptPath } from './page';
-import { scanDomain, scanReadiness } from './scan';
+import {
+  listingTarget,
+  scanDomain,
+  scanReadiness,
+  type ListingTarget,
+} from './scan';
 
-type Result = Awaited<ReturnType<typeof scanReadiness>>;
+type Result = Awaited<ReturnType<typeof scanReadiness>> & ListingTarget;
 type ScanEnv = {
   SCAN_LIMIT: { limit(input: { key: string }): Promise<{ success: boolean }> };
 };
 const maxDomains = 5;
+const maxBrowserInput = 1450;
 const headers = {
   ...salesHeaders,
   'Cache-Control': 'no-store, no-transform',
@@ -21,7 +27,14 @@ function page(domains = '', results: Result[] = [], error = '', status = 200) {
   if (!domains && !results.length && !error)
     responseHeaders.delete('X-Robots-Tag');
   return new Response(
-    scannerPage(domains, results, error, maxDomains, status === 400),
+    scannerPage(
+      domains,
+      results,
+      error,
+      maxDomains,
+      maxBrowserInput,
+      status === 400,
+    ),
     {
       status,
       headers: responseHeaders,
@@ -59,12 +72,12 @@ export default {
       error('Scan limit reached. Try again in a minute.', 429, values);
     if (json && limited) return rateError();
     let values = '';
-    let domains: string[];
+    let targets: ListingTarget[];
     try {
       const raw = await readBoundedUtf8(request.body, 4096);
       if (limited)
         return rateError(
-          new URLSearchParams(raw).get('domains')?.slice(0, 1300),
+          new URLSearchParams(raw).get('domains')?.slice(0, maxBrowserInput),
         );
       const list: unknown = json
         ? JSON.parse(raw)?.domains
@@ -82,36 +95,49 @@ export default {
           return error('Enter at least one domain.', 400);
         values = list;
       }
-      if (values.length > 1300)
+      if (values.length > (json ? 1300 : maxBrowserInput))
         return error('The domain list is too long.', 400);
-      domains = [
-        ...new Set(
-          values
-            .split(/[\s,]+/)
-            .filter(Boolean)
-            .map(scanDomain),
-        ),
-      ];
-      if (!domains.length || domains.length > maxDomains)
-        return error('Enter between one and five domains.', 400, values);
+      const tokens = values.split(/[\s,]+/).filter(Boolean);
+      const unique = new Map<string, ListingTarget>();
+      for (const token of tokens) {
+        const target: ListingTarget = json
+          ? { domain: scanDomain(token), source: 'website' }
+          : listingTarget(token);
+        unique.set(target.source + ':' + target.domain, target);
+      }
+      targets = [...unique.values()];
+      if (!targets.length || targets.length > maxDomains)
+        return error(
+          json
+            ? 'Enter between one and five domains.'
+            : 'Enter between one and five website or listing addresses.',
+          400,
+          values,
+        );
     } catch {
       if (limited) return rateError();
       return error(
         json
           ? 'Enter valid public domain names.'
-          : 'Enter domain names such as yourdomain.com, without https:// or a page path.',
+          : 'Enter a domain name like yourdomain.com or a full Domains.Domains listing link.',
         400,
-        values.slice(0, 1300),
+        values.slice(0, maxBrowserInput),
       );
     }
     const results = await Promise.all(
-      domains.map((domain) => scanReadiness(domain)),
+      targets.map(({ domain, source }) => scanReadiness(domain, fetch, source)),
     );
     return json
       ? Response.json(
           { results, fixUrl: 'https://domains.domains/' },
           { headers },
         )
-      : page(values, results);
+      : page(
+          values,
+          results.map((result, index) => ({
+            ...result,
+            source: targets[index].source,
+          })),
+        );
   },
 };
