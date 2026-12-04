@@ -106,12 +106,15 @@ describe('bounded browser offer verification', () => {
       'https://sedo.com/api/domain-details/information/transac.si',
       'https://www.afternic.com/domain/transac.si',
     ]);
-    const first = await check('Sedo', domain);
+    expect(await check('Sedo', domain)).toMatchObject({ status: 'active' });
     expect(browser.quickAction).toHaveBeenCalledTimes(2);
     await database
       .prepare('UPDATE marketplace_browser_offers SET checked_at = 0')
       .run();
-    expect(await check('Sedo', domain)).toMatchObject({ price: first!.price });
+    expect(await check('Sedo', domain)).toMatchObject({
+      status: 'active',
+      price: { currency: 'USD', amount: '3999' },
+    });
     expect(browser.quickAction).toHaveBeenCalledTimes(3);
   });
 
