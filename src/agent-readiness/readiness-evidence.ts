@@ -74,11 +74,8 @@ function attr(tag: string, name: string) {
 }
 
 function plain(value: string) {
-  return value
-    .replace(/<[^>]*>/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .slice(0, 200);
+  // This normalizes layout only. The report escapes observations when rendering HTML.
+  return value.replace(/\s+/gu, ' ').trim().slice(0, 200);
 }
 
 function json(probe: Probe) {

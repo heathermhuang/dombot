@@ -257,4 +257,24 @@ describe('public website readiness', () => {
     expect(secret.status).toBe(400);
     expect(await secret.text()).not.toContain('fixture-password');
   });
+  it('renders observed page markup as text in the evidence table', async () => {
+    vi.stubGlobal(
+      'fetch',
+      site({
+        docs: true,
+        body:
+          '<head><title>A & B <b>reference</b></title></head><main>' +
+          content +
+          '</main>',
+      }),
+    );
+    const env = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
+    const response = await scanner.fetch(
+      new Request(scanOrigin + '/?domain=' + domain),
+      env,
+    );
+    const rendered = await response.text();
+    expect(rendered).toContain('A &amp; B &lt;b&gt;reference&lt;/b&gt;');
+    expect(rendered).not.toContain('<b>reference</b>');
+  });
 });
