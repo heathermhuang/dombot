@@ -79,7 +79,13 @@ function sitemapResult(url: string, setup: SitemapSetup) {
     return `<p role="alert" tabindex="-1" autofocus>${e(setup.error)}</p>`;
   if (!setup.verification) return '';
   const { status, missing } = setup.verification;
-  const [heading, message] = sitemapMessages[status];
+  const [heading, message] =
+    setup.managed && status === 'missing'
+      ? [
+          'Sitemap is not live',
+          'Open Your site to check that your portfolio is published on this domain. Once it is live, verify the sitemap again.',
+        ]
+      : sitemapMessages[status];
   return `<section class="sitemap-result" aria-labelledby="verification-result" data-result="${status}" tabindex="-1" autofocus>
     <h2 id="verification-result">${e(heading)}</h2><p>${e(message)}</p>
     <a href="${e(url)}" rel="noreferrer">${e(url)}</a>
@@ -131,6 +137,6 @@ export function agentReadySetupPage(
     .readiness-setup{max-width:680px;margin:38px auto 65px}.readiness-setup h1{margin:4px 0 10px}.readiness-setup p{margin:8px 0 14px}.readiness-setup textarea{display:block;width:100%;font:inherit}.readiness-setup form{margin:16px 0}.readiness-setup form button{margin-top:10px}.readiness-setup .setup-domain{color:var(--muted);font-weight:650}.readiness-setup .setup-links{display:flex;flex-wrap:wrap;gap:9px 20px;margin-top:20px}
     .readiness-setup .setup-actions{display:flex;flex-wrap:wrap;gap:0 12px}.sitemap-result{margin:20px 0;padding:15px 18px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}.sitemap-result h2{margin:0}.sitemap-result[data-result=verified]{border-color:var(--accent)}
     </style><section class="readiness-setup"><p class="setup-domain">${e(domain)}</p><h1>${e(managed ? 'Verify your sitemap' : target.heading)}</h1><p>${e(managed ? 'Domains.Domains publishes a sitemap for your live homepage and collections. Verify that it is reachable on your domain and includes your homepage.' : target.guidance)}</p>${action}
-    <div class="setup-links"><a href="${portfolio}/">My portfolio</a><a href="${e(back)}">Run the full readiness check ↗</a></div></section>`,
+    <div class="setup-links">${managed ? `<a href="${portfolio}/#/public-page">Open Your site</a>` : `<a href="${portfolio}/">My portfolio</a>`}<a href="${e(back)}">Run the full readiness check ↗</a></div></section>`,
   );
 }
