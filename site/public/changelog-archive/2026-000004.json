@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-281",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Make the public listing scanner actionable",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #281 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #281",
+          "url": "https://github.com/heathermhuang/dombot/pull/281"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
       "date": "2026-12-03",
       "layer": "saas",

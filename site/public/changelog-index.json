@@ -1,17 +1,17 @@
 {
   "version": 3,
-  "totalEntries": 319,
+  "totalEntries": 320,
   "core": 82,
-  "saas": 237,
+  "saas": 238,
   "years": [
     {
       "year": "2026",
-      "count": 319,
+      "count": 320,
       "core": 82,
-      "saas": 237,
+      "saas": 238,
       "lastPart": 4,
       "oldest": "2026-08-30",
-      "newest": "2026-12-03",
+      "newest": "2026-12-04",
       "latest": {
         "all": "2026-000004",
         "core": "2026-000003",
@@ -23,7 +23,7 @@
     {
       "id": "2026-000000",
       "path": "changelog-archive-index/2026-000000.json",
-      "sha256": "8a370d33086c1516033254261e379c627d5e2dd0ca1c8b7fa7ef8a77c6663d43",
+      "sha256": "ba8b687c708fba15e9def9fc8e1de1fb0eaf6a774c50e0efda296c02b6222cd1",
       "year": "2026",
       "firstPart": 1,
       "lastPart": 4
@@ -33,10 +33,10 @@
     "signatures": {
       "aoxborrow/dombot:releases": "6b01dde09a8d89cc6f9aa679f2fe8831f94f304875c121c9300e882c13296632",
       "heathermhuang/dombot:releases": "21c94b981c98e89d6e301599c1d12c5d3b928cc7d7c1e469efe30fb6ac74d0f7",
-      "pulls": "80bca1adac9e3a2438db8735d8bb76176e3864ce47be249708ebd69932c9a178"
+      "pulls": "25a185ee3fe089d3760fbeb8442d5029fe9f5e980bd98cfe1b6c89fb25dbca86"
     },
     "upstreamHead": "1fce1ca8c1784905854ea3ceda9a81cf970b5016",
-    "mainHead": "429886fdf8c9afaf922a89634fdec51d9e07712f",
+    "mainHead": "c013e71e59fa3bf72ef4c73f816f21bb33fc450e",
     "gatewaySource": "429886fdf8c9afaf922a89634fdec51d9e07712f",
     "curationFingerprint": "cbc903f1301dc436abaa0869de5fdc2cba75396170c8d5918e1558f1536206d3",
     "gatewayObservationSerial": 73,
@@ -52,6 +52,6 @@
       "heathermhuang/dombot:422392606": "saas-desktop-1-5-2",
       "heathermhuang/dombot:422382156": "saas-desktop-1-5-1"
     },
-    "archiveParent": "b5f76d6ea89f02594eac4c5146a702b93d38ff09"
+    "archiveParent": "c013e71e59fa3bf72ef4c73f816f21bb33fc450e"
   }
 }
