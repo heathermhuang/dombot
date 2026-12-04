@@ -13,6 +13,7 @@ import {
 } from './agent-connect';
 import { partnerListings } from './agent-referrals';
 import { agentOpenApi } from './agent-openapi';
+import { a2aPath, answerCatalogMessage } from './agent-a2a';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -111,6 +112,7 @@ export const agentRoutes = new Hono<{ Bindings: HostedEnv }>();
 for (const path of [
   '/api/agent',
   '/api/agent/*',
+  a2aPath,
   catalogMcpPath,
   agentConnectPath,
   agentCopyScriptPath,
@@ -352,6 +354,12 @@ agentRoutes.post(
     }
     return response;
   },
+);
+
+agentRoutes.post(a2aPath, bodyLimit({ maxSize: 16384 }), (c) =>
+  answerCatalogMessage(c.req.raw, (query) =>
+    search(c.env, query, agentSource(c.req.raw, 'API'), c),
+  ),
 );
 
 agentRoutes.post(catalogMcpPath, bodyLimit({ maxSize: 16384 }), async (c) => {

@@ -5,7 +5,7 @@ import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Accounts, type SessionUser } from './accounts';
 import { opaqueToken, tokenHash } from './crypto';
 import { Passkeys } from './passkeys';
@@ -19,7 +19,34 @@ import {
   signGatewayRequest,
 } from '../shared/gateway-proof';
 
-const scope = 'portfolio:read';
+import {
+  agentAuthInstructions,
+  agentAuthMetadata,
+  authMdPath,
+  claimGrant,
+  identityClaimPath,
+  identityPath,
+  portfolioReadScope as scope,
+} from './agent-auth-discovery';
+
+const claimRedirect = 'urn:domains-domains:agent-claim';
+const claimLifetime = 600_000;
+const claimTokenLifetime = 3600_000;
+const claimInterval = 5;
+const loginHint = z.string().trim().email().max(254);
+const hintHash = (env: HostedEnv, email: string) =>
+  createHmac('sha256', env.AUTH_PEPPER)
+    .update('agent-claim-email:' + email.toLowerCase())
+    .digest('hex');
+const claimCode = (env: HostedEnv, id: string) =>
+  String(
+    createHmac('sha256', env.AUTH_PEPPER)
+      .update('agent-claim-code:' + id)
+      .digest()
+      .readUInt32BE() % 1_000_000,
+  ).padStart(6, '0');
+const claimTokenPattern = /^clm_([a-f0-9]{64})\.([a-f0-9]{64})$/;
+
 const supportedScopes = [
   'portfolio:read',
   'domains:write',
@@ -89,6 +116,7 @@ type Authorization = {
   code_hash: string | null;
   code_expires_at: number | null;
   consumed_at: number | null;
+  consumption_id: string | null;
 };
 type Grant = {
   scope: string;
@@ -102,6 +130,11 @@ export const sharedMcpNext = (value: unknown): value is string =>
   /^\/oauth\/consent\?id=[a-f0-9]{64}$/.test(value);
 const origin = (c: Context) => new URL(c.req.url).origin;
 const resource = (c: Context) => origin(c) + '/mcp';
+const rootResourceEnabled = (c: Context) =>
+  origin(c) === c.env.CANONICAL_ORIGIN;
+const supportsResource = (c: Context, value: string) =>
+  value === resource(c) || (rootResourceEnabled(c) && value === origin(c));
+const rootMcpRequest = (c: Context) => c.req.path === '/';
 const fail = (
   c: Context,
   error: string,
@@ -158,6 +191,65 @@ async function authenticate(env: HostedEnv, body: Record<string, string>) {
   )
     return null;
   return client;
+}
+function pruneMcpRows(db: D1Database, now: number) {
+  return [
+    db.prepare('DELETE FROM mcp_authorizations WHERE expires_at<?').bind(now),
+    db.prepare('DELETE FROM mcp_grants WHERE expires_at<?').bind(now),
+    db
+      .prepare(
+        'DELETE FROM mcp_clients WHERE created_at<? AND NOT EXISTS(SELECT 1 FROM mcp_grants WHERE client_id=mcp_clients.id) AND NOT EXISTS(SELECT 1 FROM mcp_authorizations WHERE client_id=mcp_clients.id)',
+      )
+      .bind(now - 3600_000),
+  ];
+}
+async function claimFor(env: HostedEnv, token: string, audience: string) {
+  const match = claimTokenPattern.exec(token);
+  if (!match) return null;
+  const [, id, secret] = match;
+  return env.CONTROL_DB.prepare(
+    'SELECT * FROM mcp_authorizations WHERE id=? AND challenge=? AND redirect_uri=? AND resource=?',
+  )
+    .bind(id, await tokenHash(secret), claimRedirect, audience)
+    .first<Authorization>();
+}
+function claimDetails(c: Context, id: string, expiresAt: number) {
+  return {
+    user_code: claimCode(c.env, id),
+    verification_uri: origin(c) + '/oauth/consent?id=' + id,
+    expires_in: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
+    interval: claimInterval,
+  };
+}
+async function issueSharedToken(
+  c: Context,
+  row: Authorization,
+  lifetime: number,
+) {
+  const now = Date.now();
+  const token = opaqueToken(),
+    id = crypto.randomUUID(),
+    claim = crypto.randomUUID();
+  const results = await c.env.CONTROL_DB.batch([
+    c.env.CONTROL_DB.prepare(
+      'UPDATE mcp_authorizations SET consumed_at=?,consumption_id=? WHERE id=? AND code_hash=? AND consumed_at IS NULL AND code_expires_at>? AND expires_at>? AND EXISTS(SELECT 1 FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE u.id=mcp_authorizations.user_id AND w.enabled=1) RETURNING id',
+    ).bind(now, claim, row.id, row.code_hash, now, now),
+    c.env.CONTROL_DB.prepare(
+      'INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) SELECT ?,?,a.client_id,u.id,u.workspace_id,a.resource,?,?,a.scope FROM mcp_authorizations a JOIN users u ON u.id=a.user_id JOIN workspaces w ON w.id=u.workspace_id WHERE a.id=? AND a.consumption_id=? AND w.enabled=1 RETURNING id',
+    ).bind(id, await tokenHash(token), now, now + lifetime, row.id, claim),
+  ]);
+  if (results[0].results.length !== 1 || results[1].results.length !== 1)
+    return fail(
+      c,
+      'invalid_grant',
+      'Code already used or account unavailable.',
+    );
+  return c.json({
+    access_token: token,
+    token_type: 'Bearer',
+    expires_in: lifetime / 1000,
+    scope: row.scope,
+  });
 }
 async function tenantFetch(
   env: HostedEnv,
@@ -219,10 +311,14 @@ export async function revokeSharedMcpClient(
 export function sharedMcpRoutes() {
   const app = new Hono<{ Bindings: HostedEnv }>();
   const publicPaths = [
+    '/',
     '/mcp',
     '/register',
     '/token',
     '/revoke',
+    identityPath,
+    identityClaimPath,
+    authMdPath,
     '/.well-known/oauth-authorization-server',
     '/.well-known/oauth-authorization-server/mcp',
     '/.well-known/oauth-protected-resource',
@@ -241,14 +337,16 @@ export function sharedMcpRoutes() {
   const oauthBodyLimit = bodyLimit({ maxSize: 16384 });
   const rpcBodyLimit = bodyLimit({ maxSize: 8 * 1024 * 1024 });
   app.use('*', (c, next) =>
-    (c.req.path === '/mcp' ? rpcBodyLimit : oauthBodyLimit)(c, next),
+    (c.req.path === '/mcp' || rootMcpRequest(c)
+      ? rpcBodyLimit
+      : oauthBodyLimit)(c, next),
   );
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     if (
       !(await new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER).rateLimit(
         `shared-oauth:${c.req.path}:${c.req.header('cf-connecting-ip') ?? 'local'}`,
-        c.req.path === '/mcp' ? 600 : 60,
+        c.req.path === '/mcp' || rootMcpRequest(c) ? 600 : 60,
       ))
     )
       return fail(c, 'slow_down', 'Too many requests. Try again later.', 429);
@@ -266,7 +364,12 @@ export function sharedMcpRoutes() {
         registration_endpoint: origin(c) + '/register',
         revocation_endpoint: origin(c) + '/revoke',
         response_types_supported: ['code'],
-        grant_types_supported: ['authorization_code'],
+        grant_types_supported: rootResourceEnabled(c)
+          ? ['authorization_code', claimGrant]
+          : ['authorization_code'],
+        ...(rootResourceEnabled(c)
+          ? { agent_auth: agentAuthMetadata(origin(c)) }
+          : {}),
         token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
         revocation_endpoint_auth_methods_supported: [
           'none',
@@ -284,17 +387,107 @@ export function sharedMcpRoutes() {
     '/.well-known/oauth-protected-resource',
     '/.well-known/oauth-protected-resource/mcp',
   ])
-    app.get(path, (c) =>
-      c.json({
-        resource: resource(c),
+    app.get(path, (c) => {
+      const root =
+        path.endsWith('oauth-protected-resource') && rootResourceEnabled(c);
+      return c.json({
+        resource: root ? origin(c) : resource(c),
         authorization_servers: [origin(c)],
         scopes_supported:
-          c.env.SHARED_MCP_MANAGEMENT_ENABLED === 'true'
+          !root && c.env.SHARED_MCP_MANAGEMENT_ENABLED === 'true'
             ? [...supportedScopes]
             : [scope],
         resource_name: PRODUCT_NAME,
-      }),
+        bearer_methods_supported: ['header'],
+        ...(rootResourceEnabled(c)
+          ? { resource_documentation: origin(c) + authMdPath }
+          : {}),
+      });
+    });
+  app.get(authMdPath, (c) =>
+    rootResourceEnabled(c)
+      ? c.body(agentAuthInstructions(origin(c)), 200, {
+          'Content-Type': 'text/markdown; charset=utf-8',
+        })
+      : c.notFound(),
+  );
+  app.post(identityPath, async (c) => {
+    if (!rootResourceEnabled(c)) return c.notFound();
+    const body = await form(c);
+    const email = loginHint.safeParse(
+      body.type === 'service_auth'
+        ? body.login_hint
+        : body.type === 'identity_assertion' &&
+            body.assertion_type === 'verified_email'
+          ? body.assertion
+          : undefined,
     );
+    if (!email.success)
+      return fail(
+        c,
+        'invalid_login_hint',
+        'Use a valid account email and service_auth.',
+      );
+    const id = opaqueToken(),
+      secret = opaqueToken(),
+      client = crypto.randomUUID();
+    const now = Date.now(),
+      expires = now + claimLifetime;
+    const results = await c.env.CONTROL_DB.batch([
+      ...pruneMcpRows(c.env.CONTROL_DB, now),
+      c.env.CONTROL_DB.prepare(
+        'INSERT INTO mcp_clients(id,metadata,created_at) SELECT ?,?,? WHERE (SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<5000 RETURNING id',
+      ).bind(
+        client,
+        JSON.stringify({
+          client_name: 'Auth.md assistant',
+          redirect_uris: [],
+          agent_claim: true,
+        }),
+        now,
+        now,
+      ),
+      c.env.CONTROL_DB.prepare(
+        'INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,state,challenge,expires_at,scope) SELECT ?,id,?,?,?,?,?,? FROM mcp_clients WHERE id=? RETURNING id',
+      ).bind(
+        id,
+        claimRedirect,
+        resource(c),
+        hintHash(c.env, email.data),
+        await tokenHash(secret),
+        expires,
+        scope,
+        client,
+      ),
+    ]);
+    if (results.at(-1)?.results.length !== 1)
+      return fail(c, 'slow_down', 'Registration capacity reached.', 429);
+    return c.json({
+      registration_id: client,
+      registration_type: 'service_auth',
+      claim_url: origin(c) + identityClaimPath,
+      claim_token: `clm_${id}.${secret}`,
+      claim_token_expires: new Date(expires).toISOString(),
+      post_claim_scopes: [scope],
+      claim: claimDetails(c, id, expires),
+    });
+  });
+  app.post(identityClaimPath, async (c) => {
+    if (!rootResourceEnabled(c)) return c.notFound();
+    const body = await form(c);
+    const row = await claimFor(c.env, body.claim_token ?? '', resource(c));
+    if (!row || row.expires_at <= Date.now())
+      return c.json({ error: 'claim_expired' }, 410);
+    if (row.consumed_at !== null || row.code_hash !== null)
+      return c.json({ error: 'claimed_or_in_flight' }, 409);
+    return c.json({
+      registration_id: row.client_id,
+      claim_attempt_id: row.id,
+      status: 'initiated',
+      expires_at: new Date(row.expires_at).toISOString(),
+      claim_attempt: claimDetails(c, row.id, row.expires_at),
+    });
+  });
   app.post('/register', async (c) => {
     const parsed = registration.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success)
@@ -304,17 +497,7 @@ export function sharedMcpRoutes() {
         'Use HTTPS or a local HTTP callback and authorization_code with PKCE.',
       );
     const now = Date.now();
-    await c.env.CONTROL_DB.batch([
-      c.env.CONTROL_DB.prepare(
-        'DELETE FROM mcp_authorizations WHERE expires_at<?',
-      ).bind(now),
-      c.env.CONTROL_DB.prepare(
-        'DELETE FROM mcp_grants WHERE expires_at<?',
-      ).bind(now),
-      c.env.CONTROL_DB.prepare(
-        'DELETE FROM mcp_clients WHERE created_at<? AND NOT EXISTS(SELECT 1 FROM mcp_grants WHERE client_id=mcp_clients.id) AND NOT EXISTS(SELECT 1 FROM mcp_authorizations WHERE client_id=mcp_clients.id)',
-      ).bind(now - 3600_000),
-    ]);
+    await c.env.CONTROL_DB.batch(pruneMcpRows(c.env.CONTROL_DB, now));
     const id = crypto.randomUUID(),
       secret =
         parsed.data.token_endpoint_auth_method === 'none'
@@ -369,13 +552,14 @@ export function sharedMcpRoutes() {
         'invalid_request',
         'Use an authorization code with S256 PKCE.',
       );
-    if (q.resource !== resource(c))
+    if (!q.resource || !supportsResource(c, q.resource))
       return fail(c, 'invalid_target', 'Use the shared MCP resource.');
     const permissions = requestedScopes(q.scope);
     if (
       !permissions ||
-      (permissions.some((s) => s !== 'portfolio:read') &&
-        c.env.SHARED_MCP_MANAGEMENT_ENABLED !== 'true')
+      (permissions.some((s) => s !== scope) &&
+        (q.resource === origin(c) ||
+          c.env.SHARED_MCP_MANAGEMENT_ENABLED !== 'true'))
     )
       return fail(
         c,
@@ -391,7 +575,7 @@ export function sharedMcpRoutes() {
         id,
         client.id,
         redirect,
-        resource(c),
+        q.resource,
         q.state ?? null,
         q.code_challenge,
         now + 600_000,
@@ -425,6 +609,14 @@ export function sharedMcpRoutes() {
         'invalid_request',
         'This connection request expired or was already used.',
       );
+    const agentClaim = row.redirect_uri === claimRedirect;
+    if (agentClaim && row.state !== hintHash(c.env, user.email))
+      return fail(
+        c,
+        'access_denied',
+        'Sign in as the account named by your assistant.',
+        403,
+      );
     if (!(await new Passkeys(c.env).fresh(user)))
       return c.redirect(
         '/account/reauth?next=' + encodeURIComponent(next),
@@ -454,7 +646,7 @@ export function sharedMcpRoutes() {
     return c.html(
       page(
         'Connect your AI assistant',
-        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access: this connection can change domain settings and DNS, create or change marketplace listings and prices, send marketplace sale messages and auth codes, and approve outgoing transfers using your connected accounts.' : row.scope.split(' ').includes('domains:spend') ? 'You are granting paid registrar access as described below. Other domain-setting and marketplace changes are not included unless separately requested.' : 'This connection can read your portfolio and refresh registrar information. It cannot change domain settings, transfer domains, renew domains, or make purchases.'}</p>${row.scope.split(' ').includes('domains:spend') ? '<p class="notice"><strong>Paid registrar permission:</strong> this client can register, renew and transfer domains using your connected registrar accounts. These operations can charge your registrar account. This permission lasts for the connection and does not ask for approval again on each operation. Approve only an application you trust.</p>' : '<p>Paid registrations, renewals and transfers are not permitted by this connection.</p>'}<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p><input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:spend') ? 'paid registrar' : row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after 30 days. Revoke access any time in MCP settings.</p></form>`,
+        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access: this connection can change domain settings and DNS, create or change marketplace listings and prices, send marketplace sale messages and auth codes, and approve outgoing transfers using your connected accounts.' : row.scope.split(' ').includes('domains:spend') ? 'You are granting paid registrar access as described below. Other domain-setting and marketplace changes are not included unless separately requested.' : 'This connection can read your portfolio and refresh registrar information. It cannot change domain settings, transfer domains, renew domains, or make purchases.'}</p>${row.scope.split(' ').includes('domains:spend') ? '<p class="notice"><strong>Paid registrar permission:</strong> this client can register, renew and transfer domains using your connected registrar accounts. These operations can charge your registrar account. This permission lasts for the connection and does not ask for approval again on each operation. Approve only an application you trust.</p>' : '<p>Paid registrations, renewals and transfers are not permitted by this connection.</p>'}${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:spend') ? 'paid registrar' : row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
       ),
     );
   });
@@ -470,6 +662,37 @@ export function sharedMcpRoutes() {
     const body = await form(c);
     if (!['approve', 'deny'].includes(body.decision))
       return fail(c, 'invalid_request', 'Choose allow or cancel.');
+    if (!/^[a-f0-9]{64}$/.test(body.id ?? ''))
+      return fail(c, 'invalid_request', 'Invalid connection request.');
+    const pending = await c.env.CONTROL_DB.prepare(
+      'SELECT redirect_uri,state FROM mcp_authorizations WHERE id=? AND expires_at>? AND consumed_at IS NULL',
+    )
+      .bind(body.id, Date.now())
+      .first<Pick<Authorization, 'redirect_uri' | 'state'>>();
+    if (!pending)
+      return fail(
+        c,
+        'access_denied',
+        'This connection request expired or was already used.',
+        403,
+      );
+    const agentClaim = pending.redirect_uri === claimRedirect;
+    if (
+      agentClaim &&
+      (pending.state !== hintHash(c.env, user.email) ||
+        (body.decision === 'approve' &&
+          (!/^\d{6}$/.test(body.user_code ?? '') ||
+            !timingSafeEqual(
+              Buffer.from(body.user_code),
+              Buffer.from(claimCode(c.env, body.id)),
+            ))))
+    )
+      return fail(
+        c,
+        'access_denied',
+        'Use the matching account and code from your assistant.',
+        403,
+      );
     if (
       body.decision === 'approve' &&
       !(await mcpEnabled(c.env, user, origin(c)))
@@ -498,6 +721,15 @@ export function sharedMcpRoutes() {
         'This consent form expired, changed accounts, or was already used.',
         403,
       );
+    if (agentClaim)
+      return c.html(
+        page(
+          'Assistant access',
+          body.decision === 'approve'
+            ? '<h1>Connection approved</h1><p>Return to your assistant to continue.</p>'
+            : '<h1>Connection canceled</h1><p>Return to your assistant.</p>',
+        ),
+      );
     const target = new URL(row.redirect_uri);
     target.searchParams.set(
       body.decision === 'approve' ? 'code' : 'error',
@@ -508,8 +740,33 @@ export function sharedMcpRoutes() {
     return c.redirect(target.href, 303);
   });
   app.post('/token', async (c) => {
-    const body = await form(c),
-      client = await authenticate(c.env, body);
+    const body = await form(c);
+    if (body.grant_type === claimGrant && rootResourceEnabled(c)) {
+      const row = await claimFor(c.env, body.claim_token ?? '', resource(c));
+      if (!row || row.expires_at <= Date.now())
+        return fail(c, 'expired_token', 'Start a new registration.');
+      if (
+        !(await new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER).rateLimit(
+          'agent-claim-poll:' + row.id,
+          12,
+        ))
+      )
+        return fail(c, 'slow_down', 'Wait longer before polling again.');
+      if (row.consumption_id)
+        return fail(c, 'invalid_grant', 'The claim was already redeemed.');
+      if (row.consumed_at !== null)
+        return fail(c, 'access_denied', 'The account owner canceled.');
+      if (!row.code_hash)
+        return fail(
+          c,
+          'authorization_pending',
+          'The account owner has not authorized the connection.',
+        );
+      if (!row.code_expires_at || row.code_expires_at <= Date.now())
+        return fail(c, 'expired_token', 'Start a new registration.');
+      return issueSharedToken(c, row, claimTokenLifetime);
+    }
+    const client = await authenticate(c.env, body);
     if (!client) return fail(c, 'invalid_client', 'Invalid client.', 401);
     if (body.grant_type !== 'authorization_code')
       return fail(
@@ -526,9 +783,10 @@ export function sharedMcpRoutes() {
       .first<Authorization>();
     if (
       !row ||
+      row.redirect_uri === claimRedirect ||
       row.redirect_uri !== body.redirect_uri ||
       row.resource !== body.resource ||
-      row.resource !== resource(c) ||
+      !supportsResource(c, row.resource) ||
       !(await pkce(body.code_verifier ?? '', row.challenge))
     )
       return fail(
@@ -545,40 +803,23 @@ export function sharedMcpRoutes() {
         'invalid_scope',
         'Management access is temporarily unavailable.',
       );
-    const token = opaqueToken(),
-      id = crypto.randomUUID(),
-      claim = crypto.randomUUID();
-    const results = await c.env.CONTROL_DB.batch([
-      c.env.CONTROL_DB.prepare(
-        'UPDATE mcp_authorizations SET consumed_at=?,consumption_id=? WHERE code_hash=? AND consumed_at IS NULL AND code_expires_at>? AND expires_at>? AND EXISTS(SELECT 1 FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE u.id=mcp_authorizations.user_id AND w.enabled=1) RETURNING id',
-      ).bind(now, claim, hash, now, now),
-      c.env.CONTROL_DB.prepare(
-        'INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) SELECT ?,?,a.client_id,u.id,u.workspace_id,a.resource,?,?,a.scope FROM mcp_authorizations a JOIN users u ON u.id=a.user_id JOIN workspaces w ON w.id=u.workspace_id WHERE a.code_hash=? AND a.consumption_id=? AND w.enabled=1 RETURNING id',
-      ).bind(
-        id,
-        await tokenHash(token),
-        now,
-        now + accessLifetime,
-        hash,
-        claim,
-      ),
-    ]);
-    if (results[0].results.length !== 1 || results[1].results.length !== 1)
-      return fail(
-        c,
-        'invalid_grant',
-        'Code already used or account unavailable.',
-      );
-    return c.json({
-      access_token: token,
-      token_type: 'Bearer',
-      expires_in: accessLifetime / 1000,
-      scope: row.scope,
-    });
+    return issueSharedToken(c, row, accessLifetime);
   });
   app.post('/revoke', async (c) => {
-    const body = await form(c),
-      client = await authenticate(c.env, body);
+    const body = await form(c);
+    if (
+      rootResourceEnabled(c) &&
+      !body.client_id &&
+      /^[a-f0-9]{64}$/.test(body.token ?? '')
+    ) {
+      await c.env.CONTROL_DB.prepare(
+        "UPDATE mcp_grants SET revoked_at=? WHERE token_hash=? AND resource=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM mcp_clients WHERE id=mcp_grants.client_id AND json_extract(metadata,'$.agent_claim')=1)",
+      )
+        .bind(Date.now(), await tokenHash(body.token), resource(c))
+        .run();
+      return c.json({});
+    }
+    const client = await authenticate(c.env, body);
     if (!client) return fail(c, 'invalid_client', 'Invalid client.', 401);
     if (!body.token) return fail(c, 'invalid_request', 'Token required.');
     await c.env.CONTROL_DB.prepare(
@@ -588,12 +829,16 @@ export function sharedMcpRoutes() {
       .run();
     return c.json({});
   });
-  app.on(['GET', 'POST', 'DELETE'], '/mcp', async (c) => {
+  app.on(['GET', 'POST', 'DELETE'], ['/mcp', '/'], async (c) => {
+    const root = rootMcpRequest(c);
+    if (root && (!rootResourceEnabled(c) || c.req.method !== 'POST'))
+      return c.notFound();
+    const audience = root ? origin(c) : resource(c);
+    const metadataPath =
+      '/.well-known/oauth-protected-resource' + (root ? '' : '/mcp');
+    const challenge = `Bearer resource_metadata="${origin(c)}${metadataPath}", scope="${scope}"`;
     const unauthorized = () => {
-      c.header(
-        'WWW-Authenticate',
-        `Bearer resource_metadata="${origin(c)}/.well-known/oauth-protected-resource/mcp", scope="${scope}"`,
-      );
+      c.header('WWW-Authenticate', challenge);
       return fail(
         c,
         'invalid_token',
@@ -608,11 +853,15 @@ export function sharedMcpRoutes() {
     const grant = await c.env.CONTROL_DB.prepare(
       'SELECT g.id,g.client_id,g.workspace_id,g.expires_at,g.scope FROM mcp_grants g JOIN users u ON u.id=g.user_id AND u.workspace_id=g.workspace_id JOIN workspaces w ON w.id=g.workspace_id WHERE g.token_hash=? AND g.resource=? AND g.revoked_at IS NULL AND g.expires_at>? AND w.enabled=1',
     )
-      .bind(await tokenHash(match[1]), resource(c), Date.now())
+      .bind(await tokenHash(match[1]), audience, Date.now())
       .first<Grant>();
     if (!grant) return unauthorized();
     const grantedScopes = requestedScopes(grant.scope);
-    if (!grantedScopes) return unauthorized();
+    if (
+      !grantedScopes ||
+      (root && grantedScopes.some((permission) => permission !== scope))
+    )
+      return unauthorized();
     if (
       grantedScopes.some((s) => s !== 'portfolio:read') &&
       c.env.SHARED_MCP_MANAGEMENT_ENABLED !== 'true'
@@ -655,7 +904,7 @@ export function sharedMcpRoutes() {
       )
         headers.delete(key);
     headers.set('authorization', `Bearer ${MCP_DELEGATION_TOKEN}`);
-    const forwarded = new Request(c.req.url, {
+    const forwarded = new Request(root ? resource(c) : c.req.url, {
       method: c.req.method,
       headers,
       body: ['GET', 'HEAD'].includes(c.req.method) ? undefined : c.req.raw.body,
@@ -681,11 +930,7 @@ export function sharedMcpRoutes() {
     );
     const output = new Headers(response.headers);
     output.delete('set-cookie');
-    if (response.status === 401)
-      output.set(
-        'WWW-Authenticate',
-        `Bearer resource_metadata="${origin(c)}/.well-known/oauth-protected-resource/mcp", scope="${scope}"`,
-      );
+    if (response.status === 401) output.set('WWW-Authenticate', challenge);
     return new Response(response.body, {
       status: response.status,
       headers: output,
