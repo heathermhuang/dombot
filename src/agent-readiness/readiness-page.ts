@@ -381,7 +381,8 @@ main,.public-header,.public-footer{max-width:1080px}
 .check-state{font-size:13px;display:inline-flex;align-items:center;gap:6px;font-weight:670;color:var(--muted)}
 .check-state[data-state=pass]{color:var(--accent)}
 .check-state:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
-.check-state[data-state=fix]{color:var(--focus)}
+.check-state[data-state=fix]{color:var(--ink)}
+.check-state[data-state=fix]:before{color:var(--focus)}
 .observations{margin:0}
 .observations>div{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1fr);gap:5px 12px}
 .observations dt{font-size:14px;font-weight:650}
