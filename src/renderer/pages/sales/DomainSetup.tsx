@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import type { SalesListingDetail } from '../../../shared/sales-api';
+import { hostPath } from '../../lib/platform';
 import {
   salesRequest,
   useSalesAction,
@@ -7,6 +9,7 @@ import {
   downloadSales,
 } from '../../lib/sales-client';
 import { SalesShell, SalesFeedback, Field } from './shared';
+import { ForSaleDnsRecord } from './ForSaleDnsRecord';
 
 interface Plan {
   controlMethod?: 'managed-worker' | 'operator-worker' | 'dns-txt';
@@ -40,8 +43,63 @@ interface DomainVerification {
   proof: { type: string; name: string; value: string } | null;
 }
 export default function DomainSetup() {
-  const { id = '' } = useParams(),
-    remote = useSalesData<{ items: Host[]; enabled: boolean }>(
+  const { id = '' } = useParams();
+  return <DomainSetupView key={id} id={id} />;
+}
+
+function DomainSetupView({ id }: { id: string }) {
+  const [params] = useSearchParams();
+  const forSale = params.get('view') === 'for-sale';
+  const listing = useSalesData<SalesListingDetail>(`/listings/${id}`);
+  const setupPath = `/sales/listings/${id}/setup`;
+
+  return (
+    <SalesShell>
+      <div className="sales-domain-setup">
+        <Link className="link" to={`/sales/listings/${id}`}>
+          ← Listing editor
+        </Link>
+        <h1>
+          {listing.data
+            ? `Domain setup for ${listing.data.draft.domain}`
+            : 'Domain setup'}
+        </h1>
+        <nav className="sales-nav sales-setup-nav" aria-label="Domain setup">
+          <Link to={setupPath} aria-current={forSale ? undefined : 'page'}>
+            Website connection
+          </Link>
+          <Link
+            to={`${setupPath}?view=for-sale`}
+            aria-current={forSale ? 'page' : undefined}
+          >
+            For-sale DNS record
+          </Link>
+        </nav>
+        {forSale ? (
+          <>
+            <SalesFeedback
+              error={listing.error}
+              loading={listing.loading}
+              retry={() => void listing.reload()}
+            />
+            {listing.data && !listing.loading && !listing.error && (
+              <ForSaleDnsRecord
+                key={listing.data.published?.revision}
+                listing={listing.data}
+                publicOrigin={window.location.origin + hostPath('/')}
+              />
+            )}
+          </>
+        ) : (
+          <WebsiteConnection id={id} />
+        )}
+      </div>
+    </SalesShell>
+  );
+}
+
+function WebsiteConnection({ id }: { id: string }) {
+  const remote = useSalesData<{ items: Host[]; enabled: boolean }>(
       `/hosts?listing=${id}`,
     ),
     control = useSalesData<DomainVerification>(`/domain-control?listing=${id}`),
@@ -49,16 +107,12 @@ export default function DomainSetup() {
   const [hostname, setHostname] = useState(''),
     [plan, setPlan] = useState<Plan | null>(null);
   return (
-    <SalesShell>
-      <Link className="link" to={`/sales/listings/${id}`}>
-        ← Listing editor
-      </Link>
-      <p className="sales-kicker">SALES / DOMAIN SETUP</p>
-      <h1>Connect the actual domain.</h1>
+    <>
+      <p>Connect a hostname to open your sales page directly on that domain.</p>
       <SalesFeedback
         error={remote.error || control.error || action.error}
         notice={action.notice}
-        loading={action.busy}
+        loading={remote.loading || control.loading || action.busy}
         retry={() => void Promise.all([remote.reload(), control.reload()])}
       />
       {action.reauth && (
@@ -74,6 +128,65 @@ export default function DomainSetup() {
           , then return here and retry. Your setup stays here.
         </p>
       )}
+      {remote.data?.items.map((h) => (
+        <section className="sales-section" key={h.hostname}>
+          <h2>{h.hostname}</h2>
+          <p>
+            {h.status === 'active' &&
+            h.provider_status === 'active' &&
+            h.ssl_status === 'active'
+              ? 'Connected'
+              : `Connection ${h.status} · hostname ${h.provider_status ?? 'unobserved'} · certificate ${h.ssl_status ?? 'unobserved'}`}
+          </p>
+          <button
+            onClick={() => downloadSales(`dns-plan-${h.hostname}.json`, h.plan)}
+          >
+            Export original DNS plan
+          </button>{' '}
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await salesRequest('/hosts/detach', 'POST', {
+                  listingId: id,
+                  hostname: h.hostname,
+                  epoch: h.epoch,
+                });
+                await remote.reload();
+                action.setNotice(
+                  'Binding detached. Follow the exported DNS rollback plan; later unrelated records must be preserved.',
+                );
+              })
+            }
+          >
+            Detach hostname
+          </button>{' '}
+          <button
+            disabled={action.busy || !remote.data?.enabled}
+            onClick={() =>
+              void action.run(async () => {
+                const challenge = h.plan.proof.value.replace(
+                  /^domains-sales=/,
+                  '',
+                );
+                const r = await salesRequest<{
+                  status: string;
+                  error?: string;
+                }>('/hosts/activate', 'POST', {
+                  listingId: id,
+                  hostname: h.hostname,
+                  epoch: h.epoch,
+                  challenge,
+                });
+                await remote.reload();
+                action.setNotice(r.error ?? `Connection status: ${r.status}`);
+              })
+            }
+          >
+            Check connection
+          </button>
+        </section>
+      ))}
       <section className="sales-section">
         <h2>Verify domain control</h2>
         <p>
@@ -165,67 +278,6 @@ export default function DomainSetup() {
           </p>
         )}
       </section>
-      <p className="small">
-        Domain activation requires current control, exact routing, an active
-        certificate and the published revision served on the hostname. DNS and
-        email records remain separate.
-      </p>
-      {remote.data?.items.map((h) => (
-        <section className="sales-section" key={h.hostname}>
-          <h2>{h.hostname}</h2>
-          <p>
-            Status: {h.status} · hostname {h.provider_status ?? 'unobserved'} ·
-            certificate {h.ssl_status ?? 'unobserved'}
-          </p>
-          <button
-            onClick={() => downloadSales(`dns-plan-${h.hostname}.json`, h.plan)}
-          >
-            Export original DNS plan
-          </button>{' '}
-          <button
-            disabled={action.busy}
-            onClick={() =>
-              void action.run(async () => {
-                await salesRequest('/hosts/detach', 'POST', {
-                  listingId: id,
-                  hostname: h.hostname,
-                  epoch: h.epoch,
-                });
-                await remote.reload();
-                action.setNotice(
-                  'Binding detached. Follow the exported DNS rollback plan; later unrelated records must be preserved.',
-                );
-              })
-            }
-          >
-            Detach hostname
-          </button>{' '}
-          <button
-            disabled={action.busy || !remote.data?.enabled}
-            onClick={() =>
-              void action.run(async () => {
-                const challenge = h.plan.proof.value.replace(
-                  /^domains-sales=/,
-                  '',
-                );
-                const r = await salesRequest<{
-                  status: string;
-                  error?: string;
-                }>('/hosts/activate', 'POST', {
-                  listingId: id,
-                  hostname: h.hostname,
-                  epoch: h.epoch,
-                  challenge,
-                });
-                await remote.reload();
-                action.setNotice(r.error ?? `Connection status: ${r.status}`);
-              })
-            }
-          >
-            Check connection
-          </button>
-        </section>
-      ))}
       <form
         style={{ maxWidth: 750 }}
         onSubmit={(e) => {
@@ -241,8 +293,8 @@ export default function DomainSetup() {
           });
         }}
       >
-        <h2>Prepare a DNS plan</h2>
-        <Field label="Exact apex or www hostname">
+        <h2>Connect a hostname</h2>
+        <Field label="Hostname">
           <input
             required
             value={hostname}
@@ -251,11 +303,10 @@ export default function DomainSetup() {
           />
         </Field>
         <p className="small">
-          Apex support depends on your DNS provider’s ALIAS/CNAME flattening or
-          separately qualified apex proxying. We do not infer an A-record target
-          or switch nameservers.
+          Enter the domain itself or its www hostname. You’ll see the required
+          DNS changes before you apply them.
         </p>
-        <button disabled={action.busy}>Inspect records and prepare plan</button>
+        <button disabled={action.busy}>Prepare connection plan</button>
       </form>
       {plan && (
         <section className="sales-section">
@@ -326,6 +377,6 @@ export default function DomainSetup() {
           )}
         </section>
       )}
-    </SalesShell>
+    </>
   );
 }

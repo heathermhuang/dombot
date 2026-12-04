@@ -403,6 +403,74 @@
   color: var(--muted-foreground);
   max-width: 70ch;
 }
+.sales-domain-setup {
+  max-width: 48rem;
+}
+.sales .sales-domain-setup h1 {
+  overflow-wrap: anywhere;
+}
+.sales-setup-nav {
+  flex-wrap: wrap;
+  gap: 0 20px;
+}
+.sales-setup-nav a[aria-current='page'] {
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+.sales-dns-record {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: clamp(16px, 3vw, 24px);
+}
+.sales .sales-dns-record h2 {
+  margin-top: 0;
+}
+.sales-dns-fields {
+  margin-block: 16px 0;
+  border-top: 1px solid var(--border);
+}
+.sales-dns-fields > div {
+  display: grid;
+  gap: 6px 16px;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  padding-block: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sales-dns-fields dt {
+  align-self: center;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sales-dns-fields dd {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+  margin: 0;
+}
+.sales-dns-fields code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.sales-dns-full-name {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.sales-dns-status {
+  min-height: 1.6em;
+  margin-block: 4px;
+}
+@media (max-width: 520px) {
+  .sales-dns-fields > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sales-dns-fields dd {
+    grid-column: 1;
+  }
+}
 .sales .grid-two {
   display: grid;
   grid-template-columns: 2fr 1fr;

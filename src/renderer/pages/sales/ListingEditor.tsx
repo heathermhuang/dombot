@@ -15,7 +15,6 @@ import {
 } from '../../lib/sales-client';
 import { hostPath } from '../../lib/platform';
 import { SalesShell, SalesFeedback, Field, listingState } from './shared';
-import { ForSaleDnsRecord } from './ForSaleDnsRecord';
 
 export default function ListingEditor() {
   const { id } = useParams();
@@ -78,6 +77,14 @@ function ListingEditorView() {
             {remote.data ? listingState(remote.data) : ''}{' '}
             {dirty ? '· Unsaved changes' : '· Saved draft'}
           </p>
+          {remote.data?.published && (
+            <Link
+              className="sales-button"
+              to={`/sales/listings/${id}/setup?view=for-sale`}
+            >
+              Get for-sale DNS record
+            </Link>
+          )}
         </div>
         <div className="sales-toolbar">
           <button
@@ -591,11 +598,6 @@ function ListingEditorView() {
               <Link className="link" to={`/sales/listings/${id}/setup`}>
                 Review domain setup
               </Link>
-              <ForSaleDnsRecord
-                key={remote.data.published?.revision}
-                listing={remote.data}
-                publicOrigin={window.location.origin + hostPath('/')}
-              />
             </section>
             {remote.data.published && (
               <section className="sales-section">

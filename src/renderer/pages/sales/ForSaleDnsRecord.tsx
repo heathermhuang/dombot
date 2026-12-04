@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import type { SalesListing } from '../../../shared/sales-api';
 import { publicDomainUrl } from '../../../shared/public-publishing-links';
-import { Field } from './shared';
 
 type RecordListing = Pick<
   SalesListing,
@@ -28,7 +27,11 @@ function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
     const url = publicDomainUrl(publicOrigin, published.domain);
     const value = `v=FORSALE1;furi=${url}`;
     if (new TextEncoder().encode(value).length > 255) return null;
-    return { host, name, value };
+    const verificationUrl =
+      url === `https://domains.domains/${published.domain}`
+        ? `https://scan.domains.domains/verify?domain=${encodeURIComponent(published.domain)}`
+        : null;
+    return { host, name, value, verificationUrl };
   } catch {
     return null;
   }
@@ -43,66 +46,104 @@ export function ForSaleDnsRecord({
 }) {
   const [copyStatus, setCopyStatus] = useState('');
   const record = saleDnsRecord(listing, publicOrigin);
+  const copy = async (field: 'host' | 'name' | 'value') => {
+    const current = saleDnsRecord(listing, publicOrigin);
+    if (!current) {
+      setCopyStatus('Reload this page before copying the record.');
+      return;
+    }
+    const label = { host: 'Host', name: 'Full name', value: 'TXT value' }[
+      field
+    ];
+    try {
+      await navigator.clipboard.writeText(current[field]);
+      setCopyStatus(`${label} copied.`);
+    } catch {
+      setCopyStatus(`Select and copy the ${label.toLowerCase()} manually.`);
+    }
+  };
   return (
-    <details>
-      <summary>Build a for-sale DNS record</summary>
+    <section className="sales-dns-record" aria-labelledby="for-sale-dns-title">
+      <h2 id="for-sale-dns-title">For-sale DNS record</h2>
       {record ? (
         <>
           <p>
-            Add this TXT record at your DNS provider when you want to tell
-            buyers and AI agents that this domain is for sale.
+            Add a TXT record at your DNS provider so buyers and AI agents can
+            find your sales page.
           </p>
-          <p>
-            Use <code>{record.host}</code> as the host if your provider adds the
-            domain automatically. If TXT records already exist at this name, add
-            a separate value and use their TTL. Otherwise, choose 300 seconds
-            when available.
+          <dl className="sales-dns-fields">
+            <div>
+              <dt>Type</dt>
+              <dd>
+                <code>TXT</code>
+              </dd>
+            </div>
+            <div>
+              <dt>Name / Host</dt>
+              <dd>
+                <code>{record.host}</code>
+                <button type="button" onClick={() => void copy('host')}>
+                  Copy host
+                </button>
+              </dd>
+              <dd className="sales-dns-full-name">
+                <span>
+                  If your provider asks for the full name, use{' '}
+                  <code>{record.name}</code>.
+                </span>
+                <button type="button" onClick={() => void copy('name')}>
+                  Copy full name
+                </button>
+              </dd>
+            </div>
+            <div>
+              <dt>Value</dt>
+              <dd>
+                <code>{record.value}</code>
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={() => void copy('value')}
+                >
+                  Copy TXT value
+                </button>
+              </dd>
+            </div>
+            <div>
+              <dt>TTL</dt>
+              <dd>300 seconds, if available</dd>
+            </div>
+          </dl>
+          <p className="sales-dns-status" role="status">
+            {copyStatus}
           </p>
-          <Field label="Full record name">
-            <input value={record.name} readOnly />
-          </Field>
-          <Field label="TXT value">
-            <input value={record.value} readOnly />
-          </Field>
-          <button
-            type="button"
-            onClick={async () => {
-              if (!saleDnsRecord(listing, publicOrigin)) {
-                setCopyStatus('Refresh the listing before copying.');
-                return;
-              }
-              try {
-                await navigator.clipboard.writeText(record.value);
-                setCopyStatus('TXT value copied.');
-              } catch {
-                setCopyStatus('Select and copy the TXT value above.');
-              }
-            }}
-          >
-            Copy TXT value
-          </button>
-          {copyStatus && <p role="status">{copyStatus}</p>}
           <p className="small">
-            Remove this TXT value at your DNS provider when you stop offering
-            the domain for sale.
+            If this name already has TXT records, add this as a separate value
+            and keep their TTL. Remove this value when you stop offering the
+            domain for sale.
           </p>
+          {record.verificationUrl && (
+            <p>
+              After you save it at your DNS provider,{' '}
+              <a
+                className="link"
+                href={record.verificationUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                verify the record in public DNS
+              </a>
+              .
+            </p>
+          )}
         </>
       ) : (
         <p>
-          The record needs an active, published HTTPS sales page for a public
-          domain.
+          {listing.published
+            ? 'This listing is currently ineligible for a for-sale record. The sales page must be active and available over HTTPS.'
+            : 'Publish the sales page first. Then return here to copy its DNS record.'}
         </p>
       )}
-      <p className="small">
-        <a
-          className="link"
-          href="https://www.rfc-editor.org/rfc/rfc10023.html"
-          target="_blank"
-          rel="noreferrer"
-        >
-          About RFC 10023
-        </a>
-      </p>
-    </details>
+    </section>
   );
 }

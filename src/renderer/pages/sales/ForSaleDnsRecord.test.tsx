@@ -43,21 +43,30 @@ function render(
 describe('for-sale DNS record builder', () => {
   it('generates a single copyable TXT value using the public listing URL', () => {
     const html = render();
-    expect(html).toContain('value="_for-sale.working.io"');
+    expect(html).toContain('<code>_for-sale</code>');
+    expect(html).toContain('<code>_for-sale.working.io</code>');
+    expect(html).toContain('Copy host');
+    expect(html).toContain('Copy full name');
+    expect(html).not.toContain('<details');
     expect(html).toContain(
-      'value="v=FORSALE1;furi=https://domains.domains/working.io"',
+      '<code>v=FORSALE1;furi=https://domains.domains/working.io</code>',
     );
     expect(html).toContain('Copy TXT value');
-    expect(html).toContain('add a separate value and use their TTL.');
+    expect(html).toContain(
+      'https://scan.domains.domains/verify?domain=working.io',
+    );
+    expect(html).toContain('add this as a separate value and keep their TTL.');
     expect(html).toMatch(/300\s+seconds/);
     expect(html).not.toContain('fval=');
     expect(html).not.toContain('/w/');
   });
 
   it('uses the existing public route on an HTTPS self-hosted installation', () => {
-    expect(render({}, 'https://portfolio.example.net/base/')).toContain(
-      'value="v=FORSALE1;furi=https://portfolio.example.net/base/d/working.io"',
+    const html = render({}, 'https://portfolio.example.net/base/');
+    expect(html).toContain(
+      '<code>v=FORSALE1;furi=https://portfolio.example.net/base/d/working.io</code>',
     );
+    expect(html).not.toContain('scan.domains.domains');
   });
 
   it.each([
