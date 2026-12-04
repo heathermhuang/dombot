@@ -52,7 +52,7 @@ function report(result: Result) {
       <details><summary>Give this fix to your developer or coding agent</summary>
         <label for="ready-fix">Instructions</label>
         <textarea id="ready-fix" rows="7" readonly>${escape(prompt)}</textarea>
-        <div class="ready-actions"><button type="button" data-copy="ready-fix">Copy instructions</button><span role="status" data-copy-status></span></div>
+        <div class="ready-actions"><button type="button" data-copy="ready-fix" data-copy-label="Instructions">Copy instructions</button><span role="status" data-copy-status></span></div>
       </details>
     </section>`
         : ''
