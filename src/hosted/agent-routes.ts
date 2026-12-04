@@ -112,7 +112,6 @@ export const agentRoutes = new Hono<{ Bindings: HostedEnv }>();
 for (const path of [
   '/api/agent',
   '/api/agent/*',
-  a2aPath,
   catalogMcpPath,
   agentConnectPath,
   agentCopyScriptPath,

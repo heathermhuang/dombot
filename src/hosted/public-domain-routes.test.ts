@@ -1135,10 +1135,13 @@ describe('public agent catalog', () => {
     const cardPath = '/.well-known/agent-card.json';
     expect((await fetchGateway(cardPath)).status).toBe(404);
     env.AGENT_CATALOG_ENABLED = 'true';
+    env.PUBLIC_SITE_ADDRESSES_ENABLED = 'true';
     await publish(2, 'working.io', offerDraft);
     const card = await (await fetchGateway(cardPath)).json();
     expect(card).toMatchObject({
-      supportedInterfaces: [{ url: origin + '/a2a', protocolVersion: '1.0' }],
+      supportedInterfaces: [
+        { url: origin + '/api/agent/a2a', protocolVersion: '1.0' },
+      ],
     });
     const manifest = (await (
       await fetchGateway('/.well-known/poppy.json')
@@ -1152,7 +1155,7 @@ describe('public agent catalog', () => {
       apis: [{ url: origin + '/mcp/catalog' }],
     });
     const send = (query: string) =>
-      fetchGateway('/a2a', {
+      fetchGateway('/api/agent/a2a', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
         body: JSON.stringify({
