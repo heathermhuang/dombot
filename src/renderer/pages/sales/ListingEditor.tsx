@@ -77,6 +77,7 @@ function ListingEditorView() {
     const current = editor.getSnapshot()?.draft;
     if (!current || !remote.data || copyPrepared.current) return;
     const published = remote.data.published;
+    const managed = webAuthMode() === 'gateway';
     const controller = new AbortController();
     const prepare = async () => {
       const needsProfile =
@@ -87,11 +88,8 @@ function ListingEditorView() {
       const profile = site?.publishedSnapshot ?? null;
       const existing = suggestedListingCopy(current, published, profile, null);
       let generated: ListingCopy | null = null;
-      if (
-        !existing.description &&
-        !controller.signal.aborted &&
-        webAuthMode() === 'gateway'
-      ) {
+      let verifiedContext = false;
+      if (!existing.description && !controller.signal.aborted && managed) {
         try {
           const response = await fetch(
             hostPath(`/sales/listings/${id}/copy-draft`),
@@ -100,11 +98,15 @@ function ListingEditorView() {
               credentials: 'same-origin',
               signal: AbortSignal.any([
                 controller.signal,
-                AbortSignal.timeout(9_000),
+                AbortSignal.timeout(12_000),
               ]),
             },
           );
-          if (response.ok) generated = (await response.json()).copy;
+          if (response.ok) {
+            const result = await response.json();
+            generated = result.copy;
+            verifiedContext = result.source === 'verified-context';
+          }
         } catch {
           // The editor stays usable even if inference times out or is unavailable.
         }
@@ -112,12 +114,16 @@ function ListingEditorView() {
       const latest = editor.getSnapshot()?.draft;
       if (controller.signal.aborted || !latest) return;
       copyPrepared.current = true;
-      setCopyNotice('');
       const copy = suggestedListingCopy(
         latest,
         published,
         profile,
-        generated ?? 'template',
+        generated ?? (managed ? null : 'template'),
+      );
+      setCopyNotice(
+        copy.description
+          ? ''
+          : 'A tailored description is unavailable. You can still preview this page.',
       );
       if (
         copy.displayName === latest.displayName &&
@@ -131,11 +137,12 @@ function ListingEditorView() {
       editor.update({ ...latest, ...copy });
       if (generated && copy.description === generated.description)
         setCopyNotice(
-          'AI drafted this description. It’s ready to review in the buyer preview.',
+          verifiedContext
+            ? 'Description based on verified context. Review it in the buyer preview.'
+            : 'AI drafted this description. Review the wording and any brand references before publishing.',
         );
-      else if (!existing.description && !latest.description)
-        setCopyNotice('A starter description is ready in the buyer preview.');
-      else setCopyNotice('Draft copy is ready in the buyer preview.');
+      else if (copy.description)
+        setCopyNotice('Draft copy is ready in the buyer preview.');
     };
     void prepare();
     return () => controller.abort();
