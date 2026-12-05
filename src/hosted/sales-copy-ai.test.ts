@@ -12,7 +12,7 @@ const modelReply = {
 };
 const copy = {
   description:
-    '015.io could work as a numbered project directory or a short-link service.',
+    '015.io could be used for a numbered project directory or a short-link service.',
   categories: modelReply.categories,
 };
 
@@ -100,7 +100,7 @@ describe('private AI listing copy', () => {
       .mockResolvedValueOnce({
         response: {
           ...modelReply,
-          useCases: ['a $125 domain', 'a short-link service'],
+          useCases: ['a $125 domain', 'guaranteed traffic'],
         },
       })
       .mockResolvedValueOnce({ response: '{"description":3}' });
@@ -110,5 +110,20 @@ describe('private AI listing copy', () => {
     await expect(
       generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
     ).rejects.toThrow();
+  });
+});
+
+it('keeps a useful concept when the model returns a second invalid concept', async () => {
+  const run = vi.fn().mockResolvedValue({
+    response: {
+      useCases: ['a numbered archive.', 'https://example.com'],
+      categories: ['Numeric'],
+    },
+  });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
+  ).resolves.toEqual({
+    description: '015.io could be used for a numbered archive.',
+    categories: ['Numeric'],
   });
 });

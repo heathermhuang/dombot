@@ -7,15 +7,7 @@ const model = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const dayMs = 86_400_000;
 const copySchema = z
   .object({
-    useCases: z
-      .array(
-        z
-          .string()
-          .trim()
-          .max(56)
-          .regex(/^(?:a|an) [\p{L}\p{N}][\p{L}\p{N} -]+$/u),
-      )
-      .length(2),
+    useCases: z.array(z.string()).min(1).max(3),
     categories: z.array(z.string().trim().min(1).max(40)).max(3),
   })
   .strict();
@@ -61,15 +53,22 @@ export async function generateSalesCopy(ai: Pick<Ai, 'run'>, domain: string) {
   const copy = copySchema.parse(
     typeof response === 'string' ? JSON.parse(response) : response,
   );
-  const [first, second] = copy.useCases;
-  if (
-    first === second ||
-    ![...copy.useCases, ...copy.categories].every(approvedText)
-  )
-    throw new Error('Model copy contained unsupported content');
+  const uses = [
+    ...new Set(
+      copy.useCases
+        .map((use) => use.trim().replace(/[.!]+$/, ''))
+        .filter(
+          (use) =>
+            use.length <= 56 &&
+            /^[\p{L}\p{N}][\p{L}\p{N} &’'-]+$/u.test(use) &&
+            approvedText(use),
+        ),
+    ),
+  ].slice(0, 2);
+  if (!uses.length) throw new Error('Model copy contained no usable concepts');
   return {
-    description: `${domain} could work as ${first} or ${second}.`,
-    categories: [...new Set(copy.categories)],
+    description: `${domain} could be used for ${uses.join(' or ')}.`,
+    categories: [...new Set(copy.categories.filter(approvedText))],
   };
 }
 
