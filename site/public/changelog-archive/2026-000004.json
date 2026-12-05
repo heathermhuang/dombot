@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-304",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Make domain lander terms actionable for buyers and agents",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #304 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #304",
+          "url": "https://github.com/heathermhuang/dombot/pull/304"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-051b78a2ecb12bd6786451556826bbfd11734f82-75",
       "date": "2026-12-04",
       "layer": "saas",
