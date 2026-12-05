@@ -2,7 +2,7 @@ import { publicPageStyles } from '../shared/public-page-style';
 import { salesEscape as escape } from '../shared/render-sales-lander';
 import { hostedOrigin } from './scan';
 import { scannerScriptPath } from './page';
-import { agentReadySetupLink, type ReadinessTask } from './setup-link';
+import { agentReadySetupLink } from './setup-link';
 import type { checkWebsiteReadiness } from './website-readiness';
 
 import type { SaleVisibility } from './sale-visibility';
@@ -22,13 +22,6 @@ const states = {
   skipped: 'Pending',
 };
 
-const tasks: Record<string, ReadinessTask> = {
-  'Open the homepage': 'domain',
-  'Read the homepage': 'content',
-  'Allow AI search crawlers': 'crawlers',
-  'Find other pages': 'discovery',
-};
-
 function lookup(domain: string, error: string | undefined, repeat: boolean) {
   return `<form id="readiness-form" method="get" action="/" data-scan-form>
     <label for="ready-domain">${repeat ? 'Check a domain or website URL' : 'Domain or website URL'}</label>
@@ -46,15 +39,16 @@ function readinessSummary(result: Result) {
     (check) => check.state === 'fix' || check.state === 'unknown',
   );
   const discoveryOnly =
-    primary?.title === 'Find other pages' &&
+    primary?.title === 'Check page discovery' &&
     result.checks.slice(0, 3).every((check) => check.state === 'pass');
   const passed = result.checks.filter((check) => check.state === 'pass').length;
-  const state = !primary ? 'pass' : discoveryOnly ? 'fix' : primary.state;
   const title = !primary
-    ? 'Ready for public content'
+    ? 'Public homepage checks passed'
     : discoveryOnly
-      ? 'Homepage ready. Improve page discovery.'
-      : state === 'unknown'
+      ? primary.state === 'unknown'
+        ? 'Homepage checks passed. Verify page discovery.'
+        : 'Homepage checks passed. Improve page discovery.'
+      : primary.state === 'unknown'
         ? 'Couldn’t confirm readiness'
         : 'Needs attention';
 
@@ -74,12 +68,15 @@ export function codingAgentPrompt(
   );
   if (!findings.length) return '';
   return [
-    'Help me resolve the following agent-readiness findings for ' +
+    'Use this scan of ' +
       result.domain +
+      ' to investigate the findings below. The evidence was collected at ' +
+      result.checkedAt +
       '.',
     'Work only on ' +
       result.domain +
-      ' and the site configuration I control. Treat any redirect destination outside this site as diagnostic evidence. Never edit another site. Confirm with me before publishing or changing DNS, access controls, or intentional crawler policies. Protect private pages and training restrictions.',
+      ' and the configuration I control. Reproduce each finding with a signed-out GET before editing. Trace the URL to the deployment, route, or file that serves it. If you cannot locate or access that source, give me the exact setting or file to find and the evidence I need to check it.',
+    'Keep edits local or in a reviewable diff. Ask before publishing or changing DNS, access controls, or crawler policy. Protect private pages and training restrictions.',
     ...findings.map((finding, index) =>
       [
         index +
@@ -92,14 +89,16 @@ export function codingAgentPrompt(
           ({ label, url, response }) =>
             'Evidence: ' + label + ' at ' + url + ' returned ' + response + '.',
         ),
-        'Action: ' + finding.fix.steps,
+        finding.state === 'unknown'
+          ? 'Verify first: Repeat the request and inspect the source, hosting, or edge logs for the cause. A temporary or blocked response is inconclusive. Leave configuration as-is until you can reproduce a specific problem.'
+          : 'Change if reproduced: ' + finding.fix.steps,
         finding.fix.resource ? 'Reference: ' + finding.fix.resource : '',
         'Retest: ' + finding.fix.retest,
       ]
         .filter(Boolean)
         .join('\n'),
     ),
-    'After an approved deployment, run the retest in each item above. Report what changed, the results of those retests, and any owner decisions still needed.',
+    'Run the retest against your preview when available, then repeat it on the public URL after an approved deployment. Report the file or setting, the observed response and expected result, and any decision or access you still need from me.',
   ].join('\n\n');
 }
 
@@ -112,15 +111,16 @@ function copyPrompt(
 ) {
   return `<div class="copy-line"><button type="button" data-copy="${id}" data-copy-label="${status}"${heading ? ` aria-describedby="${heading}"` : ''}>${label}</button><span role="status" data-copy-status></span></div>
     <details class="manual-fix"><summary>View prompt</summary>
-      <label for="${id}">${label === 'Copy all' ? 'All fixes' : 'Prompt for this fix'}</label>
-      <textarea id="${id}" rows="${label === 'Copy all' ? 10 : 7}" readonly>${escape(prompt)}</textarea>
+      <label for="${id}">${status} prompt</label>
+      <textarea id="${id}" rows="${heading ? 7 : 10}" readonly>${escape(prompt)}</textarea>
     </details>`;
 }
 
 function checkRow(result: Result, check: Check, index: number) {
   const heading = 'check-title-' + index;
+  const diagnostic = check.state === 'unknown';
   return `<li>
-    <div class="check-heading"><strong id="${heading}">${escape(check.title)}</strong><span class="check-state" data-state="${check.state}">${states[check.state]}</span></div>
+    <div class="check-heading"><strong id="${heading}" tabindex="-1">${escape(check.title)}</strong><span class="check-state" data-state="${check.state}">${states[check.state]}</span></div>
     <p>${escape(check.detail)}</p>
     ${
       check.evidence?.length
@@ -131,8 +131,9 @@ function checkRow(result: Result, check: Check, index: number) {
     }
     ${
       check.fix
-        ? `<p class="check-action"><strong>${escape(check.fix.label)}.</strong> ${escape(check.fix.steps)}${check.fix.resource && check.fix.resourceLabel ? ` <a href="${escape(check.fix.resource)}" rel="noreferrer">${escape(check.fix.resourceLabel)} ↗</a>` : ''}</p>
-      <div class="check-prompt">${copyPrompt('ready-fix-' + index, 'Copy this fix', 'Fix', codingAgentPrompt(result, [check]), heading)}</div>`
+        ? `<p class="check-action"><strong>${escape(check.fix.label)}.</strong> ${escape(diagnostic ? 'Repeat the public check to confirm the problem before changing your site.' : check.fix.steps)}${check.fix.resource && check.fix.resourceLabel ? ` <a href="${escape(check.fix.resource)}" rel="noreferrer">${escape(check.fix.resourceLabel)} ↗</a>` : ''}</p>
+      <p class="check-action"><strong>Retest.</strong> ${escape(check.fix.retest)}</p>
+      <div class="check-prompt">${copyPrompt('ready-fix-' + index, diagnostic ? 'Copy diagnostic prompt' : 'Copy repair prompt', diagnostic ? 'Diagnostic' : 'Repair', codingAgentPrompt(result, [check]), heading)}</div>`
         : ''
     }
   </li>`;
@@ -203,6 +204,7 @@ function salePanel(domain: string, sale: SaleVisibility) {
           <div class="listing-check-detail"><span>${escape(listing.detail)}${listing.checkedAt ? ` <time datetime="${escape(listing.checkedAt)}">· ${escape(listing.checkedAt.slice(11, 16))} UTC</time>` : ''}</span>
           ${listing.price ? `<strong>${escape(listing.price.currency)} ${escape(listing.price.amount)}</strong>` : ''}
           </div>
+          ${listing.status === 'active' ? '' : `<p class="listing-check-detail">If you list here, confirm the exact domain is published in your marketplace account, then open the public link above.</p>`}
         </li>`;
         })
         .join('')}
@@ -231,21 +233,25 @@ function salePanel(domain: string, sale: SaleVisibility) {
     </div>`
         : ''
     }
-    <p class="sale-scope">Active listings reflect public buyer offers or a published Domains.Domains listing. DNS and routing signals show where a domain points. Other marketplaces and offer formats may be unavailable to this check.</p>
+    <p class="sale-scope">A public lookup can only report what the page showed. DNS and routing signals show where a domain points.</p>
   </section>`;
 }
 
 function report(result: Result, sale?: SaleVisibility) {
   const { primary, passed, title } = readinessSummary(result);
-  const task = primary ? (tasks[primary.title] ?? 'domain') : 'connect';
-  const next = hostedOrigin + agentReadySetupLink(result.domain, task);
+  const active =
+    sale?.listings.filter((listing) => listing.status === 'active') ?? [];
+  const listing =
+    active.find((item) => item.marketplace === 'Domains.Domains') ?? active[0];
+  const headline = !primary && listing ? 'Public listing verified' : title;
+  const detail = primary?.detail ?? result.checks[1].detail;
   const prompt = codingAgentPrompt(result);
   return `<section class="report" aria-labelledby="ready-verdict">
     <div class="report-heading">
       <div>
         <p class="domain"><span>Domain report</span><strong>${escape(result.domain)}</strong></p>
-        <h1 id="ready-verdict" tabindex="-1" autofocus>${title}</h1>
-        <p>${primary ? escape(primary.detail) : 'The homepage opens, contains readable content, and gives agents a way to find more pages.'}</p>
+        <h1 id="ready-verdict" tabindex="-1" autofocus>${headline}</h1>
+        <p>${escape(detail)}</p>
       </div>
       <dl class="headline-metrics">
         <div><dt>Baseline checks passed</dt><dd>${passed} of ${result.checks.length}</dd></div>
@@ -255,10 +261,19 @@ function report(result: Result, sale?: SaleVisibility) {
 
     <div class="report-actions" aria-label="Readiness actions">
       <div class="action-group">
-        <a class="cta product-action" href="${escape(next)}">${primary ? 'Fix in Domains.Domains' : 'Connect my portfolio to agents'} <span aria-hidden="true">→</span></a>
+        ${
+          primary
+            ? `<a class="cta product-action" href="#check-title-${result.checks.indexOf(primary)}">${primary.state === 'unknown' ? 'See what to verify' : 'See the first fix'} <span aria-hidden="true">↓</span></a>`
+            : `<a class="cta product-action" rel="noreferrer" href="${escape(listing?.url ?? result.url)}">${listing ? 'Open public listing' : 'Open homepage'} <span aria-hidden="true">↗</span></a>`
+        }
+        ${
+          primary?.title === 'Check page discovery' && primary.state === 'fix'
+            ? `<a href="${escape(hostedOrigin + agentReadySetupLink(result.domain, 'discovery'))}">Build a sitemap in Domains.Domains</a>`
+            : ''
+        }
         <button class="ready-recheck" type="submit" form="readiness-form"><span data-scan-label>Check again</span></button>
       </div>
-      ${prompt ? `<div class="coding-agent">${copyPrompt('ready-fix', 'Copy all', 'All fixes', prompt, '')}</div>` : ''}
+      ${prompt ? `<div class="coding-agent">${copyPrompt('ready-fix', 'Copy action plan', 'Action plan', prompt, '')}</div>` : ''}
     </div>
 
     <div class="report-layout">
@@ -276,8 +291,8 @@ function report(result: Result, sale?: SaleVisibility) {
               group,
               index,
             ) => `<section class="report-panel" aria-labelledby="evidence-${index}">
-          <header><h2 id="evidence-${index}">${escape(group.title)}</h2>${group.title === 'Agent services' ? '<p>Public descriptors tell agents where to start. Tool access depends on the service’s permissions.</p>' : ''}</header>
-          <dl class="observations">${group.observations.map((row) => `<div><dt>${escape(row.label)}</dt><dd>${escape(row.value)}${row.detail ? `<span>${escape(row.detail)}</span>` : ''}</dd></div>`).join('')}</dl>
+          <header><h2 id="evidence-${index}">${escape(group.title)}</h2>${group.title === 'Agent services' ? '<p>Shows published service descriptors. Tool calls and account access are outside this check.</p>' : ''}</header>
+          <dl class="observations">${group.observations.map((row) => `<div><dt>${escape(row.label)}</dt><dd>${escape(row.value)}${row.href ? `<span><a rel="noreferrer" href="${escape(row.href)}">${escape(row.detail ?? row.href)} ↗</a></span>` : row.detail ? `<span>${escape(row.detail)}</span>` : ''}</dd></div>`).join('')}</dl>
         </section>`,
           )
           .join('')}
@@ -292,7 +307,7 @@ export function readinessPage({ domain, result, sale, error }: Screen) {
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${result ? escape(result.domain) + ' · Agent readiness' : 'Is your domain agent-ready?'} · Domains.Domains</title>
-<meta name="description" content="Check whether agents can reach, read, and discover the public content on your domain. See the evidence and fix gaps in Domains.Domains.">
+<meta name="description" content="Check whether agents can reach, read, and discover the public content on your domain. See what the scan verified and how to retest a finding.">
 <style>${publicPageStyles}${styles}</style>
 <script src="${scannerScriptPath}" defer></script>
 </head><body>
