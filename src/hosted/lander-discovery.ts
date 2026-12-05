@@ -1,3 +1,8 @@
+import {
+  agentListingSummary,
+  buyerHandoff,
+  type LanderTerms,
+} from '../shared/agent-listing';
 import { discoveryPaths } from './agent-discovery';
 
 const platform = 'https://domains.domains';
@@ -16,7 +21,7 @@ const webMcpScript = `(() => {
   if (typeof context?.registerTool !== 'function') return;
   Promise.resolve(context.registerTool({
     name: 'domain_listing',
-    description: 'Read the domain name and public buyer page for this lander.',
+    description: 'Read seller-approved price status, sale terms, and the human buyer handoff for this domain when available.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
     async execute() {
@@ -42,7 +47,11 @@ export function landerLinks(origin: string) {
   ].join(', ');
 }
 
-export function landerMarkdown(origin: string, domain: string) {
+export function landerMarkdown(
+  origin: string,
+  domain: string,
+  terms: LanderTerms | null = null,
+) {
   return `---
 agent:
   instructions: Search Domains.Domains buyer help. Open the listing to review the seller’s current terms and next step.
@@ -54,11 +63,15 @@ agent:
 > Public domain sale lander hosted by Domains.Domains.
 
 - [Review the listing and buyer options](${origin}/)
-- [Read the listing identity as JSON](${origin}/listing.json)
+- [Read the seller-approved terms as JSON](${origin}/listing.json)
 - [Explore the Domains.Domains public catalog](${platform}/connect-agent)
 - [Read buyer help](${platform}/help)
 
-A person reviews the buyer handoff on the listing page.
+${
+  terms
+    ? agentListingSummary(terms, origin + '/')
+    : 'Open the buyer page to check current terms and the available next step.'
+}
 `;
 }
 
@@ -67,7 +80,7 @@ export function landerHtml(response: Response, origin: string) {
     .on('head', {
       element(head) {
         head.append(
-          `<meta name="agent:instructions" content="Search Domains.Domains buyer help. Open the lander for this domain’s terms and buyer options."><meta name="agent:endpoint" content="${origin}${searchPath}?q={query}"><meta name="agent:method" content="GET"><meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/#search-your-content"><script src="${webMcpPath}" defer></script>`,
+          `<link rel="alternate" type="application/json" href="/listing.json"><link rel="llms-txt" type="text/plain" href="/llms.txt"><meta name="agent:instructions" content="Read /listing.json for current seller-approved terms. A person reviews the buyer handoff."><meta name="agent:endpoint" content="${origin}${searchPath}?q={query}"><meta name="agent:method" content="GET"><meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/#search-your-content"><script src="${webMcpPath}" defer></script>`,
           { html: true },
         );
       },
@@ -79,6 +92,7 @@ export async function landerDiscovery(
   request: Request,
   domain: string,
   gateway?: Fetcher,
+  terms: LanderTerms | null = null,
 ) {
   const url = new URL(request.url);
   const { origin, pathname } = url;
@@ -114,10 +128,16 @@ export async function landerDiscovery(
       body = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/</loc></url></urlset>`;
       break;
     case '/llms.txt':
-      body = landerMarkdown(origin, domain);
+      body = landerMarkdown(origin, domain, terms);
       break;
     case '/listing.json':
-      body = JSON.stringify({ domain, listingUrl: origin + '/' });
+      body = JSON.stringify({
+        ...(terms ?? {}),
+        domain,
+        listingUrl: origin + '/',
+        termsStatus: terms ? 'available' : 'unavailable',
+        buyerHandoff: terms ? buyerHandoff(terms, origin + '/') : null,
+      });
       break;
     case webMcpPath:
       body = webMcpScript;

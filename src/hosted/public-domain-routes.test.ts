@@ -1,3 +1,4 @@
+import { claimHostname } from './hostname-claims';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { execFileSync } from 'node:child_process';
@@ -329,7 +330,7 @@ beforeEach(async () => {
   delete env.DISPATCHER;
   calls.mockClear();
   await control.exec(
-    'DELETE FROM agent_referral_receipts; DELETE FROM agent_referral_optins; DELETE FROM agent_catalog_events; DELETE FROM agent_catalog_search; DELETE FROM agent_catalog_index; DELETE FROM public_domain_route_transfers; DELETE FROM public_domain_route_conflicts; DELETE FROM public_domain_route_backfill; DELETE FROM public_domain_routes; DELETE FROM sales_domain_controls; DELETE FROM closure_requests; DELETE FROM users; DELETE FROM platform_workspaces; DELETE FROM rate_limits; DELETE FROM workspaces;',
+    'DELETE FROM public_hostname_claims; DELETE FROM sales_hostnames; DELETE FROM agent_referral_receipts; DELETE FROM agent_referral_optins; DELETE FROM agent_catalog_events; DELETE FROM agent_catalog_search; DELETE FROM agent_catalog_index; DELETE FROM public_domain_route_transfers; DELETE FROM public_domain_route_conflicts; DELETE FROM public_domain_route_backfill; DELETE FROM public_domain_routes; DELETE FROM sales_domain_controls; DELETE FROM closure_requests; DELETE FROM users; DELETE FROM platform_workspaces; DELETE FROM rate_limits; DELETE FROM workspaces;',
   );
   for (const id of ids)
     await control
@@ -338,7 +339,7 @@ beforeEach(async () => {
       .run();
   for (const db of dbs)
     await db.exec(
-      'DELETE FROM sales_events; DELETE FROM sales_journey_receipts; DELETE FROM sales_journey_daily; DELETE FROM sales_reviews; DELETE FROM sales_leads; DELETE FROM published_sales; DELETE FROM sale_drafts;',
+      'DELETE FROM sales_host_bindings; DELETE FROM sales_events; DELETE FROM sales_journey_receipts; DELETE FROM sales_journey_daily; DELETE FROM sales_reviews; DELETE FROM sales_leads; DELETE FROM published_sales; DELETE FROM sale_drafts;',
     );
 });
 
@@ -365,6 +366,7 @@ describe('canonical public domain routing', () => {
       'href="#listing-action"><span class="listing-action-shortcut-label">Ask about this domain',
     );
     expect(html).toContain('id="listing-action" tabindex="-1"');
+    expect(html).toContain('<p class="price">Request price</p>');
     expect(html).toContain('href="https://domains.domains/source"');
     expect(html).not.toContain('github.com/aoxborrow/dombot');
     expect(response.headers.get('X-Robots-Tag')).toBeNull();
@@ -1548,6 +1550,96 @@ describe('public agent catalog', () => {
     expect(
       await (await fetchGateway('/api/agent/listings?currency=USD')).json(),
     ).toMatchObject({ listings: [] });
+  });
+
+  it('serves matching approved terms on the canonical and custom lander formats without recording a human page view', async () => {
+    env.AGENT_CATALOG_ENABLED = 'true';
+    const listingId = await publish(2, 'working.io', offerDraft);
+    const host = 'www.working.io';
+    const revision = (await readPublicSale(dbs[2], 'working.io'))!.revision;
+    await control
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,2,'active','hash','{}',?,?)",
+      )
+      .bind(
+        host,
+        ids[2],
+        listingId,
+        'working.io',
+        Date.now(),
+        Date.now() + 3600000,
+      )
+      .run();
+    await claimHostname(
+      control,
+      host,
+      'sales',
+      ids[2],
+      ids[2] + ':' + listingId + ':2',
+    );
+    await dbs[2]
+      .prepare(
+        'INSERT INTO sales_host_bindings(hostname,listing_id,epoch,enabled) VALUES(?,?,2,1)',
+      )
+      .bind(host, listingId)
+      .run();
+    const landerEnv = {
+      ...env,
+      SALES_CUSTOM_HOSTS_ENABLED: 'true',
+      SALES_EDGE_KEYS: JSON.stringify({ [ids[2]]: keys[2] }),
+    };
+    const native = (path: string, init?: RequestInit) =>
+      landerEdge.fetch(new Request('https://' + host + path, init), landerEnv);
+    const detail = await (await fetchGateway(listingPath)).json();
+    const facts = await (await native('/listing.json')).json();
+    expect(facts).toMatchObject({
+      domain: 'working.io',
+      revision,
+      terms: detail.terms,
+      askingPrice: detail.askingPrice,
+      priceStatus: detail.priceStatus,
+      buyerHandoff: {
+        label: 'Make an offer',
+        url: 'https://' + host + '/#listing-action',
+        humanApprovalRequired: true,
+      },
+    });
+    const header = { Accept: 'text/markdown' };
+    const canonical = await fetchGateway('/working.io', { headers: header });
+    expect(canonical.status).toBe(200);
+    expect(canonical.headers.get('Content-Type')).toContain('text/markdown');
+    expect(canonical.headers.get('Vary')).toContain('Accept');
+    const nativeMd = await native('/', { headers: header });
+    expect(nativeMd.headers.get('Content-Type')).toContain('text/markdown');
+    for (const response of [canonical, nativeMd, await native('/llms.txt')]) {
+      const markdown = await response.text();
+      expect(markdown).toContain('USD 1,200.99');
+      expect(markdown).toContain('#listing-action');
+      expect(markdown).not.toContain('<form');
+    }
+    expect(
+      await dbs[2]
+        .prepare(
+          "SELECT count(*) AS n FROM sales_journey_daily WHERE event='page-rendered'",
+        )
+        .first(),
+    ).toEqual({ n: 0 });
+    await dbs[2]
+      .prepare(
+        "UPDATE published_sales SET payload=json_set(payload,'$.publishedAt',?) WHERE id=?",
+      )
+      .bind(Date.now() - 31 * 86400_000, listingId)
+      .run();
+    expect(await (await native('/listing.json')).json()).toMatchObject({
+      askingPrice: null,
+      priceStatus: 'needs-reconfirmation',
+    });
+    expect(await (await native('/llms.txt')).text()).not.toContain(
+      'USD 1,200.99',
+    );
+    expect(
+      await (await fetchGateway('/working.io', { headers: header })).text(),
+    ).toContain('Previous terms need reconfirmation');
   });
 
   it('advertises fixed prices only while current and keeps the provider handoff qualified', async () => {

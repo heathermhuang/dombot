@@ -1,3 +1,4 @@
+import { agentIntakeAvailable } from '../shared/agent-listing';
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
 import {
@@ -117,12 +118,7 @@ export async function publicDomainEligibility(
     return Response.json(
       {
         sale,
-        intake:
-          env.SALES_INQUIRIES_ENABLED === 'true' &&
-          env.SALES_PRIVACY_REVIEWED === 'true' &&
-          env.SALES_MAIL_ENABLED === 'true' &&
-          !!env.SALES_TURNSTILE_SITEKEY &&
-          !!env.SALES_TURNSTILE_SECRET,
+        intake: agentIntakeAvailable(env),
         sales: sales?.total ?? 0,
       },
       { headers },

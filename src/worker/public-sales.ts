@@ -1,4 +1,9 @@
 import {
+  agentIntakeAvailable,
+  agentListing,
+  agentListingMediaType,
+} from '../shared/agent-listing';
+import {
   captureInquiryRequest,
   type InquiryRequest,
 } from '../shared/inquiry-identity';
@@ -311,6 +316,23 @@ export function createPublicSalesRoutes() {
         ? await verifyTenantAdmission(c.env, c.req.raw)
         : null;
     c.header('X-Domains-Sales-Revision', snapshot.revision);
+    if (
+      c.get('customSalesHost') &&
+      c.req.header('Accept') === agentListingMediaType &&
+      c.env.DOMBOT_SALES_ORIGIN
+    ) {
+      const listing = agentListing(
+        snapshot,
+        agentIntakeAvailable(c.env),
+        c.env.DOMBOT_SALES_ORIGIN,
+      );
+      return c.body(JSON.stringify(listing), 200, {
+        ...salesHeaders,
+        'Content-Type': agentListingMediaType,
+        Vary: 'Accept',
+        'X-Domains-Sales-Revision': snapshot.revision,
+      });
+    }
     if (c.req.method !== 'HEAD')
       await recordJourney(c.env.DB, snapshot.id, 'page-rendered');
     return c.html(

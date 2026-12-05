@@ -1,45 +1,6 @@
 import { z } from 'zod';
-import { saleDomainSchema, saleMoneySchema } from '../shared/hosted-sales';
-
-const text = z.string();
-const url = z.url();
-const buyerApproval = z.literal(true);
-const route = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('provider-handoff'),
-    method: z.literal('GET'),
-    url,
-    provider: text,
-    humanApprovalRequired: buyerApproval,
-  }),
-  z.object({
-    type: z.enum(['offer', 'broker-brief']),
-    method: z.literal('POST'),
-    url,
-    browserUrl: url,
-    humanApprovalRequired: buyerApproval,
-    buyerVerificationRequired: z.literal(true),
-  }),
-]);
-
-export const agentListingSchema = z.object({
-  domain: saleDomainSchema,
-  description: text,
-  categories: z.array(text),
-  forSale: z.literal(true),
-  availability: z.literal('published'),
-  askingPrice: saleMoneySchema.nullable(),
-  minimumOffer: saleMoneySchema.nullable(),
-  offerCurrency: text.nullable(),
-  priceStatus: z.enum(['confirmed', 'request-price', 'needs-reconfirmation']),
-  lastVerified: z.iso.datetime(),
-  priceValidUntil: z.iso.datetime().nullable(),
-  revision: z.uuid(),
-  terms: z.enum(['buy-now', 'make-offer', 'broker-contact']),
-  route: route.nullable(),
-  urls: z.object({ listing: url, detail: url, discovery: url, mcp: url }),
-  dnsRecord: z.object({ name: text, type: z.literal('TXT'), value: text }),
-});
+import { agentListingSchema } from '../shared/agent-listing';
+export { agentListingSchema } from '../shared/agent-listing';
 
 const string = { type: 'string' };
 const priceBound = {
