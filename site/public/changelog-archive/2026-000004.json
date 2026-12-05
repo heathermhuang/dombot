@@ -66,6 +66,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-f0d1573ee8a4e5aeafc38ef0b05cb74200af24d6-85",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Fill reviewed domain buyer previews automatically",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/f0d1573ee8a4e5aeafc38ef0b05cb74200af24d6"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-301",
       "date": "2026-12-05",
       "layer": "saas",
