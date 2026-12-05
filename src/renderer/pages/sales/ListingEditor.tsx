@@ -77,6 +77,7 @@ function ListingEditorView() {
     const current = editor.getSnapshot()?.draft;
     if (!current || !remote.data || copyPrepared.current) return;
     const published = remote.data.published;
+    const managed = webAuthMode() === 'gateway';
     const controller = new AbortController();
     const prepare = async () => {
       const needsProfile =
@@ -87,11 +88,7 @@ function ListingEditorView() {
       const profile = site?.publishedSnapshot ?? null;
       const existing = suggestedListingCopy(current, published, profile, null);
       let generated: ListingCopy | null = null;
-      if (
-        !existing.description &&
-        !controller.signal.aborted &&
-        webAuthMode() === 'gateway'
-      ) {
+      if (!existing.description && !controller.signal.aborted && managed) {
         try {
           const response = await fetch(
             hostPath(`/sales/listings/${id}/copy-draft`),
@@ -112,12 +109,16 @@ function ListingEditorView() {
       const latest = editor.getSnapshot()?.draft;
       if (controller.signal.aborted || !latest) return;
       copyPrepared.current = true;
-      setCopyNotice('');
       const copy = suggestedListingCopy(
         latest,
         published,
         profile,
-        generated ?? 'template',
+        generated ?? (managed ? null : 'template'),
+      );
+      setCopyNotice(
+        copy.description
+          ? ''
+          : 'A tailored description is unavailable. You can still preview this page.',
       );
       if (
         copy.displayName === latest.displayName &&
@@ -133,9 +134,8 @@ function ListingEditorView() {
         setCopyNotice(
           'AI drafted this description. It’s ready to review in the buyer preview.',
         );
-      else if (!existing.description && !latest.description)
-        setCopyNotice('A starter description is ready in the buyer preview.');
-      else setCopyNotice('Draft copy is ready in the buyer preview.');
+      else if (copy.description)
+        setCopyNotice('Draft copy is ready in the buyer preview.');
     };
     void prepare();
     return () => controller.abort();

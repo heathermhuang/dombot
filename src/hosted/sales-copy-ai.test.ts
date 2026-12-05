@@ -7,12 +7,15 @@ const domain = '015.io';
 const listing = emptySale(domain, 'fixture');
 const workspace = '11111111-1111-4111-8111-111111111111';
 const modelReply = {
-  useCases: ['a numbered project directory', 'a short-link service'],
-  categories: ['Numeric', 'Short links'],
+  anchor: 'leading zero',
+  concept: 'a coding challenge site with leading zero puzzle codes',
+  audience: 'students learning to program',
+  task: 'open and compare solutions to daily coding exercises',
+  categories: ['Coding challenges', 'Scoreboards'],
 };
 const copy = {
   description:
-    '015.io could be used for a numbered project directory or a short-link service.',
+    'A coding challenge site with leading zero puzzle codes. Students learning to program could open and compare solutions to daily coding exercises.',
   categories: modelReply.categories,
 };
 
@@ -70,7 +73,17 @@ describe('private AI listing copy', () => {
       input.messages.filter(
         (message: { role: string }) => message.role === 'user',
       ),
-    ).toEqual([{ role: 'user', content: domain }]);
+    ).toEqual([
+      {
+        role: 'user',
+        content: JSON.stringify({
+          domain,
+          observation:
+            'The name is a numeric code that preserves its leading zero.',
+          anchor: 'leading zero',
+        }),
+      },
+    ]);
     expect(JSON.stringify(input)).not.toContain(listing.id);
   });
 
@@ -100,7 +113,7 @@ describe('private AI listing copy', () => {
       .mockResolvedValueOnce({
         response: {
           ...modelReply,
-          useCases: ['a $125 domain', 'guaranteed traffic'],
+          task: 'guarantee high traffic and a $125 valuation',
         },
       })
       .mockResolvedValueOnce({ response: '{"description":3}' });
@@ -113,17 +126,58 @@ describe('private AI listing copy', () => {
   });
 });
 
-it('keeps a useful concept when the model returns a second invalid concept', async () => {
+it('rejects generic archive copy that lacks the required connection to the name', async () => {
   const run = vi.fn().mockResolvedValue({
     response: {
-      useCases: ['a numbered archive.', 'https://example.com'],
-      categories: ['Numeric'],
+      anchor: 'archive',
+      concept: 'an online file archive',
+      audience: 'anyone online',
+      task: 'store documents and find them again',
+      categories: ['Archives'],
     },
   });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
-  ).resolves.toEqual({
-    description: '015.io could be used for a numbered archive.',
-    categories: ['Numeric'],
+  ).rejects.toThrow(/grounded use/);
+});
+
+it('uses supplied verified context for private preview generation', async () => {
+  const run = vi.fn().mockResolvedValue({
+    response: {
+      anchor: 'Delft',
+      concept: 'a Delft neighborhood guide',
+      audience: 'residents and visitors',
+      task: 'find independent shops and weekend events',
+      categories: ['Local guides'],
+    },
+  });
+  const fact = {
+    observation: '015 is the telephone area code for Delft in the Netherlands.',
+    anchor: 'Delft',
+  };
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, domain, fact),
+  ).resolves.toMatchObject({
+    description: expect.stringContaining('Delft neighborhood guide'),
+  });
+  expect(run.mock.calls[0][1].messages[1].content).toBe(
+    JSON.stringify({ domain, ...fact }),
+  );
+});
+
+it('permits a real word from a compound domain as its anchor', async () => {
+  const run = vi.fn().mockResolvedValue({
+    response: {
+      anchor: 'note',
+      concept: 'a pocket note app',
+      audience: 'people between meetings',
+      task: 'save a thought with one tap',
+      categories: ['Note taking'],
+    },
+  });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, 'tapnote.com'),
+  ).resolves.toMatchObject({
+    description: expect.stringContaining('one tap'),
   });
 });
