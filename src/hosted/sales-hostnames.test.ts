@@ -636,6 +636,107 @@ describe('controlled hostname lifecycle', () => {
     expect((await read('/.well-known/api-catalog')).status).toBe(404);
     expect(publicCatalog).toHaveBeenCalledTimes(1);
   });
+  it('projects current public inquiry terms on the verified Bangkok lander', async () => {
+    const e = env();
+    e.AGENT_CATALOG_ENABLED = 'true';
+    const domain = 'bangkok.vc';
+    let returnedRevision = 'live-offer';
+    let published = true;
+    let validUntil = new Date(Date.now() + 60_000).toISOString();
+    Reflect.set(e, 'WORKSPACE_0', {
+      fetch: async (request: Request) => {
+        expect(new URL(request.url).pathname).toBe('/d/' + domain);
+        expect(request.headers.has('cookie')).toBe(false);
+        return published
+          ? new Response(null, {
+              headers: { 'X-Domains-Sales-Revision': 'live-offer' },
+            })
+          : new Response(null, { status: 404 });
+      },
+    });
+    const catalog = vi.fn(async (request: Request) => {
+      expect(request.url).toBe(
+        'https://domains.domains/api/agent/listings/' + domain,
+      );
+      expect(request.headers.has('authorization')).toBe(false);
+      expect(request.headers.has('cookie')).toBe(false);
+      return Response.json({
+        domain,
+        revision: returnedRevision,
+        forSale: true,
+        availability: 'published',
+        priceStatus: 'confirmed',
+        askingPrice: { amount: '10000', currency: 'USD' },
+        terms: 'broker-contact',
+        lastVerified: new Date().toISOString(),
+        priceValidUntil: validUntil,
+        route: {
+          browserUrl: 'https://domains.domains/bangkok.vc?from=agent',
+          humanApprovalRequired: true,
+          buyerVerificationRequired: true,
+        },
+        privateNotes: 'not part of the public projection',
+      });
+    });
+    Reflect.set(e, 'PORTFOLIO_GATEWAY', { fetch: catalog });
+    await db
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,2,'active','hash','{}',?,?)",
+      )
+      .bind(
+        domain,
+        workspace,
+        listing,
+        domain,
+        Date.now(),
+        Date.now() + 3600000,
+      )
+      .run();
+    await claimHostname(
+      db,
+      domain,
+      'sales',
+      workspace,
+      `${workspace}:${listing}:2`,
+    );
+    const read = (path: string, init?: RequestInit) =>
+      edge.fetch(new Request('https://bangkok.vc' + path, init), e);
+    const details = await (
+      await read('/listing.json', {
+        headers: { Authorization: 'Bearer discard', Cookie: 'discard=yes' },
+      })
+    ).json();
+    expect(details).toMatchObject({
+      domain,
+      listingUrl: 'https://bangkok.vc/',
+      askingPrice: { amount: '10000', currency: 'USD' },
+      priceStatus: 'confirmed',
+      terms: 'broker-contact',
+      inquiryUrl: 'https://domains.domains/bangkok.vc?from=agent',
+    });
+    expect(details).not.toHaveProperty('privateNotes');
+    const markdown = await read('/', { headers: { Accept: 'text/markdown' } });
+    expect(markdown.headers.get('Vary')).toContain('Accept');
+    expect(await markdown.text()).toContain('Asking price: USD');
+    expect(await (await read('/llms.txt')).text()).toContain('10,000.00');
+    expect(await (await read('/listing.json', { method: 'HEAD' })).text()).toBe(
+      '',
+    );
+    expect(catalog).toHaveBeenCalledTimes(3);
+
+    returnedRevision = 'different-publication';
+    expect(await (await read('/listing.json')).json()).not.toHaveProperty(
+      'askingPrice',
+    );
+    returnedRevision = 'live-offer';
+    validUntil = new Date(Date.now() - 60_000).toISOString();
+    expect(await (await read('/listing.json')).json()).not.toHaveProperty(
+      'askingPrice',
+    );
+    published = false;
+    expect((await read('/listing.json')).status).toBe(404);
+    expect(catalog).toHaveBeenCalledTimes(5);
+  });
   it('a public edge key cannot grant an owner or internal notification admission', async () => {
     const r = new Request('https://fixture.example/sales/inbox');
     r.headers.set(

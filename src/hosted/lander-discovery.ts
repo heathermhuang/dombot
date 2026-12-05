@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { discoveryPaths } from './agent-discovery';
 
 const platform = 'https://domains.domains';
@@ -28,6 +29,96 @@ const webMcpScript = `(() => {
   })).catch(() => console.warn('Could not register the listing WebMCP tool.'));
 })();`;
 
+const catalogOffer = z.object({
+  domain: z.string(),
+  revision: z.string(),
+  forSale: z.literal(true),
+  availability: z.literal('published'),
+  priceStatus: z.literal('confirmed'),
+  askingPrice: z.object({
+    amount: z.string().regex(/^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,4})?$/),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+  }),
+  terms: z.literal('broker-contact'),
+  lastVerified: z.string().datetime(),
+  priceValidUntil: z.string().datetime(),
+  route: z.object({
+    browserUrl: z.string().url(),
+    humanApprovalRequired: z.literal(true),
+    buyerVerificationRequired: z.literal(true),
+  }),
+});
+
+type LanderOffer = {
+  askingPrice: z.infer<typeof catalogOffer>['askingPrice'];
+  priceStatus: 'confirmed';
+  availability: 'published';
+  terms: 'broker-contact';
+  lastVerified: string;
+  priceValidUntil: string;
+  inquiryUrl: string;
+};
+
+export async function landerPublicOffer(
+  gateway: Fetcher | undefined,
+  domain: string,
+  revision: string,
+): Promise<LanderOffer | undefined> {
+  if (!gateway) return;
+  try {
+    const url = new URL(
+      '/api/agent/listings/' + encodeURIComponent(domain),
+      platform,
+    );
+    const response = await gateway.fetch(
+      new Request(url, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(3000),
+      }),
+    );
+    if (!response.ok) return;
+    const parsed = catalogOffer.safeParse(await response.json());
+    if (!parsed.success) return;
+    const price = parsed.data;
+    const route = new URL(price.route.browserUrl);
+    if (
+      price.domain !== domain ||
+      price.revision !== revision ||
+      Number(price.askingPrice.amount) <= 0 ||
+      Date.parse(price.priceValidUntil) <= Date.now() ||
+      route.origin !== platform ||
+      route.pathname !== '/' + domain ||
+      route.username ||
+      route.password
+    )
+      return;
+    return {
+      askingPrice: price.askingPrice,
+      priceStatus: price.priceStatus,
+      availability: price.availability,
+      terms: price.terms,
+      lastVerified: price.lastVerified,
+      priceValidUntil: price.priceValidUntil,
+      inquiryUrl: route.href,
+    };
+  } catch {
+    // Keep the published buyer page available if its optional catalog fetch fails.
+    return undefined;
+  }
+}
+
+function askingPriceText(offer: LanderOffer) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: offer.askingPrice.currency,
+    currencyDisplay: 'code',
+    maximumFractionDigits: Math.max(
+      2,
+      (offer.askingPrice.amount.split('.')[1] ?? '').length,
+    ),
+  }).format(Number(offer.askingPrice.amount));
+}
+
 export const isLanderDiscoveryPath = (path: string) =>
   fileTypes.has(path) || sharedPaths.has(path);
 
@@ -42,7 +133,20 @@ export function landerLinks(origin: string) {
   ].join(', ');
 }
 
-export function landerMarkdown(origin: string, domain: string) {
+export function landerMarkdown(
+  origin: string,
+  domain: string,
+  offer?: LanderOffer,
+) {
+  const terms = offer
+    ? `- Status: For sale
+- Asking price: ${askingPriceText(offer)}
+- [Inquire with the seller](${offer.inquiryUrl})
+- Price confirmed: ${offer.lastVerified}
+- Price valid until: ${offer.priceValidUntil}
+
+`
+    : '';
   return `---
 agent:
   instructions: Search Domains.Domains buyer help. Open the listing to review the seller’s current terms and next step.
@@ -53,8 +157,8 @@ agent:
 
 > Public domain sale lander hosted by Domains.Domains.
 
-- [Review the listing and buyer options](${origin}/)
-- [Read the listing identity as JSON](${origin}/listing.json)
+${terms}- [Review the listing and buyer options](${origin}/)
+- [Read the listing${offer ? '' : ' identity'} as JSON](${origin}/listing.json)
 - [Explore the Domains.Domains public catalog](${platform}/connect-agent)
 - [Read buyer help](${platform}/help)
 
@@ -62,23 +166,61 @@ A person reviews the buyer handoff on the listing page.
 `;
 }
 
-export function landerHtml(response: Response, origin: string) {
-  return new HTMLRewriter()
-    .on('head', {
-      element(head) {
-        head.append(
-          `<meta name="agent:instructions" content="Search Domains.Domains buyer help. Open the lander for this domain’s terms and buyer options."><meta name="agent:endpoint" content="${origin}${searchPath}?q={query}"><meta name="agent:method" content="GET"><meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/#search-your-content"><script src="${webMcpPath}" defer></script>`,
-          { html: true },
-        );
+export function landerHtml(
+  response: Response,
+  origin: string,
+  offer?: LanderOffer,
+) {
+  const rewriter = new HTMLRewriter().on('head', {
+    element(head) {
+      head.append(
+        `<meta name="agent:instructions" content="Search Domains.Domains buyer help. Open the lander for this domain’s terms and buyer options."><meta name="agent:endpoint" content="${origin}${searchPath}?q={query}"><meta name="agent:method" content="GET"><meta name="agent:documentation" content="https://developers.cloudflare.com/ai-search/how-to/search-for-agents/#search-your-content"><script src="${webMcpPath}" defer></script>`,
+        { html: true },
+      );
+    },
+  });
+  if (offer) {
+    let json = '';
+    rewriter.on('script[type="application/ld+json"]', {
+      text(chunk) {
+        json += chunk.text;
+        if (!chunk.lastInTextNode) {
+          chunk.remove();
+          return;
+        }
+        let replacement = json;
+        json = '';
+        try {
+          const product = JSON.parse(replacement);
+          if (
+            product?.['@type'] === 'Product' &&
+            product.url === origin + '/'
+          ) {
+            product.offers = {
+              '@type': 'Offer',
+              price: offer.askingPrice.amount,
+              priceCurrency: offer.askingPrice.currency,
+              priceValidUntil: offer.priceValidUntil.slice(0, 10),
+              availability: 'https://schema.org/InStock',
+              url: offer.inquiryUrl,
+            };
+            replacement = JSON.stringify(product).replaceAll('<', '\\u003c');
+          }
+        } catch {
+          // Keep unrelated or malformed metadata as originally served.
+        }
+        chunk.replace(replacement, { html: true });
       },
-    })
-    .transform(response);
+    });
+  }
+  return rewriter.transform(response);
 }
 
 export async function landerDiscovery(
   request: Request,
   domain: string,
   gateway?: Fetcher,
+  offer?: LanderOffer,
 ) {
   const url = new URL(request.url);
   const { origin, pathname } = url;
@@ -114,10 +256,10 @@ export async function landerDiscovery(
       body = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/</loc></url></urlset>`;
       break;
     case '/llms.txt':
-      body = landerMarkdown(origin, domain);
+      body = landerMarkdown(origin, domain, offer);
       break;
     case '/listing.json':
-      body = JSON.stringify({ domain, listingUrl: origin + '/' });
+      body = JSON.stringify({ domain, listingUrl: origin + '/', ...offer });
       break;
     case webMcpPath:
       body = webMcpScript;

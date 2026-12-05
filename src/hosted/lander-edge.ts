@@ -5,6 +5,7 @@ import {
   landerHtml,
   landerLinks,
   landerMarkdown,
+  landerPublicOffer,
 } from './lander-discovery';
 import {
   previousSalesFormScript,
@@ -226,14 +227,29 @@ export default {
     const response = await workspaceService(env, configured.binding).fetch(
       request,
     );
-    const published =
-      response.ok && response.headers.has('X-Domains-Sales-Revision');
+    const revision = response.headers.get('X-Domains-Sales-Revision');
+    const published = response.ok && revision !== null;
+    // First qualify the offer projection on the Summit's owner-controlled lander.
+    const offer =
+      published &&
+      agentDiscovery &&
+      incoming.method === 'GET' &&
+      host === 'bangkok.vc' &&
+      row.domain === host &&
+      (listingRoot ||
+        (discoveryRequest !== null &&
+          ['/llms.txt', '/listing.json'].includes(
+            new URL(discoveryRequest.url).pathname,
+          )))
+        ? await landerPublicOffer(env.PORTFOLIO_GATEWAY, row.domain, revision)
+        : undefined;
     if (discoveryRequest) {
       if (!published) return missing();
       return landerDiscovery(
         discoveryRequest,
         row.domain,
         env.PORTFOLIO_GATEWAY,
+        offer,
       );
     }
     const out = new Headers(response.headers);
@@ -251,7 +267,7 @@ export default {
         return new Response(
           incoming.method === 'HEAD'
             ? null
-            : landerMarkdown(origin, row.domain),
+            : landerMarkdown(origin, row.domain, offer),
           { headers: out },
         );
       }
@@ -266,6 +282,7 @@ export default {
             headers: out,
           }),
           origin,
+          offer,
         );
       }
     }
