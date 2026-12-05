@@ -95,7 +95,7 @@ export function PublicPageActions({ domain }: { domain: string }) {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem asChild>
-                <Link to={`/sales/listings/${sale.id}`}>Edit</Link>
+                <Link to={`/sales/listings/${sale.id}`}>Edit public page</Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
                 <a

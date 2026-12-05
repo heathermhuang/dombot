@@ -50,6 +50,7 @@ export function renderSalesLander(
     privacyUrl?: string;
     backlinks?: { label: string; url: string }[];
     preview?: boolean;
+    previewSource?: 'current-edits';
     error?: string;
     fields?: Record<string, string>;
     inquiryPath?: string;
@@ -211,7 +212,11 @@ export function renderSalesLander(
       : '';
   return salesPage(
     s.domain,
-    `${options.preview ? '<p class="error">Private preview · Saved draft · Domain setup is separate</p>' : ''}<div class="listing-layout${inlineProcess ? ' listing-with-intake' : ''}">${identity}${action}${inlineProcess ? process : ''}</div>${inlineProcess ? '' : process}${backlinks}`,
+    `${
+      options.preview
+        ? `<p class="error">Private preview · ${options.previewSource === 'current-edits' ? 'Current edits' : 'Saved draft'} · Domain setup is separate</p>`
+        : ''
+    }<div class="listing-layout${inlineProcess ? ' listing-with-intake' : ''}">${identity}${action}${inlineProcess ? process : ''}</div>${inlineProcess ? '' : process}${backlinks}`,
     !options.preview,
     options.preview ? undefined : options.canonicalUrl,
     {
