@@ -1,3 +1,4 @@
+import { agentListingSummary } from '../shared/agent-listing';
 import {
   catalogInstructions,
   catalogMcpInfo,
@@ -38,6 +39,7 @@ import {
   readAgentListing,
   recordAgentEvent,
   searchAgentListings,
+  type LiveAgentListing,
 } from './agent-catalog';
 import {
   agentSearchSchema,
@@ -504,6 +506,21 @@ agentRoutes.delete(
     }),
 );
 
+export function agentListingMarkdown(listing: LiveAgentListing['listing']) {
+  return [
+    '# ' + listing.domain,
+    '',
+    '> Public domain listing with seller-approved terms.',
+    '',
+    agentListingSummary(listing, listing.urls.listing),
+    '## Discovery',
+    '- [Current listing JSON](' + listing.urls.detail + ')',
+    '- [Buyer page](' + listing.urls.listing + ')',
+    '- [Public MCP catalog](' + listing.urls.mcp + ')',
+    '',
+  ].join('\n');
+}
+
 export async function agentDiscovery(
   request: Request,
   env: HostedEnv,
@@ -522,26 +539,7 @@ export async function agentDiscovery(
   if (!live) return error(404, 'Listing unavailable.');
   const { listing } = live;
   return new Response(
-    request.method === 'HEAD'
-      ? null
-      : [
-          '# ' + listing.domain,
-          '',
-          '> Public domain listing with seller-approved terms.',
-          '',
-          '## Listing',
-          '- [Current listing JSON](' + listing.urls.detail + ')',
-          '- [Domain inquiry page](' + listing.urls.listing + ')',
-          '- [Public catalog API](' +
-            new URL('/api/agent', env.CANONICAL_ORIGIN).href +
-            ')',
-          '- [Public MCP catalog](' + listing.urls.mcp + ')',
-          '',
-          'Listing terms last published: ' + listing.lastVerified,
-          'Read the listing JSON for current price status and handoff instructions.',
-          'A person must review the handoff before proceeding.',
-          '',
-        ].join('\n'),
+    request.method === 'HEAD' ? null : agentListingMarkdown(listing),
     {
       headers: { ...readHeaders, 'Content-Type': 'text/plain; charset=utf-8' },
     },

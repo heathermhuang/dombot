@@ -41,7 +41,12 @@ import {
   readAgentListing,
   refreshAgentCatalog,
 } from './agent-catalog';
-import { agentDiscovery, agentRoutes, trackBrowserOffer } from './agent-routes';
+import {
+  agentDiscovery,
+  agentListingMarkdown,
+  agentRoutes,
+  trackBrowserOffer,
+} from './agent-routes';
 import { addAgentMetadata, agentOwnerPage } from './agent-views';
 import { saleDomainSchema } from '../shared/hosted-sales';
 import {
@@ -346,10 +351,21 @@ app.use('*', async (c, next) => {
     /^\/[^/]+\/inquiries$/.test(url.pathname)
       ? request.clone()
       : null;
+  const negotiatesListing =
+    agentEnabled &&
+    !referral &&
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    /^\/[^/]+\.[^/]+$/.test(url.pathname);
+  const markdownListing =
+    negotiatesListing &&
+    prefersMarkdown(request.headers.get('Accept') ?? undefined);
+  const publicRequest = markdownListing
+    ? new Request(request, { method: 'HEAD' })
+    : request;
   const domainResponse =
     url.pathname === buyerHelpSitemapPath || url.pathname === authMdPath
       ? null
-      : await publicDomainRequest(request, c.env);
+      : await publicDomainRequest(publicRequest, c.env);
   if (offerRequest && domainResponse?.status === 202) {
     const analytics = trackBrowserOffer(
       c.env,
@@ -373,6 +389,7 @@ app.use('*', async (c, next) => {
       return domainResponse;
     const listing = new Response(domainResponse.body, domainResponse);
     listing.headers.append('Cache-Control', 'no-transform');
+    if (negotiatesListing) listing.headers.append('Vary', 'Accept');
     if (
       agentEnabled &&
       (request.method === 'GET' || request.method === 'HEAD') &&
@@ -386,6 +403,39 @@ app.use('*', async (c, next) => {
         const live = await readAgentListing(c.env, domain.data).catch(
           () => null,
         );
+        if (markdownListing) {
+          const ready =
+            live &&
+            live.listing.revision ===
+              listing.headers.get('X-Domains-Sales-Revision');
+          const responseHeaders = new Headers(listing.headers);
+          responseHeaders.delete('Content-Length');
+          responseHeaders.set('Content-Type', 'text/markdown; charset=utf-8');
+          if (ready) {
+            responseHeaders.append(
+              'Link',
+              '<' +
+                live.listing.urls.detail +
+                '>; rel="alternate"; type="application/json"',
+            );
+            responseHeaders.append(
+              'Link',
+              '<' +
+                live.listing.urls.discovery +
+                '>; rel="llms-txt"; type="text/plain"',
+            );
+          }
+          return new Response(
+            request.method === 'HEAD'
+              ? null
+              : ready
+                ? agentListingMarkdown(live.listing)
+                : '# ' +
+                  domain.data +
+                  '\n\nOpen the buyer page to check current terms.\n',
+            { status: ready ? 200 : 503, headers: responseHeaders },
+          );
+        }
         if (live)
           return addAgentMetadata(
             listing,

@@ -166,7 +166,9 @@ export function renderSalesLander(
     ? `<p class="note">${expiredPriceHint}</p>`
     : s.publicPrice
       ? `<div class="inquiry-heading"><p class="eyebrow">${s.mode === 'offer' || s.providerIntent === 'offer' ? 'Asking price' : 'Listed price'}</p><p class="price">${e(salePriceLabel(s.publicPrice))}</p></div>`
-      : '';
+      : s.mode === 'inquiry' && (sitekey || options.preview)
+        ? '<div class="inquiry-heading"><p class="eyebrow">Asking price</p><p class="price">Request price</p></div>'
+        : '';
   const minimumOffer =
     s.mode === 'offer' && s.publicMinimumOffer
       ? `<p class="note" id="minimum-offer">Offers start at ${e(salePriceLabel(s.publicMinimumOffer))}.${question ? ' You can still ask a question.' : ''}</p>`

@@ -1,3 +1,8 @@
+import {
+  agentListingMediaType,
+  landerTermsSchema,
+} from '../shared/agent-listing';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { prefersMarkdown } from './agent-discovery';
 import {
   isLanderDiscoveryPath,
@@ -161,6 +166,11 @@ export default {
       listingRoot &&
       prefersMarkdown(incoming.headers.get('Accept') ?? undefined);
     // The listing may be an apex with an explicitly configured www alias.
+    const readTerms =
+      incoming.method === 'GET' &&
+      (markdown ||
+        (discoveryFile &&
+          ['/listing.json', '/llms.txt'].includes(url.pathname)));
     const path =
       listingRoot || discoveryFile
         ? `/d/${row.domain}`
@@ -202,8 +212,15 @@ export default {
       : null;
     url.pathname = path;
     if (discoveryFile) url.search = '';
+    if (readTerms) headers.set('Accept', agentListingMediaType);
+    else if (headers.get('Accept') === agentListingMediaType)
+      headers.delete('Accept');
     const request = new Request(url, {
-      method: discoveryFile || markdown ? 'HEAD' : incoming.method,
+      method: readTerms
+        ? 'GET'
+        : discoveryFile || markdown
+          ? 'HEAD'
+          : incoming.method,
       headers,
       body: ['GET', 'HEAD'].includes(incoming.method)
         ? undefined
@@ -226,14 +243,39 @@ export default {
     const response = await workspaceService(env, configured.binding).fetch(
       request,
     );
-    const published =
-      response.ok && response.headers.has('X-Domains-Sales-Revision');
+    const revision = response.headers.get('X-Domains-Sales-Revision');
+    const published = response.ok && revision !== null;
+    let terms = null;
+    if (
+      readTerms &&
+      published &&
+      response.headers.get('Content-Type')?.split(';', 1)[0].trim() ===
+        agentListingMediaType
+    ) {
+      try {
+        const parsed = landerTermsSchema.safeParse(
+          JSON.parse(await readBoundedUtf8(response.body, 16_384)),
+        );
+        if (
+          parsed.success &&
+          parsed.data.domain === row.domain &&
+          parsed.data.revision === revision
+        )
+          terms = parsed.data;
+      } catch {
+        // A malformed or mixed-version projection cannot supply sale terms.
+      }
+    } else if (readTerms && published) {
+      // Previous tenant versions may still return HTML during rollout.
+      await response.body?.cancel().catch(() => {});
+    }
     if (discoveryRequest) {
       if (!published) return missing();
       return landerDiscovery(
         discoveryRequest,
         row.domain,
         env.PORTFOLIO_GATEWAY,
+        terms,
       );
     }
     const out = new Headers(response.headers);
@@ -251,7 +293,7 @@ export default {
         return new Response(
           incoming.method === 'HEAD'
             ? null
-            : landerMarkdown(origin, row.domain),
+            : landerMarkdown(origin, row.domain, terms),
           { headers: out },
         );
       }
