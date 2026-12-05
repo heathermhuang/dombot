@@ -12,7 +12,7 @@ describe('hosted public landing', () => {
     const html = home(true, true, true);
     expect(html).toContain('Connect your AI to <em>your portfolio.</em>');
     expect(html).toContain(
-      'href="https://scan.domains.domains/">Check a public listing',
+      'href="https://scan.domains.domains/listing-check">Check a public listing',
     );
     expect(html).toContain('https://domains.domains/mcp');
     expect(html).toContain('href="/account/mcp"');
@@ -31,11 +31,11 @@ describe('hosted public landing', () => {
     expect(html).toContain('data-demo-controls hidden');
     expect(html).toContain('data-demo-position>1 of 4');
     expect(html).toContain(
-      'id="demo-marketplaces" data-demo-scene data-demo-label="Before you share a listing" aria-label="Before you share a listing example">',
+      'id="demo-renewals" data-demo-scene data-demo-label="Upcoming renewals" aria-label="Upcoming renewals example">',
     );
     for (const [id, label] of [
       ['draft', 'Give a domain its own page'],
-      ['renewals', 'Before you travel'],
+      ['marketplaces', 'Before you share a listing'],
       ['catalog', 'Find a domain to inquire about'],
     ]) {
       expect(html).toContain(
@@ -43,9 +43,8 @@ describe('hosted public landing', () => {
       );
     }
     expect(html).toContain('Unsaved proposal');
-    expect(html).not.toMatch(
-      /Sample data|No registrar calls|Sample portfolio/i,
-    );
+    expect(html).toContain('Sample portfolio');
+    expect(html).toContain('href="'+report+'"');
     const withoutCatalog = home(true, true, false);
     expect(withoutCatalog).toContain('data-demo-position>1 of 3');
     expect(withoutCatalog).not.toContain('id="demo-catalog"');

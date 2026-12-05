@@ -1059,7 +1059,7 @@ describe('public agent catalog', () => {
       productionEnv,
     );
     expect(setup.status).toBe(200);
-    expect(await setup.text()).toContain('Connect your agent');
+    expect(await setup.text()).toContain('Search published domain listings with your AI');
     const script = await gateway.fetch(
       new Request(origin + '/connect-agent/copy-v1.js'),
       productionEnv,
@@ -1084,7 +1084,7 @@ describe('public agent catalog', () => {
     expect(direct.headers.get('Link')).toContain(
       '<' + apiPath + '>; rel="api-catalog"',
     );
-    expect(await direct.text()).toContain('# Is your domain agent ready?');
+    expect(await direct.text()).toContain('# Ask your AI about your domain portfolio.');
 
     const browser = await fetchGateway('/', {
       headers: { Accept: 'text/html, text/markdown;q=0' },

@@ -35,14 +35,15 @@ export function agentConnectPage(origin: string) {
     `<div class="agent-copy"><input id="${id}" aria-label="${label}" readonly spellcheck="false" value="${e(value)}"><button type="button" data-copy="${id}" aria-label="Copy ${label}" hidden>Copy</button></div><span class="agent-copy-status" role="status"></span>`;
 
   return page(
-    'Connect your agent',
+    'Search published domain listings with your AI',
     `<style>
 .agent-connect{max-width:760px;margin:32px auto 56px}.agent-connect h1{font-size:clamp(36px,7vw,60px)}.agent-connect section{padding:20px 0;border-top:1px solid var(--line)}.agent-connect h2,.agent-connect section p{margin:0 0 10px}.agent-connect .agent-url{background:white;border:1px solid var(--line);border-radius:10px;padding:18px;margin:24px 0}.agent-url label{margin:0}.agent-copy{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:stretch;margin-top:8px}.agent-copy button[hidden]{display:none}.agent-copy input{min-width:0;margin:0;font:14px ui-monospace,monospace}.agent-copy-status:not(:empty){display:block;margin-top:6px;font-size:14px}.agent-connect a:not(.button){text-decoration:underline}.agent-connect .docs{font-size:14px}.agent-connect .button{margin-top:5px}.agent-connect .cli{display:grid;gap:12px}.agent-connect .cli label{margin:0}
 </style>
 <div class="agent-connect">
-<h1>Connect your agent</h1>
-<p>Search published domains and check seller-confirmed prices. Open the listing to make an offer in your browser.</p>
+<h1>Search published domain listings with your AI</h1>
+<p>Connect to the public catalog without an account. Check the current asking price or see how the seller takes inquiries.</p>
 <div class="agent-url"><label for="catalog-url">Public MCP URL</label>${copy('catalog-url', 'public MCP URL', mcp)}</div>
+<p>Try asking “Check bangkok.vc’s current asking price and give me the seller’s inquiry link.”</p>
 <section aria-labelledby="claude"><h2 id="claude">Claude</h2><p>In Customize → Connectors, choose Add custom connector. Name it Domains.Domains and paste the MCP URL. No sign in to Domains.Domains is required. Team and Enterprise members can ask an owner to add the connector.</p><a class="docs" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude connector instructions</a></section>
 <section aria-labelledby="chatgpt"><h2 id="chatgpt">ChatGPT</h2><p>On ChatGPT web, use a workspace that allows custom MCP servers. Go to Plugins → + → Add custom MCP server. Enter Domains.Domains and the MCP URL, choose <strong>No authentication</strong>, and create and install the plugin. In a new Work chat, select the plugin with @.</p><a class="docs" href="https://developers.openai.com/plugins/quickstart">ChatGPT plugin instructions</a></section>
 <section aria-labelledby="cursor"><h2 id="cursor">Cursor</h2><a class="button" href="${e(cursor.href)}">Install in Cursor</a></section>
@@ -51,9 +52,9 @@ export function agentConnectPage(origin: string) {
 <div><label for="claude-command">Claude Code</label>${copy('claude-command', 'Claude Code command', `claude mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 <div><label for="gemini-command">Gemini CLI</label>${copy('gemini-command', 'Gemini CLI command', `gemini mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 </div></section>
-<section aria-labelledby="try-catalog"><h2 id="try-catalog">Try a search</h2><p>Ask your agent “Find a domain for a design studio. Check the current asking price and give me the public listing link.”</p><p>Without an MCP connection, share the <a href="/api/agent/listings">public catalog link</a> or open a listing directly. Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
+<section aria-labelledby="try-catalog"><h2 id="try-catalog">When a seller invites inquiries</h2><p>Try “Where can I ask about 015.io?” Open the <a href="/015.io?from=agent">seller page</a> to confirm the contact route. For your own domains and renewals, use <a href="/account/mcp">private portfolio setup</a>.</p><p> Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
 </div><script src="${agentCopyScriptPath}" defer></script>`,
     undefined,
-    { href: '/api/agent/listings', label: 'Public catalog →' },
+    { href: '/api/agent/listings', label: 'Catalog API →' },
   );
 }

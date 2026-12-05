@@ -373,7 +373,7 @@ export function salePage({ domain, report, expected, owner, error }: Screen) {
 <main id="main-content">
   <section class="report-intro">
     <h1>What can buyers find about your domain?</h1>
-    ${report ? '' : '<p>Check the domain’s website, sale listing, and public DNS in one report.</p>'}
+    ${report ? '' : '<p>Check where buyers land, which price is published, and how they can contact the seller.</p>'}
     <form id="domain-search" method="get" action="/" data-scan-form>
       <label for="report-domain">Domain name or Domains.Domains listing link</label>
       <div class="report-search"><input id="report-domain" name="domain" required maxlength="300" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="015.io" value="${escape(domain)}"${error ? ' aria-describedby="domain-error"' : ''}>

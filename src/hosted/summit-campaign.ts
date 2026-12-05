@@ -4,8 +4,7 @@ import { escapeHtml } from '../shared/html-escape';
 import { Accounts } from './accounts';
 import { readSessionCookie } from './account-session';
 import { recipientEmailHash } from './verified-recipient';
-import { portfolioClip, portfolioDemo } from './landing';
-import { landingScriptPath } from './landing-interactions';
+import { bangkokReport, listingCheck, portfolioClip } from './landing';
 import { page } from './views';
 
 type Source = 'banner' | 'flyer' | 'direct';
@@ -30,21 +29,30 @@ const opensAt = Date.parse('2026-12-05T00:00:00+07:00');
 const closesAt = Date.parse('2027-01-01T00:00:00+07:00');
 const duringSummit = (now: number) => now >= opensAt && now < closesAt;
 export function summitLanding(source: Source, now: number) {
-  const offer = duringSummit(now)
-    ? `<a class="btn offer-btn" href="/summit/redeem/${source}">Claim lifetime free access →</a>`
-    : `<p class="summit-status" role="status">${now < opensAt ? 'Claims open December 5.' : 'The claim window has closed.'}</p>`;
+  const open = duringSummit(now);
+  const closed = now >= closesAt;
+  const checkLabel = 'Check my listing →';
+  const claim = open
+    ? `<a class="btn offer-btn" href="/summit/redeem/${source}">Claim lifetime access →</a>`
+    : '';
+  const terms = closed
+    ? 'The claim window has closed. Previously claimed platform access continues for the lifetime of your account.'
+    : 'Claim December 5–31, 2026, Bangkok time. Verify your account email to keep platform access free for the lifetime of that account. Registrar fees remain separate.';
   return page(
     'Domain Summit Asia',
     `<section class="summit-hero" id="offer"><div class="container summit-layout"><div class="summit-copy">
       <p class="summit-event">Domain Summit Asia · Bangkok 2026</p>
-      <h1>Free lifetime <em>access.</em></h1>
-      <p class="summit-lead">Connect your AI to all your domains across registrars with one MCP.</p>
-      <div class="summit-action">${offer}<a href="#mcp">See it in action ↓</a></div>
-      <p class="summit-terms">Claim December 5–31, 2026 (Bangkok time). Verify your email once to keep platform access free for the lifetime of your account. Registrar fees are separate.</p>
+      <h1>${closed ? 'Check the domain you brought to <em>Bangkok.</em>' : 'Claim lifetime <em>platform access.</em>'}</h1>
+      <p class="summit-lead">Bring a domain you recently repriced. Check which price and contact link a buyer can find today.</p>
+      ${now < opensAt ? '<p class="summit-status">Claims open December 5.</p>' : ''}
+      <div class="summit-action">${claim}<a${open ? '' : ' class="btn offer-btn"'} href="${listingCheck}">${checkLabel}</a></div>
+      <p class="summit-terms">${terms}</p>
     </div><div class="summit-print">${portfolioClip}</div></div></section>
-    ${portfolioDemo()}
-    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a><a href="/#readiness">Connect your AI to your portfolio →</a></section>
-    <script src="${landingScriptPath}" defer></script>`,
+    <section class="container summit-example"><h2>What can buyers verify for bangkok.vc?</h2>
+      <p>Compare the seller page with the price and contact link found in public records.</p>
+      <a href="${bangkokReport}">Open the bangkok.vc listing report →</a>
+    </section>
+    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a>${closed ? '<a href="/app">Open your portfolio →</a>' : '<a href="/#readiness">Connect your AI to your portfolio →</a>'}</section>`,
     undefined,
     undefined,
     { summit: true },
