@@ -146,6 +146,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-306",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Fill reviewed domain buyer previews automatically",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #306 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #306",
+          "url": "https://github.com/heathermhuang/dombot/pull/306"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-051b78a2ecb12bd6786451556826bbfd11734f82-75",
       "date": "2026-12-04",
       "layer": "saas",
