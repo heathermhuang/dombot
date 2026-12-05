@@ -2,7 +2,7 @@ import { salesDestinationLabel } from '../../lib/sales-destination-label';
 import { PublicPageJourney } from '../../components/domains/PublicPageJourney';
 import { publicDomainPath } from '../../../shared/public-publishing-links';
 import { useListingDraft } from '../../lib/sales-drafts';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { SaleDraft, SaleDestination } from '../../../shared/hosted-sales';
 import type { SalesListingDetail } from '../../../shared/sales-api';
@@ -13,7 +13,7 @@ import {
 } from '../../../core/publication/sales';
 import { renderSalesLander } from '../../../shared/render-sales-lander';
 import { loadSite } from '../../lib/owner-site-client';
-import { suggestedListingCopy } from './listing-copy';
+import { suggestedListingCopy, type ListingCopy } from './listing-copy';
 import {
   salesRequest,
   useSalesAction,
@@ -71,46 +71,75 @@ function ListingEditorView() {
     return r.revision;
   };
   const source = remote.data?.observation.price;
-  const [copyNotice, setCopyNotice] = useState('');
-  const addSuggestedCopy = async () => {
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const copyPrepared = useRef(false);
+  useEffect(() => {
     const current = editor.getSnapshot()?.draft;
-    if (!current || !remote.data) return;
-    setCopyNotice('');
+    if (!current || !remote.data || copyPrepared.current) return;
     const published = remote.data.published;
-    const needsProfile =
-      (!current.description.trim() && !published?.description.trim()) ||
-      (!current.sellerDisplayName.trim() &&
-        !published?.sellerDisplayName.trim());
-    const site = needsProfile ? await loadSite().catch(() => null) : null;
-    const latest = editor.getSnapshot()?.draft;
-    if (!latest) return;
-    const copy = suggestedListingCopy(
-      latest,
-      published,
-      site?.publishedSnapshot ?? null,
-    );
-    if (
-      copy.displayName === latest.displayName &&
-      copy.description === latest.description &&
-      copy.sellerDisplayName === latest.sellerDisplayName &&
-      copy.categories.length === latest.categories.length
-    ) {
-      setCopyNotice(
-        needsProfile && !site
-          ? 'Could not load your public profile. No draft fields changed.'
-          : 'Your draft already has the available page copy.',
+    const controller = new AbortController();
+    const prepare = async () => {
+      const needsProfile =
+        (!current.description.trim() && !published?.description.trim()) ||
+        (!current.sellerDisplayName.trim() &&
+          !published?.sellerDisplayName.trim());
+      const site = needsProfile ? await loadSite().catch(() => null) : null;
+      const profile = site?.publishedSnapshot ?? null;
+      const existing = suggestedListingCopy(current, published, profile, null);
+      let generated: ListingCopy | null = null;
+      if (
+        !existing.description &&
+        !controller.signal.aborted &&
+        webAuthMode() === 'gateway'
+      ) {
+        try {
+          const response = await fetch(
+            hostPath(`/sales/listings/${id}/copy-draft`),
+            {
+              method: 'POST',
+              credentials: 'same-origin',
+              signal: AbortSignal.any([
+                controller.signal,
+                AbortSignal.timeout(9_000),
+              ]),
+            },
+          );
+          if (response.ok) generated = (await response.json()).copy;
+        } catch {
+          // The editor stays usable even if inference times out or is unavailable.
+        }
+      }
+      const latest = editor.getSnapshot()?.draft;
+      if (controller.signal.aborted || !latest) return;
+      copyPrepared.current = true;
+      setCopyNotice('');
+      const copy = suggestedListingCopy(
+        latest,
+        published,
+        profile,
+        generated ?? 'template',
       );
-      return;
-    }
-    if (copy.categories.length !== latest.categories.length)
-      setCategoryText(copy.categories.join(', '));
-    setDraft({ ...latest, ...copy });
-    setCopyNotice(
-      needsProfile && !site
-        ? 'Draft updated. Your public profile could not be loaded.'
-        : 'Draft updated. Review the copy in the preview.',
-    );
-  };
+      if (
+        copy.displayName === latest.displayName &&
+        copy.description === latest.description &&
+        copy.sellerDisplayName === latest.sellerDisplayName &&
+        copy.categories.length === latest.categories.length
+      )
+        return;
+      if (copy.categories.length !== latest.categories.length)
+        setCategoryText(copy.categories.join(', '));
+      editor.update({ ...latest, ...copy });
+      if (generated && copy.description === generated.description)
+        setCopyNotice(
+          'AI drafted this description. It’s ready to review in the buyer preview.',
+        );
+      else if (!existing.description && !latest.description)
+        setCopyNotice('A starter description is ready in the buyer preview.');
+      else setCopyNotice('Draft copy is ready in the buyer preview.');
+    };
+    void prepare();
+    return () => controller.abort();
+  }, [editor, id, remote.data]);
   const preview = useMemo(() => {
     if (!draft || !remote.data) return null;
     const priceSource = draft.priceSource;
@@ -294,17 +323,9 @@ function ListingEditorView() {
               aria-labelledby="sales-page-copy"
             >
               <h2 id="sales-page-copy">Public page content</h2>
-              <button
-                type="button"
-                disabled={action.busy}
-                onClick={() => void action.run(addSuggestedCopy)}
-              >
-                Fill in page copy
-              </button>
-              <p>
-                Start with your domain and any copy you already published.
-                Existing draft copy stays in place.
-              </p>
+              {copyNotice === null && !draft.description.trim() && (
+                <p role="status">Preparing page copy…</p>
+              )}
               {copyNotice && <p role="status">{copyNotice}</p>}
               <Field label="Description (optional)">
                 <textarea

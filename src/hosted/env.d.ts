@@ -3,6 +3,7 @@ interface HostedEnv {
   OFF_MARKET_PRODUCTION_REVIEWER?: string;
   OFF_MARKET_STAGING_BUYER_EMAIL?: string;
   AGENT_CATALOG_ENABLED?: string;
+  SALES_COPY_AI?: Pick<Ai, 'run'>;
   AGENT_HELP_SEARCH_ENABLED?: string;
   WEB_BOT_AUTH_SIGNING_KEY?: string;
   AGENT_HELP_SEARCH?: Pick<AiSearchInstance, 'search'>;

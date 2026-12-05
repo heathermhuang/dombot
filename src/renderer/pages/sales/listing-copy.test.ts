@@ -135,3 +135,25 @@ it('identifies current edits separately from saved previews and disables inquiry
     'Private preview · Saved draft',
   );
 });
+
+it('uses AI copy only for blanks and prefers the existing published description', () => {
+  const generated = {
+    description: 'A short numeric domain for a project directory.',
+    categories: ['Numeric'],
+  };
+  expect(suggestedListingCopy(draft, null, null, null).description).toBe('');
+  expect(suggestedListingCopy(draft, null, null, generated)).toMatchObject(
+    generated,
+  );
+  expect(
+    suggestedListingCopy(draft, published, null, generated).description,
+  ).toBe(published.description);
+  expect(
+    suggestedListingCopy(
+      { ...draft, description: 'Typed while generating.' },
+      null,
+      null,
+      generated,
+    ).description,
+  ).toBe('Typed while generating.');
+});
