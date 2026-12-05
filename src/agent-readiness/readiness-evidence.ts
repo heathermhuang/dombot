@@ -1,11 +1,26 @@
 import { lookupPublicDns, type ProbeFetch, type readinessProbe } from './scan';
 
 type Probe = Awaited<ReturnType<ReturnType<typeof readinessProbe>>>;
-export type Observation = { label: string; value: string; detail?: string };
+export type Observation = {
+  label: string;
+  value: string;
+  detail?: string;
+  href?: string;
+};
 export type EvidenceGroup = {
   title: string;
   observations: Observation[];
 };
+
+export function probeUnverified(probe: Probe) {
+  return (
+    probe.status === null ||
+    probe.challenge ||
+    Boolean(probe.stoppedRedirect) ||
+    [401, 403, 408, 429].includes(probe.status) ||
+    probe.status >= 500
+  );
+}
 
 export async function nameserversFor(domain: string, send: ProbeFetch) {
   try {
@@ -34,6 +49,7 @@ export function publicAddress(url: URL) {
 
 export function connectionEvidence(
   home: Probe,
+  markdown: Probe,
   nameservers: string[] | null,
   initial: string,
 ): EvidenceGroup {
@@ -52,12 +68,29 @@ export function connectionEvidence(
             ? 'Followed a public redirect.'
             : undefined,
       },
-      {
-        label: 'Homepage response',
+      ...(
+        [
+          ['HTML homepage request', home],
+          ['Markdown homepage request', markdown],
+        ] as const
+      ).map(([label, probe]) => ({
+        label,
         value:
-          home.status === null ? 'No HTTP response' : 'HTTP ' + home.status,
-        detail: home.mediaType || undefined,
-      },
+          probe.status === null ? 'No HTTP response' : 'HTTP ' + probe.status,
+        detail:
+          [
+            probe.mediaType,
+            probe.challenge ? 'Browser challenge' : '',
+            probe.stoppedRedirect
+              ? 'Redirect stopped at ' + probe.stoppedRedirect.hostname
+              : '',
+            probe.url && publicAddress(probe.url) !== initial
+              ? publicAddress(probe.url)
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || undefined,
+      })),
       {
         label: 'Nameservers in public DNS',
         value:
@@ -121,21 +154,29 @@ function typesIn(value: unknown, depth = 0): string[] {
 
 export function contentEvidence(
   home: Probe,
+  markdown: Probe,
   words: number,
   markdownWords: number,
 ): EvidenceGroup {
   const html =
-    home.page && /^text\/html(?:;|$)/i.test(home.page.type)
+    home.page && !home.challenge && /^text\/html(?:;|$)/i.test(home.page.type)
       ? home.page.text
-      : '';
-  const meta = html.match(/<meta\b[^>]*>/gi) ?? [];
+      : null;
+  const htmlSource = html ?? '';
+  const markdownUnverified =
+    probeUnverified(markdown) ||
+    (!markdown.page && markdown.mediaType.toLowerCase() === 'text/markdown');
+  const markdownServed =
+    markdown.page && /^text\/markdown(?:;|$)/i.test(markdown.page.type);
+  const htmlUnavailable = 'HTML could not be inspected';
+  const meta = htmlSource.match(/<meta\b[^>]*>/gi) ?? [];
   const description = meta.find(
     (tag) => attr(tag, 'name').toLowerCase() === 'description',
   );
-  const canonical = (html.match(/<link\b[^>]*>/gi) ?? []).find((tag) =>
+  const canonical = (htmlSource.match(/<link\b[^>]*>/gi) ?? []).find((tag) =>
     /\bcanonical\b/i.test(attr(tag, 'rel')),
   );
-  let canonicalAddress = 'Not declared';
+  let canonicalAddress = html !== null ? 'Not declared' : htmlUnavailable;
   if (canonical && home.url) {
     try {
       const url = new URL(attr(canonical, 'href'), home.url);
@@ -157,7 +198,7 @@ export function contentEvidence(
     index ? attr(index, 'content') : '',
   ].filter(Boolean);
   const types = new Set<string>();
-  for (const match of html.matchAll(
+  for (const match of htmlSource.matchAll(
     /<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi,
   )) {
     if (
@@ -178,44 +219,66 @@ export function contentEvidence(
       {
         label: 'Page title',
         value:
-          plain(/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '') ||
-          'Not found',
+          html !== null
+            ? plain(
+                /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(htmlSource)?.[1] ??
+                  '',
+              ) || 'Not found'
+            : htmlUnavailable,
       },
       {
         label: 'Description',
-        value: description
-          ? plain(attr(description, 'content')) || 'Not found'
-          : 'Not found',
+        value:
+          html !== null
+            ? plain(description ? attr(description, 'content') : '') ||
+              'Not found'
+            : htmlUnavailable,
       },
       { label: 'Canonical address', value: canonicalAddress },
       {
-        label: 'Readable text',
-        value: words ? 'Found in the homepage response' : 'None extracted',
-        detail: words
-          ? 'Approximately ' +
-            words +
-            ' text units after removing scripts and navigation.'
-          : undefined,
+        label: 'Readable text from the HTML request',
+        value: words
+          ? 'Approximately ' + words + ' text units'
+          : 'None extracted',
       },
       {
         label: 'Markdown response',
-        value:
-          markdownWords >= 20
-            ? 'Served on request'
-            : 'Unavailable in this check',
+        value: markdownUnverified
+          ? 'Couldn’t verify Markdown'
+          : markdownServed
+            ? markdownWords >= 20
+              ? 'Readable Markdown served'
+              : 'Markdown returned with little readable text'
+            : 'Markdown was not served',
+        detail: markdownWords
+          ? 'Approximately ' + markdownWords + ' text units'
+          : undefined,
       },
       {
         label: 'Indexing directives',
         value: directives.length
           ? directives.map(plain).join(' · ')
-          : 'None found on the homepage',
+          : html !== null
+            ? 'None found in the HTML response'
+            : 'No HTTP directive found. HTML could not be inspected.',
         detail: directives.some((directive) => /\bnoindex\b/i.test(directive))
           ? 'The response advertises an indexing restriction. Review whether it is intentional.'
           : undefined,
       },
+      ...(markdown.indexPolicy
+        ? [
+            {
+              label: 'Markdown indexing header',
+              value: plain(markdown.indexPolicy),
+            },
+          ]
+        : []),
       {
         label: 'Structured data types',
-        value: [...types].slice(0, 8).join(' · ') || 'No JSON-LD types found',
+        value:
+          html !== null
+            ? [...types].slice(0, 8).join(' · ') || 'No JSON-LD types found'
+            : htmlUnavailable,
       },
     ],
   };
@@ -230,6 +293,7 @@ function service(probe: Probe, valid: boolean, hint: string): Observation {
         ? 'Could not verify'
         : 'No recognized descriptor found',
     detail: probe.url?.pathname,
+    href: probe.url ? publicAddress(probe.url) : undefined,
   };
 }
 
