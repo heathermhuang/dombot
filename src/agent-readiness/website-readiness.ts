@@ -1,6 +1,7 @@
 import { getDomain } from 'tldts';
 import { readinessProbe, type ProbeFetch } from './scan';
 import { spaceshipListing } from './marketplace-listings';
+import { readSitemapEntries } from './sitemap';
 import {
   connectionEvidence,
   contentEvidence,
@@ -147,18 +148,13 @@ function sitemapCoverage(probe: Probe, base: URL) {
     !/^(?:application|text)\/xml(?:;|$)/i.test(probe.page.type)
   )
     return null;
-  const xml = probe.page.text.replace(/<!--[\s\S]*?-->/g, '');
-  const root = /<(urlset|sitemapindex)(?:\s|>)/i.exec(xml)?.[1]?.toLowerCase();
+  const sitemap = readSitemapEntries(probe.page.text, true);
+  if (!sitemap) return null;
   const locations = [
-    ...new Set(
-      Array.from(
-        xml.matchAll(/<loc>\s*(https?:\/\/[^<]+?)\s*<\/loc>/gi),
-        (match) => match[1],
-      ),
-    ),
+    ...new Set(sitemap.locations.filter((url) => /^https?:\/\//i.test(url))),
   ];
-  if (!root || !locations.length) return null;
-  if (root === 'sitemapindex') return 'Sitemap index found';
+  if (!locations.length) return null;
+  if (sitemap.kind === 'index') return 'Sitemap index found';
   if (locations.length === 1 && sameSiteUrl(locations[0], base) === base.href)
     return 'Lists the homepage only';
   return (

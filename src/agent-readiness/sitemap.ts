@@ -99,7 +99,7 @@ export type SitemapVerification = {
   missing: string[];
 };
 
-function sitemapLocations(xml: string): string[] | 'index' | null {
+export function readSitemapEntries(xml: string, allowMissingNamespace = false) {
   if (/<!DOCTYPE|<!ENTITY/iu.test(xml)) return null;
   try {
     const parsed = new XMLParser({
@@ -108,16 +108,26 @@ function sitemapLocations(xml: string): string[] | 'index' | null {
       ignorePiTags: true,
       maxNestedTags: 20,
       parseTagValue: false,
-      isArray: (_name, path) => path === 'urlset.url',
+      isArray: (_name, path) =>
+        path === 'urlset.url' || path === 'sitemapindex.sitemap',
     }).parse(xml, true);
     if (Object.keys(parsed).length !== 1) return null;
-    if (parsed.sitemapindex?.['@_xmlns'] === sitemapNamespace) return 'index';
-    const root = parsed.urlset;
-    if (root?.['@_xmlns'] !== sitemapNamespace || !Array.isArray(root.url))
+    const kind = parsed.sitemapindex !== undefined ? 'index' : 'urls';
+    const root = kind === 'index' ? parsed.sitemapindex : parsed.urlset;
+    const namespace = root?.['@_xmlns'];
+    if (
+      !root ||
+      (namespace !== sitemapNamespace &&
+        !(allowMissingNamespace && namespace === undefined))
+    )
       return null;
-    return root.url.flatMap((entry: { loc?: unknown }) =>
-      typeof entry?.loc === 'string' ? [entry.loc] : [],
-    );
+    const entries = kind === 'index' ? root.sitemap : root.url;
+    const locations: string[] = Array.isArray(entries)
+      ? entries.flatMap((entry: { loc?: unknown }) =>
+          typeof entry?.loc === 'string' ? [entry.loc] : [],
+        )
+      : [];
+    return { kind, locations };
   } catch {
     return null;
   }
@@ -150,12 +160,12 @@ export async function verifySitemap(
     !/^(?:application|text)\/xml(?:;|$)/i.test(response.page.type)
   )
     return { ...result, status: 'invalid' };
-  const locations = sitemapLocations(response.page.text);
-  if (locations === 'index') return { ...result, status: 'index' };
-  if (!locations?.length) return { ...result, status: 'invalid' };
+  const sitemap = readSitemapEntries(response.page.text);
+  if (sitemap?.kind === 'index') return { ...result, status: 'index' };
+  if (!sitemap?.locations.length) return { ...result, status: 'invalid' };
 
   const advertised = new Set<string>();
-  for (const location of locations) {
+  for (const location of sitemap.locations) {
     try {
       const page = new URL(location);
       if (
