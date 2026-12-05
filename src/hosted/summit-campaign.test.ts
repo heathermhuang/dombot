@@ -86,8 +86,12 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
   );
   const offerPage = await (await get('/summit?via=flyer')).text();
   expect(offerPage).toContain('/summit/redeem/flyer');
-  expect(offerPage).toContain('href="https://scan.domains.domains/listing-check"');
-  expect(offerPage).toContain('href="https://scan.domains.domains/listing-check?domain=bangkok.vc"');
+  expect(offerPage).toContain(
+    'href="https://scan.domains.domains/listing-check"',
+  );
+  expect(offerPage).toContain(
+    'href="https://scan.domains.domains/listing-check?domain=bangkok.vc"',
+  );
   expect(offerPage).not.toContain('data-demo-controls hidden');
   expect(summitReturn('/summit/redeem/banner')).toBe(true);
   expect(summitReturn('/summit/redeem/banner?next=bad')).toBe(false);

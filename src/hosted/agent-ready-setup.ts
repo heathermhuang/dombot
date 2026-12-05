@@ -146,7 +146,8 @@ export function agentReadySetupPage(
   const sitemapUrl = domainUrl + '/sitemap.xml';
   const managed = task === 'discovery' && setup.managed;
   const back =
-    `https://scan.domains.domains/${task === 'sale' ? 'listing-check' : ''}?domain=` + encodeURIComponent(domain);
+    `https://scan.domains.domains/${task === 'sale' ? 'listing-check' : ''}?domain=` +
+    encodeURIComponent(domain);
   const portfolio = '/w/' + encodeURIComponent(workspace);
   const add = agentReadySetupLink(domain, 'add');
   const action =

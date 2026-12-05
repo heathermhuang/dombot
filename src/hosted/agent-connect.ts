@@ -52,7 +52,7 @@ export function agentConnectPage(origin: string) {
 <div><label for="claude-command">Claude Code</label>${copy('claude-command', 'Claude Code command', `claude mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 <div><label for="gemini-command">Gemini CLI</label>${copy('gemini-command', 'Gemini CLI command', `gemini mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 </div></section>
-<section aria-labelledby="try-catalog"><h2 id="try-catalog">When a seller invites inquiries</h2><p>Try “Where can I ask about 015.io?” Open the <a href="/015.io?from=agent">seller page</a> to confirm the contact route. For your own domains and renewals, use <a href="/account/mcp">private portfolio setup</a>.</p><p> Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
+<section aria-labelledby="try-catalog"><h2 id="try-catalog">When a seller invites inquiries</h2><p>Try “Where can I ask about 015.io?” Open the <a href="/015.io?from=agent">seller page</a> to confirm the contact route. For your own domains and renewals, use <a href="/account/mcp">private portfolio setup</a>.</p><p>Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
 </div><script src="${agentCopyScriptPath}" defer></script>`,
     undefined,
     { href: '/api/agent/listings', label: 'Catalog API →' },

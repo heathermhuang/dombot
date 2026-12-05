@@ -11,7 +11,7 @@ const articles = [
     title: 'Find a domain',
     summary: 'Search by name, business idea, currency, or price range.',
     content: (origin: string) => `
-<p>Search the public catalog with <a href="${origin}${agentConnectPath}">your connected assistant</a> for seller-approved listings. Start with a domain name, a keyword, or the business you have in mind. Narrow the results by currency or price range.</p>
+<p>The public catalog contains listings approved by their sellers. Start with a domain name, a keyword, or the business you have in mind. Narrow the results by currency or price range.</p>
 <p>If you use an AI assistant, <a href="${origin}${agentConnectPath}">connect it to the public MCP catalog</a> and ask it to use <code>domain_search</code>. Developers can use the <a href="${origin}/api/agent">public agent API</a> for the same catalog.</p>`,
   },
   {

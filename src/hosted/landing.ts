@@ -139,27 +139,21 @@ function demoScene(scene: typeof renewalScene, index: number) {
   </figure>`;
 }
 
-export function portfolioDemo(expanded = false, agentCatalog = false): string {
-  const scenes = expanded
-    ? [renewalScene, marketplaceScene, draftScene]
-    : [renewalScene];
-  if (expanded && agentCatalog) scenes.push(buyerScene);
+function portfolioDemo(agentCatalog: boolean): string {
+  const scenes = [renewalScene, marketplaceScene, draftScene];
+  if (agentCatalog) scenes.push(buyerScene);
   const slides = scenes.map(demoScene).join('');
   return `<section class="demo-section" id="mcp" aria-labelledby="demo-title" data-demo-stage>
-    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2>${expanded ? '' : '<p>One question across your connected registrars.</p>'}</div>
+    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2></div>
     <div class="container">
-      ${
-        expanded
-          ? `<div role="group" aria-roledescription="carousel" aria-label="MCP examples">
+      <div role="group" aria-roledescription="carousel" aria-label="MCP examples">
         <div class="demo-controls" role="group" aria-label="Slide navigation" data-demo-controls hidden>
           <div class="demo-slide-heading" role="status" aria-atomic="true"><span data-demo-position>1 of ${scenes.length}</span><strong data-demo-title>${scenes[0].label}</strong></div>
           <button type="button" aria-label="Previous slide" aria-controls="demo-slides" data-demo-prev><span aria-hidden="true">←</span></button>
           <button type="button" aria-label="Next slide" aria-controls="demo-slides" data-demo-next>${arrow}</button>
         </div>
         <div class="demo-slides" id="demo-slides">${slides}</div>
-      </div>`
-          : slides
-      }
+      </div>
     </div>
   </section>`;
 }
@@ -204,7 +198,9 @@ export function landingContent(
   registrationOpen = false,
   agentCatalog = false,
 ): string {
-  const signupLabel = registrationOpen ? 'Create your portfolio' : 'Request access';
+  const signupLabel = registrationOpen
+    ? 'Create your portfolio'
+    : 'Request access';
   return `<section class="container landing-intro" id="product">
     <div class="hero-copy"><h1>Ask your AI about <em>your domain portfolio.</em></h1>
       <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
@@ -212,7 +208,7 @@ export function landingContent(
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'}</small>
     </div>${portfolioClip}
   </section>
-  ${portfolioDemo(true, agentCatalog)}
+  ${portfolioDemo(agentCatalog)}
   ${readiness}
   ${workflow}
   <section class="container landing-end">
