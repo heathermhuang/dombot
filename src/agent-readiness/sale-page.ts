@@ -8,6 +8,7 @@ import {
   type ProbeFetch,
 } from './scan';
 import { scannerScriptPath } from './page';
+import { agentReadySetupLink } from './setup-link';
 import {
   listingUrl,
   readSaleSignal,
@@ -312,7 +313,11 @@ function reportMarkup(
     : dns.status === 'published' && dns.contacts.length
       ? 'Public DNS points somewhere else.'
       : dnsStatus[dns.status] + '.';
-  const showDashboard = !route?.checked || priceConflict;
+  const needsSetup =
+    !route?.checked ||
+    priceConflict ||
+    hosted?.priceNeedsReview ||
+    (dns.status !== 'unavailable' && !recordMatches);
   return `<section class="domain-report" aria-labelledby="domain-result">
     <div class="report-lead">
       <div>
@@ -339,7 +344,7 @@ function reportMarkup(
     <section class="owner-next" id="owner" aria-labelledby="next-action">
       <p class="report-name">Your next step as the owner</p>
       <h3 id="next-action">${advice.title}</h3><p>${advice.detail}</p>
-      ${showDashboard ? link('Manage my listings', hostedOrigin + '/account/agent-listings') : ''}
+      ${needsSetup ? link('Open seller setup for ' + dns.domain, hostedOrigin + agentReadySetupLink(dns.domain, 'sale')) : ''}
       ${
         canCopy
           ? `<details class="report-details"${openOwner ? ' open' : ''}><summary>Publish or verify your DNS link</summary>
