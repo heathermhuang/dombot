@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-eddfb38096114620d9ce1c1aec241bda14149600-83",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Make domain lander terms actionable for buyers and agents",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/eddfb38096114620d9ce1c1aec241bda14149600"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-301",
       "date": "2026-12-05",
       "layer": "saas",
