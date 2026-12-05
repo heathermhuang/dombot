@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { saleDraftSchema } from '../shared/hosted-sales';
+import { reviewedSalesCopy } from './sales-copy-context';
 import { workspaceKey, workspaceService } from './workspaces';
 
 const model = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -37,13 +38,6 @@ const substitutions: Record<string, string> = {
   '7': 't',
 };
 const dayMs = 86_400_000;
-// Dutch telephone numbering plan, Annex 1 assigns 015 to Delft.
-// https://zoek.officielebekendmakingen.nl/stcrt-2004-85-p10-SC64881.html
-const delftCopy = {
-  description:
-    'Delft’s 015 area code makes this a fitting name for an independent local guide. Use it for a weekly roundup of markets, exhibitions and neighborhood events.',
-  categories: ['Local events', 'Local guides'],
-};
 const allowedAbbreviations = new Set([
   'AI',
   'API',
@@ -216,7 +210,8 @@ export async function generateSalesCopy(
           'Return concept as a noun phrase starting with a or an, audience as a group of people, and task as a base verb phrase describing a concrete thing those people would do. Omit final punctuation.',
           'Example for cropcalendar.test: concept “a planting calendar”, audience “home gardeners”, task “plan sowing and harvest dates for each crop”, anchor “crop”.',
           'The fields must read naturally as [concept] for [audience] to [task].',
-          'Choose an anchor from the domain label. If the input includes an observation, use the supplied anchor instead. Include it verbatim in one of the three fields.',
+          'Choose an anchor from the name before the dot. Use the ending as your anchor only when the copy spells out the entire spoken domain as a phrase. If the input includes an observation, use its supplied anchor instead.',
+          'Include the anchor as a standalone word or phrase in your concept, audience, or task. A related word is insufficient. For example, broker is present in property broker finder and absent from brokerage platform.',
           'Run the swap test: if the concept and task would fit an unrelated domain equally well, pick a more specific audience or task.',
           'Avoid generic archives, directories, dashboards, or link hubs without a name-specific subject and a clear visitor task.',
           'Assess the complete domain first. If it appears to be or resemble a distinctive third-party brand, product, organization, or personal name, including a typo or mark combined with descriptive words, or if you are uncertain about the intended independent meaning, set assessment to needs-review and leave the other fields empty.',
@@ -351,8 +346,17 @@ export async function salesCopyRequest(
     )
       return json({ copy: null });
 
-    if (draft.domain === '015.io')
-      return json({ copy: delftCopy, source: 'verified-context' });
+    const reviewed = reviewedSalesCopy.get(draft.domain);
+    if (reviewed) {
+      const safe =
+        !containsProminentMark(draft.domain) &&
+        [reviewed.description, ...reviewed.categories].every(
+          (text) => approvedText(text) && !containsProminentMark(text),
+        );
+      return safe
+        ? json({ copy: reviewed, source: 'verified-context' })
+        : json({ copy: null });
+    }
 
     // Atomically cap inference consumption at 25 requests per workspace and 250
     // service requests each UTC day. The existing cron expires these rows.

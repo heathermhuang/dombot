@@ -219,6 +219,76 @@ it('returns the reviewed Delft copy for a blank 015.io draft without model infer
   expect(run).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['1024.io', 'storage sizes in powers of two'],
+  ['bargaining.ai', 'rehearse counteroffers'],
+  ['broker.broker', 'compare local brokers by neighborhood'],
+  ['due.date', 'before deadlines slip'],
+  ['earlybird.io', 'when tickets go on sale'],
+  ['holiday.holiday', 'put booking details in one itinerary'],
+  ['install.app', 'the right app store or download'],
+  ['okr.io', 'Objectives and Key Results'],
+  ['tapnote.com', 'one-tap notes app'],
+  ['stream.stream', 'browse broadcasts by topic'],
+])('prepares specific copy for a blank %s draft', async (name, use) => {
+  const draft = emptySale(name, 'fixture');
+  const { env, fetch, prepare, run } = fixture(draft);
+  const response = await salesCopyRequest(
+    env,
+    workspace,
+    'WORKSPACE_0',
+    'owner-fixture',
+    draft.id,
+  );
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  expect(await response.json()).toMatchObject({
+    source: 'verified-context',
+    copy: { description: expect.stringContaining(use) },
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((fetch.mock.calls[0][0] as Request).method).toBe('GET');
+  expect(prepare).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('preserves published copy for a domain with reviewed context', async () => {
+  const draft = emptySale('broker.broker', 'fixture');
+  const { env, fetch, run } = fixture(draft);
+  fetch.mockResolvedValueOnce(
+    Response.json({
+      draft,
+      published: { description: 'Existing public copy.' },
+    }),
+  );
+  const response = await salesCopyRequest(
+    env,
+    workspace,
+    'WORKSPACE_0',
+    'owner-fixture',
+    draft.id,
+  );
+  expect(await response.json()).toEqual({ copy: null });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('keeps similar names in the normal model screening path', async () => {
+  const draft = emptySale('broker.brokers', 'fixture');
+  const { env, run } = fixture(draft);
+  run
+    .mockReset()
+    .mockResolvedValue({ response: { assessment: 'needs-review' } });
+  const response = await salesCopyRequest(
+    env,
+    workspace,
+    'WORKSPACE_0',
+    'owner-fixture',
+    draft.id,
+  );
+  expect(await response.json()).toEqual({ copy: null });
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
 it('keeps an owner-authored 015.io description ahead of reviewed contextual copy', async () => {
   const drafted = {
     ...emptySale('015.io', 'fixture'),
