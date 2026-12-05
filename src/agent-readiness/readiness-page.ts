@@ -306,7 +306,7 @@ export function readinessPage({ domain, result, sale, error }: Screen) {
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${result ? escape(result.domain) + ' · Agent readiness' : 'Is your domain agent-ready?'} · Domains.Domains</title>
+<title>${result ? escape(result.domain) + ' · Agent readiness' : 'See what an agent can read on your website.'} · Domains.Domains</title>
 <meta name="description" content="Check whether agents can reach, read, and discover the public content on your domain. See what the scan verified and how to retest a finding.">
 <style>${publicPageStyles}${styles}</style>
 <script src="${scannerScriptPath}" defer></script>
@@ -319,8 +319,8 @@ export function readinessPage({ domain, result, sale, error }: Screen) {
       ? `${report(result, sale)}
     <section class="repeat-scan" aria-labelledby="check-another"><h2 id="check-another">Check a domain</h2>${lookup(domain, error, true)}</section>`
       : `<section class="entry" aria-labelledby="readiness-title">
-      <div><h1 id="readiness-title">Is your domain agent-ready?</h1><p>Check what agents can read on your domain and see whether it points buyers to a sale listing.</p></div>
-      <div class="entry-tool">${lookup(domain, error, false)}<a class="try-domain" href="/?domain=domains.domains">View a live report for domains.domains ↗</a></div>
+      <div><h1 id="readiness-title">See what an agent can read on your website.</h1><p>See the response each check received, what you can fix, and how to test it again.</p></div>
+      <div class="entry-tool">${lookup(domain, error, false)}<a class="try-domain" href="/?domain=domains.domains">View a live report for domains.domains ↗</a> <a class="try-domain" href="/listing-check">Check a sale listing →</a></div>
     </section>`
   }
 </main>

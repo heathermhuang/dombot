@@ -10,10 +10,10 @@ import {
 } from './landing-mcp';
 
 describe('public MCP walkthrough', () => {
-  it('renders the first listing decision without script', () => {
+  it('renders the renewal example without script', () => {
     const html = home(false, true);
     expect(html).toContain('id="mcp"');
-    expect(html).toContain('Is your domain<br><em>agent ready?</em>');
+    expect(html).toContain('Ask your AI about <em>your domain portfolio.</em>');
     expect(html).toContain('aria-label="Before you share a listing example"');
     expect(html).toContain(
       'A buyer asked about sdk.io. Which link should I send them?',

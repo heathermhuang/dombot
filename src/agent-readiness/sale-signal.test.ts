@@ -214,6 +214,9 @@ describe('public sale scanner', () => {
     expect(html).toContain('USD 1200 <span>· Public DNS</span>');
     expect(html).toContain('USD 1600 <span>· Domains.Domains listing</span>');
     expect(html).toContain('Make the asking prices agree');
+    expect(html).toContain(
+      `href="https://domains.domains/account/setup/agent-ready?domain=${domain}&amp;task=sale"`,
+    );
     expect(response.headers.get('x-robots-tag')).toContain('noindex');
   });
 

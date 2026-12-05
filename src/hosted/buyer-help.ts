@@ -11,7 +11,7 @@ const articles = [
     title: 'Find a domain',
     summary: 'Search by name, business idea, currency, or price range.',
     content: (origin: string) => `
-<p>Search the <a href="${origin}/api/agent/listings">public buyer catalog</a> for seller-approved listings. Start with a domain name, a keyword, or the business you have in mind. Narrow the results by currency or price range.</p>
+<p>The public catalog contains listings approved by their sellers. Start with a domain name, a keyword, or the business you have in mind. Narrow the results by currency or price range.</p>
 <p>If you use an AI assistant, <a href="${origin}${agentConnectPath}">connect it to the public MCP catalog</a> and ask it to use <code>domain_search</code>. Developers can use the <a href="${origin}/api/agent">public agent API</a> for the same catalog.</p>`,
   },
   {
@@ -30,7 +30,7 @@ const articles = [
       'Use the published link to contact the seller, make an offer, or open the provider’s purchase page.',
     content: (origin: string) => `
 <p>Use <code>domain_price</code> to confirm the latest published listing and find its buyer link. Open the listing in your browser and follow the action the seller has published. Depending on the listing, you can send an inquiry, make an offer, share a brief for review, or continue to the selected purchase provider.</p>
-<p>For an inquiry or offer, follow the listing’s email confirmation instructions to open the private conversation. You can return to the <a href="${origin}/api/agent/listings">public buyer catalog</a> to explore other names.</p>`,
+<p>For an inquiry or offer, follow the listing’s email confirmation instructions to open the private conversation. For another example, <a href="${origin}/015.io?from=agent">open the 015.io seller page</a>.</p>`,
   },
 ];
 
@@ -50,10 +50,10 @@ export function buyerHelpPage(path: string, siteOrigin: string): string {
 <article class="buyer-help">${
       article
         ? `<a href="${buyerHelpPath}">← Buyer help</a><h1>${article.title}</h1>${article.content(origin)}`
-        : `<h1>Buyer help</h1><ul>${articles.map(({ path, title, summary }) => `<li><a href="${path}">${title}</a><p>${summary}</p></li>`).join('')}</ul><p><a href="${agentConnectPath}">Connect your agent</a> · <a href="/api/agent/listings">Public buyer catalog</a></p>`
+        : `<h1>Buyer help</h1><ul>${articles.map(({ path, title, summary }) => `<li><a href="${path}">${title}</a><p>${summary}</p></li>`).join('')}</ul><p><a href="${agentConnectPath}">Connect your agent</a> · <a href="/api/agent/listings">Catalog API</a></p>`
     }</article>`,
     undefined,
-    { href: '/api/agent/listings', label: 'Public catalog →' },
+    { href: '/api/agent/listings', label: 'Catalog API →' },
   );
 }
 

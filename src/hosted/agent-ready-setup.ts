@@ -146,7 +146,8 @@ export function agentReadySetupPage(
   const sitemapUrl = domainUrl + '/sitemap.xml';
   const managed = task === 'discovery' && setup.managed;
   const back =
-    'https://scan.domains.domains/?domain=' + encodeURIComponent(domain);
+    `https://scan.domains.domains/${task === 'sale' ? 'listing-check' : ''}?domain=` +
+    encodeURIComponent(domain);
   const portfolio = '/w/' + encodeURIComponent(workspace);
   const add = agentReadySetupLink(domain, 'add');
   const action =
@@ -155,7 +156,7 @@ export function agentReadySetupPage(
         <button type="button" disabled>Open or create Sales draft</button>
         <p role="status"></p>
         <ol>
-          <li>Review the page and publish it with a way for buyers to contact you.</li>
+          <li>Add the domain to your portfolio if needed. Review the private draft and any suggested description, verify domain control, then publish with a way for buyers to contact you.</li>
           <li>In the editor, open <strong>Build a for-sale DNS record</strong> and copy the TXT value.</li>
           <li>At your DNS provider, add that value at <code>_for-sale.${e(domain)}</code>. Run the readiness check again to verify it.</li>
         </ol>
@@ -191,6 +192,6 @@ export function agentReadySetupPage(
     .readiness-setup .setup-actions{display:flex;flex-wrap:wrap;gap:0 12px}.sitemap-result{margin:20px 0;padding:15px 18px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}.sitemap-result h2{margin:0}.sitemap-result[data-result=verified]{border-color:var(--accent)}
     .readiness-setup-sale h1{font-size:clamp(34px,5.5vw,58px)}.sale-setup-guide{margin:22px 0;padding:clamp(16px,4vw,25px);border:1px solid var(--line);border-radius:12px;background:#fff}.sale-setup-guide [role=status]:empty{display:none}.sale-setup-guide ol{margin:16px 0 0;padding-left:24px}.sale-setup-guide li{padding:3px 0}.sale-setup-guide code{overflow-wrap:anywhere}.sale-setup-guide .setup-links{margin-top:14px}
     </style><section class="readiness-setup${task === 'sale' ? ' readiness-setup-sale' : ''}"><p class="setup-domain">${e(domain)}</p><h1>${e(managed ? 'Verify your sitemap' : target.heading)}</h1><p>${e(managed ? 'Domains.Domains publishes a sitemap for your live homepage and collections. Verify that it is reachable on your domain and includes your homepage.' : target.guidance)}</p>${action}
-    <div class="setup-links">${managed ? `<a href="${portfolio}/#/public-page">Open Your site</a>` : `<a href="${portfolio}/">My portfolio</a>`}<a href="${e(back)}">Run the full readiness check ↗</a></div></section>`,
+    <div class="setup-links">${managed ? `<a href="${portfolio}/#/public-page">Open Your site</a>` : `<a href="${portfolio}/">My portfolio</a>`}<a href="${e(back)}">${task === 'sale' ? 'Recheck the sale listing' : 'Run the full readiness check'} ↗</a></div></section>`,
   );
 }

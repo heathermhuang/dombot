@@ -283,6 +283,65 @@ it('selects the hosted session cookie by request scheme and preserves first exac
 });
 
 describe('one email flow for sign-in and signup', () => {
+  it.each(['new', 'existing'])(
+    'returns a %s account from verified email to its Summit claim',
+    async (kind) => {
+      const clock = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.parse('2026-12-06T05:00:00Z'));
+      const origin = 'https://domains.domains';
+      const path = '/summit/redeem/flyer';
+      try {
+        if (kind === 'existing') await owner();
+        const start = await gateway.fetch(new Request(origin + path), env);
+        const login = new URL(start.headers.get('Location')!, origin);
+        const next = login.searchParams.get('next')!;
+        expect(next).toBe(path);
+        expect(
+          await (await gateway.fetch(new Request(login), env)).text(),
+        ).toContain('name="next" value="' + next + '"');
+        const email =
+          kind === 'existing' ? 'owner@example.test' : 'attendee@example.test';
+        expect(
+          (await post('/auth/email/request', { email, next })).status,
+        ).toBe(202);
+        const { id, code } = delivered();
+        const signedIn = await post('/auth/email/confirm', {
+          id,
+          code,
+          accept: 'yes',
+          legalVersion,
+        });
+        expect(signedIn.headers.get('Location')).toBe(path);
+        const token = signedIn.headers
+          .get('Set-Cookie')!
+          .match(/__Host-dd_session=([^;]+)/)![1];
+        const getClaim = () =>
+          gateway.fetch(
+            new Request(origin + path, { headers: { Cookie: cookie(token) } }),
+            env,
+          );
+        expect(await (await getClaim()).text()).toContain(
+          'Apply offer to my account',
+        );
+        expect((await post(path, {}, token)).headers.get('Location')).toBe(
+          path,
+        );
+        expect(await (await getClaim()).text()).toContain(
+          'Your lifetime access is active',
+        );
+        expect(
+          await db
+            .prepare('SELECT source FROM summit_lifetime_access')
+            .first('source'),
+        ).toBe('flyer');
+      } finally {
+        clock.mockRestore();
+        await db.exec('DELETE FROM summit_lifetime_access');
+      }
+    },
+  );
+
   it.each(['login', 'signup', 'reauth'])(
     'returns the committed %s session even when a subsequent session read fails',
     async (intent) => {

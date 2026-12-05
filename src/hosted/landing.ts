@@ -2,7 +2,8 @@ import { landingAStyles } from './landing-a-styles';
 import { landingScriptPath } from './landing-interactions';
 import { registrarLogos } from './registrar-logos';
 
-const scanner = 'https://scan.domains.domains/';
+export const listingCheck = 'https://scan.domains.domains/listing-check';
+export const bangkokReport = listingCheck + '?domain=bangkok.vc';
 const demo = 'https://demo.dombot.ai/';
 const arrow = '<span aria-hidden="true">→</span>';
 const external = '<span aria-hidden="true">↗</span>';
@@ -32,9 +33,9 @@ export const portfolioClip =
 
 const renewalScene = {
   id: 'renewals',
-  label: 'Before you travel',
+  label: 'Upcoming renewals',
   title: 'Domain inventory',
-  question: 'I’m away for a month. What should I renew before I go?',
+  question: 'Which domains renew in the next 30 days with auto-renew off?',
   result: 'Renew data.app first',
   detail:
     'It expires in 12 days, then mail.app in 28. Auto-renew is off for both.',
@@ -99,7 +100,7 @@ const buyerScene = {
   result: '015.io fits',
   detail:
     'The seller takes inquiries through a broker. Ask for the price on the listing.',
-  play: 'Play public price check',
+  play: 'Find the seller’s contact route',
   evidence: `<div class="demo-listing matched" data-demo-match>
     <div class="demo-listing-title"><strong>015.io</strong><span>Open to inquiries</span></div>
     <dl>
@@ -114,7 +115,7 @@ function demoScene(scene: typeof renewalScene, index: number) {
   return `<figure class="showcase" id="demo-${id}" data-demo-scene data-demo-label="${label}" aria-label="${label} example"${index ? ' hidden inert' : ''}>
     <div class="folio">
       <div class="querycard">
-        <div class="query-header"><span aria-hidden="true" class="query-glyph">↳</span><span class="query-title">${id === 'catalog' ? 'Buyer assistant' : 'Portfolio assistant'}</span><small>MCP</small></div>
+        <div class="query-header"><span aria-hidden="true" class="query-glyph">↳</span><span class="query-title">${id === 'catalog' ? 'Buyer assistant' : 'Portfolio assistant'}</span><small>${id === 'catalog' ? 'Public catalog' : 'Sample portfolio'}</small></div>
         <div class="query-text"><p data-demo-question="${question}"><span data-demo-typed>${question}</span></p><span aria-hidden="true">↑</span></div>
         <div class="query-result">
           <span class="result-icon" aria-hidden="true">✓</span>
@@ -138,27 +139,21 @@ function demoScene(scene: typeof renewalScene, index: number) {
   </figure>`;
 }
 
-export function portfolioDemo(expanded = false, agentCatalog = false): string {
-  const scenes = expanded
-    ? [marketplaceScene, draftScene, renewalScene]
-    : [renewalScene];
-  if (expanded && agentCatalog) scenes.push(buyerScene);
+function portfolioDemo(agentCatalog: boolean): string {
+  const scenes = [renewalScene, marketplaceScene, draftScene];
+  if (agentCatalog) scenes.push(buyerScene);
   const slides = scenes.map(demoScene).join('');
   return `<section class="demo-section" id="mcp" aria-labelledby="demo-title" data-demo-stage>
-    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2>${expanded ? '' : '<p>One question across your connected registrars.</p>'}</div>
+    <div class="container demo-heading"><h2 id="demo-title">Bring your own AI.</h2></div>
     <div class="container">
-      ${
-        expanded
-          ? `<div role="group" aria-roledescription="carousel" aria-label="MCP examples">
+      <div role="group" aria-roledescription="carousel" aria-label="MCP examples">
         <div class="demo-controls" role="group" aria-label="Slide navigation" data-demo-controls hidden>
           <div class="demo-slide-heading" role="status" aria-atomic="true"><span data-demo-position>1 of ${scenes.length}</span><strong data-demo-title>${scenes[0].label}</strong></div>
           <button type="button" aria-label="Previous slide" aria-controls="demo-slides" data-demo-prev><span aria-hidden="true">←</span></button>
           <button type="button" aria-label="Next slide" aria-controls="demo-slides" data-demo-next>${arrow}</button>
         </div>
         <div class="demo-slides" id="demo-slides">${slides}</div>
-      </div>`
-          : slides
-      }
+      </div>
     </div>
   </section>`;
 }
@@ -181,17 +176,18 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
   <div class="workflow-steps">
     <article>
       <div class="miniart importart" aria-hidden="true"><div class="sources"><span>Dynadot</span><span>Cloudflare</span><span>Spaceship</span></div><i class="merge"></i><span class="destination">Portfolio</span></div>
-      <h3>Bring your domains in.</h3><p>Connect registrar accounts or import a CSV to build one inventory.</p>
+      <h3>Bring in your domains.</h3><p>Connect a supported registrar or import a CSV to build one inventory.</p>
     </article>
     <article id="renewals">
       <div class="miniart datesart" aria-hidden="true"><i class="timeline"></i><span class="date date-first"><b>12</b> days</span><span class="date date-next"><b>28</b> days</span><small>Renewal window</small></div>
-      <h3>Plan the next renewal.</h3><p>Review expiry dates, renewal costs and auto-renew settings across registrars.</p>
+      <h3>Review renewals.</h3><p>Review upcoming expiries, available renewal costs and auto-renew settings across registrars.</p>
     </article>
     <article id="inquiries">
       <div class="miniart listingart" aria-hidden="true"><div class="sample-listing"><small>Domain listing</small><b>sdk.io</b><span>Get in touch ${external}</span></div></div>
-      <h3>Publish on your terms.</h3><p>Choose which names to publish and where buyers can inquire.</p><a class="listing-check-link" href="${scanner}">Check a public listing ${external}</a>
+      <h3>Publish a seller page.</h3><p>Prepare a description, choose a price or invite inquiries, then review and publish.</p><a class="listing-check-link" href="${listingCheck}">Check a public listing ${external}</a>
     </article>
   </div>
+  <p class="listing-proof"><strong>What can a buyer see?</strong> <a href="https://bangkok.vc/">Open the bangkok.vc seller page</a> or <a href="${bangkokReport}">check its listing report</a>.</p>
   <details class="registrar-details"><summary>See supported registrars</summary><p>${registrarLogos.map(({ label }) => label).join(', ')}.</p></details>
   <p class="workflow-note">MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.</p>
 </section>`;
@@ -202,15 +198,17 @@ export function landingContent(
   registrationOpen = false,
   agentCatalog = false,
 ): string {
-  const signupLabel = registrationOpen ? 'Get started' : 'Request access';
+  const signupLabel = registrationOpen
+    ? 'Create your portfolio'
+    : 'Request access';
   return `<section class="container landing-intro" id="product">
-    <div class="hero-copy"><h1>Is your domain<br><em>agent ready?</em></h1>
-      <p>Connect your AI to all your domains across registrars with one MCP.</p>
-      <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="#mcp">See it in action ↓</a></div>
+    <div class="hero-copy"><h1>Ask your AI about <em>your domain portfolio.</em></h1>
+      <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
+      <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="#mcp">See an example ↓</a></div>
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'}</small>
     </div>${portfolioClip}
   </section>
-  ${portfolioDemo(true, agentCatalog)}
+  ${portfolioDemo(agentCatalog)}
   ${readiness}
   ${workflow}
   <section class="container landing-end">

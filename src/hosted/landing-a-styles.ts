@@ -79,6 +79,9 @@ export const landingAStyles = `
 .summit-print {background:var(--paper);padding:clamp(14px,2.2vw,32px);display:grid;place-items:center;border-radius:3px;}
 .summit-page .demo-section {background:var(--paper);}
 .summit-page .demo-heading :is(h2,p) {color:var(--ink);}
+.summit-example {padding-block:36px;}
+.summit-example a,.listing-proof a {text-decoration:underline;text-underline-offset:3px;}
+.listing-proof {margin:20px 0;}
 .summit-more {margin-bottom:34px;display:flex;flex-wrap:wrap;gap:20px;font-weight:650;}
 .folio {
   position: relative;

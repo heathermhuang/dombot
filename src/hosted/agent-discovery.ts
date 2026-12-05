@@ -250,21 +250,24 @@ agent:
 ---
 `
       : ''
-  }# Is your domain agent ready?
+  }# Ask your AI about your domain portfolio.
 
-Connect your AI to all your domains across registrars with one MCP. Ask about renewals and share the domains you choose.
+Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.
 
-- [${registrationOpen ? 'Get started' : 'Request access'}](/signup)
+- [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup)
+- [See an example](/#mcp)
 - [Sign in](/login)
 - [Open the live demo](https://demo.dombot.ai/)
 - [Set up your AI to read your own portfolio](/#readiness)
-- [Check whether agents can discover a public domain listing](https://scan.domains.domains/)
+- [Check a public listing](https://scan.domains.domains/listing-check)
 
 ## From inventory to inquiry
 
 - Connect registrar accounts or import a CSV to build one inventory.
-- Review expiry dates, renewal costs and auto-renew settings across registrars.
-- Choose which domains to list publicly and receive buyer inquiries.
+- Review upcoming expiries, available renewal costs and auto-renew settings across registrars.
+- Prepare a description, choose a price or invite inquiries, then review and publish.
+
+What can a buyer see? [Open the bangkok.vc seller page](https://bangkok.vc/) or [check its listing report](https://scan.domains.domains/listing-check?domain=bangkok.vc).
 
 MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.
 

@@ -90,7 +90,7 @@ describe('public portfolio scanner', () => {
       SCAN_LIMIT: limiter,
     });
     const html = await landing.text();
-    expect(html).toContain('Is your domain agent-ready?');
+    expect(html).toContain('See what an agent can read on your website.');
     expect(html.match(/id="readiness-form"/g)).toHaveLength(1);
     for (const label of [
       'Buyer lookup',
@@ -198,7 +198,7 @@ describe('public portfolio scanner', () => {
       SCAN_LIMIT: limiter,
     });
     const entry = await landing.text();
-    expect(entry).toContain('Is your domain agent-ready?');
+    expect(entry).toContain('See what an agent can read on your website.');
     expect(entry).toContain('View a live report for domains.domains');
     expect(limiter.limit).not.toHaveBeenCalled();
     vi.stubGlobal('fetch', mockPublicSite());
