@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { codingAgentPrompt } from './readiness-page';
+import { codingAgentPrompt, readinessPage } from './readiness-page';
 import { checkWebsiteReadiness } from './website-readiness';
 import scanner from './worker';
 
@@ -16,7 +16,7 @@ function site(
     docs?: boolean;
     body?: string;
     robots?: string;
-    homepage?: Response;
+    homepage?: () => Response;
     markdown?: boolean;
   } = {},
 ) {
@@ -32,7 +32,7 @@ function site(
       });
     expect(url.origin).toBe(origin);
     if (url.pathname === '/') {
-      if (options.homepage) return options.homepage;
+      if (options.homepage) return options.homepage();
       if (
         options.markdown &&
         new Headers(init?.headers).get('Accept') === 'text/markdown'
@@ -72,12 +72,124 @@ describe('public website readiness', () => {
     expect(result.checks[3].detail).toContain('sitemap');
   });
 
+  it('uses separate request formats and reports truthful evidence for a one-page lander', async () => {
+    const fixture = site({ docs: true });
+    const formats: (string | null)[] = [];
+    const result = await checkWebsiteReadiness(domain, async (input, init) => {
+      const url = String(input);
+      if (url === origin + '/') {
+        const accept = new Headers(init?.headers).get('Accept');
+        formats.push(accept);
+        // This lander prefers Markdown whenever the caller advertises it.
+        if (accept?.includes('text/markdown'))
+          return response('# Domain listing\n\n' + content, 'text/markdown');
+        return response(
+          '<head><title>Domain listing</title><meta name="description" content="Contact the domain owner"><link rel="canonical" href="' +
+            origin +
+            '/"><script type="application/ld+json">{"@type":"Product"}</script></head><main>' +
+            content +
+            '</main>',
+          'text/html',
+        );
+      }
+      if (url === origin + '/sitemap.xml')
+        return response(
+          '<urlset><url><loc>' + origin + '/</loc></url></urlset>',
+          'application/xml',
+        );
+      return fixture(input, init);
+    });
+    expect(formats.sort()).toEqual(['text/html', 'text/markdown']);
+    expect(result.checks.map(({ state }) => state)).toEqual([
+      'pass',
+      'pass',
+      'pass',
+      'pass',
+    ]);
+    expect(result.checks[3].detail).toContain('lists only the homepage');
+    expect(result.evidence.flatMap(({ observations }) => observations)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'HTML homepage request',
+          value: 'HTTP 200',
+          detail: 'text/html',
+        }),
+        expect.objectContaining({
+          label: 'Markdown homepage request',
+          value: 'HTTP 200',
+          detail: 'text/markdown',
+        }),
+        { label: 'Page title', value: 'Domain listing' },
+        { label: 'Description', value: 'Contact the domain owner' },
+        { label: 'Canonical address', value: origin + '/' },
+        { label: 'Structured data types', value: 'Product' },
+      ]),
+    );
+    expect(codingAgentPrompt(result)).toBe('');
+  });
+
+  it('opens the published listing as the primary action on a passing report', async () => {
+    const result = await checkWebsiteReadiness(domain, site({ docs: true }));
+    const listingUrl = 'https://domains.domains/' + domain;
+    const page = readinessPage({
+      domain,
+      result,
+      sale: {
+        dns: null,
+        destinations: [],
+        prices: [],
+        listings: [
+          {
+            marketplace: 'Domains.Domains',
+            url: listingUrl,
+            status: 'active',
+            detail: 'Catalog listing is published',
+          },
+          {
+            marketplace: 'GoDaddy / Afternic',
+            url: 'https://www.godaddy.com/forsale/' + domain,
+            status: 'unverified',
+            detail: 'The listing check returned HTTP 403',
+          },
+        ],
+      },
+    });
+    expect(page).toContain('Public listing verified</h1>');
+    expect(page).toContain('href="' + listingUrl + '">Open public listing');
+    expect(page).toContain('confirm the exact domain is published');
+    expect(page).not.toContain('Connect my portfolio to agents');
+  });
+
+  it('reports unavailable HTML metadata when the server returns Markdown for every request', async () => {
+    const result = await checkWebsiteReadiness(
+      domain,
+      site({
+        homepage: () =>
+          response('# Public site\n\n' + content, 'text/markdown'),
+      }),
+    );
+    expect(result.checks[1].detail).toBe(
+      'The site serves readable Markdown on request.',
+    );
+    expect(result.evidence.flatMap(({ observations }) => observations)).toEqual(
+      expect.arrayContaining([
+        { label: 'Page title', value: 'HTML could not be inspected' },
+        { label: 'Canonical address', value: 'HTML could not be inspected' },
+        expect.objectContaining({
+          label: 'Markdown response',
+          value: 'Readable Markdown served',
+        }),
+      ]),
+    );
+  });
+
   it('stops after a homepage challenge and gives a targeted repair', async () => {
     const send = site({
-      homepage: new Response('Challenge', {
-        status: 403,
-        headers: { 'cf-mitigated': 'challenge' },
-      }),
+      homepage: () =>
+        new Response('Challenge', {
+          status: 403,
+          headers: { 'cf-mitigated': 'challenge' },
+        }),
     });
     const result = await checkWebsiteReadiness(domain, send);
     expect(result.checks.map((check) => check.state)).toEqual([
@@ -165,15 +277,14 @@ describe('public website readiness', () => {
       'Open the homepage',
       'Read the homepage',
       'Allow AI search crawlers',
-      'Find other pages',
+      'Check page discovery',
     ])
       expect(html).toContain('>' + check + '</strong>');
-    expect(html).toContain('Fix in Domains.Domains');
-    expect(html).toContain(
-      '/account/setup/agent-ready?domain=' + domain + '&amp;task=content',
-    );
-    expect(html).toContain('>Copy all</button>');
-    expect(html.match(/>Copy this fix<\/button>/g)).toHaveLength(2);
+    expect(html).toContain('See the first fix');
+    expect(html).toContain('href="#check-title-1"');
+    expect(html).not.toContain('&amp;task=content');
+    expect(html).toContain('>Copy action plan</button>');
+    expect(html.match(/>Copy repair prompt<\/button>/g)).toHaveLength(2);
     expect(html).toContain('aria-label="Evidence"');
     expect(html).toContain('HTTP 404');
     expect(html).toContain('No active listing verified');
@@ -193,7 +304,7 @@ describe('public website readiness', () => {
       }),
     );
     expect(codingAgentPrompt(result)).toMatch(
-      /1\. Read the homepage[\s\S]*2\. Allow AI search crawlers[\s\S]*3\. Find other pages/,
+      /1\. Read the homepage[\s\S]*2\. Allow AI search crawlers[\s\S]*3\. Check page discovery/,
     );
     expect(codingAgentPrompt(result)).toContain(
       'Protect private pages and training restrictions.',
@@ -201,25 +312,29 @@ describe('public website readiness', () => {
     const unavailable = await checkWebsiteReadiness(
       domain,
       site({
-        homepage: new Response(null, { status: 503 }),
+        homepage: () => new Response(null, { status: 503 }),
       }),
     );
     expect(codingAgentPrompt(unavailable)).toContain(
       'Open the homepage (verify first)',
     );
     const pending = codingAgentPrompt(unavailable);
+    expect(pending).toContain('Leave configuration as-is');
+    expect(pending).not.toContain('Change if reproduced:');
     expect(pending.match(/^Retest:/gm)).toHaveLength(1);
     expect(pending).not.toMatch(
-      /Read the homepage|Allow AI search crawlers|Find other pages/,
+      /Read the homepage|Allow AI search crawlers|Check page discovery/,
     );
     const all = codingAgentPrompt(result);
+    expect(all).toContain('Trace the URL to the deployment, route, or file');
+    expect(all).toContain('Change if reproduced:');
     expect(all.match(/^Retest:/gm)).toHaveLength(3);
     expect(all).not.toContain('Open the homepage');
     const policyOnly = codingAgentPrompt(result, [result.checks[2]]);
     expect(policyOnly).toContain('1. Allow AI search crawlers');
     expect(policyOnly).toContain('OAI-SearchBot');
     expect(policyOnly).not.toMatch(
-      /Claude-SearchBot|Read the homepage|Find other pages|sitemap/,
+      /Claude-SearchBot|Read the homepage|Check page discovery|sitemap/,
     );
     const discoveryOnly = codingAgentPrompt(result, [result.checks[3]]);
     expect(discoveryOnly).toContain(
@@ -233,7 +348,7 @@ describe('public website readiness', () => {
   });
   it('reports an outside homepage redirect without contacting or targeting the destination', async () => {
     const foreign = 'https://another-site.com/fallback?secret=do-not-show';
-    const send = site({ homepage: Response.redirect(foreign, 302) });
+    const send = site({ homepage: () => Response.redirect(foreign, 302) });
     const result = await checkWebsiteReadiness(domain, send);
     expect(result.checks.map((check) => check.state)).toEqual([
       'fix',
@@ -244,7 +359,7 @@ describe('public website readiness', () => {
     expect(result.url).toBe(origin + '/');
     expect(result.checks[0].evidence).toEqual([
       {
-        label: 'Homepage',
+        label: 'HTML request',
         url: origin + '/',
         response: 'HTTP 302',
         destination: 'another-site.com',
@@ -294,6 +409,18 @@ describe('public website readiness', () => {
     expect(prompt).not.toContain('sitemap.xml');
   });
 
+  it('asks for verification when a discovery request was blocked', async () => {
+    const fixture = site();
+    const result = await checkWebsiteReadiness(domain, async (input, init) =>
+      String(input) === origin + '/sitemap.xml'
+        ? new Response(null, { status: 403 })
+        : fixture(input, init),
+    );
+    expect(result.checks[3].state).toBe('unknown');
+    expect(codingAgentPrompt(result)).toContain('Leave configuration as-is');
+    expect(codingAgentPrompt(result)).not.toContain('Change if reproduced:');
+  });
+
   it('carries the domain to Domains.Domains sitemap setup for a discovery gap', async () => {
     vi.stubGlobal('fetch', site());
     const http = await scanner.fetch(
@@ -303,7 +430,7 @@ describe('public website readiness', () => {
       },
     );
     const html = await http.text();
-    expect(html).toContain('Fix in Domains.Domains');
+    expect(html).toContain('See the first fix');
     expect(html).toContain(
       '/account/setup/agent-ready?domain=' + domain + '&amp;task=discovery',
     );

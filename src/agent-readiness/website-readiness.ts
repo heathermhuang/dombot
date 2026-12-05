@@ -1,11 +1,13 @@
 import { getDomain } from 'tldts';
 import { readinessProbe, type ProbeFetch } from './scan';
 import { spaceshipListing } from './marketplace-listings';
+import { readSitemapEntries } from './sitemap';
 import {
   connectionEvidence,
   contentEvidence,
   nameserversFor,
   publicAddress,
+  probeUnverified,
   serviceEvidence,
 } from './readiness-evidence';
 
@@ -140,13 +142,25 @@ function contentWords(body: string, html: boolean) {
 
 type Probe = Awaited<ReturnType<ReturnType<typeof readinessProbe>>>;
 
-const validSitemap = (probe: Probe) =>
-  Boolean(
-    probe.page &&
-    /^(?:application|text)\/xml(?:;|$)/i.test(probe.page.type) &&
-    /<(?:urlset|sitemapindex)(?:\s|>)/i.test(probe.page.text) &&
-    /<loc>\s*https?:\/\/[^<]+\s*<\/loc>/i.test(probe.page.text),
+function sitemapCoverage(probe: Probe, base: URL) {
+  if (
+    !probe.page ||
+    !/^(?:application|text)\/xml(?:;|$)/i.test(probe.page.type)
+  )
+    return null;
+  const sitemap = readSitemapEntries(probe.page.text, true);
+  if (!sitemap) return null;
+  const locations = [
+    ...new Set(sitemap.locations.filter((url) => /^https?:\/\//i.test(url))),
+  ];
+  if (!locations.length) return null;
+  if (sitemap.kind === 'index') return 'Sitemap index found';
+  if (locations.length === 1 && sameSiteUrl(locations[0], base) === base.href)
+    return 'Lists the homepage only';
+  return (
+    'Lists ' + locations.length + (locations.length === 1 ? ' page' : ' pages')
   );
+}
 
 const validGuide = (probe: Probe) =>
   Boolean(
@@ -190,11 +204,11 @@ function homepageRedirectAllowed(domain: string, target: URL) {
 }
 
 function homepageCheck(home: Probe, initial: string): Check {
-  const evidence = [evidenceFor('Homepage', initial, home)];
+  const evidence = [evidenceFor('HTML request', initial, home)];
   const retest =
     'Request ' +
     initial +
-    ' over HTTPS without signing in. Confirm the intended public homepage opens successfully.';
+    ' with Accept: text/html over HTTPS without signing in. Expect an HTTP 200 response for the intended public homepage.';
   if (home.stoppedRedirect)
     return {
       title: 'Open the homepage',
@@ -267,13 +281,14 @@ export async function checkWebsiteReadiness(
 ) {
   const probe = readinessProbe(send);
   const initial = 'https://' + domain + '/';
-  const [home, nameservers] = await Promise.all([
-    probe(initial, 'text/html, text/plain, text/markdown', (target) =>
-      homepageRedirectAllowed(domain, target),
-    ),
+  const allowHomepageRedirect = (target: URL) =>
+    homepageRedirectAllowed(domain, target);
+  const [home, markdown, nameservers] = await Promise.all([
+    probe(initial, 'text/html', allowHomepageRedirect),
+    probe(initial, 'text/markdown', allowHomepageRedirect),
     nameserversFor(domain, send),
   ]);
-  const connection = connectionEvidence(home, nameservers, initial);
+  const connection = connectionEvidence(home, markdown, nameservers, initial);
   const publicSpaceshipListing = spaceshipListing(domain, nameservers, home);
   const access = homepageCheck(home, initial);
   const checkedAt = () => new Date().toISOString();
@@ -295,35 +310,34 @@ export async function checkWebsiteReadiness(
         access,
         skipped('Read the homepage'),
         skipped('Allow AI search crawlers'),
-        skipped('Find other pages'),
+        skipped('Check page discovery'),
       ],
     };
   const base = home.url;
   const at = (path: string) => new URL(path, base).href;
   const probeHere = (address: string, accept: string) =>
     probe(address, accept, (target) => target.origin === base.origin);
-  const [markdown, robots, sitemap, guide, catalog, mcp, a2a] =
-    await Promise.all([
-      probeHere(base.href, 'text/markdown'),
-      probeHere(at('/robots.txt'), 'text/plain'),
-      probeHere(at('/sitemap.xml'), 'application/xml, text/xml'),
-      probeHere(at('/llms.txt'), 'text/plain, text/markdown'),
-      probeHere(
-        at('/.well-known/api-catalog'),
-        'application/linkset+json, application/json',
-      ),
-      probeHere(at('/.well-known/mcp/server-card.json'), 'application/json'),
-      probeHere(at('/.well-known/agent-card.json'), 'application/json'),
-    ]);
+  const [robots, sitemap, guide, catalog, mcp, a2a] = await Promise.all([
+    probeHere(at('/robots.txt'), 'text/plain'),
+    probeHere(at('/sitemap.xml'), 'application/xml, text/xml'),
+    probeHere(at('/llms.txt'), 'text/plain, text/markdown'),
+    probeHere(
+      at('/.well-known/api-catalog'),
+      'application/linkset+json, application/json',
+    ),
+    probeHere(at('/.well-known/mcp/server-card.json'), 'application/json'),
+    probeHere(at('/.well-known/agent-card.json'), 'application/json'),
+  ]);
   const markdownWords =
     markdown.page &&
     /^text\/markdown(?:;|$)/i.test(markdown.page.type) &&
     !markdown.challenge
       ? contentWords(markdown.page.text, false)
       : 0;
+  const hasHtml = /^text\/html(?:;|$)/i.test(home.page?.type ?? '');
   const words =
     home.page && /^text\/(?:html|plain|markdown)(?:;|$)/i.test(home.page.type)
-      ? contentWords(home.page.text, /^text\/html/i.test(home.page.type))
+      ? contentWords(home.page.text, hasHtml)
       : 0;
   const readable: Check =
     words >= 20 || markdownWords >= 20
@@ -331,9 +345,11 @@ export async function checkWebsiteReadiness(
           title: 'Read the homepage',
           state: 'pass',
           detail:
-            markdownWords >= 20
-              ? 'The site serves readable Markdown on request.'
-              : 'Found public text in the response without running JavaScript.',
+            hasHtml && words >= 20 && markdownWords >= 20
+              ? 'HTML and Markdown both contain readable public content.'
+              : markdownWords >= 20
+                ? 'The site serves readable Markdown on request.'
+                : 'Found public text in the homepage response without running JavaScript.',
         }
       : {
           title: 'Read the homepage',
@@ -343,13 +359,13 @@ export async function checkWebsiteReadiness(
             : 'The request opened the homepage, but its content could not be checked.',
           evidence: [
             evidenceFor(
-              'Homepage · ' + words + ' readable words',
-              base.href,
+              'HTML request · ' + words + ' text units',
+              initial,
               home,
             ),
             evidenceFor(
-              'Markdown request · ' + markdownWords + ' readable words',
-              base.href,
+              'Markdown request · ' + markdownWords + ' text units',
+              initial,
               markdown,
             ),
           ],
@@ -358,9 +374,9 @@ export async function checkWebsiteReadiness(
             steps:
               'Add a visible heading and a short description of what the site does in the HTML served by your host. If your current site loads this content only after JavaScript runs, render those sections on the server or serve an equivalent Markdown response.',
             retest:
-              'Fetch ' +
-              publicAddress(base) +
-              ' without running JavaScript. Confirm its HTML or its text/markdown response contains the main heading and a readable description.',
+              'Request ' +
+              initial +
+              ' twice without running JavaScript, once with Accept: text/html and once with Accept: text/markdown. At least one request should return HTTP 200 with a main heading and a readable description in the response body.',
             resource: publicAddress(base),
             resourceLabel: 'Open homepage',
           },
@@ -436,38 +452,38 @@ export async function checkWebsiteReadiness(
   const declared = robotsFile?.sitemaps
     .map((entry) => sameSiteUrl(entry, base))
     .find((entry) => entry && entry !== at('/sitemap.xml'));
+  const defaultCoverage = sitemapCoverage(sitemap, base);
+  const guideFound = validGuide(guide);
   const extra =
-    declared && !validSitemap(sitemap) && !validGuide(guide)
+    declared && !defaultCoverage && !guideFound
       ? await probeHere(declared, 'application/xml, text/xml')
       : null;
-  const sitemapFound =
-    validSitemap(sitemap) || Boolean(extra && validSitemap(extra));
-  const guideFound = validGuide(guide);
+  const coverage = defaultCoverage ?? (extra && sitemapCoverage(extra, base));
+  const sitemapUrl = coverage ? (defaultCoverage ? sitemap : extra)?.url : null;
+  const discoveryUnverified = [sitemap, guide, ...(extra ? [extra] : [])].some(
+    probeUnverified,
+  );
   const discovery: Check =
-    sitemapFound || guideFound
+    coverage || guideFound
       ? {
-          title: 'Find other pages',
+          title: 'Check page discovery',
           state: 'pass',
           detail:
-            sitemapFound && guideFound
-              ? 'Found a sitemap and an llms.txt page guide.'
-              : sitemapFound
-                ? 'Found a sitemap with public page links.'
-                : 'Found an llms.txt guide with public page links.',
+            coverage === 'Lists the homepage only'
+              ? 'The sitemap lists only the homepage.' +
+                (guideFound ? ' An llms.txt guide is also published.' : '')
+              : coverage && guideFound
+                ? 'Found a sitemap and an llms.txt page guide.'
+                : coverage
+                  ? 'Found a sitemap with page URLs.'
+                  : 'Found an llms.txt guide with links.',
         }
       : {
-          title: 'Find other pages',
-          state: [sitemap, guide, ...(extra ? [extra] : [])].some(
-            (file) =>
-              file.stoppedRedirect ||
-              file.status === null ||
-              file.status === 429 ||
-              file.status >= 500,
-          )
-            ? 'unknown'
-            : 'fix',
-          detail:
-            'We could not find a sitemap or an llms.txt guide with public page links.',
+          title: 'Check page discovery',
+          state: discoveryUnverified ? 'unknown' : 'fix',
+          detail: discoveryUnverified
+            ? 'Couldn’t verify a sitemap or an llms.txt guide with page links.'
+            : 'We could not find a sitemap or an llms.txt guide with public page links.',
           evidence: [
             evidenceFor('Sitemap', at('/sitemap.xml'), sitemap),
             evidenceFor('Page guide', at('/llms.txt'), guide),
@@ -482,9 +498,9 @@ export async function checkWebsiteReadiness(
             retest:
               'Fetch ' +
               at('/sitemap.xml') +
-              ' or the sitemap advertised by this site. Confirm it returns sitemap XML and lists the expected public page URLs. If the site uses ' +
+              ' or its replacement advertised in robots.txt. Expect HTTP 200, sitemap XML, and the canonical URLs of the intended public pages. If you use ' +
               at('/llms.txt') +
-              ' for discovery, confirm that guide is reachable and lists those public URLs.',
+              ' instead, expect HTTP 200 with a heading and links to those pages.',
             resource: 'https://www.sitemaps.org/protocol.html',
             resourceLabel: 'Read the sitemap guide',
           },
@@ -499,7 +515,7 @@ export async function checkWebsiteReadiness(
     checks: [access, readable, policy, discovery],
     evidence: [
       connection,
-      contentEvidence(home, words, markdownWords),
+      contentEvidence(home, markdown, words, markdownWords),
       {
         title: 'Page discovery',
         observations: [
@@ -511,20 +527,20 @@ export async function checkWebsiteReadiness(
                 ? 'No file returned'
                 : 'Could not read',
             detail: robots.url?.pathname,
+            href: robots.url ? publicAddress(robots.url) : undefined,
           },
           {
             label: 'Sitemap',
-            value: sitemapFound ? 'Published' : 'No valid sitemap found',
-            detail: sitemapFound
-              ? validSitemap(sitemap)
-                ? sitemap.url?.pathname
-                : extra?.url?.pathname
-              : undefined,
+            value: coverage ?? 'No valid sitemap found',
+            detail: sitemapUrl?.pathname,
+            href: sitemapUrl ? publicAddress(sitemapUrl) : undefined,
           },
           {
             label: 'llms.txt guide',
             value: guideFound ? 'Published' : 'No guide with page links found',
             detail: guideFound ? guide.url?.pathname : undefined,
+            href:
+              guideFound && guide.url ? publicAddress(guide.url) : undefined,
           },
         ],
       },
