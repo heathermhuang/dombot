@@ -8,7 +8,6 @@ const listing = emptySale(domain, 'fixture');
 const workspace = '11111111-1111-4111-8111-111111111111';
 const modelReply = {
   assessment: 'generic-use',
-  anchor: 'leading zero',
   concept: 'a coding challenge site with leading zero puzzle codes',
   audience: 'students learning to program',
   task: 'open and compare solutions to daily coding exercises',
@@ -16,7 +15,7 @@ const modelReply = {
 };
 const copy = {
   description:
-    'A coding challenge site with leading zero puzzle codes. Students learning to program could open and compare solutions to daily coding exercises.',
+    'Coding challenge site with leading zero puzzle codes. Students learning to program could open and compare solutions to daily coding exercises.',
   categories: modelReply.categories,
 };
 
@@ -27,7 +26,7 @@ function fixture(
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: modelReply })
-    .mockResolvedValueOnce({ response: { decision: 'generic-use' } });
+    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
   const fetch = vi
     .fn()
     .mockResolvedValue(
@@ -82,9 +81,7 @@ describe('private AI listing copy', () => {
         role: 'user',
         content: JSON.stringify({
           domain,
-          observation:
-            'The name is a numeric code that preserves its leading zero.',
-          anchor: 'leading zero',
+          observation: `The numeric label 017 preserves its leading zero.`,
         }),
       },
     ]);
@@ -111,148 +108,149 @@ describe('private AI listing copy', () => {
     },
   );
 
-  it('rejects unsafe or unstructured model output', async () => {
+  it('retries unstructured generation once and still requires the independent review', async () => {
     const run = vi
       .fn()
-      .mockResolvedValueOnce({
-        response: {
-          ...modelReply,
-          task: 'guarantee high traffic and a $125 valuation',
-        },
-      })
-      .mockResolvedValueOnce({ response: '{"description":3}' });
+      .mockResolvedValueOnce({ response: '{"description":3}' })
+      .mockResolvedValueOnce({ response: modelReply })
+      .mockResolvedValueOnce({ response: { risk: false, fit: true } });
     await expect(
       generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
-    ).rejects.toThrow();
-    await expect(
-      generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
-    ).rejects.toThrow();
+    ).resolves.toEqual(copy);
+    expect(run).toHaveBeenCalledTimes(3);
   });
 });
 
-it('rejects generic archive copy that lacks the required connection to the name', async () => {
-  const run = vi.fn().mockResolvedValue({
-    response: {
-      assessment: 'generic-use',
-      anchor: 'archive',
-      concept: 'an online file archive',
-      audience: 'anyone online',
-      task: 'store documents and find them again',
-      categories: ['Archives'],
-    },
-  });
+it('withholds two generically phrased proposals when the reviewer finds no fit', async () => {
+  const generic = { ...modelReply, concept: 'an online file archive' };
+  const weakFit = { risk: false, fit: false };
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ response: generic })
+    .mockResolvedValueOnce({ response: weakFit })
+    .mockResolvedValueOnce({ response: generic })
+    .mockResolvedValueOnce({ response: weakFit });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
-  ).rejects.toThrow(/grounded use/);
+  ).resolves.toBeNull();
+  expect(run).toHaveBeenCalledTimes(4);
 });
 
-it('uses supplied verified context for private preview generation', async () => {
+it('revises an independently rejected weak fit without relaxing the review', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({
+      response: { ...modelReply, concept: 'an online file archive' },
+    })
+    .mockResolvedValueOnce({ response: { risk: false, fit: false } })
+    .mockResolvedValueOnce({ response: modelReply })
+    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
+  ).resolves.toEqual(copy);
+  expect(run).toHaveBeenCalledTimes(4);
+  expect(run.mock.calls[2][1].messages[0].content).toContain(
+    'more literal use',
+  );
+});
+
+it('reads the independent model chat completion and keeps both review flags strict', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ response: modelReply })
+    .mockResolvedValueOnce({
+      choices: [{ message: { content: '{"risk":false,"fit":true}' } }],
+    });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
+  ).resolves.toEqual(copy);
+  expect(run.mock.calls[1][0]).not.toBe(run.mock.calls[0][0]);
+});
+
+it('renders clean headings and common abbreviations even when the model uses the wrong article', async () => {
   const run = vi
     .fn()
     .mockResolvedValueOnce({
       response: {
-        assessment: 'generic-use',
-        anchor: 'Delft',
-        concept: 'a Delft neighborhood guide',
-        audience: 'residents and visitors',
-        task: 'find independent shops and weekend events',
-        categories: ['Local guides'],
+        ...modelReply,
+        concept: 'an sleep tracker',
+        audience: 'tv viewers',
+        task: 'log the time they stop watching and go to sleep',
       },
     })
-    .mockResolvedValueOnce({ response: { decision: 'generic-use' } });
-  const fact = {
-    observation: '015 is the telephone area code for Delft in the Netherlands.',
-    anchor: 'Delft',
-  };
+    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
   await expect(
-    generateSalesCopy({ run } as Pick<Ai, 'run'>, '015.io', fact),
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, 'sleep.example'),
   ).resolves.toMatchObject({
-    description: expect.stringContaining('Delft neighborhood guide'),
+    description:
+      'Sleep tracker. TV viewers could log the time they stop watching and go to sleep.',
   });
-  expect(run.mock.calls[0][1].messages[1].content).toBe(
-    JSON.stringify({ domain: '015.io', ...fact }),
-  );
 });
 
-it('permits a real word from a compound domain as its anchor', async () => {
+it('withholds copy when the independent review response is malformed', async () => {
   const run = vi
     .fn()
-    .mockResolvedValueOnce({
-      response: {
-        assessment: 'generic-use',
-        anchor: 'note',
-        concept: 'a pocket note app',
-        audience: 'people between meetings',
-        task: 'save a thought with one tap',
-        categories: ['Note taking'],
-      },
-    })
-    .mockResolvedValueOnce({ response: { decision: 'generic-use' } });
+    .mockResolvedValueOnce({ response: modelReply })
+    .mockResolvedValueOnce({ response: {} });
   await expect(
-    generateSalesCopy({ run } as Pick<Ai, 'run'>, 'tapnote.com'),
-  ).resolves.toMatchObject({
-    description: expect.stringContaining('one tap'),
-  });
-});
-
-it('returns the reviewed Delft copy for a blank 015.io draft without model inference or a save', async () => {
-  const delft = emptySale('015.io', 'fixture');
-  const { env, fetch, prepare, run } = fixture(delft);
-  const response = await salesCopyRequest(
-    env,
-    workspace,
-    'WORKSPACE_0',
-    'owner-fixture',
-    delft.id,
-  );
-  expect(await response.json()).toEqual({
-    source: 'verified-context',
-    copy: {
-      description:
-        'Delft’s 015 area code makes this a fitting name for an independent local guide. Use it for a weekly roundup of markets, exhibitions and neighborhood events.',
-      categories: ['Local events', 'Local guides'],
-    },
-  });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect((fetch.mock.calls[0][0] as Request).method).toBe('GET');
-  expect(prepare).not.toHaveBeenCalled();
-  expect(run).not.toHaveBeenCalled();
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
+  ).resolves.toBeNull();
+  expect(run).toHaveBeenCalledTimes(2);
 });
 
 it.each([
-  ['1024.io', 'storage sizes in powers of two'],
-  ['bargaining.ai', 'rehearse counteroffers'],
-  ['broker.broker', 'compare local brokers by neighborhood'],
-  ['due.date', 'before deadlines slip'],
-  ['earlybird.io', 'when tickets go on sale'],
-  ['holiday.holiday', 'put booking details in one itinerary'],
-  ['install.app', 'the right app store or download'],
-  ['okr.io', 'Objectives and Key Results'],
-  ['tapnote.com', 'one-tap notes app'],
-  ['stream.stream', 'browse broadcasts by topic'],
-])('prepares specific copy for a blank %s draft', async (name, use) => {
-  const draft = emptySale(name, 'fixture');
-  const { env, fetch, prepare, run } = fixture(draft);
-  const response = await salesCopyRequest(
-    env,
-    workspace,
-    'WORKSPACE_0',
-    'owner-fixture',
-    draft.id,
-  );
-  expect(response.status).toBe(200);
-  expect(response.headers.get('Cache-Control')).toBe('no-store');
-  expect(await response.json()).toMatchObject({
-    source: 'verified-context',
-    copy: { description: expect.stringContaining(use) },
-  });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect((fetch.mock.calls[0][0] as Request).method).toBe('GET');
-  expect(prepare).not.toHaveBeenCalled();
-  expect(run).not.toHaveBeenCalled();
-});
+  [
+    'bargaining.ai',
+    'an AI negotiation coach',
+    'rehearse counteroffers before discussing a deal',
+  ],
+  [
+    'new.institute',
+    'a course launch toolkit',
+    'plan and announce a first program',
+  ],
+  ['tapnote.com', 'a pocket note app', 'save a thought with one tap'],
+  [
+    '1080.io',
+    'a 1080p export guide',
+    'compare video presets for different devices',
+  ],
+  ['go.test', 'a group outing planner', 'choose a time to leave together'],
+])(
+  'generates specific copy for %s through both models without name configuration',
+  async (domain, concept, task) => {
+    const draft = emptySale(domain, 'fixture');
+    const { env, run, fetch } = fixture(draft);
+    run
+      .mockReset()
+      .mockResolvedValueOnce({
+        response: {
+          ...modelReply,
+          concept,
+          audience: 'small teams',
+          task,
+        },
+      })
+      .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+    const response = await salesCopyRequest(
+      env,
+      workspace,
+      'WORKSPACE_0',
+      'owner-fixture',
+      draft.id,
+    );
+    const result = await response.json();
+    expect(result.copy.description).toContain(task);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(run.mock.calls[1][1].messages[1].content)).toMatchObject({
+      domain,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((fetch.mock.calls[0][0] as Request).method).toBe('GET');
+  },
+);
 
-it('preserves published copy for a domain with reviewed context', async () => {
+it('preserves published copy ahead of model inference', async () => {
   const draft = emptySale('broker.broker', 'fixture');
   const { env, fetch, run } = fixture(draft);
   fetch.mockResolvedValueOnce(
@@ -272,24 +270,7 @@ it('preserves published copy for a domain with reviewed context', async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
-it('keeps similar names in the normal model screening path', async () => {
-  const draft = emptySale('broker.brokers', 'fixture');
-  const { env, run } = fixture(draft);
-  run
-    .mockReset()
-    .mockResolvedValue({ response: { assessment: 'needs-review' } });
-  const response = await salesCopyRequest(
-    env,
-    workspace,
-    'WORKSPACE_0',
-    'owner-fixture',
-    draft.id,
-  );
-  expect(await response.json()).toEqual({ copy: null });
-  expect(run).toHaveBeenCalledTimes(1);
-});
-
-it('keeps an owner-authored 015.io description ahead of reviewed contextual copy', async () => {
+it('keeps owner-authored copy ahead of model inference', async () => {
   const drafted = {
     ...emptySale('015.io', 'fixture'),
     description: 'My existing public copy.',
@@ -345,7 +326,8 @@ it.each([
       .mockResolvedValue({ response: { ...modelReply, task } });
     await expect(
       generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
-    ).rejects.toThrow(/grounded use/);
+    ).resolves.toBeNull();
+    expect(run).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -368,27 +350,26 @@ it('blocks an independently flagged draft even if the generator classified its u
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: modelReply })
-    .mockResolvedValueOnce({ response: { decision: 'needs-review' } });
+    .mockResolvedValueOnce({ response: { risk: true, fit: true } });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
   ).resolves.toBeNull();
   expect(run).toHaveBeenCalledTimes(2);
 });
 
-it('accepts a plural ending when the copy uses the whole spoken domain name', async () => {
+it('accepts a spoken domain idea with ordinary plural wording', async () => {
   const run = vi
     .fn()
     .mockResolvedValueOnce({
       response: {
         assessment: 'generic-use',
-        anchor: 'date',
         concept: 'a deadline calendar',
         audience: 'project teams',
         task: 'track due dates for customer handoffs',
         categories: ['productivity'],
       },
     })
-    .mockResolvedValueOnce({ response: { decision: 'generic-use' } });
+    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, 'due.date'),
   ).resolves.toMatchObject({
