@@ -88,6 +88,7 @@ function ListingEditorView() {
       const profile = site?.publishedSnapshot ?? null;
       const existing = suggestedListingCopy(current, published, profile, null);
       let generated: ListingCopy | null = null;
+      let verifiedContext = false;
       if (!existing.description && !controller.signal.aborted && managed) {
         try {
           const response = await fetch(
@@ -97,11 +98,15 @@ function ListingEditorView() {
               credentials: 'same-origin',
               signal: AbortSignal.any([
                 controller.signal,
-                AbortSignal.timeout(9_000),
+                AbortSignal.timeout(12_000),
               ]),
             },
           );
-          if (response.ok) generated = (await response.json()).copy;
+          if (response.ok) {
+            const result = await response.json();
+            generated = result.copy;
+            verifiedContext = result.source === 'verified-context';
+          }
         } catch {
           // The editor stays usable even if inference times out or is unavailable.
         }
@@ -132,7 +137,9 @@ function ListingEditorView() {
       editor.update({ ...latest, ...copy });
       if (generated && copy.description === generated.description)
         setCopyNotice(
-          'AI drafted this description. It’s ready to review in the buyer preview.',
+          verifiedContext
+            ? 'Description based on verified context. Review it in the buyer preview.'
+            : 'AI drafted this description. Review the wording and any brand references before publishing.',
         );
       else if (copy.description)
         setCopyNotice('Draft copy is ready in the buyer preview.');
