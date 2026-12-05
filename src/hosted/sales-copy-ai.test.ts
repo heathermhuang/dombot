@@ -26,7 +26,9 @@ function fixture(
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: modelReply })
-    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+    .mockResolvedValueOnce({
+      response: { risk: false, fit: true, claimsSafe: true },
+    });
   const fetch = vi
     .fn()
     .mockResolvedValue(
@@ -113,7 +115,9 @@ describe('private AI listing copy', () => {
       .fn()
       .mockResolvedValueOnce({ response: '{"description":3}' })
       .mockResolvedValueOnce({ response: modelReply })
-      .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+      .mockResolvedValueOnce({
+        response: { risk: false, fit: true, claimsSafe: true },
+      });
     await expect(
       generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
     ).resolves.toEqual(copy);
@@ -123,7 +127,7 @@ describe('private AI listing copy', () => {
 
 it('withholds two generically phrased proposals when the reviewer finds no fit', async () => {
   const generic = { ...modelReply, concept: 'an online file archive' };
-  const weakFit = { risk: false, fit: false };
+  const weakFit = { risk: false, fit: false, claimsSafe: true };
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: generic })
@@ -142,9 +146,13 @@ it('revises an independently rejected weak fit without relaxing the review', asy
     .mockResolvedValueOnce({
       response: { ...modelReply, concept: 'an online file archive' },
     })
-    .mockResolvedValueOnce({ response: { risk: false, fit: false } })
+    .mockResolvedValueOnce({
+      response: { risk: false, fit: false, claimsSafe: true },
+    })
     .mockResolvedValueOnce({ response: modelReply })
-    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+    .mockResolvedValueOnce({
+      response: { risk: false, fit: true, claimsSafe: true },
+    });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
   ).resolves.toEqual(copy);
@@ -154,12 +162,14 @@ it('revises an independently rejected weak fit without relaxing the review', asy
   );
 });
 
-it('reads the independent model chat completion and keeps both review flags strict', async () => {
+it('reads the independent model chat completion and requires the review flags to be strictly typed', async () => {
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: modelReply })
     .mockResolvedValueOnce({
-      choices: [{ message: { content: '{"risk":false,"fit":true}' } }],
+      choices: [
+        { message: { content: '{"risk":false,"fit":true,"claimsSafe":true}' } },
+      ],
     });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
@@ -178,13 +188,102 @@ it('renders clean headings and common abbreviations even when the model uses the
         task: 'log the time they stop watching and go to sleep',
       },
     })
-    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+    .mockResolvedValueOnce({
+      response: { risk: false, fit: true, claimsSafe: true },
+    });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, 'sleep.example'),
   ).resolves.toMatchObject({
     description:
       'Sleep tracker. TV viewers could log the time they stop watching and go to sleep.',
   });
+});
+
+const sleepDiary = {
+  assessment: 'generic-use',
+  concept: 'a sleep diary',
+  audience: 'people with insomnia',
+  task: 'log bedtimes and wake times and compare their weekly routines',
+  categories: ['sleep journaling'],
+};
+const clearReview = { risk: false, fit: true, claimsSafe: true };
+
+it.each([
+  'track sleep patterns to identify insomnia causes',
+  'diagnose sleep apnea from a phone recording',
+  'pinpoint the underlying reasons for their clinical symptoms',
+  'monitor and treat their sleep disorders',
+])(
+  'rewrites an explicit health claim even if the reviewer misses it: %s',
+  async (task) => {
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce({ response: { ...sleepDiary, task } })
+      .mockResolvedValueOnce({ response: clearReview })
+      .mockResolvedValueOnce({ response: sleepDiary })
+      .mockResolvedValueOnce({ response: clearReview });
+    await expect(
+      generateSalesCopy({ run } as Pick<Ai, 'run'>, 'sleepy.ai'),
+    ).resolves.toEqual({
+      description:
+        'Sleep diary. People with insomnia could log bedtimes and wake times and compare their weekly routines.',
+      categories: ['sleep journaling'],
+    });
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(run.mock.calls[2][1].messages[0].content).toContain(
+      'unsupported claim',
+    );
+    expect(run.mock.calls[2][1].messages[0].content).not.toContain(task);
+  },
+);
+
+it('leaves the preview blank when the reviewer rejects an unsupported capability twice', async () => {
+  const unproven = {
+    ...sleepDiary,
+    task: 'learn why they stay awake by comparing a few diary entries',
+  };
+  const rejected = { ...clearReview, claimsSafe: false };
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ response: unproven })
+    .mockResolvedValueOnce({ response: rejected })
+    .mockResolvedValueOnce({ response: unproven })
+    .mockResolvedValueOnce({ response: rejected });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, 'sleepy.ai'),
+  ).resolves.toBeNull();
+  expect(run).toHaveBeenCalledTimes(4);
+});
+
+it('does not mistake a software debugging task for a medical claim', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({
+      response: {
+        ...sleepDiary,
+        concept: 'a debug notebook',
+        audience: 'developers',
+        task: 'identify causes of failed builds from error logs',
+        categories: [],
+      },
+    })
+    .mockResolvedValueOnce({ response: clearReview });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, 'debug.test'),
+  ).resolves.toMatchObject({
+    description: expect.stringContaining('causes of failed builds'),
+  });
+});
+
+it('requires the claim verdict before allowing otherwise safe copy', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ response: sleepDiary })
+    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+  await expect(
+    generateSalesCopy({ run } as Pick<Ai, 'run'>, 'sleepy.ai'),
+  ).resolves.toBeNull();
+  expect(run).toHaveBeenCalledTimes(2);
 });
 
 it('withholds copy when the independent review response is malformed', async () => {
@@ -231,7 +330,9 @@ it.each([
           task,
         },
       })
-      .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+      .mockResolvedValueOnce({
+        response: { risk: false, fit: true, claimsSafe: true },
+      });
     const response = await salesCopyRequest(
       env,
       workspace,
@@ -350,7 +451,9 @@ it('blocks an independently flagged draft even if the generator classified its u
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: modelReply })
-    .mockResolvedValueOnce({ response: { risk: true, fit: true } });
+    .mockResolvedValueOnce({
+      response: { risk: true, fit: true, claimsSafe: false },
+    });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, domain),
   ).resolves.toBeNull();
@@ -369,7 +472,9 @@ it('accepts a spoken domain idea with ordinary plural wording', async () => {
         categories: ['productivity'],
       },
     })
-    .mockResolvedValueOnce({ response: { risk: false, fit: true } });
+    .mockResolvedValueOnce({
+      response: { risk: false, fit: true, claimsSafe: true },
+    });
   await expect(
     generateSalesCopy({ run } as Pick<Ai, 'run'>, 'due.date'),
   ).resolves.toMatchObject({
