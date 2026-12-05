@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-b7f3117c26899b4c84c4a97aad9e5ee7d3ebe5da-81",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Generate public sales page drafts automatically",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/b7f3117c26899b4c84c4a97aad9e5ee7d3ebe5da"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-301",
       "date": "2026-12-05",
       "layer": "saas",
