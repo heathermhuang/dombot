@@ -204,6 +204,7 @@ import { salesPublicPath } from '../shared/sales-admission';
 import { drainSales, drainSalesWorkspace } from './sales-notifications';
 import { recipientStatus, recordVerifiedRecipient } from './verified-recipient';
 import { salesHostRequest } from './sales-host-routes';
+import { salesCopyRequest } from './sales-copy-ai';
 import { refreshSalesHostnames } from './sales-hostnames';
 import {
   consumeDeletionReceipt,
@@ -1973,6 +1974,23 @@ app.all('/w/:workspace/*', async (c) => {
     user?.workspace_id === id
   )
     return c.json(await recipientStatus(c.env, id, user.email));
+  const salesCopy = path.match(
+    /^\/sales\/listings\/([a-f0-9-]{36})\/copy-draft$/,
+  );
+  if (salesCopy) {
+    if (!user || user.workspace_id !== id)
+      return c.json({ error: 'Not signed in' }, 401);
+    if (c.req.method !== 'POST')
+      return c.json({ error: 'Method not allowed' }, 405);
+    if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
+    return salesCopyRequest(
+      c.env,
+      id,
+      configured.binding,
+      user.id,
+      salesCopy[1],
+    );
+  }
   if (
     path.startsWith('/sales/lander/') ||
     path === '/sales/hosts' ||

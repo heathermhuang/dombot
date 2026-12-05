@@ -2,12 +2,18 @@ import { salesDestinationLabel } from '../../lib/sales-destination-label';
 import { PublicPageJourney } from '../../components/domains/PublicPageJourney';
 import { publicDomainPath } from '../../../shared/public-publishing-links';
 import { useListingDraft } from '../../lib/sales-drafts';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { SaleDraft, SaleDestination } from '../../../shared/hosted-sales';
 import type { SalesListingDetail } from '../../../shared/sales-api';
 import type { SalesReview } from '../../../shared/sales-review';
-import { sourcePriceFingerprint } from '../../../core/publication/sales';
+import {
+  salesProjection,
+  sourcePriceFingerprint,
+} from '../../../core/publication/sales';
+import { renderSalesLander } from '../../../shared/render-sales-lander';
+import { loadSite } from '../../lib/owner-site-client';
+import { suggestedListingCopy, type ListingCopy } from './listing-copy';
 import {
   salesRequest,
   useSalesAction,
@@ -65,6 +71,105 @@ function ListingEditorView() {
     return r.revision;
   };
   const source = remote.data?.observation.price;
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const copyPrepared = useRef(false);
+  useEffect(() => {
+    const current = editor.getSnapshot()?.draft;
+    if (!current || !remote.data || copyPrepared.current) return;
+    const published = remote.data.published;
+    const controller = new AbortController();
+    const prepare = async () => {
+      const needsProfile =
+        (!current.description.trim() && !published?.description.trim()) ||
+        (!current.sellerDisplayName.trim() &&
+          !published?.sellerDisplayName.trim());
+      const site = needsProfile ? await loadSite().catch(() => null) : null;
+      const profile = site?.publishedSnapshot ?? null;
+      const existing = suggestedListingCopy(current, published, profile, null);
+      let generated: ListingCopy | null = null;
+      if (
+        !existing.description &&
+        !controller.signal.aborted &&
+        webAuthMode() === 'gateway'
+      ) {
+        try {
+          const response = await fetch(
+            hostPath(`/sales/listings/${id}/copy-draft`),
+            {
+              method: 'POST',
+              credentials: 'same-origin',
+              signal: AbortSignal.any([
+                controller.signal,
+                AbortSignal.timeout(9_000),
+              ]),
+            },
+          );
+          if (response.ok) generated = (await response.json()).copy;
+        } catch {
+          // The editor stays usable even if inference times out or is unavailable.
+        }
+      }
+      const latest = editor.getSnapshot()?.draft;
+      if (controller.signal.aborted || !latest) return;
+      copyPrepared.current = true;
+      setCopyNotice('');
+      const copy = suggestedListingCopy(
+        latest,
+        published,
+        profile,
+        generated ?? 'template',
+      );
+      if (
+        copy.displayName === latest.displayName &&
+        copy.description === latest.description &&
+        copy.sellerDisplayName === latest.sellerDisplayName &&
+        copy.categories.length === latest.categories.length
+      )
+        return;
+      if (copy.categories.length !== latest.categories.length)
+        setCategoryText(copy.categories.join(', '));
+      editor.update({ ...latest, ...copy });
+      if (generated && copy.description === generated.description)
+        setCopyNotice(
+          'AI drafted this description. It’s ready to review in the buyer preview.',
+        );
+      else if (!existing.description && !latest.description)
+        setCopyNotice('A starter description is ready in the buyer preview.');
+      else setCopyNotice('Draft copy is ready in the buyer preview.');
+    };
+    void prepare();
+    return () => controller.abort();
+  }, [editor, id, remote.data]);
+  const preview = useMemo(() => {
+    if (!draft || !remote.data) return null;
+    const priceSource = draft.priceSource;
+    const marketOffer =
+      priceSource?.kind === 'market'
+        ? remote.data.marketOffers?.find(
+            ({ source }) => source.fingerprint === priceSource.fingerprint,
+          )
+        : null;
+    try {
+      const sale = salesProjection(
+        draft,
+        remote.data.observation.price,
+        remote.data.destinations.find(({ id }) => id === draft.destinationId) ??
+          null,
+        revision,
+        undefined,
+        marketOffer,
+      );
+      return renderSalesLander(sale, '', null, {
+        preview: true,
+        previewSource: 'current-edits',
+      }).replace(
+        '<head>',
+        `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'none'; base-uri 'none'">`,
+      );
+    } catch {
+      return '';
+    }
+  }, [draft, remote.data, revision]);
   return (
     <SalesShell>
       <Link className="link" to="/public-listings">
@@ -193,13 +298,13 @@ function ListingEditorView() {
           aria-pressed={tab === 'settings'}
           onClick={() => setTab('settings')}
         >
-          Settings
+          Edit page
         </button>
         <button
           aria-pressed={tab === 'preview'}
           onClick={() => setTab('preview')}
         >
-          Saved preview
+          Preview
         </button>
       </div>
       {draft && remote.data && (
@@ -213,6 +318,59 @@ function ListingEditorView() {
               });
             }}
           >
+            <section
+              className="sales-section sales-page-copy"
+              aria-labelledby="sales-page-copy"
+            >
+              <h2 id="sales-page-copy">Public page content</h2>
+              {copyNotice === null && !draft.description.trim() && (
+                <p role="status">Preparing page copy…</p>
+              )}
+              {copyNotice && <p role="status">{copyNotice}</p>}
+              <Field label="Description (optional)">
+                <textarea
+                  value={draft.description}
+                  maxLength={400}
+                  rows={4}
+                  placeholder="What should buyers know about this domain?"
+                  onChange={(e) => update('description', e.target.value)}
+                />
+              </Field>
+              <details>
+                <summary>Display name, seller name and categories</summary>
+                <Field label="Display capitalization">
+                  <input
+                    value={draft.displayName}
+                    maxLength={253}
+                    onChange={(e) => update('displayName', e.target.value)}
+                  />
+                </Field>
+                <Field label="Seller display name">
+                  <input
+                    value={draft.sellerDisplayName}
+                    maxLength={100}
+                    onChange={(e) =>
+                      update('sellerDisplayName', e.target.value)
+                    }
+                  />
+                </Field>
+                <Field label="Categories (comma separated)">
+                  <input
+                    value={categoryText}
+                    onChange={(e) => (
+                      setCategoryText(e.target.value),
+                      update(
+                        'categories',
+                        e.target.value
+                          .split(',')
+                          .map((v) => v.trim())
+                          .filter(Boolean),
+                      )
+                    )}
+                  />
+                </Field>
+              </details>
+            </section>
             <section className="sales-section">
               <h2>Sales path</h2>
               <Field label="What can a buyer do?">
@@ -508,45 +666,6 @@ function ListingEditorView() {
               </p>
             </section>
             <section className="sales-section">
-              <h2>Buyer copy</h2>
-              <Field label="Display capitalization">
-                <input
-                  value={draft.displayName}
-                  maxLength={253}
-                  onChange={(e) => update('displayName', e.target.value)}
-                />
-              </Field>
-              <Field label="Description (up to 400 characters)">
-                <textarea
-                  value={draft.description}
-                  maxLength={400}
-                  onChange={(e) => update('description', e.target.value)}
-                />
-              </Field>
-              <Field label="Categories (comma separated)">
-                <input
-                  value={categoryText}
-                  onChange={(e) => (
-                    setCategoryText(e.target.value),
-                    update(
-                      'categories',
-                      e.target.value
-                        .split(',')
-                        .map((v) => v.trim())
-                        .filter(Boolean),
-                    )
-                  )}
-                />
-              </Field>
-              <Field label="Seller display name">
-                <input
-                  value={draft.sellerDisplayName}
-                  maxLength={100}
-                  onChange={(e) => update('sellerDisplayName', e.target.value)}
-                />
-              </Field>
-            </section>
-            <section className="sales-section">
               <h2>Visibility</h2>
               <label className="checkbox-label">
                 <input
@@ -682,16 +801,49 @@ function ListingEditorView() {
             <PublicPageJourney domain={draft.domain} />
           </form>
           <aside className={tab === 'settings' ? 'hide-mobile' : ''}>
-            <h2>Saved buyer preview</h2>
-            <p className="small">Save your draft to update this preview.</p>
-            <iframe
-              title="Saved buyer sales page preview"
-              className="sales-preview"
-              sandbox="allow-same-origin"
-              src={hostPath(
-                `/sales/listings/${id}/preview?revision=${revision}`,
-              )}
-            />
+            <h2>Buyer preview</h2>
+            <p className="small">Private preview of your current edits.</p>
+            {preview ? (
+              <iframe
+                title="Buyer sales page preview"
+                className="sales-preview"
+                sandbox="allow-same-origin"
+                referrerPolicy="no-referrer"
+                srcDoc={preview}
+                onLoad={({ currentTarget }) => {
+                  const doc = currentTarget.contentDocument;
+                  doc?.addEventListener('click', (event) => {
+                    const link = (event.target as Element).closest('a[href]');
+                    if (link && !link.getAttribute('href')?.startsWith('#'))
+                      event.preventDefault();
+                  });
+                }}
+              />
+            ) : (
+              <>
+                <div className="sales-page-copy" aria-label="Page copy preview">
+                  <h3>{draft.displayName.trim() || draft.domain}</h3>
+                  {draft.description.trim() && <p>{draft.description}</p>}
+                  {draft.sellerDisplayName.trim() && (
+                    <p>Contact {draft.sellerDisplayName}</p>
+                  )}
+                </div>
+                <p>
+                  Check the sales terms and page fields to preview the full
+                  page.
+                </p>
+                <a
+                  className="link"
+                  href={hostPath(
+                    `/sales/listings/${id}/preview?revision=${revision}`,
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open saved preview
+                </a>
+              </>
+            )}
           </aside>
         </div>
       )}

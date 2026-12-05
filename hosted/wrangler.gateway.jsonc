@@ -7,6 +7,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "browser": { "binding": "PARKIO_BROWSER" },
+  "ai": { "binding": "SALES_COPY_AI" },
   "durable_objects": {
     "bindings": [
       { "name": "PARKIO_PILOT", "class_name": "ParkioPilot" },
