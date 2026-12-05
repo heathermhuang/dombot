@@ -114,6 +114,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-305",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Update the portfolio homepage, Summit offer and listing discovery journeys",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #305 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #305",
+          "url": "https://github.com/heathermhuang/dombot/pull/305"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-051b78a2ecb12bd6786451556826bbfd11734f82-75",
       "date": "2026-12-04",
       "layer": "saas",
