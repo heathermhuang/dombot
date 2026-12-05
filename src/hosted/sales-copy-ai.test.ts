@@ -6,17 +6,21 @@ import { generateSalesCopy, salesCopyRequest } from './sales-copy-ai';
 const domain = '015.io';
 const listing = emptySale(domain, 'fixture');
 const workspace = '11111111-1111-4111-8111-111111111111';
+const modelReply = {
+  useCases: ['a numbered project directory', 'a short-link service'],
+  categories: ['Numeric', 'Short links'],
+};
 const copy = {
   description:
-    '015.io is a three-digit name that could suit a numbered project directory or a short-link service.',
-  categories: ['Numeric', 'Short links'],
+    '015.io could work as a numbered project directory or a short-link service.',
+  categories: modelReply.categories,
 };
 
 function fixture(
   draft = listing,
   options: { budget?: boolean; found?: boolean } = {},
 ) {
-  const run = vi.fn().mockResolvedValue({ response: copy });
+  const run = vi.fn().mockResolvedValue({ response: modelReply });
   const fetch = vi
     .fn()
     .mockResolvedValue(
@@ -95,8 +99,8 @@ describe('private AI listing copy', () => {
       .fn()
       .mockResolvedValueOnce({
         response: {
-          ...copy,
-          description: '015.io comes with guaranteed traffic and costs $125.',
+          ...modelReply,
+          useCases: ['a $125 domain', 'a short-link service'],
         },
       })
       .mockResolvedValueOnce({ response: '{"description":3}' });
