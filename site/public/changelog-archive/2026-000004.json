@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-309",
+      "date": "2026-12-06",
+      "layer": "saas",
+      "title": "Show daily history for listing traffic",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #309 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #309",
+          "url": "https://github.com/heathermhuang/dombot/pull/309"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-862b26f65d101d8aaf1244162210441c6f470c94-86",
       "date": "2026-12-05",
       "layer": "saas",
