@@ -31,6 +31,7 @@ import type {
   MarketListingChange,
   MarketSale,
   MarketTraffic,
+  ListingTrafficHistory,
   MarketWriteResult,
 } from './markets';
 
@@ -1168,6 +1169,7 @@ export interface DombotApi {
   getMarketSales: () => Promise<MarketSale[]>;
   /** Account views and leads by day, and each listed name's totals. */
   getMarketTraffic: () => Promise<MarketTraffic>;
+  getListingTrafficHistory: (names: string[]) => Promise<ListingTrafficHistory>;
   /** List or update names on a market account; only the fields given change. */
   writeMarketListings: (
     accountId: string,

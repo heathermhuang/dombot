@@ -93,6 +93,7 @@ export const IpcRequests = {
   getMarketListings: ['markets:listings', 0],
   getMarketSales: ['markets:sales', 0],
   getMarketTraffic: ['markets:traffic', 0],
+  getListingTrafficHistory: ['markets:listingTrafficHistory', 1],
   writeMarketListings: ['markets:writeListings', 'provided'],
   pushMarketPrices: ['markets:pushPrices', 'provided'],
   deleteMarketListings: ['markets:deleteListings', 'provided'],

@@ -292,10 +292,13 @@ function widthEms(text: string) {
 export function StatCardRow({
   children,
   note = 'Totals for the filtered data below.',
+  summary,
   fifthAt,
 }: {
   children: ReactNode;
   note?: ReactNode;
+  /** An optional summary between the cards and their filter note. */
+  summary?: ReactNode;
   /** Where the fifth card goes when it shows, if not last (Sales puts
    * Fees between Gross and Net). */
   fifthAt?: number;
@@ -335,7 +338,18 @@ export function StatCardRow({
           </div>
         ))}
       </div>
-      <p className="text-right text-xs text-muted-foreground">{note}</p>
+      <div
+        className={
+          summary
+            ? 'mt-1 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-0.5 py-1'
+            : undefined
+        }
+      >
+        {summary}
+        <p className="ml-auto text-right text-xs text-muted-foreground">
+          {note}
+        </p>
+      </div>
     </div>
   );
 }
