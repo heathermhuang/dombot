@@ -1,14 +1,14 @@
 {
   "version": 2,
-  "totalEntries": 361,
+  "totalEntries": 362,
   "parts": [
     {
       "id": "2026-000004",
       "path": "changelog-archive/2026-000004.json",
-      "sha256": "bb5e60bfbf884f85a0f66933c5a39849dde751c97b12fb6deb5912ba75d57076",
-      "count": 61,
+      "sha256": "6494596f9a3069195c0f3f077a8e1e450523e8799e1987b5dc502f9dee8cf533",
+      "count": 62,
       "core": 0,
-      "saas": 61,
+      "saas": 62,
       "newest": "2026-12-06",
       "oldest": "2026-11-29"
     },
