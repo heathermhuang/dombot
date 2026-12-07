@@ -386,6 +386,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-317",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Skip tenant maintenance reconciliation for read-only inquiry mail checks",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #317 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #317",
+          "url": "https://github.com/heathermhuang/dombot/pull/317"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-972a6001e9edc6e55ddd8e2e5119b763120660e0-88",
       "date": "2026-12-06",
       "layer": "saas",
