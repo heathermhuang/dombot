@@ -84,6 +84,8 @@ The buyer preview reads the public catalog and opens the anonymous buyer route.
 It checks the published revision and the inquiry form, or follows the reviewed
 provider link without forwarding owner credentials. DNS readback is independent.
 
+Preserve `global_fetch_strictly_public` on the gateway when uploading a release. Portfolio website checks need to reach the publicly routed Worker for a site in the same Cloudflare zone. Verify its homepage and a specific sitemap URL from the deployed owner flow.
+
 Leave `READINESS_MONITORING_ENABLED` unset for the read-only rollout. Enable it on the gateway when the owner flows, cached observations and digest have passed qualification. Turning it off pauses scheduling and new enrollments while retaining owner opt-out.
 
 Native sale TXT appends require a fresh owner session. Public DNS reads and manual setup use the ordinary owner session.
