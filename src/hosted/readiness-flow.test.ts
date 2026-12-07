@@ -474,6 +474,11 @@ it('takes an imported private domain through review, public buyer handoff, resol
   const ownerPreview = () =>
     call(path + '?goal=sale&preview=1').then((r) => r.text());
   expect(await ownerPreview()).toContain('USD 4200.55');
+  records.set(dns.record.name, [dns.record.value, 'v=FORSALE1;fval=USD100']);
+  const mismatch = await ownerPreview();
+  expect(mismatch).toContain('USD 100');
+  expect(mismatch).toContain('Review existing DNS');
+  records.set(dns.record.name, [dns.record.value]);
   expect(
     await ok(call('/api/agent/listings/' + domain, {}, false)),
   ).toMatchObject({

@@ -60,6 +60,22 @@ export type ForSaleDnsRecordData = NonNullable<
 >;
 export type SaleContact = { kind: 'website' | 'email' | 'phone'; uri: string };
 export type AskingPrice = { currency: string; amount: string };
+export function dnsPriceDisagrees(
+  prices: AskingPrice[],
+  published: AskingPrice | null,
+) {
+  const normalize = (amount: string) =>
+    amount
+      .replace(/^0+(?=\d)/, '')
+      .replace(/(\.\d*?)0+$/, '$1')
+      .replace(/\.$/, '');
+  return prices.some(
+    (price) =>
+      !published ||
+      price.currency !== published.currency ||
+      normalize(price.amount) !== normalize(published.amount),
+  );
+}
 export type SaleSignal = {
   domain: string;
   status: 'published' | 'absent' | 'invalid' | 'unavailable';

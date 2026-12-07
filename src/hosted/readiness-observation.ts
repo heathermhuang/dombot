@@ -1,5 +1,5 @@
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
-import type { SaleDnsStatus } from '../shared/for-sale-dns';
+import { dnsPriceDisagrees, type SaleDnsStatus } from '../shared/for-sale-dns';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { readSaleSignal } from '../agent-readiness/sale-signal';
 import { verifySitemap } from '../agent-readiness/sitemap';
@@ -178,13 +178,9 @@ export async function observeSale(
     : null;
   const links = dns?.contacts.map((x) => x.uri).sort() ?? [];
   const matches = !!listing && links.includes(listing.urls.listing);
-  const normalize = (amount: string) =>
-    amount.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-  const otherPrice = dns?.prices.some(
-    (p) =>
-      !listing?.askingPrice ||
-      p.currency !== listing.askingPrice.currency ||
-      normalize(p.amount) !== normalize(listing.askingPrice.amount),
+  const otherPrice = dnsPriceDisagrees(
+    dns?.prices ?? [],
+    listing?.askingPrice ?? null,
   );
   const dnsState = !dns
     ? null

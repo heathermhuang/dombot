@@ -6,7 +6,14 @@ import {
 } from '../../lib/for-sale-dns';
 import { hostPath, webAuthMode } from '../../lib/platform';
 import type { SalesListing } from '../../../shared/sales-api';
-import { eligibleSaleDnsPublication } from '../../../shared/for-sale-dns';
+import {
+  listingPriceIsCurrent,
+  salePriceLabel,
+} from '../../../shared/hosted-sales';
+import {
+  dnsPriceDisagrees,
+  eligibleSaleDnsPublication,
+} from '../../../shared/for-sale-dns';
 import { ForSaleDnsRecord } from './ForSaleDnsRecord';
 
 export function SaleDnsDiscovery({
@@ -26,7 +33,16 @@ export function SaleDnsDiscovery({
       (status?.state === 'ineligible' &&
         listing &&
         eligibleSaleDnsPublication(listing)));
+  const prices = status?.evidence?.prices ?? [];
+  const publishedPrice =
+    listing?.published && listingPriceIsCurrent(listing.published)
+      ? listing.published.publicPrice
+      : null;
+  const priceConflict = listing && dnsPriceDisagrees(prices, publishedPrice);
   const canRefresh =
+    priceConflict ||
+    status?.state === 'conflict' ||
+    status?.state === 'multiple' ||
     error ||
     status?.state === 'unavailable' ||
     status?.state === 'pending' ||
@@ -55,6 +71,22 @@ export function SaleDnsDiscovery({
           {status.observedLinks.join(', ')}.
         </p>
       ) : null}
+      {priceConflict && status?.record && (
+        <div>
+          <p>
+            The public listing says {salePriceLabel(publishedPrice)}. Public DNS
+            says {prices.map((p) => p.currency + ' ' + p.amount).join(', ')}.
+          </p>
+          <p>
+            Review the price TXT records at <code>{status.record.name}</code> in
+            your DNS manager. To change the published terms,{' '}
+            <Link to={'/sales/listings/' + listingId}>
+              open the Sales editor
+            </Link>
+            .
+          </p>
+        </div>
+      )}
       {status?.state === 'conflict' && (
         <p>
           Keep the existing record unless you intend to change where buyers go.
