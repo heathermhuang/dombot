@@ -80,8 +80,9 @@ describe('hosted public landing', () => {
     expect(html).toContain('Unsaved proposal');
     expect(html).toContain('Sample portfolio');
     expect(html).toContain(
-      'href="https://scan.domains.domains/listing-check?domain=bangkok.vc"',
+      'href="https://scan.domains.domains/listing-check">inspect your public listing and for-sale DNS',
     );
+    expect(html).not.toMatch(/bangkok\.vc|015\.io/i);
     const withoutCatalog = home(true, true, false);
     expect(withoutCatalog).toContain('data-demo-position>1 of 3');
     expect(withoutCatalog).not.toContain('id="demo-catalog"');
