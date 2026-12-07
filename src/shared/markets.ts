@@ -512,7 +512,12 @@ export interface MarketTraffic {
   byMarket: Partial<Record<MarketId, Record<string, DomainTrafficTotals>>>;
 }
 
+export type DynadotLanderTraffic =
+  | { status: 'ready'; days: { date: string; views: number }[] }
+  | { status: 'unavailable' };
+
 export interface ListingTrafficHistory {
+  dynadotLanderTraffic?: DynadotLanderTraffic;
   /** Reporting day used by the traffic totals. */
   through: string;
   /** Recorded dates with activity, newest first. */
