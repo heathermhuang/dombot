@@ -162,6 +162,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-da687ae1c675e94e5caa7b1f44b1bd0081430159-90",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Batch recovered portfolio changes without repeatedly copying every row",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/da687ae1c675e94e5caa7b1f44b1bd0081430159"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-311",
       "date": "2026-12-07",
       "layer": "saas",
