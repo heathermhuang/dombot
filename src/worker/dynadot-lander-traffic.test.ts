@@ -1,3 +1,5 @@
+import { build } from 'esbuild';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -116,6 +118,86 @@ describe('Dynadot lander traffic', () => {
       ],
     });
     expect(checked).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads reports through the Worker fetch implementation', async () => {
+    const script = await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `
+          import { dynadotLanderTrafficConfig, readDynadotLanderTraffic } from './src/worker/dynadot-lander-traffic';
+          export default { async fetch(_request, env) {
+            const config = dynadotLanderTrafficConfig(env.TEST_GA4_CONFIG);
+            return Response.json(await readDynadotLanderTraffic(config, new Set(['a.example']), '2026-12-07'));
+          } };
+        `,
+      },
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'node',
+      external: ['cloudflare:*', 'node:*'],
+    });
+    const calls: string[] = [];
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        cf: false,
+        workers: [
+          {
+            name: 'dynadot-ga4-test',
+            modules: true,
+            script: script.outputFiles[0].text,
+            compatibilityDate: '2026-09-09',
+            compatibilityFlags: ['nodejs_compat'],
+            bindings: { TEST_GA4_CONFIG: JSON.stringify(config) },
+            outboundService: async (request) => {
+              calls.push(request.url);
+              if (request.url === tokenUrl)
+                return Response.json({ access_token: 'fixture-token' });
+              if (request.url === reportUrl)
+                return Response.json({
+                  rowCount: 1,
+                  rows: [row('20261207', '/a.example', '2')],
+                });
+              return new Response(null, { status: 403 });
+            },
+          },
+        ],
+      }),
+    );
+    try {
+      const response = await runtime.dispatchFetch('https://worker.test/');
+      expect(await response.json()).toEqual({
+        status: 'ready',
+        days: [{ date: through, views: 2 }],
+      });
+      expect(calls).toEqual([tokenUrl, reportUrl]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('rejects a token redirect without making a report request', async () => {
+    const checked = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(null, {
+        status: 307,
+        headers: { location: 'https://example.com/not-google' },
+      }),
+    );
+    expect(
+      await readDynadotLanderTraffic(
+        config,
+        new Set(['a.example']),
+        through,
+        checked,
+      ),
+    ).toEqual({
+      status: 'unavailable',
+    });
+    expect(checked).toHaveBeenCalledExactlyOnceWith(
+      tokenUrl,
+      expect.objectContaining({ redirect: 'manual' }),
+    );
   });
 
   it('skips Google completely when none of the current listings are configured', async () => {
