@@ -43,6 +43,9 @@ describe('staging HTTPS configuration', () => {
     const gateway = JSON.parse(
       readFileSync(join(dir, '.wrangler/hosted/gateway.jsonc'), 'utf8'),
     );
+    expect(gateway.compatibility_flags).toContain(
+      'global_fetch_strictly_public',
+    );
     expect(gateway.vars.CANONICAL_ORIGIN).toBe('https://staging.example');
   });
   it.each([
@@ -66,6 +69,8 @@ describe('staging HTTPS configuration', () => {
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).not.toContain('MODULE_NOT_FOUND');
-    expect(result.stderr).toContain('requires an explicit HTTPS CANONICAL_ORIGIN');
+    expect(result.stderr).toContain(
+      'requires an explicit HTTPS CANONICAL_ORIGIN',
+    );
   });
 });
