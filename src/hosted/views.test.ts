@@ -135,13 +135,13 @@ describe('public website brand and product clarity', () => {
   });
   it('shows the portfolio examples and keeps the real access and collection paths', () => {
     const html = home(true);
-    expect(html).toContain('<caption>Upcoming renewals</caption>');
+    expect(html).toContain('Portfolio assistant');
     expect(html).toContain('href="/account/mcp"');
     expect(html).toContain('Supported registrars');
     expect(html).not.toContain('.example');
     expect(html).toContain('href="https://demo.dombot.ai/"');
-    expect(html).toContain('Owner view');
-    expect(html).toContain('Buyer view');
+    expect(html).toContain('Listing editor');
+    expect(html).toContain('Buyer preview');
     const main = html.match(/<main[^>]*>([\s\S]*?)<\/main>/)?.[1] ?? '';
     expect(main).not.toMatch(/>[^<]*(?:dombot|upstream|original demo)/i);
     expect(html).toContain('href="/signup"');

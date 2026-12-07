@@ -258,16 +258,16 @@ ${portfolioLead}
 
 - [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup)
 - [Check AI readiness](https://scan.domains.domains/)
-- [Play the portfolio walkthrough](/#record)
+- [Try the portfolio assistant](/#mcp)
 - [Sign in](/login)
 
 ## Inside your private portfolio
 
-Ask which domains expire soon and whether auto-renew is on. [Set up private AI access](/account/mcp).
+Check a renewal budget across accounts or compare the same name on two marketplaces. [Set up private AI access](/account/mcp).
 
 ## On your public seller page
 
-Choose the terms and contact route buyers can see. A for-sale TXT record can point agents to your published listing. [Check your listing and for-sale DNS](https://scan.domains.domains/listing-check).
+Edit an AI-drafted description and preview the inquiry or marketplace route before you publish. A for-sale TXT record can point agents to your published listing. [Check your listing and for-sale DNS](https://scan.domains.domains/listing-check).
 
 ## Supported registrars
 

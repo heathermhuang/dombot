@@ -63,21 +63,23 @@ describe('hosted public landing', () => {
     expect((await render([20, null])).text).toBe('');
   });
 
-  it('offers both views, a sample walkthrough and only configured catalog links', () => {
+  it('shows the portfolio, publishing and discovery examples on the page and gates buyer links', () => {
     const html = home(true, true, true);
-    for (const view of ['owner', 'buyer']) {
-      expect(html).toContain(`aria-controls="${view}-panel"`);
-      expect(html).toContain(`id="${view}-panel"`);
+    for (const id of [
+      'assistant-renewals',
+      'assistant-markets',
+      'destination-inquiry',
+      'destination-market',
+      'inspect-listing',
+      'inspect-dns',
+      'inspect-score',
+    ]) {
+      expect(html).toContain(`aria-controls="${id}"`);
+      expect(html).toContain(`id="${id}"`);
     }
-    expect(html).toContain('<dialog id="product-tour"');
-    expect(html).toContain(
-      '<noscript><table><caption>After you publish</caption>',
-    );
-    expect(html).toContain(
-      'role="group" aria-label="Choose a product example"',
-    );
-    expect(html).toContain('href="/connect-agent"');
-    expect(html).not.toMatch(/bangkok\.vc|015\.io/i);
+    expect(html).toContain('id="inquiry-outcome"');
+    expect(html).toContain('id="market-outcome"');
+    expect(html).not.toMatch(/<dialog|<table|bangkok\.vc|015\.io/i);
     expect(home(true, true, false)).not.toMatch(
       /href="\/(?:connect-agent|help)"/,
     );

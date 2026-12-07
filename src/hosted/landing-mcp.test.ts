@@ -16,10 +16,10 @@ describe('public MCP walkthrough', () => {
     expect(html).toContain(
       'Manage your domains across registrars <em>with AI.</em>',
     );
-    expect(html).toContain('data-tour-panel="marketplaces"');
+    expect(html).toContain('id="assistant-markets"');
     expect(html).toContain('Which sdk.io listing should I share?');
-    expect(html).toContain('Share the Afternic listing');
-    expect(html).toContain('You decide when to publish');
+    expect(html).toContain('Share the <em>Afternic</em> listing');
+    expect(html).toContain('Private until you approve publication');
     expect(html).toContain(`<script src="${portfolioHomeScriptPath}" defer>`);
     expect(html).not.toContain('<script>');
     for (const name of ['data.app', 'mail.app', 'sdk.io'])
