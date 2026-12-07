@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-core-source-669204108311c98b11b8db867522f05bc322a392",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Clear Archive rows from Owned when switching views (#309)",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 669204108311",
+          "url": "https://github.com/aoxborrow/dombot/commit/669204108311c98b11b8db867522f05bc322a392"
+        }
+      ]
+    },
+    {
       "id": "auto-core-source-7465f98451f96f7c39a98a0a9d289bb76c371a16",
       "date": "2026-12-07",
       "layer": "core",
@@ -190,6 +206,22 @@
         {
           "label": "Source change fc65128444d0",
           "url": "https://github.com/aoxborrow/dombot/commit/fc65128444d08ef23ac55b9261d9b85c90c62ded"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-14d0861e2fb61924e7a7d588789dd07c68715418-94",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Treat the inquiry outbox due-time GET as a maintenance read",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/14d0861e2fb61924e7a7d588789dd07c68715418"
         }
       ]
     },
