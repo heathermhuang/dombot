@@ -32,9 +32,9 @@ describe('responsive landing product previews', () => {
       expect(image.mobile.path).toContain('-mobile-');
       expect(image.path).toMatch(/^\/product\//);
     }
-    expect(html).toContain('Send the Afternic listing');
-    expect(html).toContain('https://domains.domains/mcp');
-    expect(html).toContain('Get in touch');
+    expect(html).toContain('Share the Afternic listing');
+    expect(html).toContain('href="/account/mcp"');
+    expect(html).toContain('Seller’s inquiry link');
     expect(html).not.toContain('<form');
     expect(html).not.toContain('alt="Illustrative Sales pages');
   });

@@ -4,25 +4,27 @@ import { describe, expect, it } from 'vitest';
 import gateway from './gateway';
 import { landingCountScript } from './landing-counts';
 import { accountForm, home } from './views';
-import { landingScript, landingScriptPath } from './landing-interactions';
+import { landingScript } from './landing-interactions';
+import { portfolioHomeScriptPath } from './portfolio-home';
+import { portfolioHomeScript } from '../../hosted/generated-auth';
 
 const production = 'https://domains.domains';
 
 describe('hosted public landing', () => {
   it('offers a live readiness check without collecting any domain or credential on the landing page', () => {
     const html = home(true, true, true);
-    expect(html).toContain('Connect your AI to <em>your portfolio.</em>');
     expect(html).toContain(
-      'href="https://scan.domains.domains/listing-check">Check a public listing',
+      'Manage your domains across registrars <em>with AI.</em>',
     );
-    expect(html).toContain('https://domains.domains/mcp');
+    expect(html).toContain(
+      'href="https://scan.domains.domains/listing-check">Check a listing',
+    );
     expect(html).toContain('href="/account/mcp"');
-    expect(html).toContain('Sign in and approve access');
     expect(html).toContain('href="/connect-agent"');
     expect(html).toContain('href="/domains"');
     expect(html).toContain('href="/security"');
     expect(html).not.toMatch(/<(form|input)\b/i);
-    expect(landingScript).not.toMatch(
+    expect(portfolioHomeScript).not.toMatch(
       /\b(fetch|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|innerHTML)\b/,
     );
   });
@@ -61,31 +63,24 @@ describe('hosted public landing', () => {
     expect((await render([20, null])).text).toBe('');
   });
 
-  it('renders the first slide and gates the buyer example', () => {
+  it('offers both views, a sample walkthrough and only configured catalog links', () => {
     const html = home(true, true, true);
-    expect(html).toContain('data-demo-controls hidden');
-    expect(html).toContain('data-demo-position>1 of 4');
-    expect(html).toContain(
-      'id="demo-renewals" data-demo-scene data-demo-label="Upcoming renewals" aria-label="Upcoming renewals example">',
-    );
-    for (const [id, label] of [
-      ['draft', 'Give a domain its own page'],
-      ['marketplaces', 'Before you share a listing'],
-      ['catalog', 'Find a domain to inquire about'],
-    ]) {
-      expect(html).toContain(
-        `id="demo-${id}" data-demo-scene data-demo-label="${label}" aria-label="${label} example" hidden inert`,
-      );
+    for (const view of ['owner', 'buyer']) {
+      expect(html).toContain(`aria-controls="${view}-panel"`);
+      expect(html).toContain(`id="${view}-panel"`);
     }
-    expect(html).toContain('Unsaved proposal');
-    expect(html).toContain('Sample portfolio');
+    expect(html).toContain('<dialog id="product-tour"');
     expect(html).toContain(
-      'href="https://scan.domains.domains/listing-check">inspect your public listing and for-sale DNS',
+      '<noscript><table><caption>After you publish</caption>',
     );
+    expect(html).toContain(
+      'role="group" aria-label="Choose a product example"',
+    );
+    expect(html).toContain('href="/connect-agent"');
     expect(html).not.toMatch(/bangkok\.vc|015\.io/i);
-    const withoutCatalog = home(true, true, false);
-    expect(withoutCatalog).toContain('data-demo-position>1 of 3');
-    expect(withoutCatalog).not.toContain('id="demo-catalog"');
+    expect(home(true, true, false)).not.toMatch(
+      /href="\/(?:connect-agent|help)"/,
+    );
   });
 
   it('cancels playback when switching examples and preserves the result with reduced motion', () => {
@@ -227,17 +222,20 @@ describe('hosted public landing', () => {
   });
 
   it('serves exact versioned JavaScript under the restrictive landing policy', async () => {
-    expect(landingScriptPath).toContain(
-      createHash('sha256').update(landingScript).digest('hex').slice(0, 12),
+    expect(portfolioHomeScriptPath).toContain(
+      createHash('sha256')
+        .update(portfolioHomeScript)
+        .digest('hex')
+        .slice(0, 12),
     );
     const script = await gateway.fetch(
-      new Request(production + landingScriptPath),
+      new Request(production + portfolioHomeScriptPath),
       {} as HostedEnv,
     );
     expect(script.status).toBe(200);
     expect(script.headers.get('Content-Type')).toContain('text/javascript');
     expect(script.headers.get('Cache-Control')).toContain('immutable');
-    expect(await script.text()).toBe(landingScript);
+    expect(await script.text()).toBe(portfolioHomeScript);
     const page = await gateway.fetch(new Request(production), {} as HostedEnv);
     const policy = page.headers.get('Content-Security-Policy');
     expect(page.headers.get('Cache-Control')).toBe('no-store, no-transform');
@@ -267,8 +265,8 @@ describe('hosted public landing', () => {
     expect(home(false, false)).toContain(
       'By invitation, as accounts become available.',
     );
-    expect(home(false, false)).not.toContain('Create free account');
-    expect(home(false, true)).toContain('Create free account');
+    expect(home(false, false)).not.toContain('Create your portfolio');
+    expect(home(false, true)).toContain('Create your portfolio');
     expect(accountForm('login')).not.toContain('.landing-intro');
     expect(accountForm('login')).not.toContain('Is your domain name');
   });

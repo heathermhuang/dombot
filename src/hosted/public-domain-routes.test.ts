@@ -888,8 +888,8 @@ describe('public agent catalog', () => {
     env.AGENT_CATALOG_ENABLED = 'true';
     const count = () => fetchGateway('/api/agent/published-count');
     const html = await (await fetchGateway('/')).text();
-    expect(html).toContain('13 supported registrars');
-    expect(html).toContain('catalog<span data-published-count>');
+    expect(html).toContain('id="supported-registrars"');
+    expect(html).not.toContain('data-published-count');
     expect(await (await count()).json()).toEqual({
       count: 0,
       nextCursor: null,
@@ -1125,7 +1125,7 @@ describe('public agent catalog', () => {
       '<' + apiPath + '>; rel="api-catalog"',
     );
     expect(await direct.text()).toContain(
-      '# Ask your AI about your domain portfolio.',
+      '# Manage your domains across registrars with AI.',
     );
 
     const browser = await fetchGateway('/', {

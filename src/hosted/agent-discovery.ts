@@ -1,4 +1,4 @@
-import { managedCountLabel } from './landing-counts';
+import { portfolioHeadline, portfolioLead } from './portfolio-home';
 import { registrarLogos } from './registrar-logos';
 import { a2aCardPath, catalogAgentCard } from './agent-a2a';
 import { agentConnectPath, agentOpenApiPath } from './agent-connect';
@@ -240,7 +240,6 @@ export function homepageMarkdown(
   registrationOpen: boolean,
   catalog: boolean,
   hasPortfolio: boolean,
-  managed: number | null = null,
 ) {
   const help = helpSearchAvailable(env, origin);
   return `${
@@ -253,24 +252,26 @@ agent:
 ---
 `
       : ''
-  }# Ask your AI about your domain portfolio.
+  }# ${portfolioHeadline}
 
-Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.
+${portfolioLead}
 
-- [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup) · ${registrarLogos.length} supported registrars${managedCountLabel(managed)}
-- [See an example](/#mcp)
+- [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup)
+- [Check AI readiness](https://scan.domains.domains/)
+- [Play the portfolio walkthrough](/#record)
 - [Sign in](/login)
-- [Open the live demo](https://demo.dombot.ai/)
-- [Set up your AI to read your own portfolio](/#readiness)
-- [Check a public listing](https://scan.domains.domains/listing-check)
 
-## From inventory to inquiry
+## Inside your private portfolio
 
-- Connect registrar accounts or import a CSV to build one inventory.
-- Review upcoming expiries, available renewal costs and auto-renew settings across registrars.
-- Prepare a description, choose a price or invite inquiries, then review and publish.
+Ask which domains expire soon and whether auto-renew is on. [Set up private AI access](/account/mcp).
 
-Can AI agents find your domains? [Check your domain’s AI readiness](https://scan.domains.domains/) or [inspect your public listing and for-sale DNS](https://scan.domains.domains/listing-check).
+## On your public seller page
+
+Choose the terms and contact route buyers can see. A for-sale TXT record can point agents to your published listing. [Check your listing and for-sale DNS](https://scan.domains.domains/listing-check).
+
+## Supported registrars
+
+${registrarLogos.map(({ label }) => label).join(', ')}. You can also import a CSV.
 
 MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.
 
