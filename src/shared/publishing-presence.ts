@@ -22,6 +22,7 @@ export interface DomainPresence {
     publishedRevision: string | null;
     actionable: boolean;
     suppression: string | null;
+    sourceTermsExpired?: boolean;
     mode: string | null;
     price: { amount: string; currency: string } | null;
     pendingChanges: boolean;

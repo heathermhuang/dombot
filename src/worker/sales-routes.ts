@@ -57,7 +57,11 @@ import { isOwnerSite } from '../shared/owner-site';
 
 type SalesEnv = {
   Bindings: Env;
-  Variables: { auth: AuthConfig; salesRecipientVerified?: boolean };
+  Variables: {
+    auth: AuthConfig;
+    salesRecipientVerified?: boolean;
+    dnsWriteApproved?: boolean;
+  };
 };
 const revision = z.string().uuid();
 // Inventory grants draft selection, never publication authority.
@@ -96,6 +100,7 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       if (proof?.sales?.purpose !== 'sales-owner')
         return c.json({ error: 'Sales owner admission required' }, 403);
       c.set('salesRecipientVerified', proof.sales.recipientVerified);
+      c.set('dnsWriteApproved', proof.sales.dnsWriteApproved === true);
     }
     if (c.req.method !== 'GET' && !sameOrigin(c.req.raw))
       return c.json({ error: 'Bad origin' }, 403);
@@ -381,6 +386,14 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
     ),
   );
   app.post('/listings/:id/for-sale-dns', async (c) => {
+    if (c.env.DOMBOT_AUTH === 'gateway' && !c.get('dnsWriteApproved'))
+      return c.json(
+        {
+          error: 'Confirm your identity before changing domain setup.',
+          reauth: '/account/reauth',
+        },
+        428,
+      );
     const { token } = z
       .object({
         token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),

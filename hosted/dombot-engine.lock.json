@@ -7,10 +7,10 @@
     "version": "2.2.2"
   },
   "archive": "vendor/domains-domains-dombot-engine-2.2.2-hosted.171.tgz",
-  "sourceSha256": "7c3029b6b273d4561025c11e6ff2c76de11523923cbde65a0f8c5793b2741802",
+  "sourceSha256": "033907186f03b3cbb8e390c387ba4077b2a208002b54620eeab290899b163a3b",
   "packageSha256": "4164398ae41fef72104c4199876d48eb25ba13389b1efca535626b44e8c19e6d",
   "typesSha256": "a747daef4e64240dc801e4678a74f142e9aa71a0bac0545a4bafdfdd375a181e",
-  "manifestSha256": "08b513a46d1c80b4f7af501f03d5f489e48e187717711d8ea21d34e2f5ac4052",
-  "sha256": "edfce115026fc9889331a8cc56c5cde07fd2349b6929cd1fc01bd961ceba9fb8",
-  "integrity": "sha512-oQBX/sY4/FFGbt/nHgyqNEmV10VEsS2oBNr3Ms9BiDUszD2qTaJYt/Tnx3fR1yo6wULA7YgUexncb1Vzw4VuUg=="
+  "manifestSha256": "2b725a9eb7451d826fcc3192c6f128e48d6e98f9a42f5ef65caa93fd65718151",
+  "sha256": "3a80cc1df64d02513ea5f82d1b64e198c3b108b35dfbf6f3eecc5c12569ca0b2",
+  "integrity": "sha512-KkjNabk6v31Th8iG4jkGAaXgk232jolrXBc/Zofra57xM5TUCuUGA+OXLY15qZM6vlfb9NQJuPiCEvkm+ymwkw=="
 }

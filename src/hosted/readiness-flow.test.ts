@@ -5,6 +5,8 @@ import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { qualifyPortfolioReadiness } from '../../scripts/readiness-browser-qualification.mjs';
 import { resolve } from 'node:path';
+import { checkGeneration, recordSale, startSaleSetup } from './readiness-store';
+import type { Observation } from './readiness-observation';
 import { tokenHash } from './crypto';
 import { recipientEmailHash } from './verified-recipient';
 import type { SalesListing } from '../shared/sales-api';
@@ -17,6 +19,7 @@ const secret = 'controlled-readiness-fixture-key-1234567890',
   pepper = 'synthetic-pepper'.repeat(4),
   token = 'd'.repeat(64);
 const records = new Map<string, string[]>();
+let holdMarket: (() => Promise<void>) | undefined;
 let marketStatus = 200,
   dnsOutage = false,
   includeAbout = false;
@@ -45,11 +48,13 @@ async function transport(request: Request) {
             : [],
     });
   }
-  if (url.hostname === 'www.afternic.com')
+  if (url.hostname === 'www.afternic.com') {
+    if (holdMarket) await holdMarket();
     return new Response('Domain listing', {
       status: marketStatus,
       headers: { 'Content-Type': 'text/html' },
     });
+  }
   if (
     url.hostname === 'scan.domains.domains' &&
     url.pathname === '/api/readiness/sitemap'
@@ -314,6 +319,18 @@ it('takes an imported private domain through review, public buyer handoff, resol
     json(base + '/sales/listings', { domains: [domain] }),
   );
   const editor = base + '/sales/listings/' + draft.draft.id;
+  await control.prepare('UPDATE sessions SET authenticated_at=0').run();
+  expect((await call(editor + '/for-sale-dns')).status).toBe(200);
+  expect(
+    (await json(editor + '/for-sale-dns', { token: 'a'.repeat(43) })).status,
+  ).toBe(428);
+  await control
+    .prepare('UPDATE sessions SET authenticated_at=?')
+    .bind(Date.now())
+    .run();
+  expect(
+    (await json(editor + '/for-sale-dns', { token: 'a'.repeat(43) })).status,
+  ).toBe(200);
   expect((await call('/api/agent/listings/' + domain, {}, false)).status).toBe(
     404,
   );
@@ -373,11 +390,15 @@ it('takes an imported private domain through review, public buyer handoff, resol
   records.set(dns.record.name, [dns.record.value]);
   const verified = await (await call(path + '?goal=sale')).text();
   expect(verified).toContain('Monitor for changes');
+  const generationFrom = (html: string) =>
+    html.match(/name="generation" value="([a-f0-9-]+)"/)![1];
+  const generation = generationFrom(verified);
   const fingerprint = verified.match(
     /name="fingerprint" value="([a-f0-9]+)"/,
   )![1];
   expect(
-    (await form('sale', 'monitor', { fingerprint, digest: 'on' })).status,
+    (await form('sale', 'monitor', { fingerprint, generation, digest: 'on' }))
+      .status,
   ).toBe(303);
   const tick = async () => {
     await control
@@ -451,7 +472,20 @@ it('takes an imported private domain through review, public buyer handoff, resol
   expect(milestones.results.map((x) => x.path)).toEqual(
     expect.arrayContaining(['sale', 'dns-manual']),
   );
-  expect((await form('sale', 'monitor', { fingerprint })).status).toBe(303);
+  expect(
+    (await form('sale', 'monitor', { fingerprint, generation })).status,
+  ).toBe(409);
+  const currentGeneration = generationFrom(
+    await (await call(path + '?goal=sale')).text(),
+  );
+  expect(
+    (
+      await form('sale', 'monitor', {
+        fingerprint,
+        generation: currentGeneration,
+      })
+    ).status,
+  ).toBe(303);
   const saved = await ok<SalesListing>(call(editor));
   const published = saved.published!,
     fixed = {
@@ -508,8 +542,40 @@ it('takes an imported private domain through review, public buyer handoff, resol
       .prepare('SELECT notice FROM readiness_monitors')
       .first('notice'),
   ).toBe('terms');
-  await setTerms(published);
-  await ok(json(editor + '/unpublish', { revision: saved.revision }));
+  await setTerms({ ...fixed, sourceValidUntil: Date.now() - 100 });
+  await tick();
+  await tick();
+  expect(
+    await control
+      .prepare('SELECT notice FROM readiness_monitors')
+      .first('notice'),
+  ).toBe('terms');
+  await setTerms(fixed);
+  let entered!: () => void, release!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  holdMarket = () => {
+    entered();
+    return paused;
+  };
+  const checking = call(path + '?goal=sale');
+  try {
+    await reached;
+    await ok(json(editor + '/unpublish', { revision: saved.revision }));
+  } finally {
+    release();
+    holdMarket = undefined;
+  }
+  expect((await checking).status).toBe(409);
+  expect(
+    await control
+      .prepare("SELECT COUNT(*) AS n FROM readiness_results WHERE goal='sale'")
+      .first('n'),
+  ).toBe(0);
   await tick();
   expect(
     await control
@@ -520,6 +586,61 @@ it('takes an imported private domain through review, public buyer handoff, resol
     404,
   );
 }, 90000);
+it('preserves an inconclusive first setup and excludes a portfolio already verified on entry', async () => {
+  const at = Date.now() - 10000;
+  for (const verifiedAtEntry of [false, true]) {
+    const w = crypto.randomUUID();
+    await control
+      .prepare("INSERT INTO workspaces(id,label) VALUES(?,'Cohort fixture')")
+      .bind(w)
+      .run();
+    const generation = await checkGeneration(control, [w, domain, 'sale']);
+    const entry = await startSaleSetup(control, w, at);
+    const obs: Observation = {
+      goal: 'sale',
+      checkedAt: at + 1000,
+      outcome: verifiedAtEntry ? 'verified' : 'unknown',
+      fingerprint: 'test',
+      routeType: 'broker-brief',
+      revision: null,
+      websiteCheck: null,
+      dnsState: null,
+    };
+    await recordSale(
+      { CONTROL_DB: control } as HostedEnv,
+      w,
+      domain,
+      obs,
+      null,
+      entry,
+      false,
+      generation!,
+    );
+    expect(await startSaleSetup(control, w, at + 2000)).toBeNull();
+    await recordSale(
+      { CONTROL_DB: control } as HostedEnv,
+      w,
+      domain,
+      { ...obs, outcome: 'verified', checkedAt: at + 3000 },
+      null,
+      null,
+      false,
+      generation!,
+    );
+    expect(
+      await control
+        .prepare(
+          'SELECT path,started_at,verified_at FROM readiness_milestones WHERE workspace_id=?',
+        )
+        .bind(w)
+        .first(),
+    ).toMatchObject({
+      path: verifiedAtEntry ? 'verified-before-start' : 'sale',
+      started_at: at,
+      verified_at: verifiedAtEntry ? null : at + 3000,
+    });
+  }
+});
 it('rechecks the recommended sitemap fix and respects an intentional crawler restriction', async () => {
   const path = '/account/readiness/' + domain + '?goal=website';
   const first = await (await form('website', 'start')).text();

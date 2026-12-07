@@ -13,14 +13,18 @@ import {
   messages,
   observeSale,
   observeWebsite,
+  suppressedSaleObservation,
   type Goal,
   type Outcome,
 } from './readiness-observation';
 import {
   domainPresence,
+  checkGeneration,
+  guardCheck,
   finish,
   noticeLabel,
   recordSale,
+  startSaleSetup,
   saveResult,
   start,
   type Monitor,
@@ -83,14 +87,17 @@ export function portfolioReadinessRoutes() {
     c.set('user', user);
     await next();
   });
-  app.onError((_err, c) =>
-    c.html(
-      page(
-        'Readiness temporarily unavailable',
-        '<h1>Could not complete the check</h1><p>Try again to get fresh public evidence.</p>',
-      ),
-      503,
-    ),
+  app.onError((err, c) =>
+    String(err).includes('readiness_check_current') ||
+    String(err.cause).includes('readiness_check_current')
+      ? c.text('The readiness result changed. Check again.', 409)
+      : c.html(
+          page(
+            'Readiness temporarily unavailable',
+            '<h1>Could not complete the check</h1><p>Try again to get fresh public evidence.</p>',
+          ),
+          503,
+        ),
   );
   app.post('/summaries', async (c) => {
     const names = z
@@ -192,12 +199,18 @@ export function portfolioReadinessRoutes() {
       key = [w, domain, g],
       url = root + '/' + domain + '?goal=' + g;
     if (op === 'stop') {
-      await db
-        .prepare(
-          'DELETE FROM readiness_monitors WHERE workspace_id=? AND domain=? AND goal=?',
-        )
-        .bind(...key)
-        .run();
+      await db.batch([
+        db
+          .prepare(
+            'DELETE FROM readiness_monitors WHERE workspace_id=? AND domain=? AND goal=?',
+          )
+          .bind(...key),
+        db
+          .prepare(
+            'DELETE FROM readiness_check_generations WHERE workspace_id=? AND domain=? AND goal=?',
+          )
+          .bind(...key),
+      ]);
       return c.redirect(url, 303);
     }
     if (
@@ -213,6 +226,9 @@ export function portfolioReadinessRoutes() {
       presence.sales.state === 'known' ? presence.sales.value : null;
     if (g === 'sale' && !sales)
       return c.text('Could not read the Sales state. Check again.', 503);
+    const generation = await checkGeneration(db, key);
+    if (!generation || (op === 'monitor' && form.generation !== generation))
+      return c.text('The readiness result changed. Check again.', 409);
     const monitor = await db
       .prepare(
         'SELECT * FROM readiness_monitors WHERE workspace_id=? AND domain=? AND goal=?',
@@ -227,8 +243,16 @@ export function portfolioReadinessRoutes() {
     const at = Date.now();
     let observation;
     if (g === 'sale') {
+      const entryStartedAt =
+        op === 'start' ? await startSaleSetup(db, w, at) : null;
       const sale = await observeSale(c.env, w, domain, fetch, user.id);
-      observation = sale.result;
+      observation =
+        !sale.listing && sales?.publishedRevision && !sales.actionable
+          ? suppressedSaleObservation(
+              sales.publishedRevision,
+              !!sales.sourceTermsExpired,
+            )
+          : sale.result;
       if (
         sale.listing &&
         (sales?.publishedRevision !== sale.listing.revision ||
@@ -241,8 +265,9 @@ export function portfolioReadinessRoutes() {
         domain,
         observation,
         sales?.draftRevision ?? null,
-        op === 'start',
+        entryStartedAt,
         sale.matches,
+        generation,
       );
       const next = observation.outcome;
       const dnsPage = editor + '/setup?view=for-sale';
@@ -271,7 +296,7 @@ export function portfolioReadinessRoutes() {
         );
       else if (next === 'verified')
         body += link(sale.listing!.urls.listing, 'Open public seller page');
-      body += `<details${c.req.query('preview') === '1' ? ' open' : ''}><summary>Preview as a buyer’s assistant</summary>${salePreview(sale)}</details>`;
+      body += `<details${c.req.query('preview') === '1' ? ' open' : ''}><summary>Preview as a buyer’s assistant</summary>${!sale.listing && sales?.publishedRevision ? '<p>The last publication is currently unavailable to anonymous buyers.</p>' : salePreview(sale)}</details>`;
       if (sale.dns) {
         body += `<p>Public TXT · ${e('_for-sale.' + domain)} · ${e(observation.dnsState ?? 'unknown')} · ${e(sale.dns.checkedAt)}</p>`;
         if (next === 'dns-conflict')
@@ -298,7 +323,10 @@ export function portfolioReadinessRoutes() {
         pref?.sitemap_urls,
       );
       observation = web.result;
-      const work = [saveResult(db, w, domain, observation, null)];
+      const work = [
+        guardCheck(db, key, generation),
+        saveResult(db, w, domain, observation, null),
+      ];
       work.push(
         db
           .prepare(
@@ -386,22 +414,24 @@ export function portfolioReadinessRoutes() {
           'The public evidence changed. Review it before enabling monitoring.',
           409,
         );
-      await db
-        .prepare(
-          `INSERT INTO readiness_monitors(workspace_id,domain,goal,revision,baseline,next_check_at,generation,digest,keep_restriction) VALUES(?,?,?,?,?,?,?,?,?)
+      await db.batch([
+        guardCheck(db, key, generation),
+        db
+          .prepare(
+            `INSERT INTO readiness_monitors(workspace_id,domain,goal,revision,baseline,next_check_at,generation,digest,keep_restriction) VALUES(?,?,?,?,?,?,?,?,?)
     ON CONFLICT(workspace_id,domain,goal) DO UPDATE SET revision=excluded.revision,baseline=excluded.baseline,next_check_at=excluded.next_check_at,generation=excluded.generation,
     digest=excluded.digest,keep_restriction=excluded.keep_restriction,candidate=NULL,failures=0,notice=NULL`,
-        )
-        .bind(
-          ...key,
-          r.revision,
-          r.fingerprint,
-          at + 86400000,
-          crypto.randomUUID(),
-          Number(form.digest === 'on'),
-          Number(policy),
-        )
-        .run();
+          )
+          .bind(
+            ...key,
+            r.revision,
+            r.fingerprint,
+            at + 86400000,
+            crypto.randomUUID(),
+            Number(form.digest === 'on'),
+            Number(policy),
+          ),
+      ]);
       return c.redirect(url, 303);
     }
     body +=
@@ -428,7 +458,7 @@ export function portfolioReadinessRoutes() {
         'monitor',
         monitor ? 'Accept current result' : 'Monitor for changes',
         '<label><input type="checkbox" name="digest"> Include changes in my portfolio digest</label>',
-        hidden('fingerprint', r.fingerprint),
+        hidden('fingerprint', r.fingerprint) + hidden('generation', generation),
       );
     return pageFor(
       body + '<p>' + link(root + '/' + domain, 'Choose another goal') + '</p>',

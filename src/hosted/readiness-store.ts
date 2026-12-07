@@ -10,6 +10,7 @@ import {
   messages,
   observeSale,
   observeWebsite,
+  suppressedSaleObservation,
   type Goal,
   type Observation,
   type Outcome,
@@ -63,6 +64,30 @@ export interface Monitor {
   next_check_at: number;
   keep_restriction: number;
   sitemap_urls: string | null;
+}
+// Withdrawal, control loss, and opt-out revoke the generation while public probes run.
+export async function checkGeneration(db: D1Database, key: string[]) {
+  await db
+    .prepare(
+      'INSERT INTO readiness_check_generations(workspace_id,domain,goal,generation) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
+    )
+    .bind(...key, crypto.randomUUID())
+    .run();
+  return db
+    .prepare(
+      'SELECT generation FROM readiness_check_generations WHERE workspace_id=? AND domain=? AND goal=?',
+    )
+    .bind(...key)
+    .first<string>('generation');
+}
+export function guardCheck(db: D1Database, key: string[], generation: string) {
+  return db
+    .prepare(
+      `INSERT INTO readiness_check_generations(workspace_id,domain,goal,generation,current_check)
+ SELECT ?1,?2,?3,?4,EXISTS(SELECT 1 FROM readiness_check_generations WHERE workspace_id=?1 AND domain=?2 AND goal=?3 AND generation=?4)
+ ON CONFLICT(workspace_id,domain,goal) DO NOTHING`,
+    )
+    .bind(...key, generation);
 }
 export function saveResult(
   db: D1Database,
@@ -120,34 +145,52 @@ export function finish(
     )
     .bind(r.checkedAt, r.routeType, w, d, path, r.checkedAt);
 }
+function saleEntry(
+  db: D1Database,
+  w: string,
+  path: 'sale' | 'verified-before-start',
+  at: number,
+) {
+  return db
+    .prepare(
+      `INSERT INTO readiness_milestones(workspace_id,domain,path,started_at)
+ SELECT ?1,'',?2,?3 WHERE NOT EXISTS(SELECT 1 FROM readiness_milestones WHERE workspace_id=?1 AND domain='' AND path IN ('sale','verified-before-start'))`,
+    )
+    .bind(w, path, at);
+}
+export async function startSaleSetup(db: D1Database, w: string, at: number) {
+  const result = await saleEntry(db, w, 'sale', at).run();
+  return result.meta.changes ? at : null;
+}
 export async function recordSale(
   env: HostedEnv,
   w: string,
   d: string,
   r: Observation,
   draft: string | null,
-  entry: boolean,
+  entryStartedAt: number | null,
   matched: boolean,
+  generation: string,
 ) {
   const db = env.CONTROL_DB,
-    work = [saveResult(db, w, d, r, draft)];
-  if ((entry || handoffVerified(r.outcome)) && r.outcome !== 'unknown') {
-    // A verified portfolio at entry is permanently excluded from the start cohort.
+    work = [
+      guardCheck(db, [w, d, 'sale'], generation),
+      saveResult(db, w, d, r, draft),
+    ];
+  if (handoffVerified(r.outcome)) {
+    if (entryStartedAt !== null)
+      work.push(
+        db
+          .prepare(
+            "UPDATE readiness_milestones SET path='verified-before-start' WHERE workspace_id=? AND domain='' AND path='sale' AND started_at=? AND verified_at IS NULL",
+          )
+          .bind(w, entryStartedAt),
+      );
     work.push(
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO readiness_milestones(workspace_id,domain,path,started_at)
-   SELECT ?, '', ?, ? WHERE NOT EXISTS(SELECT 1 FROM readiness_milestones WHERE workspace_id=? AND domain='' AND path IN ('sale','verified-before-start'))`,
-        )
-        .bind(
-          w,
-          handoffVerified(r.outcome) ? 'verified-before-start' : 'sale',
-          r.checkedAt,
-          w,
-        ),
+      saleEntry(db, w, 'verified-before-start', r.checkedAt),
+      finish(db, w, '', 'sale', r),
     );
   }
-  if (handoffVerified(r.outcome)) work.push(finish(db, w, '', 'sale', r));
   if (matched)
     for (const path of ['dns-manual', 'dns-cloudflare', 'dns-dynadot'])
       work.push(finish(db, w, d, path, r));
@@ -176,7 +219,7 @@ export async function refreshReadinessMonitors(env: HostedEnv) {
   // resolver and website checks share the same bound, including retries.
   const due = await db
     .prepare(
-      `SELECT m.*,u.id AS owner,r.sitemap_urls FROM readiness_monitors m JOIN readiness_results r USING(workspace_id,domain,goal)
+      `SELECT m.*,u.id AS owner,r.sitemap_urls FROM readiness_monitors m LEFT JOIN readiness_results r USING(workspace_id,domain,goal)
  JOIN workspaces w ON w.id=m.workspace_id AND w.enabled=1
  JOIN users u ON u.workspace_id=w.id
  WHERE next_check_at<=? AND NOT EXISTS(SELECT 1 FROM closure_requests c WHERE c.workspace_id=w.id)
@@ -211,7 +254,10 @@ export async function refreshReadinessMonitors(env: HostedEnv) {
         !presence ||
         (m.goal === 'sale' &&
           (presence.sales.state !== 'known' ||
-            !presence.sales.value.actionable))
+            !presence.sales.value.publishedRevision ||
+            ['paused', 'sold', 'control-lost'].includes(
+              presence.sales.value.suppression ?? '',
+            )))
       ) {
         await db
           .prepare(
@@ -227,25 +273,32 @@ export async function refreshReadinessMonitors(env: HostedEnv) {
           : null;
       await admit('public-resolver');
       result =
-        m.goal === 'sale'
-          ? (
-              await observeSale(
-                env,
-                m.workspace_id,
-                m.domain,
-                fetch,
-                undefined,
-                admit,
-              )
-            ).result
-          : (
-              await observeWebsite(
-                m.domain,
-                !!m.keep_restriction,
-                fetch,
-                m.sitemap_urls,
-              )
-            ).result;
+        m.goal === 'sale' &&
+        presence.sales.state === 'known' &&
+        !presence.sales.value.actionable
+          ? suppressedSaleObservation(
+              presence.sales.value.publishedRevision!,
+              !!presence.sales.value.sourceTermsExpired,
+            )
+          : m.goal === 'sale'
+            ? (
+                await observeSale(
+                  env,
+                  m.workspace_id,
+                  m.domain,
+                  fetch,
+                  undefined,
+                  admit,
+                )
+              ).result
+            : (
+                await observeWebsite(
+                  m.domain,
+                  !!m.keep_restriction,
+                  fetch,
+                  m.sitemap_urls,
+                )
+              ).result;
     } catch (error) {
       if (error instanceof ReadinessBudgetExhausted) continue;
       /* A failed source must be confirmed on a subsequent run. */
@@ -328,8 +381,15 @@ export async function invalidateReadinessListing(
   if (!(await hasSqliteTable(db, 'readiness_results'))) return;
   const condition =
     " WHERE workspace_id=?1 AND goal='sale' AND domain IN(SELECT domain FROM public_domain_routes WHERE workspace_id=?1 AND listing_id=?2)";
-  await db.batch([
+  const deletes = [
     db.prepare('DELETE FROM readiness_results' + condition).bind(w, listing),
     db.prepare('DELETE FROM readiness_monitors' + condition).bind(w, listing),
-  ]);
+  ];
+  if (await hasSqliteTable(db, 'readiness_check_generations'))
+    deletes.push(
+      db
+        .prepare('DELETE FROM readiness_check_generations' + condition)
+        .bind(w, listing),
+    );
+  await db.batch(deletes);
 }

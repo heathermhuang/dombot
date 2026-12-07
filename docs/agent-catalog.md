@@ -77,7 +77,7 @@ To run against isolated Summit staging, invoke `node scripts/referral-browser-qu
 
 ## Portfolio readiness rollout
 
-Install control migration `0039_portfolio_readiness.sql` and tenant migration
+Install control migrations `0039_portfolio_readiness.sql` and `0040_readiness_check_generations.sql`, then tenant migration
 `0019_for_sale_dns_attempts.sql` before the compatible gateway and engine.
 Portfolio rows batch private summaries. Opening a goal refreshes that domain.
 The buyer preview reads the public catalog and opens the anonymous buyer route.
@@ -85,6 +85,8 @@ It checks the published revision and the inquiry form, or follows the reviewed
 provider link without forwarding owner credentials. DNS readback is independent.
 
 Leave `READINESS_MONITORING_ENABLED` unset for the read-only rollout. Enable it on the gateway when the owner flows, cached observations and digest have passed qualification. Turning it off pauses scheduling and new enrollments while retaining owner opt-out.
+
+Native sale TXT appends require a fresh owner session. Public DNS reads and manual setup use the ordinary owner session.
 
 Start with both provider bindings empty. Qualify each deployed adapter on an
 explicitly authorized test domain, checking the exact preview, one append,

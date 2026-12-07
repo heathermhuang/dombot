@@ -214,6 +214,11 @@ export async function publishingPresence(
               row?.availability === 'available' &&
               row.control_expires_at > Date.now() &&
               (p.sourceValidUntil == null || p.sourceValidUntil > Date.now()),
+            sourceTermsExpired:
+              !!p &&
+              (row?.availability === 'source-stale' ||
+                (p.sourceValidUntil != null &&
+                  p.sourceValidUntil <= Date.now())),
             suppression: p
               ? row?.availability !== 'available'
                 ? row!.availability

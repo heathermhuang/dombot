@@ -241,6 +241,22 @@ export async function observeSale(
     matches,
   };
 }
+export function suppressedSaleObservation(
+  revision: string,
+  termsExpired: boolean,
+): Observation {
+  const outcome = termsExpired ? 'terms' : 'unknown';
+  return {
+    goal: 'sale',
+    outcome,
+    revision,
+    checkedAt: Date.now(),
+    routeType: null,
+    dnsState: null,
+    websiteCheck: null,
+    fingerprint: revision + ':' + outcome,
+  };
+}
 export async function observeWebsite(
   domain: string,
   keepRestriction: boolean,

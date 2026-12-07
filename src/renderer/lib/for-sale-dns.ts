@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SaleDnsStatus } from '../../shared/for-sale-dns';
 import { salesRequest } from './sales-client';
 
-type Result = { status?: SaleDnsStatus; error?: string };
+type Result = { status?: SaleDnsStatus; error?: string; reauth?: boolean };
 const retryDelays = [5_000, 10_000, 20_000, 30_000];
 
 export function useForSaleDns(listingId: string) {
@@ -68,6 +68,18 @@ export function useForSaleDns(listingId: string) {
       if (seq === sequence.current) setResult({ status });
     } catch (error) {
       if (seq === sequence.current) {
+        if (
+          error &&
+          typeof error === 'object' &&
+          'reauth' in error &&
+          error.reauth === '/account/reauth'
+        ) {
+          setResult({
+            error: 'Confirm your identity, then review the DNS change again.',
+            reauth: true,
+          });
+          return;
+        }
         const stale =
           error &&
           typeof error === 'object' &&

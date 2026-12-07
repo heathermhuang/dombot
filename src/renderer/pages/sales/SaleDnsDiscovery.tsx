@@ -23,7 +23,7 @@ export function SaleDnsDiscovery({
   listingId: string;
   listing?: SalesListing;
 }) {
-  const { status, checking, adding, error, add, refresh } =
+  const { status, checking, adding, error, reauth, add, refresh } =
     useForSaleDns(listingId);
   const plan = status?.plan;
   const manual =
@@ -64,7 +64,26 @@ export function SaleDnsDiscovery({
               ? saleDnsStatusText[status.state]
               : null}
       </p>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">
+          {error}{' '}
+          {reauth && (
+            <a
+              href={
+                '/account/reauth?next=' +
+                encodeURIComponent(
+                  hostPath('/') +
+                    '#/sales/listings/' +
+                    listingId +
+                    '/setup?view=for-sale',
+                )
+              }
+            >
+              Confirm identity
+            </a>
+          )}
+        </p>
+      )}
       {status?.observedLinks?.length && status.state === 'conflict' ? (
         <p>
           Expected {status.record?.url}. Observed{' '}
