@@ -73,3 +73,30 @@ The pilot can run independently of checkout. Before enabling a real partner, tes
 Install `playwright-core` in a temporary tool directory and set `DOMBOT_UI_QA_TOOLS` to its absolute path. Use `DOMBOT_UI_QA_CHROME` if Chrome is installed outside the default macOS path. Run `npx vitest run src/hosted/public-domain-routes.test.ts` for Chrome desktop and mobile against disposable Miniflare data and captured verification mail.
 
 To run against isolated Summit staging, invoke `node scripts/referral-browser-qualification.mjs PRIVATE_FIXTURE_DRIVER EVIDENCE_JSON`. The private driver allocates one `referral-qa-<8 hex>.example` fixture, signs in the controlled seller, finds the verification email in the controlled buyer inbox, and checks the listing-wide case and referral counts. It must republish the planned price, withdraw through the scoped fixture, and independently confirm cleanup in `finally`, including if preparation fails. Set `DOMBOT_UI_QA_HEADFUL=1` to open the staging security check in a visible Chrome window. The driver and output stay private. Browser, feed, consent, replay and conversation checks are shared with the local run.
+
+
+## Portfolio readiness rollout
+
+Install control migration `0039_portfolio_readiness.sql` and tenant migration
+`0019_for_sale_dns_attempts.sql` before the compatible gateway and engine.
+Portfolio rows batch private summaries. Opening a goal refreshes that domain.
+The buyer preview reads the public catalog and opens the anonymous buyer route.
+It checks the published revision and the inquiry form, or follows the reviewed
+provider link without forwarding owner credentials. DNS readback is independent.
+
+Leave `READINESS_MONITORING_ENABLED` unset for the read-only rollout. Enable it on the gateway when the owner flows, cached observations and digest have passed qualification. Turning it off pauses scheduling and new enrollments while retaining owner opt-out.
+
+Start with both provider bindings empty. Qualify each deployed adapter on an
+explicitly authorized test domain, checking the exact preview, one append,
+preservation of existing records, public readback and a second click. Retain
+uncertain attempts on rollback. Disable the affected tenant/provider binding
+to return to manual setup.
+
+Control views `readiness_handoff_metrics` and `readiness_fix_metrics` report
+technical completion. Handoff cohorts mature seven days after setup starts.
+The median covers completions in that window. A portfolio already observed
+as verified at entry is excluded. DNS setup is grouped by manual, Cloudflare
+and Dynadot paths. Website completion requires a fresh passing observation
+for the check the owner started. The portfolio digest groups persistent
+changes for owners who selected it. Buyer inquiries retain the existing
+confirmation, identity and delivery flow.

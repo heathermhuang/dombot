@@ -7,8 +7,7 @@ import {
 import { DropdownMenuItem } from '../ui/dropdown-menu';
 
 export function SaleDnsMenuItems({ listingId }: { listingId: string }) {
-  const { status, checking, adding, error, add, refresh } =
-    useForSaleDns(listingId);
+  const { status, checking, adding, error, refresh } = useForSaleDns(listingId);
   const plan = status?.plan;
   if (checking || adding)
     return (
@@ -18,13 +17,10 @@ export function SaleDnsMenuItems({ listingId }: { listingId: string }) {
     );
   if (plan)
     return (
-      <DropdownMenuItem
-        onSelect={(event) => {
-          event.preventDefault();
-          void add();
-        }}
-      >
-        Add for-sale DNS record via {saleDnsProviderName[plan.provider]}
+      <DropdownMenuItem asChild>
+        <Link to={`/sales/listings/${listingId}/setup?view=for-sale`}>
+          Review DNS change via {saleDnsProviderName[plan.provider]}
+        </Link>
       </DropdownMenuItem>
     );
   if (error || status?.state === 'pending' || status?.state === 'unavailable')

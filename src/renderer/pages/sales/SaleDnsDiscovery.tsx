@@ -49,9 +49,21 @@ export function SaleDnsDiscovery({
               : null}
       </p>
       {error && <p role="alert">{error}</p>}
+      {status?.observedLinks?.length && status.state === 'conflict' ? (
+        <p>
+          Expected {status.record?.url}. Observed{' '}
+          {status.observedLinks.join(', ')}.
+        </p>
+      ) : null}
       {status?.state === 'conflict' && (
         <p>
           Keep the existing record unless you intend to change where buyers go.
+        </p>
+      )}
+      {plan && status?.record && (
+        <p>
+          Append one TXT record at <code>{status.record.name}</code> with value{' '}
+          <code>{status.record.value}</code>.
         </p>
       )}
       <div className="sales-toolbar">

@@ -32,6 +32,13 @@ export function ForSaleDnsRecord({
       setCopyStatus('Reload this page before copying the record.');
       return;
     }
+    if (hostedVerification && (field === 'value' || field === 'instructions'))
+      void fetch(
+        '/account/readiness/' +
+          encodeURIComponent(current.domain) +
+          '/dns-start',
+        { method: 'POST', credentials: 'same-origin' },
+      ).catch(() => {});
     const label = {
       host: 'Short name',
       name: 'Full name',

@@ -58,6 +58,23 @@ export function saleDnsRecord(listing: RecordListing, publicOrigin: string) {
 export type ForSaleDnsRecordData = NonNullable<
   ReturnType<typeof saleDnsRecord>
 >;
+export type SaleContact = { kind: 'website' | 'email' | 'phone'; uri: string };
+export type AskingPrice = { currency: string; amount: string };
+export type SaleSignal = {
+  domain: string;
+  status: 'published' | 'absent' | 'invalid' | 'unavailable';
+  contacts: SaleContact[];
+  prices: AskingPrice[];
+  checkedAt: string;
+  dns: {
+    name: string;
+    dnssecAuthenticated: boolean | null;
+    ttl: number | null;
+    records: string[];
+    ignoredContent: boolean;
+  };
+};
+
 export type SaleDnsStatus = {
   state:
     | 'ineligible'
@@ -69,6 +86,11 @@ export type SaleDnsStatus = {
     | 'pending'
     | 'review';
   record: ForSaleDnsRecordData | null;
+  evidence?: Pick<
+    SaleSignal,
+    'domain' | 'status' | 'contacts' | 'prices' | 'checkedAt'
+  >;
+  attemptedProvider?: 'cloudflare' | 'dynadot';
   observedLinks?: string[];
   checkedAt?: string;
   plan?: { provider: 'cloudflare' | 'dynadot'; token: string };

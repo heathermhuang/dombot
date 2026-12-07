@@ -85,6 +85,13 @@ export class ForSaleDns {
               : 'missing',
       record,
       checkedAt: signal.checkedAt,
+      evidence: {
+        domain: signal.domain,
+        status: signal.status,
+        contacts: signal.contacts,
+        prices: signal.prices,
+        checkedAt: signal.checkedAt,
+      },
       observedLinks: signal.contacts
         .filter((contact) => contact.kind === 'website')
         .map((contact) => contact.uri),
@@ -308,12 +315,18 @@ export class ForSaleDns {
         return { ...status, state: 'review', plan: undefined };
       }
       await this.setAttempt(id, attemptId, 'uncertain');
-      return { ...status, state: 'pending', plan: undefined };
+      return {
+        ...status,
+        state: 'pending',
+        attemptedProvider: snapshot.provider,
+        plan: undefined,
+      };
     }
 
     // Provider acknowledgement alone is never a public DNS success state.
     await this.setAttempt(id, attemptId, 'accepted');
     const after = await this.publicStatus(record);
+    after.attemptedProvider = snapshot.provider;
     if (after.state === 'verified' || after.state === 'multiple')
       await this.setAttempt(id, attemptId, 'observed');
     return after.state === 'missing' || after.state === 'unavailable'

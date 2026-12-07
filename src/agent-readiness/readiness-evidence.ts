@@ -217,6 +217,23 @@ export function contentEvidence(
     title: 'Public content',
     observations: [
       {
+        label: 'HTML text excerpt',
+        value: html
+          ? plain(
+              html
+                .replace(/<!--[\s\S]*?-->/g, ' ')
+                .replace(
+                  /<(head|script|style|template|noscript|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+                  ' ',
+                )
+                .replace(/<[^>]+>/g, ' '),
+            ) || 'No text found'
+          : htmlUnavailable,
+      },
+      ...(markdownServed && markdown.page
+        ? [{ label: 'Markdown text excerpt', value: plain(markdown.page.text) }]
+        : []),
+      {
         label: 'Page title',
         value:
           html !== null

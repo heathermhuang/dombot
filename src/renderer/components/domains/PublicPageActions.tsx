@@ -1,14 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Ellipsis, Plus } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import type {
-  DomainPresence,
-  PresencePage,
-} from '../../../shared/publishing-presence';
+import type { DomainPresence } from '../../../shared/publishing-presence';
 import { publicDomainPath } from '../../../shared/public-publishing-links';
-import { publicationRequest } from '../../lib/publication-client';
+import { readPortfolioRow } from '../../lib/portfolio-readiness';
 import { salesRequest } from '../../lib/sales-client';
-import { hostPath } from '../../lib/platform';
+import { hostPath, webAuthMode } from '../../lib/platform';
 import { Button } from '../ui/button';
 import { SaleDnsMenuItems } from './SaleDnsMenuItems';
 import {
@@ -22,18 +19,23 @@ import {
 export function PublicPageActions({ domain }: { domain: string }) {
   const [presence, setPresence] = useState<DomainPresence | null>(null),
     [error, setError] = useState(''),
+    [summary, setSummary] =
+      useState<Awaited<ReturnType<typeof readPortfolioRow>>['summary']>(),
     [busy, setBusy] = useState(false),
     [pageMenuOpen, setPageMenuOpen] = useState(false);
   const navigate = useNavigate();
   useEffect(() => {
     const abort = new AbortController();
-    void publicationRequest<PresencePage>(
-      `/presence?names=${encodeURIComponent(JSON.stringify([domain]))}`,
-      'GET',
-      undefined,
-      abort.signal,
-    )
-      .then((page) => setPresence(page.items[0] ?? null))
+    setPresence(null);
+    setSummary(undefined);
+    setError('');
+    void readPortfolioRow(domain)
+      .then((row) => {
+        if (!abort.signal.aborted) {
+          setPresence(row.presence);
+          setSummary(row.summary);
+        }
+      })
       .catch((e) => {
         if (!abort.signal.aborted) setError(e.message);
       });
@@ -52,6 +54,18 @@ export function PublicPageActions({ domain }: { domain: string }) {
             ? 'Needs review'
             : 'Published';
 
+  const readiness =
+    webAuthMode() === 'gateway' ? (
+      <a
+        href={
+          '/account/readiness/' +
+          encodeURIComponent(domain) +
+          (summary ? '?goal=' + summary.goal : '')
+        }
+      >
+        Agent readiness
+      </a>
+    ) : null;
   function preparePage() {
     setError('');
     setBusy(true);
@@ -96,6 +110,9 @@ export function PublicPageActions({ domain }: { domain: string }) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {readiness && (
+                <DropdownMenuItem asChild>{readiness}</DropdownMenuItem>
+              )}
               <DropdownMenuItem asChild>
                 <Link to={`/sales/listings/${sale.id}`}>Edit public page</Link>
               </DropdownMenuItem>
@@ -143,6 +160,15 @@ export function PublicPageActions({ domain }: { domain: string }) {
           </Button>
         ) : null}
       </div>
+      {readiness && !sale?.id && readiness}
+      {summary && (
+        <p className="max-w-48 whitespace-normal">
+          {summary.label} ·{' '}
+          <time dateTime={new Date(summary.checked_at).toISOString()}>
+            {new Date(summary.checked_at).toLocaleString()}
+          </time>
+        </p>
+      )}
       {error && (
         <p className="mt-1 max-w-32 whitespace-normal break-words" role="alert">
           {error}

@@ -19,7 +19,7 @@ import {
   useSalesAction,
   useSalesData,
 } from '../../lib/sales-client';
-import { hostPath } from '../../lib/platform';
+import { hostPath, webAuthMode } from '../../lib/platform';
 import { SalesShell, SalesFeedback, Field, listingState } from './shared';
 import { SaleDnsDiscovery } from './SaleDnsDiscovery';
 
@@ -192,6 +192,18 @@ function ListingEditorView() {
           </p>
         </div>
         <div className="sales-toolbar">
+          {draft && webAuthMode() === 'gateway' && (
+            <a
+              className="link"
+              href={
+                '/account/readiness/' +
+                encodeURIComponent(draft.domain) +
+                '?goal=sale&preview=1'
+              }
+            >
+              Preview as a buyer’s assistant
+            </a>
+          )}
           <button
             disabled={!draft || action.busy}
             onClick={() =>

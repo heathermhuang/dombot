@@ -20,6 +20,7 @@ import {
   saleSetupScript,
   saleSetupScriptPath,
 } from './agent-ready-setup';
+import { hasSqliteTable } from '../shared/sqlite-schema';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { Accounts } from './accounts';
@@ -52,7 +53,7 @@ async function verifyPublicSitemap(
       {
         method: 'POST',
         body: new URLSearchParams({ site, urls }),
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -153,6 +154,36 @@ export function setupReminderRoutes() {
           429,
         );
       const verification = await verifyPublicSitemap(site, urls, expected);
+      // Carry the owner's selected URLs into subsequent portfolio scans.
+      if (await hasSqliteTable(c.env.CONTROL_DB, 'readiness_results')) {
+        const db = c.env.CONTROL_DB,
+          w = user.workspace_id,
+          now = Date.now();
+        const saved = await db
+          .prepare(
+            "UPDATE readiness_results SET sitemap_urls=? WHERE workspace_id=? AND domain=? AND goal='website'",
+          )
+          .bind(expected.join('\n'), w, domain)
+          .run();
+        if (
+          saved.meta.changes &&
+          ['missing', 'incomplete', 'invalid'].includes(verification.status)
+        ) {
+          await db
+            .prepare(
+              "INSERT OR IGNORE INTO readiness_milestones(workspace_id,domain,path,started_at) VALUES(?,?,'website-discovery',?)",
+            )
+            .bind(w, domain, now)
+            .run();
+        } else if (saved.meta.changes && verification.status === 'verified') {
+          await db
+            .prepare(
+              "UPDATE readiness_milestones SET verified_at=? WHERE workspace_id=? AND domain=? AND path='website-discovery' AND verified_at IS NULL",
+            )
+            .bind(now, w, domain)
+            .run();
+        }
+      }
       return c.html(
         agentReadySetupPage(user.workspace_id, domain, 'discovery', {
           managed,

@@ -1,3 +1,9 @@
+import {
+  invalidateReadinessListing,
+  refreshReadinessMonitors,
+  trackDnsResponse,
+} from './readiness-store';
+import { portfolioReadinessRoutes } from './readiness-routes';
 import { parseAgentReadySetup } from '../agent-readiness/setup-link';
 import { readSessionCookie, sessionCookie } from './account-session';
 import { offMarketIntake } from './off-market-intake';
@@ -1634,6 +1640,7 @@ app.get('/account/mcp', async (c) => {
   );
 });
 app.route('/', setupReminderRoutes());
+app.route('/account/readiness', portfolioReadinessRoutes());
 
 app.get('/session', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
@@ -2551,6 +2558,23 @@ app.all('/w/:workspace/*', async (c) => {
       /* No execution context in route fixtures. */
     }
   }
+  if (
+    owner &&
+    response.ok &&
+    /^\/sales\/listings\/[a-f0-9-]{36}\/for-sale-dns$/.test(path)
+  )
+    await trackDnsResponse(c.env, id, response.clone()).catch(() =>
+      console.warn('Readiness DNS measurement unavailable'),
+    );
+  const withdrawn =
+    owner &&
+    response.ok &&
+    c.req.method === 'POST' &&
+    /^\/sales\/listings\/([a-f0-9-]{36})\/unpublish$/.exec(path);
+  if (withdrawn && agentCatalogEnabled(c.env))
+    await invalidateReadinessListing(c.env, id, withdrawn[1]).catch(() =>
+      console.warn('Readiness invalidation unavailable'),
+    );
   const resultHeaders = new Headers(response.headers);
   if (
     c.req.method === 'POST' &&
@@ -2639,6 +2663,8 @@ export default {
       drainLanderConnections,
       continueRenewalPricing,
       refreshAgentCatalog,
+      invalidateReadinessListing,
+      refreshReadinessMonitors,
     ]) {
       try {
         await task(env);
