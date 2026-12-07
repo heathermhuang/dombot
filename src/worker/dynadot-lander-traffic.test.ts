@@ -78,7 +78,16 @@ describe('Dynadot lander traffic', () => {
         {
           fieldName: 'pagePath',
           inListFilter: {
-            values: ['/a.example', '/a.example/', '/b.example', '/b.example/'],
+            values: [
+              '/a.example',
+              '/a.example/',
+              '/forsale/a.example',
+              '/forsale/a.example/',
+              '/b.example',
+              '/b.example/',
+              '/forsale/b.example',
+              '/forsale/b.example/',
+            ],
             caseSensitive: true,
           },
         },
@@ -88,7 +97,7 @@ describe('Dynadot lander traffic', () => {
         rows: [
           row('20261206', '/a.example', '2'),
           row('20261207', '/a.example/', '3'),
-          row('20261206', '/b.example', '4'),
+          row('20261206', '/forsale/b.example', '4'),
         ],
       });
     });
@@ -124,7 +133,7 @@ describe('Dynadot lander traffic', () => {
 
   it.each([
     { rowCount: 2, rows: [row('20261206', '/a.example', '2')] },
-    { rowCount: 1, rows: [row('20261206', '/b.example', '2')] },
+    { rowCount: 1, rows: [row('20261206', '/forsale/b.example', '2')] },
     { rowCount: 0, metadata: { subjectToThresholding: true } },
   ])('rejects incomplete or out-of-scope data', async (reply) => {
     const checked = vi

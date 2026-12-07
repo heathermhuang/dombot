@@ -7,7 +7,8 @@ import type { DynadotLanderTraffic } from '../shared/markets';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const LANDER_HOST = 'forsale.dynadot.com';
 const READ_SCOPE = 'https://www.googleapis.com/auth/analytics.readonly';
-const REPORT_LIMIT = 365 * 100 * 2;
+const LANDER_PATH_PREFIXES = ['/', '/forsale/'];
+const REPORT_LIMIT = 365 * 100 * LANDER_PATH_PREFIXES.length * 2;
 const configSchema = z.object({
   propertyId: z.string().regex(/^[1-9][0-9]{0,19}$/),
   clientEmail: z.email().max(254),
@@ -60,7 +61,12 @@ export async function readDynadotLanderTraffic(
   );
   if (!domains.length) return undefined;
   const paths = new Set(
-    domains.flatMap((domain) => ['/' + domain, '/' + domain + '/']),
+    domains.flatMap((domain) =>
+      LANDER_PATH_PREFIXES.flatMap((prefix) => [
+        prefix + domain,
+        prefix + domain + '/',
+      ]),
+    ),
   );
   const start = new Date(through);
   start.setUTCDate(start.getUTCDate() - 364);
