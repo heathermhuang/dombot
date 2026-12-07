@@ -103,6 +103,7 @@ import {
 } from './on-demand-views';
 import { summitReturn, summitRoutes } from './summit-campaign';
 import { landingMcpScript, landingMcpScriptPath } from './landing-mcp';
+import { landingCountScript, landingCountScriptPath } from './landing-counts';
 import { landingScript, landingScriptPath } from './landing-interactions';
 import { portfolioDomainRequest } from './portfolio-domain-routes';
 import { portfolioDomainPublicRequest } from './portfolio-domain-public';
@@ -524,6 +525,7 @@ app.onError((_error, c) =>
 for (const [path, script] of [
   [landingMcpScriptPath, landingMcpScript],
   [landingScriptPath, landingScript],
+  [landingCountScriptPath, landingCountScript],
   [landingWebMcpPath, landingWebMcpScript],
 ])
   app.get(path, (c) =>

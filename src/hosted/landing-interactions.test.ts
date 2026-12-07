@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import gateway from './gateway';
+import { landingCountScript } from './landing-counts';
 import { accountForm, home } from './views';
 import { landingScript, landingScriptPath } from './landing-interactions';
 
@@ -24,6 +25,40 @@ describe('hosted public landing', () => {
     expect(landingScript).not.toMatch(
       /\b(fetch|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|innerHTML)\b/,
     );
+  });
+
+  it('shows a published total only after every catalog page succeeds', async () => {
+    async function render(pages: (number | null)[]) {
+      const label = { textContent: '' };
+      const urls: string[] = [];
+      runInNewContext(landingCountScript, {
+        document: { querySelector: () => label },
+        window: {},
+        async fetch(url: string) {
+          urls.push(url);
+          const count = pages.shift();
+          return {
+            ok: count != null,
+            json: async () => ({
+              count,
+              nextCursor: pages.length ? 'next' : null,
+            }),
+          };
+        },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return { text: label.textContent, urls };
+    }
+    expect(await render([20, 10])).toEqual({
+      text: ' (30 published domains)',
+      urls: [
+        '/api/agent/published-count',
+        '/api/agent/published-count?cursor=next',
+      ],
+    });
+    expect((await render([0])).text).toBe(' (0 published domains)');
+    expect((await render([1])).text).toBe(' (1 published domain)');
+    expect((await render([20, null])).text).toBe('');
   });
 
   it('renders the first slide and gates the buyer example', () => {
