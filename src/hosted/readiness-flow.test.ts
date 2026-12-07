@@ -130,6 +130,7 @@ async function ok<T>(response: Promise<Response>): Promise<T> {
   expect(r.status, text.slice(0, 400)).toBe(200);
   return JSON.parse(text);
 }
+let changeSalesEditing: (enabled: boolean) => Promise<void>;
 beforeAll(async () => {
   const bundle = async (file: string) =>
     (
@@ -153,7 +154,7 @@ beforeAll(async () => {
     compatibilityFlags: ['nodejs_compat'],
     outboundService: transport,
   };
-  mf = new Miniflare(
+  const options = (salesEditing: boolean) =>
     convertV4MiniflareOptions({
       cf: false,
       workers: [
@@ -226,7 +227,7 @@ beforeAll(async () => {
             DOMBOT_SECRET: btoa('z'.repeat(32)),
             DOMBOT_PUBLIC_BASE_PATH: base,
             DOMBOT_SALES_ORIGIN: origin + base,
-            DOMBOT_SALES_V1: 'true',
+            DOMBOT_SALES_V1: salesEditing ? 'true' : 'false',
             SALES_INQUIRIES_ENABLED: 'true',
             SALES_PRIVACY_REVIEWED: 'true',
             SALES_MAIL_ENABLED: 'true',
@@ -236,8 +237,9 @@ beforeAll(async () => {
           },
         },
       ],
-    }),
-  );
+    });
+  mf = new Miniflare(options(true));
+  changeSalesEditing = (enabled) => mf.setOptions(options(enabled));
   gateway = await mf.getWorker('gateway');
   control = (await mf.getD1Database(
     'CONTROL_DB',
@@ -290,6 +292,46 @@ beforeAll(async () => {
   );
 }, 60000);
 afterAll(async () => mf?.dispose());
+it('allows portfolio readiness without granting Sales writes', async () => {
+  await changeSalesEditing(false);
+  try {
+    const status = await call(base + '/auth/status');
+    expect(status.headers.get('X-Domains-Readiness')).toBe('enabled');
+    expect(await status.json()).toMatchObject({
+      mode: 'gateway',
+      sales: false,
+    });
+    const choice = await form('sale', 'start');
+    expect(choice.status).toBe(200);
+    const html = await choice.text();
+    expect(html).toContain('Sales editing is disabled for this portfolio.');
+    expect(html).not.toContain('Prepare a private Sales draft');
+    expect(
+      (await json(base + '/sales/listings', { domains: [domain] })).status,
+    ).toBe(403);
+    if (process.env.DOMBOT_UI_QA_TOOLS)
+      await qualifyPortfolioReadiness({
+        origin,
+        domain,
+        workspace,
+        token,
+        salesEditing: false,
+        request: (path: string, init: RequestInit) =>
+          mf.dispatchFetch(origin + path, { ...init, redirect: 'manual' }),
+      });
+    const website = await form('website', 'start');
+    expect(website.status).toBe(200);
+    expect(await website.text()).toContain('HTML text excerpt');
+  } finally {
+    await changeSalesEditing(true);
+    gateway = await mf.getWorker('gateway');
+    control = (await mf.getD1Database(
+      'CONTROL_DB',
+      'gateway',
+    )) as unknown as D1Database;
+    tenant = (await mf.getD1Database('DB', 'tenant')) as unknown as D1Database;
+  }
+}, 60000);
 it.runIf(process.env.DOMBOT_UI_QA_TOOLS)(
   'opens readiness from the packaged desktop row and mobile card',
   async () => {

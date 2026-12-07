@@ -11,16 +11,19 @@ let demo = false;
 let authMode: AuthMode | null = null;
 let sales = false;
 let notifications = false;
+let readiness = false;
 
 export function markWeb(
   mode: AuthMode,
   salesEnabled = false,
   notificationsEnabled = false,
+  readinessEnabled = false,
 ): void {
   web = true;
   authMode = mode;
   sales = salesEnabled;
   notifications = notificationsEnabled;
+  readiness = readinessEnabled;
 }
 
 /** The demo build: a browser host (downloads, no stdio) with a few controls
@@ -88,6 +91,10 @@ export function supportsPublishing(): boolean {
 }
 export function supportsSales(): boolean {
   return web && !demo && sales;
+}
+
+export function supportsPortfolioReadiness() {
+  return web && !demo && authMode === 'gateway' && readiness;
 }
 
 export function supportsNotifications(): boolean {

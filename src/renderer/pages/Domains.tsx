@@ -13,7 +13,7 @@ import {
 import { marketObservationRows } from '../../shared/market-observation-rows';
 import { PublicPageActions } from '../components/domains/PublicPageActions';
 import { RenewalQuoteTrigger } from '../components/domains/RenewalQuoteTrigger';
-import { supportsSales } from '../lib/platform';
+import { supportsSales, supportsPortfolioReadiness } from '../lib/platform';
 import { useTableSelection } from '../lib/table-selection';
 import { salesRequest } from '../lib/sales-client';
 import UseLander from './sales/UseLander';
@@ -1233,10 +1233,10 @@ export default function Domains() {
         },
       });
     }
-    if (supportsSales())
+    if (supportsSales() || supportsPortfolioReadiness())
       byKey.set('publicPage', {
         key: 'publicPage',
-        label: 'Public page',
+        label: supportsSales() ? 'Public page' : 'Agent readiness',
         sortValue: (domain: Domain) => toAscii(domain.domainName),
         render: (domain: Domain) => (
           <PublicPageActions domain={toAscii(domain.domainName)} />
@@ -1930,7 +1930,9 @@ export default function Domains() {
         .filter(
           (c) =>
             (marketsOn || !isMarketColumnKey(c.key)) &&
-            (c.key !== 'publicPage' || supportsSales()),
+            (c.key !== 'publicPage' ||
+              supportsSales() ||
+              supportsPortfolioReadiness()),
         ),
     [columnView, marketsOn, listingMarkets],
   );
@@ -2908,7 +2910,7 @@ export default function Domains() {
                 Page and domain details
               </CollapsibleTrigger>
               <CollapsibleContent className="space-y-3 pt-2">
-                {supportsSales() && (
+                {(supportsSales() || supportsPortfolioReadiness()) && (
                   <PublicPageActions domain={toAscii(d.domainName)} />
                 )}
                 <DomainLink name={d.domainName} />

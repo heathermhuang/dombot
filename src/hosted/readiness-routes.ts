@@ -226,6 +226,15 @@ export function portfolioReadinessRoutes() {
       presence.sales.state === 'known' ? presence.sales.value : null;
     if (g === 'sale' && !sales)
       return c.text('Could not read the Sales state. Check again.', 503);
+    if (
+      g === 'sale' &&
+      sales?.editingEnabled === false &&
+      !sales.publishedRevision
+    )
+      return pageFor(
+        '<p>Sales editing is disabled for this portfolio. This domain has no published Sales listing.</p>' +
+          action(domain, 'website', 'start', 'Help agents read my website'),
+      );
     const generation = await checkGeneration(db, key);
     if (!generation || (op === 'monitor' && form.generation !== generation))
       return c.text('The readiness result changed. Check again.', 409);
@@ -281,12 +290,15 @@ export function portfolioReadinessRoutes() {
       }
       body = '<p>' + e(messages[next]) + '</p>';
       if (next === 'private' || next === 'route' || next === 'terms')
-        body += link(
-          editor,
-          sales?.id
-            ? 'Review listing in Sales'
-            : 'Prepare a private Sales draft',
-        );
+        body +=
+          sales?.editingEnabled === false
+            ? '<p>Sales editing is disabled for this portfolio.</p>'
+            : link(
+                editor,
+                sales?.id
+                  ? 'Review listing in Sales'
+                  : 'Prepare a private Sales draft',
+              );
       else if (next === 'dns' || next === 'dns-conflict')
         body += action(
           domain,

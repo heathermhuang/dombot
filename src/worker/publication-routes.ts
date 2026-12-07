@@ -163,6 +163,7 @@ export function createPublicationRoutes(
         inputs(c),
         { names: JSON.stringify([c.req.param('domain')]) },
         c.env.DOMBOT_PUBLIC_BASE_PATH ?? '',
+        c.env.DOMBOT_SALES_V1 === 'true',
       ),
     ),
   );
