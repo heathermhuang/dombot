@@ -2,6 +2,118 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-core-source-03fbcebe0c370d980ebd8c54594796bc858bbd4b",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Preserve marketplace HTTP failures when body reads fail",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 03fbcebe0c37",
+          "url": "https://github.com/aoxborrow/dombot/commit/03fbcebe0c370d980ebd8c54594796bc858bbd4b"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-2cb2ec8926e09e9194531cd9ed7b3eed00f678e8",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Check a live renewal quote from a Domains estimate",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 2cb2ec8926e0",
+          "url": "https://github.com/aoxborrow/dombot/commit/2cb2ec8926e09e9194531cd9ed7b3eed00f678e8"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-2df391d1cf287352d6e98d889d93df4c67df6c98",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Use the shared CSV writer for bulk results",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 2df391d1cf28",
+          "url": "https://github.com/aoxborrow/dombot/commit/2df391d1cf287352d6e98d889d93df4c67df6c98"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-5d58a5c21952072ff606c3cdae853960911a6799",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Reattach bulk jobs without rewinding progress (#300 + review fixes)",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 5d58a5c21952",
+          "url": "https://github.com/aoxborrow/dombot/commit/5d58a5c21952072ff606c3cdae853960911a6799"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-7465f98451f96f7c39a98a0a9d289bb76c371a16",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Bump fast-xml-parser from 5.11.1 to 5.12.1 in the npm_and_yarn group across 1 directory",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 7465f98451f9",
+          "url": "https://github.com/aoxborrow/dombot/commit/7465f98451f96f7c39a98a0a9d289bb76c371a16"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-b26858a318bd2ca2e194d73800a65e0982b985ae",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Show a Deleted pill for a name the registrar deleted but can still restore",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change b26858a318bd",
+          "url": "https://github.com/aoxborrow/dombot/commit/b26858a318bd2ca2e194d73800a65e0982b985ae"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-b50dc8e23169f53a8be535cb1f21640f98d9e071",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Retry Sedo writes only on explicit busy faults",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change b50dc8e23169",
+          "url": "https://github.com/aoxborrow/dombot/commit/b50dc8e23169f53a8be535cb1f21640f98d9e071"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-972a6001e9edc6e55ddd8e2e5119b763120660e0-88",
       "date": "2026-12-06",
       "layer": "saas",
