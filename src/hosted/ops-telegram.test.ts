@@ -13,7 +13,11 @@ beforeAll(async () => {
     convertV4MiniflareOptions({
       cf: false,
       modules: true,
-      script: 'export default {fetch(){return new Response()}}',
+      // Run request construction in workerd. Node's fetch accepts unsupported redirect modes.
+      script: `export default {fetch(request){
+        new Request('https://example.invalid', {redirect:request.headers.get('mode')});
+        return Response.json({ok:true,result:{message_id:72,chat:{type:'private',id:42}}});
+      }}`,
       d1Databases: { DB: 'ops' },
     }),
   );
@@ -76,10 +80,9 @@ it('persists only committed signup, claim and incident events, retries a failed 
         { status: 429 },
       ),
     )
-    .mockResolvedValueOnce(
-      Response.json({
-        ok: true,
-        result: { message_id: 72, chat: { type: 'private', id: 42 } },
+    .mockImplementationOnce((_url, init) =>
+      mf.dispatchFetch('https://fixture.invalid/send', {
+        headers: { mode: init.redirect },
       }),
     );
   vi.stubGlobal('fetch', outbound);
@@ -94,6 +97,7 @@ it('persists only committed signup, claim and incident events, retries a failed 
     body: { id: 'claim:u' },
   });
   const payload = JSON.parse(outbound.mock.calls[1][1].body);
+  expect(outbound.mock.calls[1][1].redirect).toBe('manual');
   expect(payload.chat_id).toBe('42');
   expect(payload.text).toContain('Country: TH');
   expect(payload.text).toContain('Claimed (flyer)');
