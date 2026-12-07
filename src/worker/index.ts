@@ -98,6 +98,13 @@ import {
 import { SalesInquiryStore } from './sales-inquiry-store';
 import { reconcileSalesOutcomes } from './sales-reconciliation';
 import { retireRootRequest, withRootLease } from './root-retirement';
+import { marketListings } from '../core/services/markets/sync';
+import { toAscii } from '../shared/domain-name';
+import type { ListingTrafficHistory } from '../shared/markets';
+import {
+  dynadotLanderTrafficConfig,
+  readDynadotLanderTraffic,
+} from './dynadot-lander-traffic';
 
 // The Cloudflare Worker host: the same core (services, API table, storage
 // façade) as the desktop app behind an HTTP transport. See
@@ -268,7 +275,10 @@ async function hydrate(env: Env, oauthOnly = false): Promise<void> {
   resetBulkMemory();
 }
 
-type Vars = { auth: AuthConfig };
+type Vars = {
+  auth: AuthConfig;
+  dynadotTrafficNames?: ReadonlySet<string>;
+};
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 function retainRequestWork(c: Context, work: Promise<unknown>): void {
@@ -516,6 +526,26 @@ app.post(
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
     await next();
   },
+  async (c, next) => {
+    await next();
+    // The owner-only handler resolves the eligible names under the state lock.
+    // Fetch the external report after that lock is released.
+    const names = c.get('dynadotTrafficNames');
+    if (!c.res.ok || !names?.size) return;
+    const config = dynadotLanderTrafficConfig(c.env.DOMBOT_DYNADOT_LANDER_GA4);
+    if (!config) return;
+    const payload = await c.res
+      .clone()
+      .json<{ result: ListingTrafficHistory }>();
+    const dynadotLanderTraffic = await readDynadotLanderTraffic(
+      config,
+      names,
+      payload.result.through,
+    );
+    if (dynadotLanderTraffic) {
+      c.res = c.json({ result: { ...payload.result, dynadotLanderTraffic } });
+    }
+  },
   stateful,
   async (c) => {
     const name = c.req.param('method') as ApiMethodName;
@@ -568,6 +598,33 @@ app.post(
             connectRegistrarAccount(...args, (publish) =>
               publishSelfHostedRegistrar(raw, publish),
             ),
+        };
+        entry = checked;
+      }
+      if (
+        name === 'getListingTrafficHistory' &&
+        c.env.DOMBOT_DYNADOT_LANDER_GA4
+      ) {
+        const historyMethod = webApi.getListingTrafficHistory;
+        const checked: ApiMethod<'getListingTrafficHistory'> = {
+          ...historyMethod,
+          handler: (names) => {
+            const requested = new Set(names.map(toAscii));
+            c.set(
+              'dynadotTrafficNames',
+              new Set(
+                marketListings()
+                  .filter(
+                    (listing) =>
+                      listing.market === 'dynadot' &&
+                      listing.forSale &&
+                      requested.has(listing.name),
+                  )
+                  .map((listing) => listing.name),
+              ),
+            );
+            return historyMethod.handler(names);
+          },
         };
         entry = checked;
       }

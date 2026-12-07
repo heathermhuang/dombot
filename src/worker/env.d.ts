@@ -40,4 +40,6 @@ interface Env {
 }
 interface Env {
   DOMBOT_PARKIO_ENABLED?: string;
+  /** Optional workspace-only secret. Dedicated GA4 property and domain allowlist. */
+  DOMBOT_DYNADOT_LANDER_GA4?: string;
 }

@@ -113,7 +113,18 @@ function TrafficHistory({ rows }: { rows: readonly Domain[] }) {
   const start = new Date(history.through);
   start.setUTCDate(start.getUTCDate() - Number(range) + 1);
   const since = start.toISOString().slice(0, 10);
-  const days = history.days.filter(({ date }) => date >= since);
+  const dynadot = history.dynadotLanderTraffic;
+  const marketplaceByDate = new Map(history.days.map((day) => [day.date, day]));
+  const landerByDate = new Map(
+    dynadot?.status === 'ready'
+      ? dynadot.days.map(({ date, views }) => [date, views])
+      : [],
+  );
+  const dates = [
+    ...new Set([...marketplaceByDate.keys(), ...landerByDate.keys()]),
+  ]
+    .filter((date) => date >= since)
+    .sort((a, b) => b.localeCompare(a));
 
   return (
     <>
@@ -130,7 +141,18 @@ function TrafficHistory({ rows }: { rows: readonly Domain[] }) {
           { value: '365', label: '1 year' },
         ]}
       />
-      {days.length ? (
+      {dynadot?.status === 'unavailable' && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Dynadot lander views are temporarily unavailable.
+        </p>
+      )}
+      {dynadot?.status === 'ready' && (
+        <p className="text-xs text-muted-foreground">
+          Dynadot lander views come from Google Analytics and can arrive with a
+          delay.
+        </p>
+      )}
+      {dates.length > 0 ? (
         <div
           role="region"
           aria-label="Traffic by date"
@@ -142,15 +164,23 @@ function TrafficHistory({ rows }: { rows: readonly Domain[] }) {
               <TableRow>
                 <TableHead scope="col">Date</TableHead>
                 <TableHead scope="col" className="text-right">
-                  Views
+                  {dynadot ? 'Marketplace views' : 'Views'}
                 </TableHead>
                 <TableHead scope="col" className="text-right">
                   Leads
                 </TableHead>
+                {dynadot && (
+                  <TableHead
+                    scope="col"
+                    className="text-right whitespace-normal"
+                  >
+                    Dynadot lander views
+                  </TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {days.map(({ date, views, leads }) => (
+              {dates.map((date) => (
                 <TableRow key={date}>
                   <TableCell>
                     <time dateTime={date}>
@@ -158,11 +188,16 @@ function TrafficHistory({ rows }: { rows: readonly Domain[] }) {
                     </time>
                   </TableCell>
                   <TableCell className="text-right font-medium tabular-nums">
-                    {views.toLocaleString()}
+                    {marketplaceByDate.get(date)?.views.toLocaleString() ?? '—'}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {leads.toLocaleString()}
+                    {marketplaceByDate.get(date)?.leads.toLocaleString() ?? '—'}
                   </TableCell>
+                  {dynadot && (
+                    <TableCell className="text-right font-medium tabular-nums">
+                      {landerByDate.get(date)?.toLocaleString() ?? '—'}
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>
