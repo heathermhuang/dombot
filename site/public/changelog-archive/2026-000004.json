@@ -178,6 +178,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-68b11f6c91bfd86ea00ebd70725dab03623742ce-92",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Deliver Telegram requests with the supported Workers redirect mode",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/68b11f6c91bfd86ea00ebd70725dab03623742ce"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-da687ae1c675e94e5caa7b1f44b1bd0081430159-90",
       "date": "2026-12-07",
       "layer": "saas",
@@ -270,6 +286,22 @@
         {
           "label": "Change #314",
           "url": "https://github.com/heathermhuang/dombot/pull/314"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-315",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Fix the Workers transport for private ops delivery",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #315 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #315",
+          "url": "https://github.com/heathermhuang/dombot/pull/315"
         }
       ]
     },
