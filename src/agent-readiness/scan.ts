@@ -437,7 +437,7 @@ export const readinessChecks = [
     id: 'dns',
     label: 'Machine-parseable DNS discovery',
     points: 5,
-    fix: 'Publish a valid MCP TXT, HTTPS, or agent service binding record.',
+    fix: 'Publish an agent discovery record, such as a DNS-AID service binding at _index._agents.',
   },
 ] as const;
 type CheckId = (typeof readinessChecks)[number]['id'];
@@ -475,13 +475,17 @@ export async function scanReadiness(
     home,
   );
   const inspect = (url: URL) => readPage(url, send, signal, dns);
-  const [landing, llms, txt, https, aid] = await Promise.allSettled([
-    inspect(home),
-    inspect(discoveryPage),
-    lookup('_mcp.' + name, 'TXT', send, signal),
-    lookup(name, 'HTTPS', send, signal),
-    lookup('_agent.' + name, 'SVCB', send, signal),
-  ]);
+  const indexName = '_index._agents.' + name;
+  const [landing, llms, txt, https, aid, indexSvcb, indexHttps] =
+    await Promise.allSettled([
+      readPage(home, send, signal, dns, { accept: 'text/html' }),
+      inspect(discoveryPage),
+      lookup('_mcp.' + name, 'TXT', send, signal),
+      lookup(name, 'HTTPS', send, signal),
+      lookup('_agent.' + name, 'SVCB', send, signal),
+      lookup(indexName, 'SVCB', send, signal),
+      lookup(indexName, 'HTTPS', send, signal),
+    ]);
   const evidence: Evidence = {};
   const unknown: CheckId[] = [];
   const discovery =
@@ -490,15 +494,18 @@ export async function scanReadiness(
       : null;
   if (discovery) evidence.mcp = 'A valid _mcp discovery record was found.';
   else if (txt.status === 'rejected') unknown.push('mcp');
-  const httpsRecord =
-    https.status === 'fulfilled' &&
-    https.value.some((item) => /^\d+\s+\S+/.test(item.data));
-  const svcRecord =
-    aid.status === 'fulfilled' &&
-    aid.value.some((item) => /^\d+\s+\S+/.test(item.data));
-  if (discovery || httpsRecord || svcRecord)
+  const hasBinding = (result: PromiseSettledResult<DnsAnswer[]>) =>
+    result.status === 'fulfilled' &&
+    result.value.some((record) => /^\d+\s+\S+/.test(record.data));
+  if ([indexSvcb, indexHttps].some(hasBinding))
+    evidence.dns = 'A DNS-AID service binding was found at ' + indexName + '.';
+  else if (discovery || [https, aid].some(hasBinding))
     evidence.dns = 'A parseable public discovery record was found.';
-  else if ([txt, https, aid].some((result) => result.status === 'rejected'))
+  else if (
+    [txt, https, aid, indexSvcb, indexHttps].some(
+      (result) => result.status === 'rejected',
+    )
+  )
     unknown.push('dns');
 
   const page = landing.status === 'fulfilled' ? landing.value : null;
