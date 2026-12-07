@@ -242,6 +242,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-314",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Deliver real-time Domains Ops alerts from the production gateway",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #314 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #314",
+          "url": "https://github.com/heathermhuang/dombot/pull/314"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-972a6001e9edc6e55ddd8e2e5119b763120660e0-88",
       "date": "2026-12-06",
       "layer": "saas",
