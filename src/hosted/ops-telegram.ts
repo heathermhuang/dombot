@@ -201,7 +201,7 @@ export async function consumeOps(batch: MessageBatch<unknown>, env: HostedEnv) {
             '/sendMessage',
           {
             method: 'POST',
-            redirect: 'error',
+            redirect: 'manual',
             signal: AbortSignal.timeout(10000),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -212,6 +212,8 @@ export async function consumeOps(batch: MessageBatch<unknown>, env: HostedEnv) {
             }),
           },
         );
+        if (response.status >= 300 && response.status < 400)
+          throw Error('Telegram redirect rejected');
         const data = (await response.json()) as {
           ok?: boolean;
           result?: {
