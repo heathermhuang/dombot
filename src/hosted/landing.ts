@@ -96,17 +96,17 @@ const draftScene = {
 const buyerScene = {
   id: 'catalog',
   label: 'Find a domain to inquire about',
-  title: 'Your shortlist',
-  question: 'Can you find me a three-character .io and tell me who to contact?',
-  result: '015.io fits',
+  title: 'Sample public listing',
+  question: 'How do I ask about a domain with no published price?',
+  result: 'Use the inquiry link on the seller’s page',
   detail:
-    'The seller takes inquiries through a broker. Ask for the price on the listing.',
+    'Open the public listing to check the current terms and see how the seller wants to be contacted.',
   play: 'Find the seller’s contact route',
   evidence: `<div class="demo-listing matched" data-demo-match>
-    <div class="demo-listing-title"><strong>015.io</strong><span>Open to inquiries</span></div>
+    <div class="demo-listing-title"><strong>Seller’s terms</strong><span>Open to inquiries</span></div>
     <dl>
       <div><dt>Asking price</dt><dd>On request</dd></div>
-      <div><dt>Contact</dt><dd><a href="/015.io?from=agent">Ask about 015.io ${external}</a></dd></div>
+      <div><dt>Contact</dt><dd><a href="/help/continue-with-a-listing">How to contact a seller ${external}</a></dd></div>
     </dl>
   </div>`,
 };
