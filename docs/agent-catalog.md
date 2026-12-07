@@ -32,6 +32,23 @@ An optional TXT record at `_mcp.<domain>` advertises the public MCP catalog. The
 
 The offer and broker-brief routes use the existing buyer challenge, email confirmation and Sales Inbox. On confirmation, the buyer opens the same private conversation the seller sees in the Sales Inbox. The link lasts seven days, survives listing withdrawal and seller replies, and can be revoked or renewed through the existing recovery flow. Retrying the confirmation returns the same active link. Older consumed confirmation emails retain their prior behavior. A broker brief includes the buyer’s budget and goes to the seller for review. A buy-now provider handoff opens the reviewed listing so a human can continue to the selected provider. Domains.Domains does not create a checkout session or collect payment through the catalog.
 
+## Seller DNS setup
+
+Domains → Public page actions, the listing editor, and the single-listing
+publication receipt check public DNS when opened. Existing matching values need
+no setup. For a supported connected provider, **Add for-sale DNS record** appends
+one TXT value to the current authoritative zone. The seller can also copy DNS
+instructions for an external provider.
+
+Apply tenant migration `0019_for_sale_dns_attempts.sql` before qualifying writes.
+Set the per-tenant `DOMBOT_FOR_SALE_DNS_PROVIDERS` binding to a JSON array of the
+qualified providers, such as `["cloudflare","dynadot"]`. Unset or empty enables
+read-only checks. Qualify each provider on an owner-authorized fixture by
+verifying the native append, unrelated records and delegation, public DNS
+readback, and reconciliation after a lost response. A pending submission
+remains held until the exact record is observed. Do not clear that attempt to
+retry a potentially outstanding change.
+
 ## Qualification and rollout
 
 1. Apply control migration `0027_agent_catalog.sql` using the normal hosted migration process. Deploy the compatible hosted tenant wrapper to managed tenants and the future template. Use the Summit engine pin, which adds the new confirmation grant and can read existing tokens. The change uses the existing tenant schema and backup shape. Previous readers can open the issued thread grant while it is active. They resume their original reply-link rotation if rolled back.
