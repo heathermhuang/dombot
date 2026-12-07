@@ -137,6 +137,51 @@ describe('public portfolio scanner', () => {
     ).toBe(true);
   });
 
+  it.each(['SVCB', 'HTTPS'])(
+    'scores negotiated HTML and a DNS-AID %s index without claiming an MCP record',
+    async (indexType) => {
+      const site = mockPublicSite();
+      const send: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname === 'cloudflare-dns.com') {
+          const name = url.searchParams.get('name');
+          if (name === '_mcp.' + website) return dns([]);
+          if (
+            name === '_index._agents.' + website &&
+            url.searchParams.get('type') === indexType
+          )
+            return dns([
+              {
+                type: indexType === 'SVCB' ? 64 : 65,
+                data: '1 ' + website + '. alpn=h2 port=443',
+              },
+            ]);
+        } else if (
+          url.pathname === '/' &&
+          new Headers(init?.headers).get('Accept') !== 'text/html'
+        ) {
+          return new Response('# Listing', {
+            headers: {
+              'Content-Type': 'text/markdown',
+              Link: '</listing.json>; rel="alternate"; type="application/json"',
+            },
+          });
+        }
+        return site(input, init);
+      };
+      const response = await scanReadiness(website, send);
+      expect(response.score).toBe(85);
+      expect(
+        response.checks
+          .filter((check) => check.status !== 'pass')
+          .map((check) => check.id),
+      ).toEqual(['mcp']);
+      expect(
+        response.checks.find((check) => check.id === 'dns')?.detail,
+      ).toContain('_index._agents.');
+    },
+  );
+
   it('revalidates redirect destinations and skips hosts with non-public address answers', async () => {
     const send = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
