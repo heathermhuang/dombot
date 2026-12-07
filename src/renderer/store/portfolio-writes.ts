@@ -1,20 +1,16 @@
+import {
+  confirmPortfolioPatch,
+  type PortfolioDetailState,
+} from './portfolio-optimism';
 import { domainKey } from '../../shared/account-key';
 import type { BulkJob, DomainOpResult, DomainTarget } from '../../shared/ipc';
 
-function withoutRecordedTarget(
-  outstanding: readonly DomainTarget[],
-  target: DomainTarget,
-): readonly DomainTarget[] {
-  const key = domainKey(target);
-  const index = outstanding.findIndex(
-    (candidate) => domainKey(candidate) === key,
-  );
-  return index < 0
-    ? outstanding
-    : [...outstanding.slice(0, index), ...outstanding.slice(index + 1)];
+interface BulkState extends PortfolioDetailState {
+  bulk: BulkJob | null;
+  singleMutations: Record<string, number>;
 }
 
-/** A legacy response can retain known targets. An unknown job lists no rows. */
+/** Fall back to targets already known for this job when an older host omits them. */
 export function withKnownBulkTargets(
   job: BulkJob,
   fallback?: readonly DomainTarget[],
@@ -22,20 +18,25 @@ export function withKnownBulkTargets(
 ): BulkJob {
   if (job.status !== 'running' || job.outstandingTargets || !fallback)
     return job;
-  let outstandingTargets = fallback;
-  for (const result of job.results.slice(recorded)) {
-    outstandingTargets = withoutRecordedTarget(
-      outstandingTargets,
-      result.target,
-    );
+  const settled = new Map<string, number>();
+  for (const { target } of job.results.slice(recorded)) {
+    const key = domainKey(target);
+    settled.set(key, (settled.get(key) ?? 0) + 1);
   }
+  const outstandingTargets = fallback.filter((target) => {
+    const key = domainKey(target);
+    const count = settled.get(key) ?? 0;
+    if (count === 0) return true;
+    settled.set(key, count - 1);
+    return false;
+  });
   return { ...job, outstandingTargets };
 }
 
-export function projectMutating(
+function projectMutating(
   singleMutations: Record<string, number>,
   bulk: BulkJob | null,
-): Record<string, boolean> {
+) {
   const mutating: Record<string, boolean> = {};
   for (const key of Object.keys(singleMutations)) mutating[key] = true;
   if (bulk?.status === 'running') {
@@ -46,7 +47,7 @@ export function projectMutating(
 }
 
 export function countSingleMutation(
-  state: { singleMutations: Record<string, number>; bulk: BulkJob | null },
+  state: BulkState,
   key: string,
   delta: 1 | -1,
 ) {
@@ -60,35 +61,95 @@ export function countSingleMutation(
   };
 }
 
-/** Fold a read into the view only if it has not been overtaken by events. */
+/** A slow read cannot replace a newer job or rewind results or completion. */
 export function acceptsBulkSnapshot(
   observed: BulkJob | null,
   current: BulkJob | null,
   incoming: BulkJob | null,
 ): boolean {
-  if (!current || !incoming || current.id !== incoming.id)
-    return current === observed;
+  if (!incoming || !current) return current === observed;
+  if (current.id !== incoming.id) {
+    return incoming.startedAt === current.startedAt
+      ? current === observed
+      : incoming.startedAt > current.startedAt;
+  }
   return (
     incoming.results.length >= current.results.length &&
-    (current.status === 'running' || incoming.status !== 'running')
+    (current.status === 'running' || incoming.status === current.status)
   );
 }
 
-export function appendBulkResult(
-  job: BulkJob,
-  result: DomainOpResult,
-): BulkJob {
-  const counts = { ...job.counts };
-  counts[result.status] = (counts[result.status] ?? 0) + 1;
+/**
+ * Keep a result this window already holds, but take the auth code from a
+ * later copy of the same result when this one arrived without it (a host
+ * strips it from the stored job, so which copy lands first is a race).
+ */
+export function mergeResult(
+  held: DomainOpResult,
+  incoming: DomainOpResult | undefined,
+): DomainOpResult {
+  if (
+    !incoming ||
+    held.data?.authCode ||
+    !incoming.data?.authCode ||
+    domainKey(held.target) !== domainKey(incoming.target)
+  )
+    return held;
+  return { ...held, data: { ...held.data, ...incoming.data } };
+}
+
+/**
+ * `live`: the snapshot answers an event for a job running in this session
+ * (a progress or completion event), so the results it holds that this
+ * window hasn't seen are fresh enough to overlay on the rows. A job first
+ * seen at launch is not overlaid: its results may be older than the cache.
+ */
+export function applyBulkSnapshot(
+  state: BulkState,
+  incoming: BulkJob | null,
+  live = false,
+) {
+  const current = incoming?.id === state.bulk?.id ? state.bulk : null;
+  const recorded = current?.results.length ?? 0;
+  let bulk =
+    incoming &&
+    withKnownBulkTargets(incoming, current?.outstandingTargets, recorded);
+  let { enriched, optimisticDetail } = state;
+  if (bulk) {
+    const nextResults = bulk.results.slice(recorded);
+    if (current) {
+      // A host may strip sensitive result data between steps. Keep the prefix
+      // already received by this window for the same job, filling in any
+      // auth code it lacked from the incoming copy.
+      const incomingResults = bulk.results;
+      bulk = {
+        ...bulk,
+        results: [
+          ...current.results.map((r, i) => mergeResult(r, incomingResults[i])),
+          ...nextResults,
+        ],
+      };
+    }
+    // Overlay results while the job runs, and the ones recovered when this
+    // window first sees a live job (progress that beat startBulk's answer).
+    if (current ? current.status === 'running' : live) {
+      for (const { target, status, patch } of nextResults) {
+        if (status !== 'ok' || !patch) continue;
+        const key = domainKey(target);
+        const updated = confirmPortfolioPatch(
+          { portfolio: state.portfolio, enriched, optimisticDetail },
+          key,
+          patch,
+        );
+        enriched = updated.enriched ?? enriched;
+        optimisticDetail = updated.optimisticDetail ?? optimisticDetail;
+      }
+    }
+  }
   return {
-    ...job,
-    results: [...job.results, result],
-    counts,
-    ...(job.outstandingTargets && {
-      outstandingTargets: withoutRecordedTarget(
-        job.outstandingTargets,
-        result.target,
-      ),
-    }),
+    bulk,
+    enriched,
+    optimisticDetail,
+    mutating: projectMutating(state.singleMutations, bulk),
   };
 }
