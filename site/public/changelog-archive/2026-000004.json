@@ -146,6 +146,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-53f26077addf81f4fd4ec16bc3f2542c322442ff-89",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Recover bulk results and redeemable domains, and update sitemap validation",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/53f26077addf81f4fd4ec16bc3f2542c322442ff"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-311",
       "date": "2026-12-07",
       "layer": "saas",
@@ -158,6 +174,22 @@
         {
           "label": "Change #311",
           "url": "https://github.com/heathermhuang/dombot/pull/311"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-312",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Batch recovered portfolio changes without repeatedly copying every row",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #312 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #312",
+          "url": "https://github.com/heathermhuang/dombot/pull/312"
         }
       ]
     },
