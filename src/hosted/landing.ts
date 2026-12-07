@@ -1,6 +1,6 @@
 import { landingAStyles } from './landing-a-styles';
 import { landingScriptPath } from './landing-interactions';
-import { landingCountScriptPath } from './landing-counts';
+import { landingCountScriptPath, managedCountLabel } from './landing-counts';
 import { registrarLogos } from './registrar-logos';
 
 export const listingCheck = 'https://scan.domains.domains/listing-check';
@@ -198,6 +198,7 @@ export function landingContent(
   hasPortfolio: boolean,
   registrationOpen = false,
   agentCatalog = false,
+  managed: number | null = null,
 ): string {
   const signupLabel = registrationOpen
     ? 'Create your portfolio'
@@ -206,7 +207,7 @@ export function landingContent(
     <div class="hero-copy"><h1>Ask your AI about <em>your domain portfolio.</em></h1>
       <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
       <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="#mcp">See an example ↓</a></div>
-      <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a></small>
+      <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a>${managedCountLabel(managed)}</small>
     </div>${portfolioClip}
   </section>
   ${portfolioDemo(agentCatalog)}

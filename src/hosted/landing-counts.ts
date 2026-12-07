@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
 
+export function managedCountLabel(count: number | null) {
+  return count === null
+    ? ''
+    : ` · ${count.toLocaleString('en-US')} unique domain${count === 1 ? '' : 's'} managed`;
+}
+
 export const landingCountPath = '/api/agent/published-count';
 
 export const landingCountScript = `(() => {

@@ -94,6 +94,23 @@ export function failureCode(message: string): Operation['code'] {
   return 'provider';
 }
 
+export function ownedInventoryNames(
+  rows: Domain[],
+  ownership: ReturnType<typeof ownershipByDomain>,
+  at: number,
+) {
+  return new Set(
+    rows
+      .filter(
+        (d) =>
+          !standingOf(d, ownership.get(toAscii(d.domainName)), undefined, at)
+            .archived,
+      )
+      .map((d) => toAscii(d.domainName))
+      .filter(Boolean),
+  );
+}
+
 export function summarizeAdmin(
   domains: Domain[],
   imported: Record<string, ImportedDomain>,
@@ -110,15 +127,7 @@ export function summarizeAdmin(
     ownership,
     metadata,
   );
-  const owned = new Set(
-    rows
-      .filter(
-        (d) =>
-          !standingOf(d, ownership.get(toAscii(d.domainName)), undefined, at)
-            .archived,
-      )
-      .map((d) => toAscii(d.domainName)),
-  );
+  const owned = ownedInventoryNames(rows, ownership, at);
   return adminSnapshotSchema.parse({
     at,
     owned: owned.size,

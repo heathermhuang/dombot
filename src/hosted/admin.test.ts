@@ -1,3 +1,8 @@
+import { createHmac } from 'node:crypto';
+import {
+  refreshManagedDomainCount,
+  managedDomainTotal,
+} from './managed-domain-count';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions, Request } from 'miniflare';
 import { build } from 'esbuild';
@@ -178,6 +183,138 @@ afterAll(async () => {
 });
 
 describe('restricted admin with real gateway, coordinator and isolated D1', () => {
+  it('counts a shared holding once and replaces the public total only after a complete refresh', async () => {
+    const now = Date.now();
+    const first = 'private-holding.test';
+    let extra = true;
+    const synthetic = async (request: globalThis.Request) => {
+      const { key } = (await request.json()) as { key: string };
+      const names = extra ? [first, 'other.example'] : [first];
+      return Response.json({
+        fingerprints: names.map((name) =>
+          createHmac('sha256', key).update(name).digest('hex'),
+        ),
+      });
+    };
+    const env = {
+      CONTROL_DB: db,
+      AUTH_PEPPER: 'synthetic-pepper'.repeat(4),
+      WORKSPACES: JSON.stringify([
+        { id: workspace, binding: 'WORKSPACE_0', label: 'First' },
+        { id: other, binding: 'WORKSPACE_1', label: 'Second' },
+      ]),
+      GATEWAY_KEYS: JSON.stringify({ [workspace]: key, [other]: key }),
+      WORKSPACE_0: tenant,
+      WORKSPACE_1: { fetch: synthetic },
+      CANONICAL_ORIGIN: 'https://localhost',
+    } as unknown as HostedEnv;
+    await refreshManagedDomainCount(env, now);
+    expect(await managedDomainTotal(db, now)).toBe(2);
+    const html = await (
+      await gatewayWorker.fetch(
+        new globalThis.Request('https://localhost/'),
+        env,
+      )
+    ).text();
+    expect(html).toContain('2 unique domains managed');
+    expect(html).not.toContain(first);
+    const later = now + 16 * 60_000;
+    await expect(
+      refreshManagedDomainCount(
+        {
+          ...env,
+          WORKSPACE_1: {
+            fetch: async () => new Response(null, { status: 503 }),
+          },
+        } as HostedEnv,
+        later,
+      ),
+    ).rejects.toThrow();
+    expect(await managedDomainTotal(db, later)).toBe(2);
+    extra = false;
+    await refreshManagedDomainCount(env, later);
+    expect(await managedDomainTotal(db, later)).toBe(1);
+    expect(
+      await db
+        .prepare('SELECT COUNT(*) FROM managed_domain_seen')
+        .first('COUNT(*)'),
+    ).toBe(0);
+    expect(await managedDomainTotal(db, later + 61 * 60_000)).toBeNull();
+  });
+
+  it('reconciles overlapping portfolios over multiple ticks and restarts when the eligible roster changes', async () => {
+    const now = Date.now() + 2 * 3600_000;
+    const additional = Array.from({ length: 11 }, () => crypto.randomUUID());
+    const ids = [workspace, other, ...additional];
+    const env = {
+      CONTROL_DB: db,
+      AUTH_PEPPER: key,
+      GATEWAY_KEYS: JSON.stringify(
+        Object.fromEntries(ids.map((id) => [id, key])),
+      ),
+      WORKSPACES: JSON.stringify(
+        ids.map((id, i) => ({
+          id,
+          binding: 'WORKSPACE_' + i,
+          label: 'Fixture',
+        })),
+      ),
+    } as HostedEnv;
+    const portfolios = [
+      Array.from({ length: 990 }, (_, i) => 'owned-' + i + '.test'),
+      Array.from({ length: 683 }, (_, i) => 'owned-' + i + '.test'),
+      Array.from({ length: 160 }, (_, i) => 'separate-' + i + '.test'),
+    ];
+    for (const [index, id] of ids.entries()) {
+      if (index >= 2)
+        await db.batch([
+          db
+            .prepare("INSERT INTO workspaces(id,label) VALUES(?,'Fixture')")
+            .bind(id),
+          db
+            .prepare(
+              "INSERT INTO users(id,email,workspace_id,password_hash,created_at) VALUES(?,?,?,'test',?)",
+            )
+            .bind(id, id + '@example.test', id, now),
+        ]);
+      Reflect.set(env, 'WORKSPACE_' + index, {
+        fetch: async (req: globalThis.Request) => {
+          const { key } = (await req.json()) as { key: string };
+          return Response.json({
+            fingerprints: (portfolios[index] ?? []).map((n) =>
+              createHmac('sha256', key).update(n).digest('hex'),
+            ),
+          });
+        },
+      });
+    }
+    try {
+      await Promise.all([
+        refreshManagedDomainCount(env, now),
+        refreshManagedDomainCount(env, now),
+      ]);
+      expect(await managedDomainTotal(db, now)).toBeNull();
+      await refreshManagedDomainCount(env, now + 120000);
+      expect(await managedDomainTotal(db, now + 120000)).toBe(1150);
+      const later = now + 20 * 60_000;
+      portfolios[0].pop();
+      await refreshManagedDomainCount(env, later);
+      await db
+        .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+        .bind(additional[0])
+        .run();
+      await refreshManagedDomainCount(env, later + 120000);
+      expect(await managedDomainTotal(db, later + 120000)).toBe(989);
+    } finally {
+      for (const id of additional)
+        await db.batch([
+          db.prepare('DELETE FROM users WHERE id=?').bind(id),
+          db.prepare('DELETE FROM workspaces WHERE id=?').bind(id),
+        ]);
+      await db.prepare('DELETE FROM managed_domain_total').run();
+    }
+  });
+
   it('denies anonymous and normal-user access and requires fresh authentication', async () => {
     expect((await call('/admin', null)).headers.get('location')).toBe(
       '/login?next=%2Fadmin',

@@ -72,6 +72,7 @@ export default {
         '/platform-internal/admin-snapshot',
         '/platform-internal/sync-monitor',
         '/platform-internal/admin-inventory',
+        '/platform-internal/managed-domain-membership',
         '/platform-internal/renewal-pricing',
       ].includes(platformPath)
     ) {
@@ -88,11 +89,13 @@ export default {
         platformPath === '/platform-internal/admin-snapshot' ||
         platformPath === '/platform-internal/sync-monitor' ||
         platformPath === '/platform-internal/admin-inventory' ||
+        platformPath === '/platform-internal/managed-domain-membership' ||
         platformPath === '/platform-internal/renewal-pricing'
       ) {
         if (
           request.method !==
           (platformPath.endsWith('/admin-inventory') ||
+          platformPath.endsWith('/managed-domain-membership') ||
           platformPath.endsWith('/renewal-pricing')
             ? 'POST'
             : 'GET')
@@ -105,6 +108,19 @@ export default {
         );
         if (!proof || proof.owner !== null || proof.sales || proof.mcp)
           return new Response('Forbidden', { status: 403 });
+        if (platformPath.endsWith('/managed-domain-membership')) {
+          const body = await request
+            .json<{ key?: unknown }>()
+            .catch(() => null);
+          if (typeof body?.key !== 'string' || !/^[a-f0-9]{64}$/.test(body.key))
+            return new Response('Invalid scan key', { status: 400 });
+          return Response.json(
+            await coordinator(env).managedDomainMembership(body.key),
+            {
+              headers: { 'Cache-Control': 'no-store' },
+            },
+          );
+        }
         if (platformPath.endsWith('/renewal-pricing')) {
           const text = await request.text();
           if (text.length > 64)
