@@ -2663,7 +2663,6 @@ export default {
       drainLanderConnections,
       continueRenewalPricing,
       refreshAgentCatalog,
-      invalidateReadinessListing,
       refreshReadinessMonitors,
     ]) {
       try {
