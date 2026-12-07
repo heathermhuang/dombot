@@ -306,6 +306,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-316",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Show registrar coverage, unique managed domains, and published catalog size",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #316 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #316",
+          "url": "https://github.com/heathermhuang/dombot/pull/316"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-972a6001e9edc6e55ddd8e2e5119b763120660e0-88",
       "date": "2026-12-06",
       "layer": "saas",
