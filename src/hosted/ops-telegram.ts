@@ -14,7 +14,7 @@ type Notice = { id: string };
 export async function dispatchOps(env: HostedEnv) {
   if (!env.OPS_TELEGRAM_QUEUE) return;
   const { results } = await env.CONTROL_DB.prepare(
-    'SELECT id FROM ops_telegram_events WHERE delivered IS NULL AND due<=? ORDER BY at,id LIMIT 20',
+    "SELECT e.id FROM ops_telegram_events e WHERE e.delivered IS NULL AND e.due<=? AND (e.kind NOT IN ('claim','domains') OR NOT EXISTS(SELECT 1 FROM ops_telegram_events signup WHERE signup.id='signup:'||e.user_id AND signup.delivered IS NULL)) ORDER BY e.at,e.id LIMIT 20",
   )
     .bind(Date.now())
     .all<Notice>();
@@ -24,7 +24,7 @@ export async function dispatchOps(env: HostedEnv) {
 
 // A failed queue wake must not be counted as a registrar outage. The durable
 // event remains pending for the gateway's existing two-minute repair schedule.
-export async function dispatchIncident(env: HostedEnv) {
+export async function dispatchOpsSafely(env: HostedEnv) {
   try {
     await dispatchOps(env);
   } catch {
@@ -239,6 +239,8 @@ export async function consumeOps(batch: MessageBatch<unknown>, env: HostedEnv) {
         .bind(Date.now(), receipt, id, lease)
         .run();
       msg.ack();
+      // Release any follow-up that arrived while signup delivery was pending.
+      if (row.kind === 'signup') await dispatchOpsSafely(env);
     } catch {
       await db
         .prepare(

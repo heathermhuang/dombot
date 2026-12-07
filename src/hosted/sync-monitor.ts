@@ -1,4 +1,4 @@
-import { dispatchIncident } from './ops-telegram';
+import { dispatchOpsSafely } from './ops-telegram';
 import { renderEmail } from '../shared/email-layout';
 import { onDemandSchemaReady } from './on-demand';
 import {
@@ -120,7 +120,7 @@ export async function ingestSyncEvent(
       ),
     );
   await env.CONTROL_DB.batch(statements);
-  if (failure || recovery) await dispatchIncident(env);
+  if (failure || recovery) await dispatchOpsSafely(env);
 }
 
 async function observe(env: HostedEnv, row: Check): Promise<void> {
@@ -150,7 +150,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
           { from: seq + 1, through: snapshot.prunedThrough },
           now,
         ).run();
-        await dispatchIncident(env);
+        await dispatchOpsSafely(env);
         seq = snapshot.prunedThrough;
       }
       const fresh = snapshot.events.filter((e) => e.seq > seq).slice(0, 50);
@@ -185,7 +185,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     await env.CONTROL_DB.batch(updates);
-    if (row.error_alerted) await dispatchIncident(env);
+    if (row.error_alerted) await dispatchOpsSafely(env);
   } catch (error) {
     const errors = row.errors + 1,
       since = row.error_since ?? now;
@@ -233,7 +233,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     await env.CONTROL_DB.batch(updates);
-    if (errors === 2) await dispatchIncident(env);
+    if (errors === 2) await dispatchOpsSafely(env);
     if (errors > 2)
       await env.CONTROL_DB.prepare(
         "UPDATE sync_monitor_alerts SET diagnostic=? WHERE id=? AND kind='unavailable'",

@@ -1,3 +1,4 @@
+import { consumeOps } from './ops-telegram';
 import {
   afterAll,
   afterEach,
@@ -1704,4 +1705,103 @@ it('carries the sale setup domain through login and points the draft action to t
   const script = await authenticated('/account/setup/agent-ready/sale.js');
   expect(script.status).toBe(200);
   expect(script.headers.get('Content-Type')).toContain('text/javascript');
+});
+
+it('records a real verified signup and claim, and wakes the queue from each request', async () => {
+  const clock = vi
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.parse('2026-12-06T05:00:00Z'));
+  try {
+    await db.exec('INSERT INTO ops_telegram_settings(id) VALUES(1)');
+    const pending: Promise<unknown>[] = [];
+    const pushed: string[] = [];
+    env.OPS_TELEGRAM_QUEUE = {
+      sendBatch: async (batch: { body: { id: string } }[]) => {
+        pushed.push(...batch.map((x) => x.body.id));
+      },
+    } as Queue<{ id: string }>;
+    const origin = 'https://domains.domains',
+      path = '/summit/redeem/flyer';
+    expect(
+      (
+        await post('/auth/email/request', {
+          email: 'ops-route-fixture@example.test',
+          next: path,
+        })
+      ).status,
+    ).toBe(202);
+    const { id, code } = delivered();
+    const request = (
+      route: string,
+      body: Record<string, string>,
+      session = '',
+    ) =>
+      gateway.fetch(
+        Object.assign(
+          new Request(origin + route, {
+            method: 'POST',
+            headers: {
+              Origin: origin,
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Cookie: session,
+            },
+            body: new URLSearchParams(body),
+          }),
+          { cf: { country: 'TH' } },
+        ),
+        env,
+        {
+          waitUntil: (p: Promise<unknown>) => pending.push(p),
+        } as ExecutionContext,
+      );
+    const confirmed = await request('/auth/email/confirm', {
+      id,
+      code,
+      accept: 'yes',
+      legalVersion,
+    });
+    expect(confirmed.status).toBe(303);
+    await Promise.all(pending);
+    expect(pushed.some((k) => k.startsWith('signup:'))).toBe(true);
+    expect(
+      await db
+        .prepare("SELECT detail FROM ops_telegram_events WHERE kind='signup'")
+        .first('detail'),
+    ).toBe('TH');
+    // Let the signup get its private receipt before the subsequent offer click.
+    env.OPS_TELEGRAM_CHAT = '42';
+    env.OPS_TELEGRAM_TOKEN = 'fixture';
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({
+            ok: true,
+            result: { message_id: 9, chat: { id: 42, type: 'private' } },
+          }),
+        ),
+    );
+    const ack = vi.fn();
+    await consumeOps(
+      {
+        messages: [{ body: { id: pushed[0] }, ack, retry: vi.fn() }],
+      } as unknown as MessageBatch<unknown>,
+      env,
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    const userCookie = confirmed.headers.get('Set-Cookie')!.split(';')[0];
+    const claimed = await request(path, {}, userCookie);
+    expect(claimed.status).toBe(303);
+    await Promise.all(pending);
+    expect(pushed.some((k) => k.startsWith('claim:'))).toBe(true);
+    expect(
+      await db
+        .prepare("SELECT detail FROM ops_telegram_events WHERE kind='claim'")
+        .first('detail'),
+    ).toBe('flyer');
+  } finally {
+    clock.mockRestore();
+    await db.exec('DELETE FROM ops_telegram_settings');
+  }
 });

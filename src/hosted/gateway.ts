@@ -226,9 +226,20 @@ import {
   legacySalesFormScript,
   legacySalesFormScriptPath,
 } from './sales-form-compat';
-type GatewayVariables = { user: Awaited<ReturnType<Accounts['session']>> };
+type GatewayVariables = {
+  signupCountry?: string;
+  user: Awaited<ReturnType<Accounts['session']>>;
+};
 type GatewayEnv = { Bindings: HostedEnv; Variables: GatewayVariables };
 const app = new Hono<GatewayEnv>();
+// Capture edge-owned metadata before the body limiter can replace a streamed Request.
+for (const path of ['/auth/email/confirm', '/signup/verify', '/session/join']) {
+  app.use(path, async (c, next) => {
+    c.set('signupCountry', signupCountry(c.env, c.req.raw));
+    await next();
+  });
+}
+
 for (const [path, script] of [
   [salesFormScriptPath, salesFormScript],
   [preOfferChoiceSalesFormScriptPath, preOfferChoiceSalesFormScript],
@@ -823,7 +834,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
             form.accept === 'yes' && form.legalVersion === legalVersion,
             readSessionCookie(c.req.raw),
             form.setupReminder === 'yes',
-            signupCountry(c.env, c.req.raw),
+            c.get('signupCountry'),
           )
         : null;
   } catch (error) {
@@ -1196,7 +1207,7 @@ app.post('/signup/verify', bodyLimit({ maxSize: 4096 }), async (c) => {
       form.data.code,
       form.data.password,
       remind,
-      signupCountry(c.env, c.req.raw),
+      c.get('signupCountry'),
     );
     if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
   } catch {
@@ -1548,7 +1559,7 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
         email,
         password,
         code ?? '',
-        signupCountry(c.env, c.req.raw),
+        c.get('signupCountry'),
       );
       if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
     } catch {

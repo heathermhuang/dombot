@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { consumeOps, dispatchOps } from './ops-telegram';
+import * as observations from './workspace-observation';
+import { consumeOps, dispatchOps, wakeOps } from './ops-telegram';
 import { signupAlert, signupCountry } from './ops-telegram-signup';
 
 let mf: Miniflare, db: D1Database;
@@ -63,7 +64,7 @@ it('persists only committed signup, claim and incident events, retries a failed 
   );
   await dispatchOps(env);
   expect(sendBatch.mock.calls[0][0]).toEqual(
-    ['signup:u', 'claim:u', 'ops:incident'].map((id) => ({ body: { id } })),
+    ['signup:u', 'ops:incident'].map((id) => ({ body: { id } })),
   );
   const msg = { body: { id: 'signup:u' }, ack: vi.fn(), retry: vi.fn() };
   const batch = { messages: [msg] } as unknown as MessageBatch<unknown>;
@@ -89,6 +90,9 @@ it('persists only committed signup, claim and incident events, retries a failed 
   await consumeOps(batch, env);
   await consumeOps(batch, env);
   expect(outbound).toHaveBeenCalledTimes(2);
+  expect(sendBatch.mock.calls.at(-1)?.[0]).toContainEqual({
+    body: { id: 'claim:u' },
+  });
   const payload = JSON.parse(outbound.mock.calls[1][1].body);
   expect(payload.chat_id).toBe('42');
   expect(payload.text).toContain('Country: TH');
@@ -101,4 +105,74 @@ it('persists only committed signup, claim and incident events, retries a failed 
       )
       .first(),
   ).toEqual({ receipt: 72, attempts: 2 });
+});
+
+it('sends one first-domain follow-up only after confirmed inventory', async () => {
+  await db.exec(
+    "INSERT INTO workspaces(id,label) VALUES('portfolio','Fixture'); INSERT INTO users VALUES('domain-user','domain@example.test','portfolio','dummy',5000); INSERT INTO ops_telegram_domain_watch(user_id) VALUES('domain-user')",
+  );
+  let owned = 0;
+  const observer = vi
+    .spyOn(observations, 'readWorkspace')
+    .mockImplementation(async (_env, _id, _endpoint, validate) => ({
+      value: validate({
+        at: 5000,
+        owned,
+        archived: 0,
+        imported: owned,
+        accounts: [],
+        operations: [],
+      }),
+      probe: {
+        at: 5000,
+        durationMs: 1,
+        attempts: 1,
+        backend: 'coordinator',
+        readMs: 1,
+        failure: null,
+      },
+    }));
+  try {
+    const run = async () => {
+      const tasks: Promise<unknown>[] = [];
+      wakeOps(
+        env,
+        {
+          waitUntil: (task) => {
+            tasks.push(task);
+          },
+        },
+        'portfolio',
+      );
+      await Promise.all(tasks);
+    };
+    await run();
+    expect(
+      await db
+        .prepare(
+          "SELECT id FROM ops_telegram_events WHERE id='domains:domain-user'",
+        )
+        .first(),
+    ).toBeNull();
+    owned = 3;
+    await run();
+    await run();
+    expect(observer).toHaveBeenCalledTimes(2);
+    expect(
+      await db
+        .prepare(
+          "SELECT detail FROM ops_telegram_events WHERE id='domains:domain-user'",
+        )
+        .first('detail'),
+    ).toBe('3');
+    expect(
+      await db
+        .prepare(
+          "SELECT user_id FROM ops_telegram_domain_watch WHERE user_id='domain-user'",
+        )
+        .first(),
+    ).toBeNull();
+  } finally {
+    observer.mockRestore();
+  }
 });
