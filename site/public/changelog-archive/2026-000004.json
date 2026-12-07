@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-core-source-2dfb75a09b418cdfd21d01c4120db7858287b030",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Security updates from #302 without the Electron Forge 8 bump",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 2dfb75a09b41",
+          "url": "https://github.com/aoxborrow/dombot/commit/2dfb75a09b418cdfd21d01c4120db7858287b030"
+        }
+      ]
+    },
+    {
       "id": "auto-core-source-5d58a5c21952072ff606c3cdae853960911a6799",
       "date": "2026-12-07",
       "layer": "core",
