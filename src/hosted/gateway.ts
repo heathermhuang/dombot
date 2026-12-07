@@ -2613,6 +2613,11 @@ app.all('/w/:workspace/*', async (c) => {
   }
   resultHeaders.delete('set-cookie');
   resultHeaders.delete(DOMAIN_DELETION_RECEIPT_HEADER);
+  if (owner && path === '/auth/status' && c.req.method === 'GET' && response.ok)
+    resultHeaders.set(
+      'X-Domains-Readiness',
+      agentCatalogEnabled(c.env) ? 'enabled' : 'disabled',
+    );
   const location = resultHeaders.get('location');
   if (
     location?.startsWith('/') &&

@@ -1,5 +1,5 @@
 import { PublicPageActions } from './PublicPageActions';
-import { supportsSales } from '../../lib/platform';
+import { supportsSales, supportsPortfolioReadiness } from '../../lib/platform';
 import { useMemo, useState } from 'react';
 import { toAscii } from '../../../shared/domain-name';
 import type { Domain } from '../../../shared/ipc';
@@ -85,9 +85,13 @@ export function ImportedDomainDialog({
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="sm:max-w-md">
         <ActionHeader title="Edit details" names={[domain.domainName]} />
-        {supportsSales() && (
-          <section aria-label="Public page">
-            <h2 className="text-sm font-medium">Public page</h2>
+        {(supportsSales() || supportsPortfolioReadiness()) && (
+          <section
+            aria-label={supportsSales() ? 'Public page' : 'Agent readiness'}
+          >
+            {supportsSales() && (
+              <h2 className="text-sm font-medium">Public page</h2>
+            )}
             <PublicPageActions domain={toAscii(domain.domainName)} />
           </section>
         )}

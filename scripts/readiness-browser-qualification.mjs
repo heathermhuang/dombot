@@ -7,6 +7,7 @@ export async function qualifyPortfolioReadiness({
   token,
   request,
   domain,
+  salesEditing = true,
 }) {
   assert.equal(origin, 'https://catalog.example.com');
   const browser = await launchReferralBrowser(process.env.DOMBOT_UI_QA_TOOLS);
@@ -79,17 +80,19 @@ export async function qualifyPortfolioReadiness({
                 (await page.locator('body').innerText()).slice(0, 2400),
             );
           });
-        if (!(await ready.count()))
+        if (await ready.count()) await ready.first().click();
+        else {
           await page
             .getByRole('button', { name: 'Public page actions for ' + domain })
             .filter({ visible: true })
             .first()
             .click();
-        await page
-          .getByText('Agent readiness', { exact: true })
-          .filter({ visible: true })
-          .first()
-          .click();
+          await page
+            .getByRole('menuitem', { name: 'Agent readiness', exact: true })
+            .filter({ visible: true })
+            .first()
+            .click();
+        }
         if (
           await page.getByRole('link', { name: 'Choose another goal' }).count()
         )
@@ -97,7 +100,9 @@ export async function qualifyPortfolioReadiness({
         await page.getByRole('button', { name: 'Sell this domain' }).click();
         await page
           .getByText(
-            'The public catalog has no current listing for this portfolio.',
+            salesEditing
+              ? 'The public catalog has no current listing for this portfolio.'
+              : 'Sales editing is disabled for this portfolio. This domain has no published Sales listing.',
           )
           .waitFor();
       } finally {

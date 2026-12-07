@@ -21,6 +21,7 @@ export interface DomainPresence {
     draftRevision: string | null;
     publishedRevision: string | null;
     actionable: boolean;
+    editingEnabled?: boolean;
     suppression: string | null;
     sourceTermsExpired?: boolean;
     mode: string | null;

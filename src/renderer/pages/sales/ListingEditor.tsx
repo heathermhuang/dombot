@@ -19,7 +19,11 @@ import {
   useSalesAction,
   useSalesData,
 } from '../../lib/sales-client';
-import { hostPath, webAuthMode } from '../../lib/platform';
+import {
+  hostPath,
+  webAuthMode,
+  supportsPortfolioReadiness,
+} from '../../lib/platform';
 import { SalesShell, SalesFeedback, Field, listingState } from './shared';
 import { SaleDnsDiscovery } from './SaleDnsDiscovery';
 
@@ -192,7 +196,7 @@ function ListingEditorView() {
           </p>
         </div>
         <div className="sales-toolbar">
-          {draft && webAuthMode() === 'gateway' && (
+          {draft && supportsPortfolioReadiness() && (
             <a
               className="link"
               href={

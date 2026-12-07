@@ -4,6 +4,7 @@ export interface WebAuthStatus {
   authenticated: boolean;
   sales?: boolean;
   notifications?: boolean;
+  readiness?: boolean;
 }
 export const isManagedWorkspacePath = (path: string) =>
   /^\/w\/[a-f0-9-]{36}\//i.test(path);
@@ -29,5 +30,7 @@ export async function readWebAuthStatus(
   ) {
     throw new Error('Account status unavailable');
   }
+  if (managed && response.headers.get('X-Domains-Readiness') === 'enabled')
+    return { ...(status as WebAuthStatus), readiness: true };
   return status as WebAuthStatus;
 }
