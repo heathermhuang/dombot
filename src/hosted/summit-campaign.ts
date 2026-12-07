@@ -1,3 +1,4 @@
+import { wakeOps } from './ops-telegram';
 import { summitClip } from './summit-artwork';
 import { Hono } from 'hono';
 import { escapeHtml } from '../shared/html-escape';
@@ -139,6 +140,7 @@ export function summitRoutes() {
         closesAt,
       )
       .run();
+    if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
     const held = await c.env.CONTROL_DB.prepare(
       'SELECT 1 FROM summit_lifetime_access WHERE user_id=?',
     )

@@ -1,3 +1,4 @@
+import { signupAlert } from './ops-telegram-signup';
 import { newSessionExpiresAt } from './account-session';
 import { opaqueToken, passwordHash, tokenHash, verifyPassword } from './crypto';
 
@@ -25,6 +26,7 @@ export class Accounts {
     email: string,
     password: string,
     code: string,
+    country?: string,
   ): Promise<VerifiedUser> {
     const hash = await tokenHash(code);
     const invite = await this.db
@@ -53,6 +55,7 @@ export class Accounts {
             'UPDATE invitations SET consumed_at=?1 WHERE token_hash=?2 AND EXISTS(SELECT 1 FROM users WHERE id=?3)',
           )
           .bind(Date.now(), hash, id),
+        ...signupAlert(this.db, id, country),
       ]);
       if (!results[0].results.length)
         throw new AccountError('The invitation has already been claimed.');

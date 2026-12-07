@@ -1,3 +1,4 @@
+import { signupAlert } from './ops-telegram-signup';
 import { enrollSetupReminder } from './setup-reminder-store';
 import { recipientEmailHash } from './verified-recipient';
 import { renderEmail } from '../shared/email-layout';
@@ -124,6 +125,7 @@ export class Registration {
     code: string,
     password: string,
     remindWhenEmpty = false,
+    country?: string,
   ): Promise<VerifiedUser> {
     const email = this.ids.length ? await this.emailFor(code) : null;
     if (!email)
@@ -175,6 +177,7 @@ export class Registration {
             'INSERT INTO legal_acceptances(user_id,terms_version,privacy_version,accepted_at) SELECT id,?2,?2,?3 FROM users WHERE id=?1',
           )
           .bind(id, legalVersion, now),
+        ...signupAlert(this.db, id, country),
         ...(remindWhenEmpty
           ? [
               enrollSetupReminder(

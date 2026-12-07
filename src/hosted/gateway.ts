@@ -112,6 +112,8 @@ import {
   claimAddress,
   publicAddressRequest,
 } from './portfolio-addresses';
+import { consumeOps, repairOps, wakeOps } from './ops-telegram';
+import { signupCountry } from './ops-telegram-signup';
 import { monitorDynadotSync } from './sync-monitor';
 import { continueRenewalPricing, reservePricingStep } from './renewal-pricing';
 import { canonicalDomain } from '../shared/publication';
@@ -224,9 +226,20 @@ import {
   legacySalesFormScript,
   legacySalesFormScriptPath,
 } from './sales-form-compat';
-type GatewayVariables = { user: Awaited<ReturnType<Accounts['session']>> };
+type GatewayVariables = {
+  signupCountry?: string;
+  user: Awaited<ReturnType<Accounts['session']>>;
+};
 type GatewayEnv = { Bindings: HostedEnv; Variables: GatewayVariables };
 const app = new Hono<GatewayEnv>();
+// Capture edge-owned metadata before the body limiter can replace a streamed Request.
+for (const path of ['/auth/email/confirm', '/signup/verify', '/session/join']) {
+  app.use(path, async (c, next) => {
+    c.set('signupCountry', signupCountry(c.env, c.req.raw));
+    await next();
+  });
+}
+
 for (const [path, script] of [
   [salesFormScriptPath, salesFormScript],
   [preOfferChoiceSalesFormScriptPath, preOfferChoiceSalesFormScript],
@@ -821,6 +834,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
             form.accept === 'yes' && form.legalVersion === legalVersion,
             readSessionCookie(c.req.raw),
             form.setupReminder === 'yes',
+            c.get('signupCountry'),
           )
         : null;
   } catch (error) {
@@ -849,6 +863,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
           ),
       400,
     );
+  if (result.signup && c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
   c.header('Set-Cookie', sessionCookie(c.req.url, result.token));
   return c.redirect(safeNext(result.next), 303);
 });
@@ -1188,7 +1203,13 @@ app.post('/signup/verify', bodyLimit({ maxSize: 4096 }), async (c) => {
     form.data.setupReminder === 'yes' && (await signupReminderAvailable(c.env));
   let user;
   try {
-    user = await registration.claim(form.data.code, form.data.password, remind);
+    user = await registration.claim(
+      form.data.code,
+      form.data.password,
+      remind,
+      c.get('signupCountry'),
+    );
+    if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
   } catch {
     return c.html(
       page(
@@ -1534,7 +1555,13 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   let user;
   if (kind === 'join') {
     try {
-      user = await accounts.claimInvite(email, password, code ?? '');
+      user = await accounts.claimInvite(
+        email,
+        password,
+        code ?? '',
+        c.get('signupCountry'),
+      );
+      if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
     } catch {
       return c.html(
         accountForm(
@@ -2411,6 +2438,21 @@ app.all('/w/:workspace/*', async (c) => {
   const response = await workspaceService(c.env, configured.binding).fetch(
     request,
   );
+  if (
+    response.ok &&
+    owner &&
+    c.env.OPS_TELEGRAM_QUEUE &&
+    [
+      'syncAll',
+      'syncRegistrar',
+      'importDomains',
+      'importData',
+      'connectRegistrarAccount',
+      'saveRegistrarCredentials',
+      'getDomains',
+    ].includes(apiMethod ?? '')
+  )
+    wakeOps(c.env, c.executionCtx, id);
   if (deletionBindings)
     await consumeDeletionReceipt(
       c.env.CONTROL_DB,
@@ -2565,6 +2607,7 @@ app.get('*', (c) =>
 export default {
   fetch: app.fetch,
   email: receiveSalesReply,
+  queue: consumeOps,
   async scheduled(event: ScheduledController, env: HostedEnv) {
     let maintenanceFailed = false;
     for (const task of [
@@ -2586,6 +2629,7 @@ export default {
         maintenanceFailed = true;
       }
     }
+    await repairOps(env, maintenanceFailed);
     if (event.cron !== '17 * * * *') {
       if (maintenanceFailed)
         throw Error('Inquiry maintenance needs attention.');
