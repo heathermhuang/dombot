@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-core-source-5d83e7dabbaf5d81a64445872273f6a81d10be23",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Listings opens on the listed names (Markets: Active) (#310)",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 5d83e7dabbaf",
+          "url": "https://github.com/aoxborrow/dombot/commit/5d83e7dabbaf5d81a64445872273f6a81d10be23"
+        }
+      ]
+    },
+    {
       "id": "auto-core-source-669204108311c98b11b8db867522f05bc322a392",
       "date": "2026-12-07",
       "layer": "core",
@@ -430,6 +446,22 @@
         {
           "label": "Change #317",
           "url": "https://github.com/heathermhuang/dombot/pull/317"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-318",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Fix false negatives in public listing readiness scores",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #318 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #318",
+          "url": "https://github.com/heathermhuang/dombot/pull/318"
         }
       ]
     },
