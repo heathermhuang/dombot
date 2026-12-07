@@ -178,6 +178,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-310",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Read daily views for opted-in Dynadot landers",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #310 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #310",
+          "url": "https://github.com/heathermhuang/dombot/pull/310"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-311",
       "date": "2026-12-07",
       "layer": "saas",
