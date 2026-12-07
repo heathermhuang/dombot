@@ -162,6 +162,22 @@
       ]
     },
     {
+      "id": "auto-core-source-fa320c31848686f95772cde1a26266c70602a7f9",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Fix ALL CAPS market sales and keep your capitalization of names",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change fa320c318486",
+          "url": "https://github.com/aoxborrow/dombot/commit/fa320c31848686f95772cde1a26266c70602a7f9"
+        }
+      ]
+    },
+    {
       "id": "auto-core-source-fc65128444d08ef23ac55b9261d9b85c90c62ded",
       "date": "2026-12-07",
       "layer": "core",
