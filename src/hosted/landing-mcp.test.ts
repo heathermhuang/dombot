@@ -2,7 +2,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import gateway from './gateway';
 import { home } from './views';
-import { landingScriptPath } from './landing-interactions';
+import { portfolioHomeScriptPath } from './portfolio-home';
 import {
   landingMcpContent,
   landingMcpScript,
@@ -13,16 +13,14 @@ describe('public MCP walkthrough', () => {
   it('renders the renewal example without script', () => {
     const html = home(false, true);
     expect(html).toContain('id="mcp"');
-    expect(html).toContain('Ask your AI about <em>your domain portfolio.</em>');
-    expect(html).toContain('aria-label="Before you share a listing example"');
     expect(html).toContain(
-      'A buyer asked about sdk.io. Which link should I send them?',
+      'Manage your domains across registrars <em>with AI.</em>',
     );
-    expect(html).toContain('Send the Afternic listing');
-    expect(html).toContain(
-      'Paid registrations, renewals and transfers stay off',
-    );
-    expect(html).toContain(`<script src="${landingScriptPath}" defer>`);
+    expect(html).toContain('id="assistant-markets"');
+    expect(html).toContain('Which sdk.io listing should I share?');
+    expect(html).toContain('Share the <em>Afternic</em> listing');
+    expect(html).toContain('Private until you approve publication');
+    expect(html).toContain(`<script src="${portfolioHomeScriptPath}" defer>`);
     expect(html).not.toContain('<script>');
     for (const name of ['data.app', 'mail.app', 'sdk.io'])
       expect(landingMcpContent).toContain(name);

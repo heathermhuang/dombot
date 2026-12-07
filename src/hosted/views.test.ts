@@ -129,20 +129,19 @@ describe('public website brand and product clarity', () => {
       expect(html).not.toMatch(/workspace/i);
       expect(html).not.toContain('Magic Crystal Limited');
     }
-    expect(home(true, true)).toContain('Create free account');
-    expect(home(true, true)).toContain('No invitation needed.');
-    expect(home(true, true)).not.toContain('by invitation');
-    expect(home(true)).not.toContain('Create free account');
+    expect(home(true, true)).toContain('Create your portfolio');
+    expect(home(true, true)).not.toContain('By invitation');
+    expect(home(true)).not.toContain('Create your portfolio');
   });
   it('shows the portfolio examples and keeps the real access and collection paths', () => {
     const html = home(true);
-    expect(html).toContain('aria-label="Domain inventory"');
-    expect(html).toContain('https://domains.domains/mcp');
-    expect(html).toContain('See supported registrars');
+    expect(html).toContain('Portfolio assistant');
+    expect(html).toContain('href="/account/mcp"');
+    expect(html).toContain('Supported registrars');
     expect(html).not.toContain('.example');
     expect(html).toContain('href="https://demo.dombot.ai/"');
-    expect(html).toContain('Domain inventory');
-    expect(html).toContain('Portfolio assistant');
+    expect(html).toContain('Listing editor');
+    expect(html).toContain('Buyer preview');
     const main = html.match(/<main[^>]*>([\s\S]*?)<\/main>/)?.[1] ?? '';
     expect(main).not.toMatch(/>[^<]*(?:dombot|upstream|original demo)/i);
     expect(html).toContain('href="/signup"');

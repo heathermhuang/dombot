@@ -27,14 +27,16 @@ describe('responsive landing product previews', () => {
 
   it('uses the approved code-native illustrations while retaining the archived preview metadata', () => {
     const html = home(false, true);
-    expect(html).not.toContain('<picture>');
+    expect(html).toContain('<picture>');
+    expect(html).toContain(productImages.renewals.path);
+    expect(html).toContain(productImages.renewals.mobile.path);
     for (const image of Object.values(productImages)) {
       expect(image.mobile.path).toContain('-mobile-');
       expect(image.path).toMatch(/^\/product\//);
     }
-    expect(html).toContain('Send the Afternic listing');
-    expect(html).toContain('https://domains.domains/mcp');
-    expect(html).toContain('Get in touch');
+    expect(html).toContain('Share the <em>Afternic</em> listing');
+    expect(html).toContain('href="/account/mcp"');
+    expect(html).toContain('Preview inquiry');
     expect(html).not.toContain('<form');
     expect(html).not.toContain('alt="Illustrative Sales pages');
   });

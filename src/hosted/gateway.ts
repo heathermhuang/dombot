@@ -109,11 +109,9 @@ import {
 } from './on-demand-views';
 import { summitReturn, summitRoutes } from './summit-campaign';
 import { landingMcpScript, landingMcpScriptPath } from './landing-mcp';
-import {
-  managedDomainTotal,
-  refreshManagedDomainCount,
-} from './managed-domain-count';
+import { refreshManagedDomainCount } from './managed-domain-count';
 import { landingCountScript, landingCountScriptPath } from './landing-counts';
+import { portfolioHomeScriptPath } from './portfolio-home';
 import { landingScript, landingScriptPath } from './landing-interactions';
 import { portfolioDomainRequest } from './portfolio-domain-routes';
 import { portfolioDomainPublicRequest } from './portfolio-domain-public';
@@ -157,6 +155,7 @@ import { PARKIO_SETTINGS_PATH } from '../shared/parkio-status';
 import {
   authScript,
   importStartScript,
+  portfolioHomeScript,
   parkioMobileScript,
   parkioNativeScript,
 } from '../../hosted/generated-auth';
@@ -535,6 +534,7 @@ app.onError((_error, c) =>
 for (const [path, script] of [
   [landingMcpScriptPath, landingMcpScript],
   [landingScriptPath, landingScript],
+  [portfolioHomeScriptPath, portfolioHomeScript],
   [landingCountScriptPath, landingCountScript],
   [landingWebMcpPath, landingWebMcpScript],
 ])
@@ -582,23 +582,11 @@ app.get('/', async (c) => {
     portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
   );
   const registrationOpen = registrationReady(c.env);
-  const managed =
-    origin === c.env.CANONICAL_ORIGIN
-      ? await managedDomainTotal(c.env.CONTROL_DB).catch(() => null)
-      : null;
-
   c.header('Vary', 'Accept', { append: true });
   if (catalog) c.header('Link', discoveryLinks, { append: true });
   if (prefersMarkdown(c.req.header('Accept'))) {
     return c.body(
-      homepageMarkdown(
-        c.env,
-        origin,
-        registrationOpen,
-        catalog,
-        hasPortfolio,
-        managed,
-      ),
+      homepageMarkdown(c.env, origin, registrationOpen, catalog, hasPortfolio),
       200,
       {
         'Content-Type': 'text/markdown; charset=utf-8',
@@ -606,7 +594,7 @@ app.get('/', async (c) => {
     );
   }
 
-  let html = home(hasPortfolio, registrationOpen, catalog, managed);
+  let html = home(hasPortfolio, registrationOpen, catalog);
   if (catalog)
     html = html.replace(
       '</head>',

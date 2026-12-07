@@ -216,7 +216,7 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
         env,
       )
     ).text();
-    expect(html).toContain('2 unique domains managed');
+    expect(html).not.toContain('unique domains managed');
     expect(html).not.toContain(first);
     const later = now + 16 * 60_000;
     await expect(
