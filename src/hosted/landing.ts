@@ -188,7 +188,7 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
       <h3>Publish a seller page.</h3><p>Prepare a description, choose a price or invite inquiries, then review and publish.</p><a class="listing-check-link" href="${listingCheck}">Check a public listing ${external}</a>
     </article>
   </div>
-  <p class="listing-proof"><strong>What can a buyer see?</strong> <a href="https://bangkok.vc/">Open the bangkok.vc seller page</a> or <a href="${bangkokReport}">check its listing report</a>.</p>
+  <p class="listing-proof"><strong>Can AI agents find your domains?</strong> <a href="https://scan.domains.domains/">Check your domain’s AI readiness</a> or <a href="${listingCheck}">inspect your public listing and for-sale DNS</a>.</p>
   <details class="registrar-details" id="supported-registrars"><summary>See supported registrars</summary><p>${registrarLogos.map(({ label }) => label).join(', ')}.</p></details>
   <p class="workflow-note">MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.</p>
 </section>`;
