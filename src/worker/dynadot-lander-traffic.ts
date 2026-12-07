@@ -85,7 +85,7 @@ export async function readDynadotLanderTraffic(
         grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         assertion,
       }),
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(5000),
     });
     const token = z
@@ -127,7 +127,7 @@ export async function readDynadotLanderTraffic(
             },
           },
         }),
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(5000),
       },
     );
@@ -173,6 +173,8 @@ export async function readDynadotLanderTraffic(
   }
 }
 
+// Workers support manual redirects. Reject every non-2xx response here so
+// signed assertions and bearer tokens only reach their configured Google endpoints.
 async function jsonResponse(
   response: Response,
   maxBytes: number,
