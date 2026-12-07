@@ -270,7 +270,7 @@ Bring your domains together across registrars. Check upcoming renewals, compare 
 - Review upcoming expiries, available renewal costs and auto-renew settings across registrars.
 - Prepare a description, choose a price or invite inquiries, then review and publish.
 
-What can a buyer see? [Open the bangkok.vc seller page](https://bangkok.vc/) or [check its listing report](https://scan.domains.domains/listing-check?domain=bangkok.vc).
+Can AI agents find your domains? [Check your domain’s AI readiness](https://scan.domains.domains/) or [inspect your public listing and for-sale DNS](https://scan.domains.domains/listing-check).
 
 MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.
 

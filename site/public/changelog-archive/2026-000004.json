@@ -274,6 +274,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-6872d68549c54820b2b32398894627d4c79ac102-95",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Let homepage visitors check their own domain",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/6872d68549c54820b2b32398894627d4c79ac102"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-68b11f6c91bfd86ea00ebd70725dab03623742ce-92",
       "date": "2026-12-07",
       "layer": "saas",
@@ -462,6 +478,22 @@
         {
           "label": "Change #318",
           "url": "https://github.com/heathermhuang/dombot/pull/318"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-319",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Let homepage visitors check their own domain",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #319 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #319",
+          "url": "https://github.com/heathermhuang/dombot/pull/319"
         }
       ]
     },
