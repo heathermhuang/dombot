@@ -32,6 +32,23 @@ An optional TXT record at `_mcp.<domain>` advertises the public MCP catalog. The
 
 The offer and broker-brief routes use the existing buyer challenge, email confirmation and Sales Inbox. On confirmation, the buyer opens the same private conversation the seller sees in the Sales Inbox. The link lasts seven days, survives listing withdrawal and seller replies, and can be revoked or renewed through the existing recovery flow. Retrying the confirmation returns the same active link. Older consumed confirmation emails retain their prior behavior. A broker brief includes the buyer’s budget and goes to the seller for review. A buy-now provider handoff opens the reviewed listing so a human can continue to the selected provider. Domains.Domains does not create a checkout session or collect payment through the catalog.
 
+## Seller DNS setup
+
+Domains → Public page actions, the listing editor, and the single-listing
+publication receipt check public DNS when opened. Existing matching values need
+no setup. For a supported connected provider, **Add for-sale DNS record** appends
+one TXT value to the current authoritative zone. The seller can also copy DNS
+instructions for an external provider.
+
+Apply tenant migration `0019_for_sale_dns_attempts.sql` before qualifying writes.
+Set the per-tenant `DOMBOT_FOR_SALE_DNS_PROVIDERS` binding to a JSON array of the
+qualified providers, such as `["cloudflare","dynadot"]`. Unset or empty enables
+read-only checks. Qualify each provider on an owner-authorized fixture by
+verifying the native append, unrelated records and delegation, public DNS
+readback, and reconciliation after a lost response. A pending submission
+remains held until the exact record is observed. Do not clear that attempt to
+retry a potentially outstanding change.
+
 ## Qualification and rollout
 
 1. Apply control migration `0027_agent_catalog.sql` using the normal hosted migration process. Deploy the compatible hosted tenant wrapper to managed tenants and the future template. Use the Summit engine pin, which adds the new confirmation grant and can read existing tokens. The change uses the existing tenant schema and backup shape. Previous readers can open the issued thread grant while it is active. They resume their original reply-link rotation if rolled back.
@@ -56,3 +73,32 @@ The pilot can run independently of checkout. Before enabling a real partner, tes
 Install `playwright-core` in a temporary tool directory and set `DOMBOT_UI_QA_TOOLS` to its absolute path. Use `DOMBOT_UI_QA_CHROME` if Chrome is installed outside the default macOS path. Run `npx vitest run src/hosted/public-domain-routes.test.ts` for Chrome desktop and mobile against disposable Miniflare data and captured verification mail.
 
 To run against isolated Summit staging, invoke `node scripts/referral-browser-qualification.mjs PRIVATE_FIXTURE_DRIVER EVIDENCE_JSON`. The private driver allocates one `referral-qa-<8 hex>.example` fixture, signs in the controlled seller, finds the verification email in the controlled buyer inbox, and checks the listing-wide case and referral counts. It must republish the planned price, withdraw through the scoped fixture, and independently confirm cleanup in `finally`, including if preparation fails. Set `DOMBOT_UI_QA_HEADFUL=1` to open the staging security check in a visible Chrome window. The driver and output stay private. Browser, feed, consent, replay and conversation checks are shared with the local run.
+
+
+## Portfolio readiness rollout
+
+Install control migrations `0039_portfolio_readiness.sql` and `0040_readiness_check_generations.sql`, then tenant migration
+`0019_for_sale_dns_attempts.sql` before the compatible gateway and engine.
+Portfolio rows batch private summaries. Opening a goal refreshes that domain.
+The buyer preview reads the public catalog and opens the anonymous buyer route.
+It checks the published revision and the inquiry form, or follows the reviewed
+provider link without forwarding owner credentials. DNS readback is independent.
+
+Leave `READINESS_MONITORING_ENABLED` unset for the read-only rollout. Enable it on the gateway when the owner flows, cached observations and digest have passed qualification. Turning it off pauses scheduling and new enrollments while retaining owner opt-out.
+
+Native sale TXT appends require a fresh owner session. Public DNS reads and manual setup use the ordinary owner session.
+
+Start with both provider bindings empty. Qualify each deployed adapter on an
+explicitly authorized test domain, checking the exact preview, one append,
+preservation of existing records, public readback and a second click. Retain
+uncertain attempts on rollback. Disable the affected tenant/provider binding
+to return to manual setup.
+
+Control views `readiness_handoff_metrics` and `readiness_fix_metrics` report
+technical completion. Handoff cohorts mature seven days after setup starts.
+The median covers completions in that window. A portfolio already observed
+as verified at entry is excluded. DNS setup is grouped by manual, Cloudflare
+and Dynadot paths. Website completion requires a fresh passing observation
+for the check the owner started. The portfolio digest groups persistent
+changes for owners who selected it. Buyer inquiries retain the existing
+confirmation, identity and delivery flow.

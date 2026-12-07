@@ -41,7 +41,7 @@ export async function agentAdmission(
 export async function readAgentListing(
   env: HostedEnv,
   domain: string,
-  options: { expected?: DomainRoute; owner?: string } = {},
+  options: { expected?: DomainRoute; owner?: string; metrics?: boolean } = {},
 ) {
   const currentRoute = () =>
     env.CONTROL_DB.prepare(
@@ -60,7 +60,8 @@ export async function readAgentListing(
   if (!workspace) throw new Error('Published tenant unavailable');
   const url = new URL('/platform-internal/agent-listing', env.CANONICAL_ORIGIN);
   url.searchParams.set('domain', domain);
-  if (options.owner) url.searchParams.set('metrics', '1');
+  if (options.owner && options.metrics !== false)
+    url.searchParams.set('metrics', '1');
   const request = new Request(url, { signal: AbortSignal.timeout(4000) });
   request.headers.set(
     PROOF_HEADER,

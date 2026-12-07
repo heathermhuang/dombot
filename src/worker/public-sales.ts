@@ -333,7 +333,10 @@ export function createPublicSalesRoutes() {
         'X-Domains-Sales-Revision': snapshot.revision,
       });
     }
-    if (c.req.method !== 'HEAD')
+    if (
+      c.req.method !== 'HEAD' &&
+      c.req.header('User-Agent') !== 'Domains.Domains-readiness/1'
+    )
       await recordJourney(c.env.DB, snapshot.id, 'page-rendered');
     return c.html(
       renderSalesLander(

@@ -21,7 +21,7 @@ import {
 } from '../../lib/sales-client';
 import { hostPath, webAuthMode } from '../../lib/platform';
 import { SalesShell, SalesFeedback, Field, listingState } from './shared';
-import { ForSaleDnsRecord } from './ForSaleDnsRecord';
+import { SaleDnsDiscovery } from './SaleDnsDiscovery';
 
 export default function ListingEditor() {
   const { id } = useParams();
@@ -192,6 +192,18 @@ function ListingEditorView() {
           </p>
         </div>
         <div className="sales-toolbar">
+          {draft && webAuthMode() === 'gateway' && (
+            <a
+              className="link"
+              href={
+                '/account/readiness/' +
+                encodeURIComponent(draft.domain) +
+                '?goal=sale&preview=1'
+              }
+            >
+              Preview as a buyer’s assistant
+            </a>
+          )}
           <button
             disabled={!draft || action.busy}
             onClick={() =>
@@ -221,6 +233,9 @@ function ListingEditorView() {
           </button>
         </div>
       </div>
+      {remote.data?.published && remote.data.availability === 'available' && (
+        <SaleDnsDiscovery key={remote.data.published.revision} listingId={id} />
+      )}
       <SalesFeedback
         error={remote.error || action.error}
         notice={action.notice}
@@ -717,12 +732,6 @@ function ListingEditorView() {
               <Link className="link" to={`/sales/listings/${id}/setup`}>
                 Review domain setup
               </Link>
-              <ForSaleDnsRecord
-                key={remote.data.published?.revision}
-                listing={remote.data}
-                hostedVerification={webAuthMode() === 'gateway'}
-                publicOrigin={window.location.origin + hostPath('/')}
-              />
             </section>
             {remote.data.published && (
               <section className="sales-section">

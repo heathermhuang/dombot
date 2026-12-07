@@ -9,6 +9,7 @@ import {
   useSalesData,
 } from '../../lib/sales-client';
 import { hostPath } from '../../lib/platform';
+import { SaleDnsDiscovery } from './SaleDnsDiscovery';
 import {
   SalesShell,
   SalesFeedback,
@@ -121,6 +122,12 @@ function PublicationReviewView() {
             </p>
           ))}
         </section>
+      )}
+      {receipt?.items.length === 1 && (
+        <SaleDnsDiscovery
+          key={receipt.items[0].revision}
+          listingId={receipt.items[0].id}
+        />
       )}
       {review.data && (
         <>

@@ -43,6 +43,7 @@ import { getListPrices } from '../core/services/list-prices';
 import { getCachedPortfolio } from '../core/services/registrars';
 import { getImportedDomains } from '../core/services/imported-domains';
 import { SalesStore } from './sales-store';
+import { ForSaleDns } from './for-sale-dns';
 import { SalesInquiryStore } from './sales-inquiry-store';
 import {
   observeSale,
@@ -56,7 +57,11 @@ import { isOwnerSite } from '../shared/owner-site';
 
 type SalesEnv = {
   Bindings: Env;
-  Variables: { auth: AuthConfig; salesRecipientVerified?: boolean };
+  Variables: {
+    auth: AuthConfig;
+    salesRecipientVerified?: boolean;
+    dnsWriteApproved?: boolean;
+  };
 };
 const revision = z.string().uuid();
 // Inventory grants draft selection, never publication authority.
@@ -95,6 +100,7 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       if (proof?.sales?.purpose !== 'sales-owner')
         return c.json({ error: 'Sales owner admission required' }, 403);
       c.set('salesRecipientVerified', proof.sales.recipientVerified);
+      c.set('dnsWriteApproved', proof.sales.dnsWriteApproved === true);
     }
     if (c.req.method !== 'GET' && !sameOrigin(c.req.raw))
       return c.json({ error: 'Bad origin' }, 403);
@@ -364,6 +370,40 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       saved = await db.get(c.req.param('id'));
     return c.json(
       await prepareMarketPage(db, saved, input.accountId, input.revision),
+    );
+  });
+  const forSaleDns = async (env: Env) =>
+    new ForSaleDns(
+      await SalesStore.from(env),
+      env.DOMBOT_SALES_ORIGIN,
+      env.DOMBOT_SALES_V1 === 'true'
+        ? env.DOMBOT_FOR_SALE_DNS_PROVIDERS
+        : undefined,
+    );
+  app.get('/listings/:id/for-sale-dns', async (c) =>
+    c.json(
+      await (await forSaleDns(c.env)).check(revision.parse(c.req.param('id'))),
+    ),
+  );
+  app.post('/listings/:id/for-sale-dns', async (c) => {
+    if (c.env.DOMBOT_AUTH === 'gateway' && !c.get('dnsWriteApproved'))
+      return c.json(
+        {
+          error: 'Confirm your identity before changing domain setup.',
+          reauth: '/account/reauth',
+        },
+        428,
+      );
+    const { token } = z
+      .object({
+        token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json(
+      await (
+        await forSaleDns(c.env)
+      ).add(revision.parse(c.req.param('id')), token),
     );
   });
   app.get('/listings/:id', async (c) => {

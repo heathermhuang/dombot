@@ -1,25 +1,14 @@
+import type {
+  SaleContact as Contact,
+  SaleSignal,
+  AskingPrice,
+} from '../shared/for-sale-dns';
+export type { SaleSignal, AskingPrice } from '../shared/for-sale-dns';
 import { lookupPublicDns, scanDomain, type ProbeFetch } from './scan';
 
 const marker = 'v=FORSALE1;';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-type Contact = { kind: 'website' | 'email' | 'phone'; uri: string };
-export type AskingPrice = { currency: string; amount: string };
-export type SaleSignal = {
-  domain: string;
-  status: 'published' | 'absent' | 'invalid' | 'unavailable';
-  contacts: Contact[];
-  prices: AskingPrice[];
-  checkedAt: string;
-  dns: {
-    name: string;
-    dnssecAuthenticated: boolean | null;
-    ttl: number | null;
-    records: string[];
-    ignoredContent: boolean;
-  };
-};
 
 export function saleSignalDomain(raw: string) {
   const domain = scanDomain(raw);

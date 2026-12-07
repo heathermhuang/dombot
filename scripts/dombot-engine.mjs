@@ -61,6 +61,7 @@ for (const patch of sdkMetadata.patches) {
 }
 const sourceRoots = [
   'src/core',
+  'src/agent-readiness',
   'src/shared',
   'src/worker',
   'src/renderer',

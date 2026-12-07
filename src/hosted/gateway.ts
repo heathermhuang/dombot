@@ -1,3 +1,9 @@
+import {
+  invalidateReadinessListing,
+  refreshReadinessMonitors,
+  trackDnsResponse,
+} from './readiness-store';
+import { portfolioReadinessRoutes } from './readiness-routes';
 import { parseAgentReadySetup } from '../agent-readiness/setup-link';
 import { readSessionCookie, sessionCookie } from './account-session';
 import { offMarketIntake } from './off-market-intake';
@@ -1634,6 +1640,7 @@ app.get('/account/mcp', async (c) => {
   );
 });
 app.route('/', setupReminderRoutes());
+app.route('/account/readiness', portfolioReadinessRoutes());
 
 app.get('/session', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
@@ -2133,6 +2140,26 @@ app.all('/w/:workspace/*', async (c) => {
       ? domainControlRequest(c.env, id, user.id, c.req.raw)
       : salesHostRequest(c.env, id, user.id, path, c.req.raw);
   }
+  const saleDnsWrite =
+    c.req.method === 'POST' &&
+    /^\/sales\/listings\/[a-f0-9-]{36}\/for-sale-dns$/.test(path);
+  if (saleDnsWrite) {
+    if (!user || user.workspace_id !== id || !sameOrigin(c.req.raw))
+      return c.json({ error: 'Domain setup admission required.' }, 403);
+    if (!(await new Passkeys(c.env).fresh(user)))
+      return c.json(
+        {
+          error: 'Confirm your identity before changing domain setup.',
+          reauth: '/account/reauth',
+        },
+        428,
+      );
+    if (!(await account(c.env).rateLimit(`sales-host:${id}`, 10)))
+      return c.json(
+        { error: 'Domain setup request limit reached. Try later.' },
+        429,
+      );
+  }
   const sensitive = new Set([
     'writeMarketListings',
     'pushMarketPrices',
@@ -2443,6 +2470,7 @@ app.all('/w/:workspace/*', async (c) => {
             user
           ? {
               purpose: 'sales-owner',
+              ...(saleDnsWrite ? { dnsWriteApproved: true as const } : {}),
               recipientVerified:
                 c.env.SALES_MAIL_ENABLED === 'true' &&
                 (await recipientStatus(c.env, id, user.email)).verified,
@@ -2551,6 +2579,23 @@ app.all('/w/:workspace/*', async (c) => {
       /* No execution context in route fixtures. */
     }
   }
+  if (
+    owner &&
+    response.ok &&
+    /^\/sales\/listings\/[a-f0-9-]{36}\/for-sale-dns$/.test(path)
+  )
+    await trackDnsResponse(c.env, id, response.clone()).catch(() =>
+      console.warn('Readiness DNS measurement unavailable'),
+    );
+  const withdrawn =
+    owner &&
+    response.ok &&
+    c.req.method === 'POST' &&
+    /^\/sales\/listings\/([a-f0-9-]{36})\/unpublish$/.exec(path);
+  if (withdrawn)
+    await invalidateReadinessListing(c.env, id, withdrawn[1]).catch(() =>
+      console.warn('Readiness invalidation unavailable'),
+    );
   const resultHeaders = new Headers(response.headers);
   if (
     c.req.method === 'POST' &&
@@ -2639,6 +2684,7 @@ export default {
       drainLanderConnections,
       continueRenewalPricing,
       refreshAgentCatalog,
+      refreshReadinessMonitors,
     ]) {
       try {
         await task(env);
