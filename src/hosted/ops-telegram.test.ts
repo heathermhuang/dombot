@@ -1,0 +1,104 @@
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { consumeOps, dispatchOps } from './ops-telegram';
+import { signupAlert, signupCountry } from './ops-telegram-signup';
+
+let mf: Miniflare, db: D1Database;
+const sendBatch = vi.fn();
+let env: HostedEnv;
+beforeAll(async () => {
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      cf: false,
+      modules: true,
+      script: 'export default {fetch(){return new Response()}}',
+      d1Databases: { DB: 'ops' },
+    }),
+  );
+  db = (await mf.getD1Database('DB')) as unknown as D1Database;
+  for (const name of ['0001_control', '0036_summit_offer']) {
+    await db.exec(
+      readFileSync('hosted/migrations/' + name + '.sql', 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/\n/g, ' '),
+    );
+  }
+  await db.exec(
+    'CREATE TABLE sync_monitor_alerts(id TEXT PRIMARY KEY,kind TEXT,at INTEGER); CREATE TABLE pending_workspaces(workspace_id TEXT,activated_at INTEGER);',
+  );
+  await db.exec(
+    readFileSync('hosted/migrations/0037_ops_telegram.sql', 'utf8')
+      .replace(/^--.*$/gm, '')
+      .replace(/\n/g, ' '),
+  );
+  env = {
+    CONTROL_DB: db,
+    OPS_TELEGRAM_TOKEN: 'fixture',
+    OPS_TELEGRAM_CHAT: '42',
+    OPS_TELEGRAM_QUEUE: { sendBatch },
+  } as unknown as HostedEnv;
+});
+afterAll(async () => {
+  vi.unstubAllGlobals();
+  await mf.dispose();
+});
+it('persists only committed signup, claim and incident events, retries a failed delivery and deduplicates replay', async () => {
+  const request = Object.assign(new Request('https://example.test'), {
+    cf: { country: 'TH' },
+  });
+  expect(signupCountry(env, request)).toBe('TH');
+  await db.exec(
+    "INSERT INTO ops_telegram_settings(id) VALUES(1); INSERT INTO workspaces(id,label) VALUES('w','Sample'); INSERT INTO pending_workspaces VALUES('w',NULL)",
+  );
+  await db.batch(signupAlert(db, 'missing', 'SG'));
+  await db.batch([
+    db.prepare(
+      "INSERT INTO users VALUES('u','fixture@example.test','w','dummy',1000)",
+    ),
+    ...signupAlert(db, 'u', 'TH'),
+  ]);
+  await db.exec(
+    "INSERT INTO summit_lifetime_access VALUES('u',2000,'flyer'); INSERT INTO sync_monitor_alerts VALUES('incident','failure',3000); INSERT INTO sync_monitor_alerts VALUES('ignored','test',4000)",
+  );
+  await dispatchOps(env);
+  expect(sendBatch.mock.calls[0][0]).toEqual(
+    ['signup:u', 'claim:u', 'ops:incident'].map((id) => ({ body: { id } })),
+  );
+  const msg = { body: { id: 'signup:u' }, ack: vi.fn(), retry: vi.fn() };
+  const batch = { messages: [msg] } as unknown as MessageBatch<unknown>;
+  const outbound = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json(
+        { ok: false, parameters: { retry_after: 40 } },
+        { status: 429 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ok: true,
+        result: { message_id: 72, chat: { type: 'private', id: 42 } },
+      }),
+    );
+  vi.stubGlobal('fetch', outbound);
+  await consumeOps(batch, env);
+  expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: 41 });
+  expect(msg.ack).not.toHaveBeenCalled();
+  await db.exec("UPDATE ops_telegram_events SET due=0 WHERE id='signup:u'");
+  await consumeOps(batch, env);
+  await consumeOps(batch, env);
+  expect(outbound).toHaveBeenCalledTimes(2);
+  const payload = JSON.parse(outbound.mock.calls[1][1].body);
+  expect(payload.chat_id).toBe('42');
+  expect(payload.text).toContain('Country: TH');
+  expect(payload.text).toContain('Claimed (flyer)');
+  expect(payload.text).toContain('None yet');
+  expect(
+    await db
+      .prepare(
+        "SELECT receipt,attempts FROM ops_telegram_events WHERE id='signup:u'",
+      )
+      .first(),
+  ).toEqual({ receipt: 72, attempts: 2 });
+});

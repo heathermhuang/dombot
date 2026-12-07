@@ -1,3 +1,4 @@
+import { signupAlert } from './ops-telegram-signup';
 import { newSessionExpiresAt } from './account-session';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { ON_DEMAND, accountLimit } from './on-demand';
@@ -156,7 +157,8 @@ export class EmailAuth {
     accept: boolean,
     session?: string,
     remindWhenEmpty = false,
-  ): Promise<{ token: string; next: string } | null> {
+    country?: string,
+  ): Promise<{ token: string; next: string; signup?: true } | null> {
     if (
       !/^[a-f0-9]{64}$/.test(id) ||
       !(link ? /^[a-f0-9]{64}$/ : /^\d{6}$/).test(proof)
@@ -250,6 +252,7 @@ export class EmailAuth {
           )
           .bind(newId, legalVersion, now, consumption),
       );
+      statements.push(...signupAlert(db, newId, country));
       if (remindWhenEmpty && (await signupReminderAvailable(this.env)))
         statements.push(
           enrollSetupReminder(
@@ -323,7 +326,11 @@ export class EmailAuth {
           /* Keep auth independent; the seller can verify again. */
         }
       }
-      return { token, next: row.next_path };
+      return {
+        token,
+        next: row.next_path,
+        ...(!row.user_id && country ? { signup: true as const } : {}),
+      };
     } catch {
       return null;
     }

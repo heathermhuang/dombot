@@ -1,0 +1,7 @@
+# Private Telegram operations alerts
+
+The managed gateway sends alerts to the operator's paired private Domains Ops chat. Configure the optional queue producer `OPS_TELEGRAM_QUEUE` and attach that queue to the gateway's queue consumer with a short batch timeout. Store `OPS_TELEGRAM_TOKEN` and `OPS_TELEGRAM_CHAT` as Worker secrets. Deploy migration 0037 before enabling delivery with a single row in `ops_telegram_settings` (id 1).
+
+A completed email, password, or invitation signup records an event in the same database transaction as account creation. Only the trusted Cloudflare request country is captured. An offer claim or registrar incident records its event through a database trigger. The first inventory notification uses the private cached inventory count for newly registered portfolios. No domain names or registrar credentials go to Telegram.
+
+Queue messages contain event identifiers. The consumer claims each pending event under a lease and checks the private chat and Telegram message receipt before recording delivery. Telegram rate limits delay retries. The existing two-minute gateway schedule recovers pending work and checks a bounded number of activated portfolios for missed inventory changes. An uncertain network result after Telegram has accepted a message can lead to repeat delivery. To verify delivery, insert an explicitly labelled canary event and submit its ID to the private queue. Inspect its receipt before retiring any previous sender.
