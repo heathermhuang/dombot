@@ -1,13 +1,13 @@
 {
   "version": 3,
-  "totalEntries": 383,
-  "core": 91,
+  "totalEntries": 385,
+  "core": 93,
   "saas": 292,
   "years": [
     {
       "year": "2026",
-      "count": 383,
-      "core": 91,
+      "count": 385,
+      "core": 93,
       "saas": 292,
       "lastPart": 4,
       "oldest": "2026-08-30",
@@ -23,7 +23,7 @@
     {
       "id": "2026-000000",
       "path": "changelog-archive-index/2026-000000.json",
-      "sha256": "b1ad61c054689579a52b01c45450e48fa682d47e849f4521b9a5db2389a50b51",
+      "sha256": "d679e773664b133e57e5a465d0531d2c5e6b1e5caebcb77f8e5c0f1d8299e9a8",
       "year": "2026",
       "firstPart": 1,
       "lastPart": 4
@@ -35,7 +35,7 @@
       "heathermhuang/dombot:releases": "21c94b981c98e89d6e301599c1d12c5d3b928cc7d7c1e469efe30fb6ac74d0f7",
       "pulls": "673492cc094e6661570a4d4ba7fc4d4262f0217b809c4c262afa036ffc102600"
     },
-    "upstreamHead": "2dfb75a09b418cdfd21d01c4120db7858287b030",
+    "upstreamHead": "c292af1d1505e5cced883e7f5779a9e4b3730472",
     "mainHead": "d5bf49a496747e3138bb51f564f74c837b646655",
     "gatewaySource": "d5bf49a496747e3138bb51f564f74c837b646655",
     "curationFingerprint": "cbc903f1301dc436abaa0869de5fdc2cba75396170c8d5918e1558f1536206d3",
@@ -52,6 +52,6 @@
       "heathermhuang/dombot:422392606": "saas-desktop-1-5-2",
       "heathermhuang/dombot:422382156": "saas-desktop-1-5-1"
     },
-    "archiveParent": "683d4c28e43969bad98439c5dca4f168506d6463"
+    "archiveParent": "6a24c32ac91b552ad8d00f1ba13eaaaec2a6241f"
   }
 }

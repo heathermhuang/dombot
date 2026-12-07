@@ -146,6 +146,38 @@
       ]
     },
     {
+      "id": "auto-core-source-c292af1d1505e5cced883e7f5779a9e4b3730472",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Show daily traffic for the filtered listings",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change c292af1d1505",
+          "url": "https://github.com/aoxborrow/dombot/commit/c292af1d1505e5cced883e7f5779a9e4b3730472"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-fc65128444d08ef23ac55b9261d9b85c90c62ded",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Preserve confirmed row changes when a single edit fails",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change fc65128444d0",
+          "url": "https://github.com/aoxborrow/dombot/commit/fc65128444d08ef23ac55b9261d9b85c90c62ded"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-3f0706a80fbe3f0b868b292a7ef7738fa8850126-91",
       "date": "2026-12-07",
       "layer": "saas",
