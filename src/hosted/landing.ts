@@ -1,5 +1,6 @@
 import { landingAStyles } from './landing-a-styles';
 import { landingScriptPath } from './landing-interactions';
+import { landingCountScriptPath, managedCountLabel } from './landing-counts';
 import { registrarLogos } from './registrar-logos';
 
 export const listingCheck = 'https://scan.domains.domains/listing-check';
@@ -188,7 +189,7 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
     </article>
   </div>
   <p class="listing-proof"><strong>What can a buyer see?</strong> <a href="https://bangkok.vc/">Open the bangkok.vc seller page</a> or <a href="${bangkokReport}">check its listing report</a>.</p>
-  <details class="registrar-details"><summary>See supported registrars</summary><p>${registrarLogos.map(({ label }) => label).join(', ')}.</p></details>
+  <details class="registrar-details" id="supported-registrars"><summary>See supported registrars</summary><p>${registrarLogos.map(({ label }) => label).join(', ')}.</p></details>
   <p class="workflow-note">MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.</p>
 </section>`;
 
@@ -197,6 +198,7 @@ export function landingContent(
   hasPortfolio: boolean,
   registrationOpen = false,
   agentCatalog = false,
+  managed: number | null = null,
 ): string {
   const signupLabel = registrationOpen
     ? 'Create your portfolio'
@@ -205,7 +207,7 @@ export function landingContent(
     <div class="hero-copy"><h1>Ask your AI about <em>your domain portfolio.</em></h1>
       <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
       <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="#mcp">See an example ↓</a></div>
-      <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'}</small>
+      <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a>${managedCountLabel(managed)}</small>
     </div>${portfolioClip}
   </section>
   ${portfolioDemo(agentCatalog)}
@@ -214,7 +216,8 @@ export function landingContent(
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
     <div class="landing-close"><h2>Bring your domains together.</h2><a href="${demo}">Open live demo ${external}</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
-    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/connect-agent">Connect your agent to the public catalog →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
+    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/connect-agent">Connect your agent to the public catalog<span data-published-count></span> →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
   </section>
+  ${agentCatalog ? `<script src="${landingCountScriptPath}" defer></script>` : ''}
   <script src="${landingScriptPath}" defer></script>`;
 }

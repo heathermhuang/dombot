@@ -1,3 +1,7 @@
+import { encodeHex } from '../shared/hex';
+import { ownedInventoryNames } from './admin-metrics';
+import { livePortfolioInventory } from '../shared/portfolio-inventory';
+import { ownershipByDomain } from '../shared/ownership';
 import type { AdminInventoryQuery } from '../shared/admin-inventory';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -242,7 +246,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
     return work;
   }
 
-  async adminSnapshot() {
+  private async storedHoldings() {
     // These are cache reads through the engine's own auth/hydrate/flush lock.
     // No registrar API calls, customer settings changes or secret export.
     const domains = await this.adminRead<{ domains: Domain[] }>(
@@ -254,6 +258,39 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         'getImportedDomains',
       );
     const events = await this.adminRead<DomainEvent[]>('getDomainEvents');
+    return { domains: domains.domains, imported, events };
+  }
+
+  async managedDomainMembership(key: string) {
+    const { domains, imported, events } = await this.storedHoldings();
+    const { live } = livePortfolioInventory(domains, imported);
+    const names = ownedInventoryNames(
+      live,
+      ownershipByDomain(events),
+      Date.now(),
+    );
+    const encoder = new TextEncoder();
+    const hmac = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(key),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const fingerprints: string[] = [];
+    for (const name of names) {
+      const digest = await crypto.subtle.sign(
+        'HMAC',
+        hmac,
+        encoder.encode(name),
+      );
+      fingerprints.push(encodeHex(new Uint8Array(digest)));
+    }
+    return { fingerprints };
+  }
+
+  async adminSnapshot() {
+    const { domains, imported, events } = await this.storedHoldings();
     const metadata = await this.adminRead<RegistrarMeta[]>(
       'getRegistrarMetadata',
     );
@@ -267,7 +304,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
       engine: engineManifest.version,
       engineSource: engineManifest.sourceSha256,
       ...summarizeAdmin(
-        domains.domains,
+        domains,
         imported,
         events,
         metadata,

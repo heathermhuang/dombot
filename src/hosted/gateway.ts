@@ -103,6 +103,11 @@ import {
 } from './on-demand-views';
 import { summitReturn, summitRoutes } from './summit-campaign';
 import { landingMcpScript, landingMcpScriptPath } from './landing-mcp';
+import {
+  managedDomainTotal,
+  refreshManagedDomainCount,
+} from './managed-domain-count';
+import { landingCountScript, landingCountScriptPath } from './landing-counts';
 import { landingScript, landingScriptPath } from './landing-interactions';
 import { portfolioDomainRequest } from './portfolio-domain-routes';
 import { portfolioDomainPublicRequest } from './portfolio-domain-public';
@@ -524,6 +529,7 @@ app.onError((_error, c) =>
 for (const [path, script] of [
   [landingMcpScriptPath, landingMcpScript],
   [landingScriptPath, landingScript],
+  [landingCountScriptPath, landingCountScript],
   [landingWebMcpPath, landingWebMcpScript],
 ])
   app.get(path, (c) =>
@@ -561,7 +567,7 @@ app.get('/registrars/:logo', async (c) => {
   return c.body(response.body);
 });
 app.route('/', summitRoutes());
-app.get('/', (c) => {
+app.get('/', async (c) => {
   const origin = new URL(c.req.url).origin;
   const catalog =
     agentCatalogEnabled(c.env) && origin === c.env.CANONICAL_ORIGIN;
@@ -570,12 +576,23 @@ app.get('/', (c) => {
     portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
   );
   const registrationOpen = registrationReady(c.env);
+  const managed =
+    origin === c.env.CANONICAL_ORIGIN
+      ? await managedDomainTotal(c.env.CONTROL_DB).catch(() => null)
+      : null;
 
   c.header('Vary', 'Accept', { append: true });
   if (catalog) c.header('Link', discoveryLinks, { append: true });
   if (prefersMarkdown(c.req.header('Accept'))) {
     return c.body(
-      homepageMarkdown(c.env, origin, registrationOpen, catalog, hasPortfolio),
+      homepageMarkdown(
+        c.env,
+        origin,
+        registrationOpen,
+        catalog,
+        hasPortfolio,
+        managed,
+      ),
       200,
       {
         'Content-Type': 'text/markdown; charset=utf-8',
@@ -583,7 +600,7 @@ app.get('/', (c) => {
     );
   }
 
-  let html = home(hasPortfolio, registrationOpen, catalog);
+  let html = home(hasPortfolio, registrationOpen, catalog, managed);
   if (catalog)
     html = html.replace(
       '</head>',
@@ -2630,6 +2647,12 @@ export default {
       }
     }
     await repairOps(env, maintenanceFailed);
+    if (event.cron === '*/2 * * * *') {
+      // The public statistic retries from its checkpoint independently of inquiry delivery.
+      await refreshManagedDomainCount(env).catch(() =>
+        console.warn('Managed domain count refresh incomplete'),
+      );
+    }
     if (event.cron !== '17 * * * *') {
       if (maintenanceFailed)
         throw Error('Inquiry maintenance needs attention.');

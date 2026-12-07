@@ -34,10 +34,11 @@ export const home = (
   hasPortfolio = false,
   registrationOpen = false,
   agentCatalog = false,
+  managed: number | null = null,
 ) =>
   page(
     'Domain portfolios, renewals and seller pages',
-    landingContent(hasPortfolio, registrationOpen, agentCatalog),
+    landingContent(hasPortfolio, registrationOpen, agentCatalog, managed),
     'https://domains.domains/',
     undefined,
     { registrationOpen },

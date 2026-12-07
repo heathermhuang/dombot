@@ -1,3 +1,4 @@
+import { landingCountPath } from './landing-counts';
 import { agentListingSummary } from '../shared/agent-listing';
 import {
   catalogInstructions,
@@ -225,6 +226,30 @@ agentRoutes.get('/api/agent', (c) =>
 agentRoutes.get('/api/agent/referrals', (c) =>
   partnerListings(c.env, c.req.raw),
 );
+
+// Reuse live publication checks without recording homepage visits as buyer searches.
+// Cache only anonymous, complete pages so repeated visitors share the tenant reads.
+agentRoutes.get(landingCountPath, async (c) => {
+  const cursor = c.req.query('cursor') ?? '';
+  const filter = agentSearchSchema.safeParse({ cursor, limit: 20 });
+  if (!filter.success) return error(400, 'Invalid catalog cursor.');
+  const key = new URL(landingCountPath, c.env.CANONICAL_ORIGIN);
+  if (cursor) key.searchParams.set('cursor', cursor);
+  const cache = typeof caches === 'undefined' ? undefined : caches.default;
+  const cached = await cache?.match(key.href);
+  if (cached) return cached;
+  const page = await searchAgentListings(c.env, filter.data);
+  if (page.partial)
+    return error(503, 'Published count temporarily unavailable.');
+  const response = Response.json(
+    { count: page.matches.length, nextCursor: page.nextCursor },
+    {
+      headers: { 'Cache-Control': 'public, max-age=60' },
+    },
+  );
+  if (cache) await cache.put(key.href, response.clone());
+  return response;
+});
 
 agentRoutes.get('/api/agent/listings', async (c) => {
   const parsed = agentSearchSchema.safeParse(c.req.query());

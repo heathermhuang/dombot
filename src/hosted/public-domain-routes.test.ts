@@ -884,6 +884,44 @@ describe('public agent catalog', () => {
     },
   };
 
+  it('counts live public listings without contributing buyer search events', async () => {
+    env.AGENT_CATALOG_ENABLED = 'true';
+    const count = () => fetchGateway('/api/agent/published-count');
+    const html = await (await fetchGateway('/')).text();
+    expect(html).toContain('13 supported registrars');
+    expect(html).toContain('catalog<span data-published-count>');
+    expect(await (await count()).json()).toEqual({
+      count: 0,
+      nextCursor: null,
+    });
+    const id = await publish(2, 'working.io', offerDraft);
+    expect(await (await count()).json()).toEqual({
+      count: 1,
+      nextCursor: null,
+    });
+    expect(
+      await control
+        .prepare('SELECT COUNT(*) AS n FROM agent_catalog_events')
+        .first('n'),
+    ).toBe(0);
+    broken = 2;
+    expect((await count()).status).toBe(503);
+    broken = -1;
+    await dbs[2]
+      .prepare('DELETE FROM published_sales WHERE id=?')
+      .bind(id)
+      .run();
+    expect(await (await count()).json()).toEqual({
+      count: 0,
+      nextCursor: null,
+    });
+    env.AGENT_CATALOG_ENABLED = 'false';
+    expect((await count()).status).toBe(404);
+    expect(await (await fetchGateway('/')).text()).not.toContain(
+      'data-published-count',
+    );
+  });
+
   it('renders only the allowlisted buyer help pages in the sitemap with portfolio routing enabled', async () => {
     const productionEnv = { ...env, PUBLIC_SITE_ADDRESSES_ENABLED: 'true' };
     const get = (path: string) =>

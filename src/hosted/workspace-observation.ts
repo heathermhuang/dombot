@@ -53,7 +53,11 @@ export class ObservationFailure extends Error {
 export async function readWorkspace<T>(
   env: HostedEnv,
   workspace: string,
-  endpoint: 'sync-monitor' | 'admin-inventory' | 'admin-snapshot',
+  endpoint:
+    | 'sync-monitor'
+    | 'admin-inventory'
+    | 'admin-snapshot'
+    | 'managed-domain-membership',
   validate: (value: unknown) => T,
   options: {
     revision?: string;

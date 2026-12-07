@@ -1,3 +1,5 @@
+import { managedCountLabel } from './landing-counts';
+import { registrarLogos } from './registrar-logos';
 import { a2aCardPath, catalogAgentCard } from './agent-a2a';
 import { agentConnectPath, agentOpenApiPath } from './agent-connect';
 import { agentHelpSearchPath, helpSearchAvailable } from './agent-help-search';
@@ -238,6 +240,7 @@ export function homepageMarkdown(
   registrationOpen: boolean,
   catalog: boolean,
   hasPortfolio: boolean,
+  managed: number | null = null,
 ) {
   const help = helpSearchAvailable(env, origin);
   return `${
@@ -254,7 +257,7 @@ agent:
 
 Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.
 
-- [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup)
+- [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup) · ${registrarLogos.length} supported registrars${managedCountLabel(managed)}
 - [See an example](/#mcp)
 - [Sign in](/login)
 - [Open the live demo](https://demo.dombot.ai/)
