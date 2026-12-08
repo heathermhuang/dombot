@@ -7,8 +7,10 @@ export async function salesRequest<T>(
   body?: unknown,
 ): Promise<T> {
   const controller = method === 'GET' ? new AbortController() : null;
+  // Native DNS discovery can wait for several paced provider reads.
+  const readDeadlineMs = path.endsWith('/for-sale-dns') ? 35_000 : 15_000;
   const timer = controller
-    ? setTimeout(() => controller.abort(), 15_000)
+    ? setTimeout(() => controller.abort(), readDeadlineMs)
     : null;
   try {
     const response = await fetch(hostPath(`/sales${path}`), {

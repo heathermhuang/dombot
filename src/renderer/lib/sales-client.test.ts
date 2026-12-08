@@ -31,6 +31,32 @@ describe('sales request recovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('can receive a native DNS preview after the standard Sales read deadline', async () => {
+    const preview = { state: 'missing', plan: { provider: 'dynadot' } };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url, options: RequestInit) =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(
+              () => resolve(Response.json(preview)),
+              17_000,
+            );
+            options.signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(new DOMException('Fetch is aborted', 'AbortError'));
+            });
+          }),
+      ),
+    );
+    const result = salesRequest('/listings/id/for-sale-dns');
+    await Promise.all([
+      vi.advanceTimersByTimeAsync(17_000),
+      expect(result).resolves.toEqual(preview),
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('preserves server errors and reauthentication metadata', async () => {
     vi.stubGlobal(
       'fetch',

@@ -14,6 +14,7 @@ import type { DnsSnapshot } from '../shared/lander-connection';
 import { SalesError } from '../shared/sales-review';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import type { SalesStore, SavedSale } from './sales-store';
+import { D1ReadGuard } from './storage/d1-doc-store';
 
 type Attempt = {
   attempt_id: string;
@@ -23,10 +24,19 @@ type Attempt = {
 type Provider = DnsSnapshot['provider'];
 type Setup = { status: SaleDnsStatus; snapshot?: DnsSnapshot; ttl?: number };
 
-const providersSchema = z.array(z.enum(['cloudflare', 'dynadot'])).max(2);
-function allowedProviders(value?: string): Provider[] {
+const providerSchema = z.enum(['cloudflare', 'dynadot']);
+const providerAccessSchema = z.union([
+  z.array(providerSchema).max(2),
+  z.strictObject({
+    provider: providerSchema,
+    domain: z.string().min(1).max(253),
+    expiresAt: z.number().int().positive(),
+  }),
+]);
+
+function providerAccess(value?: string): z.infer<typeof providerAccessSchema> {
   try {
-    return providersSchema.parse(JSON.parse(value ?? '[]'));
+    return providerAccessSchema.parse(JSON.parse(value ?? '[]'));
   } catch {
     return [];
   }
@@ -45,7 +55,7 @@ function normalizedOwner(name: string) {
 }
 
 export class ForSaleDns {
-  private readonly providers: Provider[];
+  private readonly access: ReturnType<typeof providerAccess>;
 
   constructor(
     private readonly store: SalesStore,
@@ -53,7 +63,13 @@ export class ForSaleDns {
     providerSetting?: string,
     private readonly fetcher: typeof fetch = fetch,
   ) {
-    this.providers = allowedProviders(providerSetting);
+    this.access = providerAccess(providerSetting);
+  }
+
+  private providersFor(domain: string): Provider[] {
+    if (Array.isArray(this.access)) return this.access;
+    const { provider, domain: allowedDomain, expiresAt } = this.access;
+    return domain === allowedDomain && expiresAt > Date.now() ? [provider] : [];
   }
 
   private record(saved: SavedSale) {
@@ -146,7 +162,8 @@ export class ForSaleDns {
       return { status };
     }
     if (status.state !== 'missing') return { status };
-    if (!this.providers.length)
+    const providers = this.providersFor(record.domain);
+    if (!providers.length)
       return {
         status:
           attempt && attempt.state !== 'observed'
@@ -155,18 +172,20 @@ export class ForSaleDns {
       };
 
     let snapshot: DnsSnapshot;
+    // Call Workers fetch without the DNS service as its receiver.
+    const fetcher = this.fetcher;
     const deadline = AbortSignal.timeout(9000);
     try {
       snapshot = await discoverLanderZone(
         record.domain,
         (input, init) =>
-          this.fetcher(input, {
+          fetcher(input, {
             ...init,
             signal: init?.signal
               ? AbortSignal.any([deadline, init.signal])
               : deadline,
           }),
-        this.providers,
+        providers,
         'sale-record',
       );
     } catch (error) {
@@ -252,6 +271,7 @@ export class ForSaleDns {
       );
 
     const attemptId = crypto.randomUUID();
+    const recordKey = await this.key(record);
     const inserted = await this.store.db
       .prepare(
         `INSERT INTO sale_dns_attempts (listing_id,attempt_id,record_key,state)
@@ -261,30 +281,47 @@ export class ForSaleDns {
         WHERE sale_dns_attempts.state='observed'
         RETURNING attempt_id`,
       )
-      .bind(id, attemptId, await this.key(record))
+      .bind(id, attemptId, recordKey)
       .first<{ attempt_id: string }>();
     if (!inserted) return { ...status, state: 'pending', plan: undefined };
 
     let admitted = false;
-    const provider = landerDnsProvider(snapshot, this.fetcher, {
-      isLive: () => true,
-      isCurrent: async () => {
-        const [current, attempt] = await Promise.all([
-          this.store.get(id),
-          this.attempt(id),
-        ]);
-        const eligible = this.record(current);
-        const currentAdmission = Boolean(
-          attempt?.attempt_id === attemptId &&
-          attempt.state === 'submitting' &&
-          current.operationalRevision === saved.operationalRevision &&
-          current.published?.revision === saved.published?.revision &&
-          eligible?.value === record.value,
-        );
-        admitted ||= currentAdmission;
-        return currentAdmission;
-      },
-    });
+    const { db } = this.store;
+    const guard = new D1ReadGuard(
+      db,
+      () =>
+        db
+          .prepare(
+            `SELECT 1 FROM sale_dns_attempts a
+             JOIN sale_drafts d ON d.id=a.listing_id
+             JOIN published_sales p ON p.id=a.listing_id
+             WHERE a.listing_id=? AND a.attempt_id=? AND a.record_key=?
+             AND a.state='submitting' AND d.operational_revision=?
+             AND p.revision=? AND p.domain=? AND d.availability='available'
+             AND d.control_expires_at>?`,
+          )
+          .bind(
+            id,
+            attemptId,
+            recordKey,
+            saved.operationalRevision,
+            saved.published?.revision ?? null,
+            record.domain,
+            Date.now(),
+          ),
+      () =>
+        this.providersFor(record.domain).includes(snapshot.provider) &&
+        this.record(saved)?.value === record.value,
+    );
+    const provider = landerDnsProvider(
+      snapshot,
+      this.fetcher,
+      Object.assign(guard, {
+        onAdmitted: () => {
+          admitted = true;
+        },
+      }),
+    );
     try {
       await provider.write(snapshot, {
         before: null,

@@ -9,6 +9,7 @@ import { emptySale } from '../shared/hosted-sales';
 import type { NativeDnsRecord } from '../shared/lander-connection';
 import { ForSaleDns } from './for-sale-dns';
 import { SalesStore } from './sales-store';
+import { openTenantDocuments } from './storage/d1-doc-store';
 
 const domain = 'working.io';
 const name = '_for-sale.' + domain;
@@ -236,19 +237,87 @@ describe('sale DNS discovery', () => {
   });
 
   it('appends only the exact Cloudflare TXT, keeps existing records and verifies through public DNS', async () => {
-    const { plan } = await service().check(id);
+    // Workers fetch rejects calls with the DNS service as its receiver.
+    const fetcher: typeof fetch = function (this: unknown, input, init) {
+      if (this !== undefined) throw new TypeError('Illegal invocation');
+      return transport(input, init);
+    };
+    const dns = new ForSaleDns(store, origin, '["cloudflare"]', fetcher);
+    const { plan } = await dns.check(id);
     expect(plan?.provider).toBe('cloudflare');
     expect(writes).toEqual([]);
-    expect(await service().add(id, plan!.token)).toMatchObject({
+    expect(await dns.add(id, plan!.token)).toMatchObject({
       state: 'pending',
     });
     expect(writes).toEqual(['POST']);
     expect(records.slice(0, 2)).toEqual(existing);
-    expect(await service().add(id, plan!.token)).toMatchObject({
+    expect(await dns.add(id, plan!.token)).toMatchObject({
       state: 'pending',
     });
     publicRecords = [value];
-    expect(await service().check(id)).toMatchObject({ state: 'verified' });
+    expect(await dns.check(id)).toMatchObject({ state: 'verified' });
+    expect(writes).toEqual(['POST']);
+  });
+
+  it.each(['cloudflare', 'dynadot'] as const)(
+    'admits a %s TXT append through the hosted D1 credential store',
+    async (provider) => {
+      const { store: documents } = await openTenantDocuments(
+        db,
+        new Uint8Array(32).fill(8),
+      );
+      configureStore(documents);
+      await hydrateStores();
+      await createAccount(
+        provider,
+        'Hosted credential fixture',
+        provider === 'cloudflare'
+          ? { apiToken: 'hosted-fixture-only', accountId: providerAccount }
+          : { apiKey: 'hosted-fixture-key', apiSecret: 'hosted-fixture-secret' },
+        undefined,
+        provider,
+      );
+      if (provider === 'dynadot') {
+        dynadot = true;
+        delegation = dynadotNameservers;
+      }
+
+      const dns = service(JSON.stringify([provider]));
+      const preview = await dns.check(id);
+      expect(preview.plan?.provider).toBe(provider);
+      await dns.add(id, preview.plan!.token);
+      expect(writes).toEqual(['POST']);
+      expect(
+        await db
+          .prepare('SELECT state FROM sale_dns_attempts WHERE listing_id=?')
+          .bind(id)
+          .first(),
+      ).toEqual({ state: 'accepted' });
+    },
+    25_000,
+  );
+
+  it('limits native provider qualification to the authorized domain and expiry', async () => {
+    const scope = {
+      provider: 'cloudflare',
+      domain,
+      expiresAt: Date.now() + 60_000,
+    };
+    for (const setting of [
+      { ...scope, domain: 'other.example' },
+      { ...scope, expiresAt: Date.now() - 1 },
+    ]) {
+      const blocked = service(JSON.stringify(setting));
+      expect(await blocked.check(id)).toMatchObject({ state: 'missing' });
+      expect((await blocked.check(id)).plan).toBeUndefined();
+      expect(await blocked.add(id, 'unused')).toMatchObject({ state: 'missing' });
+    }
+    expect(writes).toEqual([]);
+
+    const scoped = service(JSON.stringify(scope));
+    const { plan } = await scoped.check(id);
+    expect(plan?.provider).toBe('cloudflare');
+    expect(await scoped.add(id, plan!.token)).toMatchObject({ state: 'pending' });
     expect(writes).toEqual(['POST']);
   });
 
