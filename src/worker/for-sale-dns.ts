@@ -14,6 +14,7 @@ import type { DnsSnapshot } from '../shared/lander-connection';
 import { SalesError } from '../shared/sales-review';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import type { SalesStore, SavedSale } from './sales-store';
+import { D1ReadGuard } from './storage/d1-doc-store';
 
 type Attempt = {
   attempt_id: string;
@@ -270,6 +271,7 @@ export class ForSaleDns {
       );
 
     const attemptId = crypto.randomUUID();
+    const recordKey = await this.key(record);
     const inserted = await this.store.db
       .prepare(
         `INSERT INTO sale_dns_attempts (listing_id,attempt_id,record_key,state)
@@ -279,31 +281,47 @@ export class ForSaleDns {
         WHERE sale_dns_attempts.state='observed'
         RETURNING attempt_id`,
       )
-      .bind(id, attemptId, await this.key(record))
+      .bind(id, attemptId, recordKey)
       .first<{ attempt_id: string }>();
     if (!inserted) return { ...status, state: 'pending', plan: undefined };
 
     let admitted = false;
-    const provider = landerDnsProvider(snapshot, this.fetcher, {
-      isLive: () => true,
-      isCurrent: async () => {
-        const [current, attempt] = await Promise.all([
-          this.store.get(id),
-          this.attempt(id),
-        ]);
-        const eligible = this.record(current);
-        const currentAdmission = Boolean(
-          this.providersFor(record.domain).includes(snapshot.provider) &&
-          attempt?.attempt_id === attemptId &&
-          attempt.state === 'submitting' &&
-          current.operationalRevision === saved.operationalRevision &&
-          current.published?.revision === saved.published?.revision &&
-          eligible?.value === record.value,
-        );
-        admitted ||= currentAdmission;
-        return currentAdmission;
-      },
-    });
+    const { db } = this.store;
+    const guard = new D1ReadGuard(
+      db,
+      () =>
+        db
+          .prepare(
+            `SELECT 1 FROM sale_dns_attempts a
+             JOIN sale_drafts d ON d.id=a.listing_id
+             JOIN published_sales p ON p.id=a.listing_id
+             WHERE a.listing_id=? AND a.attempt_id=? AND a.record_key=?
+             AND a.state='submitting' AND d.operational_revision=?
+             AND p.revision=? AND p.domain=? AND d.availability='available'
+             AND d.control_expires_at>?`,
+          )
+          .bind(
+            id,
+            attemptId,
+            recordKey,
+            saved.operationalRevision,
+            saved.published?.revision ?? null,
+            record.domain,
+            Date.now(),
+          ),
+      () =>
+        this.providersFor(record.domain).includes(snapshot.provider) &&
+        this.record(saved)?.value === record.value,
+    );
+    const provider = landerDnsProvider(
+      snapshot,
+      this.fetcher,
+      Object.assign(guard, {
+        onAdmitted: () => {
+          admitted = true;
+        },
+      }),
+    );
     try {
       await provider.write(snapshot, {
         before: null,

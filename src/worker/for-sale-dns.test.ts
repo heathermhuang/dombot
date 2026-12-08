@@ -9,6 +9,7 @@ import { emptySale } from '../shared/hosted-sales';
 import type { NativeDnsRecord } from '../shared/lander-connection';
 import { ForSaleDns } from './for-sale-dns';
 import { SalesStore } from './sales-store';
+import { openTenantDocuments } from './storage/d1-doc-store';
 
 const domain = 'working.io';
 const name = '_for-sale.' + domain;
@@ -257,6 +258,44 @@ describe('sale DNS discovery', () => {
     expect(await dns.check(id)).toMatchObject({ state: 'verified' });
     expect(writes).toEqual(['POST']);
   });
+
+  it.each(['cloudflare', 'dynadot'] as const)(
+    'admits a %s TXT append through the hosted D1 credential store',
+    async (provider) => {
+      const { store: documents } = await openTenantDocuments(
+        db,
+        new Uint8Array(32).fill(8),
+      );
+      configureStore(documents);
+      await hydrateStores();
+      await createAccount(
+        provider,
+        'Hosted credential fixture',
+        provider === 'cloudflare'
+          ? { apiToken: 'hosted-fixture-only', accountId: providerAccount }
+          : { apiKey: 'hosted-fixture-key', apiSecret: 'hosted-fixture-secret' },
+        undefined,
+        provider,
+      );
+      if (provider === 'dynadot') {
+        dynadot = true;
+        delegation = dynadotNameservers;
+      }
+
+      const dns = service(JSON.stringify([provider]));
+      const preview = await dns.check(id);
+      expect(preview.plan?.provider).toBe(provider);
+      await dns.add(id, preview.plan!.token);
+      expect(writes).toEqual(['POST']);
+      expect(
+        await db
+          .prepare('SELECT state FROM sale_dns_attempts WHERE listing_id=?')
+          .bind(id)
+          .first(),
+      ).toEqual({ state: 'accepted' });
+    },
+    25_000,
+  );
 
   it('limits native provider qualification to the authorized domain and expiry', async () => {
     const scope = {

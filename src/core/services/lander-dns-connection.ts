@@ -19,6 +19,7 @@ export class LanderDnsError extends Error {
 
 export interface LanderDnsGuard extends DocReadGuard {
   rejection?(): Promise<LanderDnsError>;
+  onAdmitted?(): void;
 }
 
 export function expiredDnsLease(): LanderDnsError {
@@ -84,9 +85,11 @@ export function landerDnsConnection(
     send: async (input: RequestInfo | URL, init?: RequestInit) => {
       const { proxy } = await capture();
       const admit = async () => {
-        await requireCurrent(
-          (init?.method ?? 'GET') === 'GET' ? undefined : admission,
-        );
+        const writeGuard =
+          (init?.method ?? 'GET') === 'GET' ? undefined : admission;
+        await requireCurrent(writeGuard);
+        init?.signal?.throwIfAborted();
+        writeGuard?.onAdmitted?.();
       };
       return proxy
         ? sendThroughProxy(proxy, String(input), init ?? {}, admit)
