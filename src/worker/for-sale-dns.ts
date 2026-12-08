@@ -155,12 +155,14 @@ export class ForSaleDns {
       };
 
     let snapshot: DnsSnapshot;
+    // Call Workers fetch without the DNS service as its receiver.
+    const fetcher = this.fetcher;
     const deadline = AbortSignal.timeout(9000);
     try {
       snapshot = await discoverLanderZone(
         record.domain,
         (input, init) =>
-          this.fetcher(input, {
+          fetcher(input, {
             ...init,
             signal: init?.signal
               ? AbortSignal.any([deadline, init.signal])

@@ -236,19 +236,25 @@ describe('sale DNS discovery', () => {
   });
 
   it('appends only the exact Cloudflare TXT, keeps existing records and verifies through public DNS', async () => {
-    const { plan } = await service().check(id);
+    // Workers fetch rejects calls with the DNS service as its receiver.
+    const fetcher: typeof fetch = function (this: unknown, input, init) {
+      if (this !== undefined) throw new TypeError('Illegal invocation');
+      return transport(input, init);
+    };
+    const dns = new ForSaleDns(store, origin, '["cloudflare"]', fetcher);
+    const { plan } = await dns.check(id);
     expect(plan?.provider).toBe('cloudflare');
     expect(writes).toEqual([]);
-    expect(await service().add(id, plan!.token)).toMatchObject({
+    expect(await dns.add(id, plan!.token)).toMatchObject({
       state: 'pending',
     });
     expect(writes).toEqual(['POST']);
     expect(records.slice(0, 2)).toEqual(existing);
-    expect(await service().add(id, plan!.token)).toMatchObject({
+    expect(await dns.add(id, plan!.token)).toMatchObject({
       state: 'pending',
     });
     publicRecords = [value];
-    expect(await service().check(id)).toMatchObject({ state: 'verified' });
+    expect(await dns.check(id)).toMatchObject({ state: 'verified' });
     expect(writes).toEqual(['POST']);
   });
 
