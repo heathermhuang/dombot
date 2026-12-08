@@ -23,10 +23,19 @@ type Attempt = {
 type Provider = DnsSnapshot['provider'];
 type Setup = { status: SaleDnsStatus; snapshot?: DnsSnapshot; ttl?: number };
 
-const providersSchema = z.array(z.enum(['cloudflare', 'dynadot'])).max(2);
-function allowedProviders(value?: string): Provider[] {
+const providerSchema = z.enum(['cloudflare', 'dynadot']);
+const providerAccessSchema = z.union([
+  z.array(providerSchema).max(2),
+  z.strictObject({
+    provider: providerSchema,
+    domain: z.string().min(1).max(253),
+    expiresAt: z.number().int().positive(),
+  }),
+]);
+
+function providerAccess(value?: string): z.infer<typeof providerAccessSchema> {
   try {
-    return providersSchema.parse(JSON.parse(value ?? '[]'));
+    return providerAccessSchema.parse(JSON.parse(value ?? '[]'));
   } catch {
     return [];
   }
@@ -45,7 +54,7 @@ function normalizedOwner(name: string) {
 }
 
 export class ForSaleDns {
-  private readonly providers: Provider[];
+  private readonly access: ReturnType<typeof providerAccess>;
 
   constructor(
     private readonly store: SalesStore,
@@ -53,7 +62,13 @@ export class ForSaleDns {
     providerSetting?: string,
     private readonly fetcher: typeof fetch = fetch,
   ) {
-    this.providers = allowedProviders(providerSetting);
+    this.access = providerAccess(providerSetting);
+  }
+
+  private providersFor(domain: string): Provider[] {
+    if (Array.isArray(this.access)) return this.access;
+    const { provider, domain: allowedDomain, expiresAt } = this.access;
+    return domain === allowedDomain && expiresAt > Date.now() ? [provider] : [];
   }
 
   private record(saved: SavedSale) {
@@ -146,7 +161,8 @@ export class ForSaleDns {
       return { status };
     }
     if (status.state !== 'missing') return { status };
-    if (!this.providers.length)
+    const providers = this.providersFor(record.domain);
+    if (!providers.length)
       return {
         status:
           attempt && attempt.state !== 'observed'
@@ -168,7 +184,7 @@ export class ForSaleDns {
               ? AbortSignal.any([deadline, init.signal])
               : deadline,
           }),
-        this.providers,
+        providers,
         'sale-record',
       );
     } catch (error) {
@@ -277,6 +293,7 @@ export class ForSaleDns {
         ]);
         const eligible = this.record(current);
         const currentAdmission = Boolean(
+          this.providersFor(record.domain).includes(snapshot.provider) &&
           attempt?.attempt_id === attemptId &&
           attempt.state === 'submitting' &&
           current.operationalRevision === saved.operationalRevision &&

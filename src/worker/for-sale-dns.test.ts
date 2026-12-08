@@ -258,6 +258,30 @@ describe('sale DNS discovery', () => {
     expect(writes).toEqual(['POST']);
   });
 
+  it('limits native provider qualification to the authorized domain and expiry', async () => {
+    const scope = {
+      provider: 'cloudflare',
+      domain,
+      expiresAt: Date.now() + 60_000,
+    };
+    for (const setting of [
+      { ...scope, domain: 'other.example' },
+      { ...scope, expiresAt: Date.now() - 1 },
+    ]) {
+      const blocked = service(JSON.stringify(setting));
+      expect(await blocked.check(id)).toMatchObject({ state: 'missing' });
+      expect((await blocked.check(id)).plan).toBeUndefined();
+      expect(await blocked.add(id, 'unused')).toMatchObject({ state: 'missing' });
+    }
+    expect(writes).toEqual([]);
+
+    const scoped = service(JSON.stringify(scope));
+    const { plan } = await scoped.check(id);
+    expect(plan?.provider).toBe('cloudflare');
+    expect(await scoped.add(id, plan!.token)).toMatchObject({ state: 'pending' });
+    expect(writes).toEqual(['POST']);
+  });
+
   it('claims only one provider write when two requests submit the same plan', async () => {
     const { plan } = await service().check(id);
     const results = await Promise.all([
