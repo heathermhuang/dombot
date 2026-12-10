@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-e2dfaa68585a755f78af0e91ee10dc83f47899cf-97",
+      "date": "2026-12-10",
+      "layer": "saas",
+      "title": "Hosted service update observed: Align hosted portfolio and publishing UX with the core app",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/e2dfaa68585a755f78af0e91ee10dc83f47899cf"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-324",
       "date": "2026-12-10",
       "layer": "saas",
