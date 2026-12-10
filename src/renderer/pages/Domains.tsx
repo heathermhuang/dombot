@@ -2542,7 +2542,7 @@ export default function Domains() {
       const key = domainKey(d);
       return (
         <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
-          <span className="inline-flex min-w-0 max-w-full flex-1 basis-max flex-wrap items-center gap-2 break-all sm:basis-0">
+          <span className="inline-flex min-w-0 max-w-full flex-auto flex-wrap items-center gap-2 break-all sm:flex-1">
             {col.render(d, portfolioRegistrarLabels)}
             <SoldBadge standing={standingOfRow(d)} underWay={saleUnderWay(d)} />
           </span>
