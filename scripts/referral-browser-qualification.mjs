@@ -116,7 +116,8 @@ export async function qualifyReferrals(browser, fixture, evidence) {
         ),
         sellerPage.waitForEvent('framenavigated', {
           predicate: (frame) =>
-            frame === sellerPage.mainFrame() && frame.url() === dashboard,
+            frame === sellerPage.mainFrame() &&
+            (fixture.browserTransport || frame.url() === dashboard),
         }),
         card.getByRole('button', { name: label, exact: true }).click(),
       ]);
@@ -125,6 +126,10 @@ export async function qualifyReferrals(browser, fixture, evidence) {
         303,
         'Seller consent POST must redirect after saving',
       );
+      assert.equal(new URL(result.headers().location, origin).href, dashboard);
+      // A fulfilled redirect in the in-memory transport has no network server
+      // behind its next request. Follow its actual Location in the same browser.
+      if (fixture.browserTransport) await sellerPage.goto(dashboard);
       await sellerPage.waitForLoadState();
     };
     const listing = async (page, url) => {
@@ -253,9 +258,22 @@ export async function qualifyReferrals(browser, fixture, evidence) {
         verification.pathname.startsWith('/w/' + workspace + '/i/'),
     );
     await mobile.goto(verification.href);
-    await mobile
-      .getByRole('button', { name: 'Confirm email address', exact: true })
-      .click();
+    const [confirmed] = await Promise.all([
+      mobile.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/confirm'),
+      ),
+      mobile.waitForEvent('framenavigated', {
+        predicate: (frame) => frame === mobile.mainFrame(),
+      }),
+      mobile
+        .getByRole('button', { name: 'Confirm email address', exact: true })
+        .click(),
+    ]);
+    if (fixture.browserTransport && confirmed.status() === 303) {
+      const next = new URL(confirmed.headers().location, origin);
+      assert.equal(next.origin, origin);
+      await mobile.goto(next.href);
+    }
     await mobile.getByText('Awaiting seller review', { exact: true }).waitFor();
     const thread = mobile.url();
     assert(new URL(thread).pathname.startsWith('/w/' + workspace + '/t/'));
@@ -270,7 +288,8 @@ export async function qualifyReferrals(browser, fixture, evidence) {
     await caseLink.click();
     await sellerPage
       .getByText('Email confirmed', { exact: true })
-      .last()
+      .filter({ visible: true })
+      .first()
       .waitFor();
     const reply = 'Synthetic seller reply from the Sales Inbox.';
     await sellerPage.locator('#inquiry-reply').fill(reply);

@@ -154,6 +154,17 @@ describe('public sale scanner', () => {
     });
   }
 
+  it('keeps the sale-check form and worked example on the sale report', async () => {
+    const response = await worker.fetch(
+      new Request(origin + '/listing-check'),
+      env,
+    );
+    const html = await response.text();
+    expect(html).toContain(
+      'id="domain-search" method="get" action="/listing-check"',
+    );
+    expect(html).toContain('href="/listing-check?domain=015.io"');
+  });
   it('explains that a working hosted listing and a broken DNS destination are different', async () => {
     const send = reportFixture(false);
     vi.stubGlobal('fetch', send);

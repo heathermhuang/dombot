@@ -1,17 +1,25 @@
+import { isPublicSiteAsset } from '../shared/public-publishing-links';
+import { saleDomainSchema } from '../shared/hosted-sales';
 import { escapeHtml } from '../shared/html-escape';
 import { agentConnectPath } from './agent-connect';
 import { page } from './views';
 
 export const buyerHelpPath = '/help';
+export const buyerLookupPath = '/help/find-a-domain';
+export function buyerLookupTarget(value: string): string | null {
+  const parsed = saleDomainSchema.safeParse(value);
+  if (!parsed.success || isPublicSiteAsset('/' + parsed.data)) return null;
+  return '/' + encodeURIComponent(parsed.data);
+}
 export const buyerHelpSitemapPath = '/sitemap-help.xml';
 
 const articles = [
   {
     path: '/help/find-a-domain',
     title: 'Find a domain',
-    summary: 'Search by name, business idea, currency, or price range.',
+    summary: 'Open the public listing for a domain name.',
     content: (origin: string) => `
-<p>The public catalog contains listings approved by their sellers. Start with a domain name, a keyword, or the business you have in mind. Narrow the results by currency or price range.</p>
+<p>Enter the full domain name to open its seller-approved page. If the owner has published terms, the page shows how to contact them or continue to their selected provider.</p>
 <p>If you use an AI assistant, <a href="${origin}${agentConnectPath}">connect it to the public MCP catalog</a> and ask it to use <code>domain_search</code>. Developers can use the <a href="${origin}/api/agent">public agent API</a> for the same catalog.</p>`,
   },
   {
@@ -20,7 +28,7 @@ const articles = [
     summary:
       'Check the current seller-published amount, currency, and confirmation date.',
     content: (origin: string) => `
-<p>After choosing a domain, ask your connected agent to call <code>domain_price</code> with the exact name. Read its amount, currency, and seller publication date. The <a href="${origin}/api/agent">public agent API</a> describes the same current-price lookup.</p>
+<p>Open the domain’s public page to see its current asking price or request a price from the seller. A connected assistant can use <code>domain_price</code> to read the published terms. The <a href="${origin}/api/agent">public agent API</a> describes the same current-price lookup.</p>
 <p>An asking price may change when a seller republishes the listing. The catalog withholds expired prices after 30 days or at the earlier source expiry. If there is no current asking price, use the listing’s inquiry action if one is available.</p>`,
   },
   {
@@ -29,7 +37,7 @@ const articles = [
     summary:
       'Use the published link to contact the seller, make an offer, or open the provider’s purchase page.',
     content: (origin: string) => `
-<p>Use <code>domain_price</code> to confirm the latest published listing and find its buyer link. Open the listing in your browser and follow the action the seller has published. Depending on the listing, you can send an inquiry, make an offer, share a brief for review, or continue to the selected purchase provider.</p>
+<p>Enter the domain name to open its public listing and follow the seller’s chosen action. Depending on the listing, you can send an inquiry, make an offer, share a brief for review, or continue to the selected purchase provider.</p>
 <p>For an inquiry or offer, follow the listing’s email confirmation instructions to open the private conversation. For another example, <a href="${origin}/015.io?from=agent">open the 015.io seller page</a>.</p>`,
   },
 ];
@@ -39,21 +47,32 @@ export const buyerHelpPaths = [
   ...articles.map(({ path }) => path),
 ];
 
-export function buyerHelpPage(path: string, siteOrigin: string): string {
+export function buyerHelpPage(
+  path: string,
+  siteOrigin: string,
+  invalidDomain?: string,
+): string {
   const origin = escapeHtml(siteOrigin);
   const article = articles.find((entry) => entry.path === path);
+  const lookup = `<form class="buyer-lookup" method="get" action="${buyerLookupPath}">
+<label for="buyer-domain">Domain name</label>
+${invalidDomain !== undefined ? '<p role="alert" id="buyer-domain-error">Enter a domain name such as 015.io, without a link or path.</p>' : ''}
+<input id="buyer-domain" name="domain" type="text" required maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="015.io" value="${escapeHtml(invalidDomain?.slice(0, 253) ?? '')}"${invalidDomain !== undefined ? ' aria-invalid="true" aria-describedby="buyer-domain-error"' : ''}>
+<button>Open listing</button></form>`;
   return page(
     article?.title ?? 'Buyer help',
     `<style>
-.buyer-help{max-width:740px;margin:40px auto 72px}.buyer-help h1{font-size:clamp(36px,7vw,60px)}.buyer-help ul{list-style:none;padding:0;margin:30px 0}.buyer-help li{border-top:1px solid var(--line);padding:16px 0}.buyer-help li p{margin:4px 0 0}.buyer-help a{text-decoration:underline}
+.buyer-help{max-width:740px;margin:24px auto 38px}.buyer-help h1{font-size:clamp(28px,4vw,40px)}.buyer-help ul{list-style:none;padding:0;margin:30px 0}.buyer-help li{border-top:1px solid var(--line);padding:16px 0}.buyer-help li p{margin:4px 0 0}.buyer-help a{text-decoration:underline}.buyer-help .buyer-lookup{max-width:32rem;margin:16px 0 24px;padding:0}.buyer-lookup{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}.buyer-lookup label,.buyer-lookup [role=alert]{grid-column:1/-1}.buyer-lookup input{margin:0}.buyer-lookup button{width:auto;margin:0}.buyer-lookup label{margin:0}
 </style>
 <article class="buyer-help">${
       article
-        ? `<a href="${buyerHelpPath}">← Buyer help</a><h1>${article.title}</h1>${article.content(origin)}`
-        : `<h1>Buyer help</h1><ul>${articles.map(({ path, title, summary }) => `<li><a href="${path}">${title}</a><p>${summary}</p></li>`).join('')}</ul><p><a href="${agentConnectPath}">Connect your agent</a> · <a href="/api/agent/listings">Catalog API</a></p>`
+        ? `<h1>${article.title}</h1>${lookup}${article.content(origin)}`
+        : `<h1>Buyer help</h1>${lookup}<ul>${articles.map(({ path, title, summary }) => `<li><a href="${path}">${title}</a><p>${summary}</p></li>`).join('')}</ul><p><a href="${agentConnectPath}">Connect your agent</a> · <a href="/api/agent/listings">Catalog API</a></p>`
     }</article>`,
     undefined,
-    { href: '/api/agent/listings', label: 'Catalog API →' },
+    article
+      ? { href: buyerHelpPath, label: 'Buyer help' }
+      : { href: '/', label: 'Domains.Domains home' },
   );
 }
 

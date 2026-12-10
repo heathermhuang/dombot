@@ -31,6 +31,20 @@ describe('sales request recovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('shows a readable recovery action when the service returns an HTML page', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<!doctype html><html></html>', { status: 503 }),
+      ),
+    );
+    await expect(salesRequest('/hosts')).rejects.toMatchObject({
+      message: 'Sales information could not be loaded. Try again.',
+      status: 503,
+    });
+  });
+
   it('preserves server errors and reauthentication metadata', async () => {
     vi.stubGlobal(
       'fetch',

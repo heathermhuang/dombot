@@ -92,6 +92,7 @@ export type SaleSignal = {
 };
 
 export type SaleDnsStatus = {
+  listingRevision?: string;
   state:
     | 'ineligible'
     | 'verified'

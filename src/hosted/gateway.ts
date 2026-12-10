@@ -1,4 +1,9 @@
 import {
+  workspaceThemeIntegrity,
+  workspaceThemePath,
+  workspaceThemeScript,
+} from './workspace-theme';
+import {
   invalidateReadinessListing,
   refreshReadinessMonitors,
   trackDnsResponse,
@@ -38,6 +43,8 @@ import {
   buyerHelpCrawlerPolicy,
   buyerHelpPage,
   buyerHelpPaths,
+  buyerLookupPath,
+  buyerLookupTarget,
   buyerHelpSitemap,
   buyerHelpSitemapPath,
 } from './buyer-help';
@@ -98,7 +105,11 @@ import {
 } from './public-domain-directory';
 import { pendingWorkspace, activateWorkspace, accountLimit } from './on-demand';
 import { validFirstImport } from './first-import';
-import { importStart, importStartScriptPath } from './import-start-views';
+import {
+  addOneDomainStart,
+  importStart,
+  importStartScriptPath,
+} from './import-start-views';
 import { publicDomainRequest } from './public-domain-routes';
 import {
   portfolioStart,
@@ -209,6 +220,7 @@ import {
   hostedSecurity,
   home,
   page,
+  workspacePage,
   recoveryForm,
 } from './views';
 import {
@@ -284,6 +296,7 @@ const safeNext = (value: unknown) =>
         value === '/account/close' ||
         value === '/account/agent-listings' ||
         value === '/account/mcp' ||
+        value === '/account/mcp?import=1' ||
         summitReturn(value) ||
         value === addOneDomainPath ||
         value === importCsvPath ||
@@ -506,6 +519,16 @@ app.use('*', async (c, next) => {
     !/^\/w\/[a-f0-9-]+\/p\//.test(c.req.path)
   )
     c.header('X-Robots-Tag', 'noindex, nofollow');
+  const pagePath = c.req.path.replace(/\/$/, '');
+  const themeOnly =
+    [
+      '/admin',
+      '/admin/sync-monitor',
+      '/admin/summit',
+      '/connectors/parkio',
+      '/oauth/consent',
+    ].includes(pagePath) ||
+    /^\/admin\/users\/[^/]+(?:\/domains)?$/.test(pagePath);
   c.header(
     'Content-Security-Policy',
     "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" +
@@ -522,7 +545,9 @@ app.use('*', async (c, next) => {
       c.req.path === '/signup' ||
       c.req.path === agentConnectPath
         ? "; script-src 'self'; connect-src 'self'"
-        : ''),
+        : themeOnly
+          ? `; script-src '${workspaceThemeIntegrity}'`
+          : ''),
   );
   await next();
 });
@@ -631,8 +656,14 @@ for (const path of discoveryPaths) {
 for (const path of buyerHelpPaths) {
   app.get(path, (c) => {
     const origin = new URL(c.req.url).origin;
+    const value = path === buyerLookupPath ? c.req.query('domain') : undefined;
+    if (value !== undefined) {
+      const target = buyerLookupTarget(value);
+      if (target) return c.redirect(target, 303);
+    }
     return c.html(
-      addHelpSearchDiscovery(buyerHelpPage(path, origin), c.env, origin),
+      addHelpSearchDiscovery(buyerHelpPage(path, origin, value), c.env, origin),
+      value === undefined ? 200 : 400,
     );
   });
 }
@@ -705,6 +736,12 @@ app.get(onboardingScriptPath, (c) =>
 );
 app.get(importStartScriptPath, (c) =>
   c.body(importStartScript, 200, { 'Content-Type': 'text/javascript' }),
+);
+app.get(workspaceThemePath, (c) =>
+  c.body(workspaceThemeScript, 200, {
+    'Content-Type': 'application/javascript; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
+  }),
 );
 app.get('/auth/browser.js', (c) => {
   c.header('Content-Type', 'text/javascript; charset=utf-8');
@@ -825,9 +862,10 @@ app.get('/auth/email/confirm', async (c) => {
           '',
           'token',
           !proof.user_id && (await signupReminderAvailable(c.env)),
+          safeNext(proof.next_path),
         ),
       )
-    : c.html(authUnavailable(), 400);
+    : c.html(authUnavailable(safeNext(c.req.query('next'))), 400);
 });
 app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
@@ -871,6 +909,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
         '',
         link ? 'token' : 'code',
         await signupReminderAvailable(c.env),
+        safeNext(error.next),
       ),
       200,
     );
@@ -878,7 +917,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!result)
     return c.html(
       link
-        ? authUnavailable()
+        ? authUnavailable(safeNext(form.next))
         : emailCode(
             id,
             'We couldn’t confirm that code. Check the six digits and try again, or request a new link if it has expired or is unavailable.',
@@ -913,7 +952,11 @@ app.route('/', notificationPreferenceRoutes());
 
 app.get('/account/reauth', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
-  if (!user) return c.redirect('/login', 303);
+  if (!user)
+    return c.redirect(
+      '/login?next=' + encodeURIComponent(safeNext(c.req.query('next'))),
+      303,
+    );
   const credential = await c.env.CONTROL_DB.prepare(
     'SELECT password_hash FROM users WHERE id=?1',
   )
@@ -926,6 +969,7 @@ app.get('/account/reauth', async (c) => {
       user.email,
       credential?.password_hash.startsWith('scrypt-v1:') ?? false,
       c.req.query('reason') === 'domain-setup' ? 'domain-setup' : undefined,
+      user.workspace_id,
     ),
   );
 });
@@ -1298,9 +1342,11 @@ app.get('/account/close', async (c) => {
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount%2Fclose', 303);
   return c.html(
-    page(
+    workspacePage(
       'Close your account',
-      `<form action="/account/close" method="post"><h1>Close your account.</h1><p>Export your backup in Settings first. Closing disables browser, API, paired-agent and public-collection access immediately. Your registrar accounts and domain registrations are not changed.</p><p>We retain your portfolio data for 30 days so support can help recover an accidental closure. Physical erasure is then handled by the operator. Your account identity is never assigned to another person.</p><label>Type CLOSE MY ACCOUNT<input name="confirmation" required></label><button type="submit">Close my account</button><p><a href="/account">Keep my account</a></p></form>`,
+      `<form action="/account/close" method="post"><h1>Close your account.</h1><p>Before closing your account, <a href="/w/${user.workspace_id}/#/settings?tab=import-export">export your backup</a>. Closing disables browser, API, paired-agent and public-collection access immediately. Your registrar accounts and domain registrations are not changed.</p><p>We retain your portfolio data for 30 days so support can help recover an accidental closure. Physical erasure is then handled by the operator. Your account identity is never assigned to another person.</p><label>Type CLOSE MY ACCOUNT<input name="confirmation" required></label><button class="danger-button" type="submit">Close my account</button><p><a href="/account">Keep my account</a></p></form>`,
+      user.workspace_id,
+      'account',
     ),
   );
 });
@@ -1319,10 +1365,7 @@ app.post('/account/close', bodyLimit({ maxSize: 4096 }), async (c) => {
     (form.password !== undefined &&
       (typeof form.password !== 'string' || form.password.length > 256))
   )
-    return c.text(
-      'Enter your current password and the exact confirmation.',
-      400,
-    );
+    return c.text('Type CLOSE MY ACCOUNT exactly to confirm.', 400);
   const verified =
     typeof form.password === 'string'
       ? await accounts.login(user.email, form.password)
@@ -1632,12 +1675,29 @@ app.get('/app', async (c) => {
 });
 app.get('/account/mcp', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
-  return c.redirect(
-    user
-      ? `/w/${user.workspace_id}/settings?tab=mcp`
-      : '/login?next=%2Faccount%2Fmcp',
-    303,
-  );
+  const importing = c.req.query('import') === '1';
+  if (!user) {
+    const next = importing ? '/account/mcp?import=1' : '/account/mcp';
+    return c.redirect('/login?next=' + encodeURIComponent(next), 303);
+  }
+  if (await pendingWorkspace(c.env, user.workspace_id)) {
+    return c.html(
+      importing
+        ? importStart(user.workspace_id, true)
+        : addOneDomainStart(user.workspace_id, '', true),
+    );
+  }
+  if (!(await workspaceFor(c.env, user.workspace_id)))
+    return c.html(
+      page(
+        'Private portfolio unavailable',
+        '<section class="account"><h1>Your private portfolio is unavailable.</h1><p>AI setup needs an active portfolio. <a href="/account/mcp">Try again</a> or <a href="mailto:domains@domains.domains">contact support</a>.</p></section>',
+        undefined,
+        { href: '/account', label: 'Account security' },
+      ),
+      503,
+    );
+  return c.redirect(`/w/${user.workspace_id}/#/settings?tab=mcp`, 303);
 });
 app.route('/', setupReminderRoutes());
 app.route('/account/readiness', portfolioReadinessRoutes());
@@ -1662,33 +1722,26 @@ app.get('/account', async (c) => {
   )
     .bind(user.id)
     .first<{ password_hash: string }>();
-  let html = accountSecurity(user);
+  const links: { href: string; label: string }[] = [];
   if (await setupReminderSchemaReady(c.env))
-    html = html.replace(
-      '<section class="session-actions"',
-      '<p><a href="/account/setup-reminder">Portfolio setup reminder →</a></p><section class="session-actions"',
-    );
+    links.push({
+      href: '/account/setup-reminder',
+      label: 'Portfolio setup reminder',
+    });
   if (agentCatalogEnabled(c.env))
-    html = html.replace(
-      '<section class="session-actions"',
-      '<p><a href="/account/agent-listings">Agent listings and activity →</a></p><section class="session-actions"',
-    );
+    links.push({
+      href: '/account/agent-listings',
+      label: 'Agent listings and activity',
+    });
   if (isAdmin(c.env, user))
-    html = html.replace(
-      '<section class="session-actions"',
-      '<p><a href="/admin">System administration →</a></p><section class="session-actions"',
-    );
-  if (!credential?.password_hash.startsWith('scrypt-v1:'))
-    html = html.replace(
-      /<form action="\/account\/password"[\s\S]*?<\/form>/,
-      '<p>You sign in with email or a passkey. No password is required.</p>',
-    );
+    links.push({ href: '/admin', label: 'System administration' });
   return c.html(
     withAuthScript(
-      html.replace(
-        '<section class="session-actions"',
-        passkeyPanel(keys) + '<section class="session-actions"',
-      ),
+      accountSecurity(user, '', {
+        password: credential?.password_hash.startsWith('scrypt-v1:') ?? false,
+        passkeys: passkeyPanel(keys),
+        links,
+      }),
     ),
   );
 });
@@ -2665,7 +2718,9 @@ app.get('*', (c) =>
   c.html(
     page(
       'Not found',
-      '<h1>Page not found.</h1><p><a href="/">Return home</a></p>',
+      '<section class="account"><h1>Page not found.</h1><p><a href="/help">Find a domain or contact a seller</a></p><p><a href="/app">Open my portfolio</a></p></section>',
+      undefined,
+      { href: '/', label: 'Product home' },
     ),
     404,
   ),

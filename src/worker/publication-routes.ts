@@ -16,6 +16,7 @@ import {
   convertOwnerSiteV3,
   convertOwnerSite,
   emptyOwnerSite,
+  selectedSite,
 } from '../shared/owner-site';
 import {
   ownerSiteSnapshot,
@@ -463,7 +464,10 @@ export function createPublicationRoutes(
             },
             403,
           );
-        if (saved.draft.version === 3 && saved.draft.salesLinks.length)
+        if (
+          saved.draft.version === 3 &&
+          selectedSite(saved.draft).salesLinks.length
+        )
           return c.json(
             {
               error:

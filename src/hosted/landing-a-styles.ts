@@ -288,4 +288,11 @@ export const landingAStyles = `
   .portfolio-table tbody :is(th, td), .demo-listing { transition: none; }
   .showcase-caption button { display: none; }
 }
+
+/* Keep the event report usable as a direct entrance to the product. */
+.landing-page .summit-report{align-self:center;text-align:left;padding:clamp(24px,4vw,48px);border:1px solid #73856d;border-radius:12px;background:#f8edde;color:var(--ink)}
+.landing-page .summit-report h2{font-size:clamp(30px,4vw,48px);line-height:1.1;letter-spacing:-.04em}
+.landing-page .summit-report p{margin:16px 0 20px;max-width:32ch;color:#425343}
+.landing-page .summit-report a{display:inline-block;border-bottom:1px solid currentColor;font-weight:650}
+@media(max-width:600px){.landing-page .summit-report{width:100%;box-sizing:border-box}.landing-page .landing-actions a:not(.btn),.landing-page .summit-action a:not(.btn){min-height:44px;display:inline-flex;align-items:center}.landing-page .site-nav .nav-center a{min-height:36px;display:inline-flex;align-items:center}}
 `;

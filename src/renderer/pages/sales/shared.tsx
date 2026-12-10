@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import type { SalesListing } from '../../../shared/sales-api';
 import './sales.css';
 import { useSalesData } from '../../lib/sales-client';
@@ -10,20 +10,26 @@ export function SalesShell({ children }: { children: ReactNode }) {
   const recipient = useSalesData<{ verified?: boolean; address?: string }>(
     webAuthMode() === 'gateway' ? '/recipient' : '/capabilities',
   );
+  const { pathname } = useLocation();
+  const nested = /^\/sales\/(listings|inbox|review|bulk-review)\/.+/.test(
+    pathname,
+  );
   return (
     <div className="sales">
-      <nav aria-label="Sales navigation" className="sales-nav">
-        {[
-          ['/public-listings', 'Sales pages'],
-          ['/sales/inbox', 'Inbox'],
-          ['/sales/shop', 'Sales shop'],
-          ['/sales/channels', 'Channels'],
-        ].map(([to, label]) => (
-          <NavLink key={to} to={to} end={to === '/public-listings'}>
-            {label}
-          </NavLink>
-        ))}
-      </nav>
+      {!nested && (
+        <nav aria-label="Sales navigation" className="sales-nav">
+          {[
+            ['/public-listings', 'Sales pages'],
+            ['/sales/inbox', 'Inbox'],
+            ['/sales/shop', 'Sales shop'],
+            ['/sales/channels', 'Channels'],
+          ].map(([to, label]) => (
+            <NavLink key={to} to={to} end={to === '/public-listings'}>
+              {label}
+            </NavLink>
+          ))}
+        </nav>
+      )}
       {recipient.data?.verified === false && (
         <p className="sales-error">
           Verify {recipient.data.address} before receiving sales notifications.{' '}
@@ -60,6 +66,13 @@ export function SalesFeedback({
         </p>
       )}
     </>
+  );
+}
+export function hasAvailableSalesPage(item: SalesListing): boolean {
+  return (
+    !!item.published &&
+    item.availability === 'available' &&
+    item.controlExpiresAt > Date.now()
   );
 }
 export function listingState(item: SalesListing): string {

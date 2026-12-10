@@ -309,7 +309,7 @@ export function StatCardRow({
       <div
         className={cn(
           // The same 13px as between the page's rows.
-          'grid gap-[13px]',
+          'stat-card-grid grid gap-[13px]',
           cards.length >= 4
             ? 'grid-cols-2'
             : cards.length === 3

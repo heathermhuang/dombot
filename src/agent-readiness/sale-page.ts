@@ -322,7 +322,7 @@ function reportMarkup(
     <div class="report-lead">
       <div>
         <p class="report-name">${escape(dns.domain)}</p>
-        <h2 id="domain-result">${headline}</h2>
+        <h1 id="domain-result" tabindex="-1">${headline}</h1>
         <p>${route?.checked ? 'We opened the page and found a buyer action.' : route ? 'Here’s the destination published for buyers.' : 'Here’s what we found at the domain and in public DNS.'}</p>
       </div>
       ${route ? `<div class="lead-action">${link(route.label, route.url, true)}<small>${escape(route.url)}</small></div>` : ''}
@@ -376,19 +376,19 @@ export function salePage({ domain, report, expected, owner, error }: Screen) {
 <a class="skip-link" href="#main-content">Skip to content</a>
 <header class="public-header"><a class="wordmark" href="${hostedOrigin}/">domains.domains</a><a href="${hostedOrigin}/app">My portfolio ↗</a></header>
 <main id="main-content">
+  ${report ? reportMarkup(report, expected, Boolean(owner)) : ''}
   <section class="report-intro">
-    <h1>What can buyers find about your domain?</h1>
+    ${report ? '<h2>Check another listing</h2>' : '<h1>Check a domain listing</h1>'}
     ${report ? '' : '<p>Check where buyers land, which price is published, and how they can contact the seller.</p>'}
-    <form id="domain-search" method="get" action="/" data-scan-form>
+    <form id="domain-search" method="get" action="/listing-check" data-scan-form>
       <label for="report-domain">Domain name or Domains.Domains listing link</label>
       <div class="report-search"><input id="report-domain" name="domain" required maxlength="300" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="015.io" value="${escape(domain)}"${error ? ' aria-describedby="domain-error"' : ''}>
       <button type="submit"><span data-scan-label>Check domain</span> <span aria-hidden="true">→</span></button></div>
       ${error ? `<p id="domain-error" role="alert">${escape(error)}</p>` : ''}
       <p class="report-progress" role="status"></p>
     </form>
-    ${report ? '' : '<a href="/?domain=015.io">See a real report for 015.io →</a>'}
+    ${report ? '' : '<a href="/listing-check?domain=015.io">See a real report for 015.io →</a> · <a href="/">Check a website instead</a>'}
   </section>
-  ${report ? reportMarkup(report, expected, Boolean(owner)) : ''}
 </main>
 <footer class="public-footer"><a href="${hostedOrigin}/source">Source · AGPL</a>
 <p class="attribution">domains.domains is a hosted, multi-tenant version of <a href="https://github.com/aoxborrow/dombot">aoxborrow/dombot</a>.</p></footer>
@@ -398,8 +398,8 @@ export function salePage({ domain, report, expected, owner, error }: Screen) {
 const reportStyles = `
 main,.public-header,.public-footer{max-width:960px}
 .public-header>a:last-child{font-size:14px;font-weight:650}
-.report-intro{padding:clamp(22px,5vw,55px) 0 25px}
-.report-intro h1{margin:0;font-size:clamp(30px,5vw,54px);font-weight:760;max-width:23ch;text-wrap:wrap}
+.report-intro{padding:24px 0;max-width:700px}.domain-report{margin-top:24px}.report-intro h2{margin:0;font-size:20px}
+.report-intro h1{margin:0;font-size:clamp(28px,4vw,40px);font-weight:760;max-width:23ch;text-wrap:wrap}
 .report-intro>p{margin:10px 0 0;color:var(--muted)}
 .report-intro form{margin-top:16px;max-width:650px}
 .report-intro label,.report-details label{display:block;font-size:14px;font-weight:650;margin-bottom:5px}
@@ -409,14 +409,14 @@ main,.public-header,.public-footer{max-width:960px}
 .report-intro>a{display:inline-block;margin-top:12px;font-weight:650}
 .report-intro [role=alert]{margin:6px 0;color:var(--ink);font-weight:650}
 .domain-report{min-width:0}
-.report-lead{display:flex;justify-content:space-between;align-items:center;gap:12px 24px;flex-wrap:wrap;background:#18382c;color:#f8fbef;border-radius:12px;padding:clamp(15px,3vw,26px)}
+.report-lead{display:flex;justify-content:space-between;align-items:center;gap:12px 24px;flex-wrap:wrap;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:clamp(16px,2.5vw,24px)}
 .report-name{font-size:14px;font-weight:660}
-.report-lead .report-name{color:#c9f0b6;margin:0}
-.report-lead h2{margin:3px 0 0;font-size:clamp(23px,4vw,35px);font-weight:730;text-wrap:wrap}
+.report-lead .report-name{color:var(--muted);margin:0}
+.report-lead h1{margin:3px 0 0;font-size:clamp(23px,4vw,35px);font-weight:730;text-wrap:wrap}
 .report-lead p:last-child{margin:4px 0 0}
 .lead-action{min-width:0}
-.lead-action .cta{background:#c9f0b6;color:#18382c;border-color:#c9f0b6}
-.lead-action small{display:block;margin-top:4px;overflow-wrap:anywhere;color:#d6e4d6}
+.lead-action .cta{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.lead-action small{display:block;margin-top:4px;overflow-wrap:anywhere;color:var(--muted)}
 .report-findings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 22px;margin-top:18px}
 .report-findings section{border-top:1px solid var(--line);padding:10px 0 0}
 .report-findings h3,.owner-next h3{margin:0;font-weight:720}

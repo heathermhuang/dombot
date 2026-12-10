@@ -90,6 +90,7 @@ beforeAll(async () => {
     '0004_sales.sql',
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
+    '0013_unlisted_domain_inquiries.sql',
     '0018_sales_claim_attempts.sql',
   ])
     await db.exec(
@@ -1898,6 +1899,150 @@ describe('backup, jobs and public HTTP', () => {
       ).status,
     ).toBe(404);
   });
+  it('preserves a buyer request and reuses its receipt after correcting a rejected field or challenge', async () => {
+    const key = 'fixture-gateway-key-for-public-request-qualification';
+    const workspace = crypto.randomUUID(),
+      idempotencyKey = crypto.randomUUID(),
+      origin = 'https://fixture.example';
+    const router = createPublicSalesRoutes();
+    const env = {
+      DB: db,
+      DOMBOT_AUTH: 'gateway',
+      DOMBOT_GATEWAY_SECRET: key,
+      DOMBOT_WORKSPACE_ID: workspace,
+      DOMBOT_SALES_ORIGIN: origin,
+      DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
+      SALES_MAIL_ENABLED: 'true',
+      SALES_INQUIRIES_ENABLED: 'true',
+      SALES_PRIVACY_REVIEWED: 'true',
+      SALES_TURNSTILE_SITEKEY: 'fixture',
+      SALES_TURNSTILE_SECRET: 'test',
+    } as Env;
+    const values = {
+      domain: 'request.example',
+      name: 'Buyer & Co',
+      message: 'Test <message>',
+      email: 'buyer@example.com',
+      website: '',
+      idempotencyKey,
+    };
+    async function submit(fields: Record<string, string>) {
+      const request = new Request(origin + '/request-domain', {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          'cf-connecting-ip': '192.0.2.1',
+          Accept: 'text/html',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ ...values, ...fields }),
+      });
+      request.headers.set(
+        'x-dombot-gateway-proof',
+        await signGatewayRequest(key, workspace, null, request, {
+          purpose: 'sales-public',
+          host: 'fixture.example',
+          listing: null,
+          epoch: 0,
+        }),
+      );
+      return router.request(request, undefined, env);
+    }
+    const badEmail = await submit({ email: 'not-an-email' });
+    expect(badEmail.status).toBe(400);
+    const badForm = await badEmail.text();
+    expect(badForm).toContain('Enter a valid email address.');
+    expect(badForm).toContain('value="Buyer &amp; Co"');
+    expect(badForm).toContain('Test &lt;message&gt;');
+    expect(badForm).toContain('value="' + idempotencyKey + '"');
+    const rejected = await submit({});
+    expect(rejected.status).toBe(400);
+    expect(await rejected.text()).toContain('Complete a fresh security check');
+    expect(
+      await db.prepare('SELECT count(*) AS n FROM sales_leads').first(),
+    ).toMatchObject({ n: 0 });
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        success: true,
+        hostname: 'fixture.example',
+        action: 'sales-inquiry',
+      }),
+    );
+    try {
+      const accepted = await submit({ 'cf-turnstile-response': 'synthetic' });
+      expect(accepted.status).toBe(202);
+      const replay = await submit({});
+      expect(replay.status).toBe(202);
+      expect(await replay.text()).toBe(await accepted.text());
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(
+        await db.prepare('SELECT count(*) AS n FROM sales_leads').first(),
+      ).toMatchObject({ n: 1 });
+    } finally {
+      send.mockRestore();
+    }
+  });
+  it('returns browsers from an unavailable provider to the public listing or a safe lookup', async () => {
+    const sale = await live();
+    const router = createPublicSalesRoutes();
+    const env = { DB: db, DOMBOT_AUTH: 'external' } as Env;
+    const open = (domain: string, accept: string) =>
+      router.request(
+        'https://fixture.example/d/' + domain + '/provider',
+        { headers: { Accept: accept } },
+        env,
+      );
+    const response = await open(sale.domain, 'text/html');
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain('href="/d/' + sale.domain + '"');
+    const missing = await open('missing.example', 'text/html');
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toContain(
+      'https://domains.domains/help/find-a-domain',
+    );
+    expect(await (await open(sale.domain, 'application/json')).text()).toBe(
+      'Provider path unavailable',
+    );
+  });
+  it('preserves form fields and identifies an invalid email before any inquiry is stored', async () => {
+    const sale = await live();
+    const response = await createPublicSalesRoutes().request(
+      'https://fixture.example/d/' + sale.domain + '/inquiries',
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'https://fixture.example',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'cf-connecting-ip': '192.0.2.1',
+        },
+        body: new URLSearchParams({
+          observedRevision: sale.revision,
+          idempotencyKey: crypto.randomUUID(),
+          name: 'Example Buyer',
+          email: 'invalid',
+          message: 'Kept in my form',
+          website: '',
+        }),
+      },
+      {
+        DB: db,
+        DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
+        SALES_INQUIRIES_ENABLED: 'true',
+        SALES_PRIVACY_REVIEWED: 'true',
+        SALES_TURNSTILE_SECRET: 'fixture-only',
+        SALES_TURNSTILE_SITEKEY: 'fixture-sitekey',
+        DOMBOT_SALES_ORIGIN: 'https://fixture.example',
+      } as Env,
+    );
+    expect(response.status).toBe(400);
+    const html = await response.text();
+    expect(html).toContain('Enter a valid email address.');
+    expect(html).toContain('name="email" aria-invalid="true"');
+    expect(html).toContain('Kept in my form');
+    expect(
+      await db.prepare('SELECT count(*) AS n FROM sales_leads').first(),
+    ).toMatchObject({ n: 0 });
+  });
   it('returns current public terms and preserves buyer fields when a publication changes', async () => {
     const p = await live(),
       app = createPublicSalesRoutes();
@@ -2175,6 +2320,8 @@ describe('sales recovery and isolation regressions', () => {
       listingIds: [kept.id, removed.id],
     };
     const first = await store.saveShop(prior, null);
+    expect(await store.saveShop(prior, first)).toBe(first);
+    await expect(store.saveShop(prior, crypto.randomUUID())).rejects.toThrow();
     await db
       .prepare("UPDATE sales_shop SET published=? WHERE id='main'")
       .bind(JSON.stringify(prior))
@@ -2359,9 +2506,8 @@ describe('sales recovery and isolation regressions', () => {
         DB: db,
       } as Env)
     ).text();
-    expect(html).toContain('<details class="shop-filters" >');
+    expect(html).not.toContain('<form class="shop-search">');
     expect(html).toContain('1 domain shown');
-    expect(html).toContain('value="inquiry"');
     expect(html).toContain('Domain inquiry');
     expect(html).not.toContain('private.example');
     const filtered = await (
@@ -2371,6 +2517,7 @@ describe('sales recovery and isolation regressions', () => {
         { DB: db } as Env,
       )
     ).text();
+    expect(filtered).toContain('value="inquiry"');
     expect(filtered).toContain('<details class="shop-filters" open>');
     expect(filtered).toContain('Reset filters');
     expect(filtered).toContain('&lt;script&gt;');
@@ -2392,7 +2539,7 @@ describe('sales recovery and isolation regressions', () => {
       );
       expect(response.status).toBe(403);
       const html = await response.text();
-      expect(html).toContain('Go to domains.domains');
+      expect(html).toContain('/help/find-a-domain');
       expect(html).toContain('mailto:domains@domains.domains');
       expect(html).not.toContain('buyer@example.com');
       expect(html).not.toContain('fixture.example');
@@ -2425,6 +2572,29 @@ describe('sales recovery and isolation regressions', () => {
 });
 
 describe('global listing filters and reviewed publication jobs', () => {
+  it('returns the same listing details in a single page read and preserves the cursor', async () => {
+    const first = await live('published.example');
+    const second = emptySale('draft.example', sourcePriceFingerprint(null));
+    await store.save(second, null);
+    const expected = await Promise.all(
+      [first.id, second.id].sort().map((id) => store.get(id)),
+    );
+    const prepare = vi.fn((query: string) => db.prepare(query));
+    const counted = new SalesStore(
+      Object.create(db, { prepare: { value: prepare } }),
+      store.cipher,
+      store.root,
+    );
+    const page = await counted.list('', 1);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(page.items).toEqual(expected.slice(0, 1));
+    expect(page.cursor).toBe(expected[0].draft.id);
+    expect(await counted.list(page.cursor!, 1)).toEqual({
+      items: expected.slice(1),
+      cursor: null,
+    });
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
   it('searches private names through authorized hashed candidates and filters stale price sources', async () => {
     const draft = {
       ...emptySale('unlisted.example', sourcePriceFingerprint(price)),

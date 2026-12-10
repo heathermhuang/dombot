@@ -163,10 +163,10 @@ const readiness = `<section class="container readiness" id="readiness" aria-labe
   <div class="ready-copy">
     <h2 id="ready-title">Connect your AI to <em>your portfolio.</em></h2>
     <p>Bring in your domains, then let a compatible assistant read their renewal dates across registrars. You choose which assistant gets access and can revoke it in Settings.</p>
-    <a class="btn" href="/account/mcp">Open MCP settings →</a>
+    <a class="btn" href="/account/mcp">Set up private AI access →</a>
   </div>
   <ol class="setup-steps">
-    <li><b>Bring in your domains</b><span>Connect a supported registrar or import a CSV into your portfolio.</span></li>
+    <li><b>Bring in your domains</b><span>Add one domain, import a list or connect a supported registrar.</span></li>
     <li><b>Enable MCP in Settings</b><span>Add this remote MCP address in your assistant.</span><code>https://domains.domains/mcp</code></li>
     <li><b>Sign in and approve access</b><span>Try asking which domains you should renew before your next trip.</span></li>
   </ol>
@@ -206,7 +206,7 @@ export function landingContent(
   return `<section class="container landing-intro" id="product">
     <div class="hero-copy"><h1>Ask your AI about <em>your domain portfolio.</em></h1>
       <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
-      <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="#mcp">See an example ↓</a></div>
+      <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="${demo}">Explore the demo portfolio ${external}</a></div>
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a>${managedCountLabel(managed)}</small>
     </div>${portfolioClip}
   </section>
@@ -215,7 +215,7 @@ export function landingContent(
   ${workflow}
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
-    <div class="landing-close"><h2>Bring your domains together.</h2><a href="${demo}">Open live demo ${external}</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
+    <div class="landing-close"><h2>Bring your domains together.</h2><a href="#mcp">See an AI example ↑</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
     ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/connect-agent">Connect your agent to the public catalog<span data-published-count></span> →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
   </section>
   ${agentCatalog ? `<script src="${landingCountScriptPath}" defer></script>` : ''}

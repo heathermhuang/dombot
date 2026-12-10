@@ -134,32 +134,9 @@ function WebsiteConnection({ id }: { id: string }) {
             {h.status === 'active' &&
             h.provider_status === 'active' &&
             h.ssl_status === 'active'
-              ? 'Connected'
+              ? 'Connected · HTTPS active'
               : `Connection ${h.status} · hostname ${h.provider_status ?? 'unobserved'} · certificate ${h.ssl_status ?? 'unobserved'}`}
           </p>
-          <button
-            onClick={() => downloadSales(`dns-plan-${h.hostname}.json`, h.plan)}
-          >
-            Export original DNS plan
-          </button>{' '}
-          <button
-            disabled={action.busy}
-            onClick={() =>
-              void action.run(async () => {
-                await salesRequest('/hosts/detach', 'POST', {
-                  listingId: id,
-                  hostname: h.hostname,
-                  epoch: h.epoch,
-                });
-                await remote.reload();
-                action.setNotice(
-                  'Binding detached. Follow the exported DNS rollback plan; later unrelated records must be preserved.',
-                );
-              })
-            }
-          >
-            Detach hostname
-          </button>{' '}
           <button
             disabled={action.busy || !remote.data?.enabled}
             onClick={() =>
@@ -184,10 +161,41 @@ function WebsiteConnection({ id }: { id: string }) {
           >
             Check connection
           </button>
+          <details className="sales-tools">
+            <summary>Manage hostname</summary>{' '}
+            <button
+              onClick={() =>
+                downloadSales(`dns-plan-${h.hostname}.json`, h.plan)
+              }
+            >
+              Export original DNS plan
+            </button>{' '}
+            <button
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  await salesRequest('/hosts/detach', 'POST', {
+                    listingId: id,
+                    hostname: h.hostname,
+                    epoch: h.epoch,
+                  });
+                  await remote.reload();
+                  action.setNotice(
+                    'Binding detached. Follow the exported DNS rollback plan; later unrelated records must be preserved.',
+                  );
+                })
+              }
+            >
+              Detach hostname
+            </button>{' '}
+          </details>
         </section>
       ))}
-      <section className="sales-section">
-        <h2>Verify domain control</h2>
+      <details
+        className="sales-tools"
+        open={control.data?.proof ? true : undefined}
+      >
+        <summary>Verify domain control with DNS</summary>
         <p>
           Verify your DNS before publishing a domain that is not connected
           through a registrar. This does not publish it or change existing DNS
@@ -276,7 +284,7 @@ function WebsiteConnection({ id }: { id: string }) {
             registrar verification remains available.
           </p>
         )}
-      </section>
+      </details>
       <form
         style={{ maxWidth: 750 }}
         onSubmit={(e) => {

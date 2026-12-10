@@ -3,7 +3,8 @@ import {
   mcpDiscoveryUrl,
   scoreReadiness,
 } from '../agent-readiness/scan';
-import { salesEscape as e, salesPage } from '../shared/render-sales-lander';
+import { salesEscape as e } from '../shared/render-sales-lander';
+import { workspacePage } from './views';
 import { ownerReferralActivity } from './agent-referrals';
 import { salePriceLabel } from '../shared/hosted-sales';
 import {
@@ -283,41 +284,36 @@ export async function agentOwnerPage(
         `<li><strong>${e(row.domain)}</strong> · ${e(labels[row.event])}<br><span>${e(row.source)} · ${e(date(row.at))}</span>${row.query ? `<br><span>Search “${e(row.query)}”</span>` : ''}</li>`,
     )
     .join('');
-  const html = salesPage(
-    'Agent listings',
+  const hasActivity =
+    stats.some((n) => n > 0) ||
+    recent.length > 0 ||
+    !activity ||
+    activity.partial ||
+    activity.linked > 0;
+  const html = workspacePage(
+    'Agent listing activity',
     `
-  <section class="agent-report">
-    <nav aria-label="Portfolio"><a href="/app">Your portfolio</a> · <a href="/account">Account</a></nav>
-    <h1>Agent listings</h1>
-    <p>Agents can discover seller-approved published listings. Review changed prices in Sales and publish them again to update the catalog.</p>
-    <p><a href="/w/${e(owner)}/#/sales/listings">Manage published listings</a> · <a href="/api/agent">Catalog API</a> · <a href="https://scan.domains.domains/">Scan a portfolio</a></p>
-    <h2>Agent activity <small>Last 30 days</small></h2>
-    <div class="stage-counts">${stages.map((stage, index) => `<div><strong>${index === stats.length ? linked : stats[index]}</strong><span>${e(stage)}</span></div>`).join('')}</div>
-    <p class="note">Counts are listing events. Caller-reported client names describe the source. Linked sale evidence in the activity summary is matched to these offers or briefs.</p>
-    <div class="interest"><section><h2>Most interest</h2>
-      ${leaders.length ? `<ol>${leaders.map(([domain, total]) => `<li><strong>${e(domain)}</strong><br><span>${total.price} price checks · ${total.query} search appearances</span></li>`).join('')}</ol>` : '<p>No agent activity yet.</p>'}
-    </section><section><h2>Recent activity</h2>${recentHtml ? '<ul>' + recentHtml + '</ul>' : '<p>No recent activity.</p>'}</section></div>
+    <section class="agent-report">
+      <header class="report-heading"><div><h1>Agent listing activity</h1><p>Activity on your published sales pages over the last 30 days.</p></div><a class="button" href="/w/${e(owner)}/#/sales/listings">Manage sales pages</a></header>
+      ${
+        hasActivity
+          ? `<div class="stage-counts">${stages.map((stage, index) => `<div><strong>${index === stats.length ? linked : stats[index]}</strong><span>${e(stage)}</span></div>`).join('')}</div>
+      <details><summary>About these counts</summary><p>Counts are listing events. Client names are reported by callers. Linked sale evidence is matched to offers or briefs.</p></details>
+      ${leaders.length || recentHtml ? `<div class="interest">${leaders.length ? `<section><h2>Most interest</h2><ol>${leaders.map(([domain, total]) => `<li>${e(domain)} · ${total.price} price checks · ${total.query} searches</li>`).join('')}</ol></section>` : ''}${recentHtml ? `<section><h2>Recent activity</h2><ul>${recentHtml}</ul></section>` : ''}</div>` : ''}`
+          : '<div class="report-empty"><h2>No agent activity in the last 30 days</h2><p>Searches, price checks and inquiries will appear here as assistants use your published listings.</p></div>'
+      }
     ${referrals?.recent.length ? `<section><h2>Referred offers</h2><ul>${referrals.recent.map((row) => `<li><a href="/w/${e(owner)}/#/sales/inbox/${e(row.receipt)}">${e(row.domain)} · ${e(row.partner_name)}</a></li>`).join('')}</ul></section>` : ''}
-    <h2>Published names</h2>
-    ${results.some((result) => result.status === 'rejected') ? '<p role="status">Some listing details are temporarily unavailable.</p>' : ''}
-    ${cards || '<p>No eligible published listings on this page.</p>'}
+    ${cards || results.some((result) => result.status === 'rejected') || cursor ? `<h2>Published names</h2>${results.some((result) => result.status === 'rejected') ? '<p role="status">Some listing details are temporarily unavailable.</p>' : ''}${cards || '<p>No eligible listings on this page.</p>'}` : ''}
     ${pagination}${cursor ? '<p><a href="/account/agent-listings">Back to the first page</a></p>' : ''}
+    <details><summary>Discovery tools</summary><p><a href="/api/agent">Catalog API</a> · <a href="https://scan.domains.domains/">Check website readiness</a></p></details>
   </section>`,
-    false,
+    owner,
+    'readiness',
   );
-  return html
-    .replace(
-      '<span class="header-context">Domain inquiries</span>',
-      '<span class="header-context">Agent listings</span>',
-    )
-    .replace(
-      '<p>Payment and transfer happen with your selected provider.</p>',
-      '',
-    )
-    .replace(
-      '</head>',
-      `<style>
-    .agent-report{margin:44px 0}.agent-report h1{font-size:clamp(34px,6vw,58px);margin:22px 0}.agent-report h2 small{font-size:13px;font-weight:400;margin-left:8px;color:var(--muted)}.agent-report nav{font-size:14px}.stage-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:12px}.stage-counts>div,.interest>section{border:1px solid var(--line);border-radius:var(--radius);padding:16px;background:var(--surface)}.stage-counts strong,.stage-counts span{display:block}.stage-counts strong{font-size:25px}.stage-counts span,.interest span{color:var(--muted);font-size:13px}.interest{display:grid;grid-template-columns:1fr 2fr;gap:18px;margin:28px 0}.interest ul,.interest ol{margin:0;padding-left:22px;max-height:310px;overflow:auto}.interest li{padding:5px 0;overflow-wrap:anywhere}.interest h2{margin-top:0}.report-card{margin:12px 0}.report-card header{display:flex;justify-content:space-between;gap:12px}.report-card h3{margin:0;overflow-wrap:anywhere;min-width:0}.report-card header strong{white-space:nowrap}.report-card input{font-family:ui-monospace,monospace}.report-card p{margin:9px 0}.report-card details li{margin:8px 0}@media(max-width:650px){.interest{grid-template-columns:1fr}.agent-report{margin-top:28px}}
+  return html.replace(
+    '</head>',
+    `<style>
+    .agent-report{max-width:74rem;margin:0 auto}.agent-report h1{font-size:clamp(25px,3vw,32px);margin:4px 0}.report-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:0 0 16px}.report-heading p{margin:0}.report-empty,.report-card{background:var(--surface,#fff);border:1px solid var(--line);border-radius:8px;padding:16px}.report-empty h2,.report-empty p{margin:4px 0}.agent-report details{margin:8px 0}.agent-report h2 small{font-size:13px;font-weight:400;margin-left:8px;color:var(--muted)}.agent-report nav{font-size:14px}.stage-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:12px}.stage-counts>div,.interest>section{border:1px solid var(--line);border-radius:var(--radius);padding:16px;background:var(--surface)}.stage-counts strong,.stage-counts span{display:block}.stage-counts strong{font-size:25px}.stage-counts span,.interest span{color:var(--muted);font-size:13px}.interest{display:grid;grid-template-columns:1fr 2fr;gap:18px;margin:28px 0}.interest ul,.interest ol{margin:0;padding-left:22px;max-height:310px;overflow:auto}.interest li{padding:5px 0;overflow-wrap:anywhere}.interest h2{margin-top:0}.report-card{margin:12px 0}.report-card header{display:flex;justify-content:space-between;gap:12px}.report-card h3{margin:0;overflow-wrap:anywhere;min-width:0}.report-card header strong{white-space:nowrap}.report-card input{font-family:ui-monospace,monospace}.report-card p{margin:9px 0}.report-card details li{margin:8px 0}@media(max-width:650px){.interest{grid-template-columns:1fr}.agent-report{margin-top:28px}}
     </style></head>`,
-    );
+  );
 }

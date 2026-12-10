@@ -746,13 +746,26 @@ export default function Sales() {
   if (records.length === 0) {
     return (
       <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-6">
-        <h1 className="text-2xl font-bold sm:text-[32px]">Sales reports</h1>
-        {supportsPublishing() && <SalesDestinations />}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-bold sm:text-[32px]">Sales reports</h1>
+          {supportsPublishing() && <SalesDestinations empty />}
+        </div>
         <EmptyState
           boxed
           title="No sales yet"
           description="Market sales and private sales you record show up here."
-        />
+        >
+          {supportsPublishing() && (
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button asChild size="sm" variant="outline">
+                <Link to="/settings?tab=markets">Connect a market</Link>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/activity">Record a private sale from Activity</Link>
+              </Button>
+            </div>
+          )}
+        </EmptyState>
       </div>
     );
   }
@@ -945,33 +958,35 @@ function RowMenu({
   );
 }
 
-function SalesDestinations() {
+function SalesDestinations({ empty = false }: { empty?: boolean }) {
   return (
-    <nav aria-label="Selling workspace" className="mb-4 flex flex-wrap gap-2">
-      <Link
-        className="inline-flex min-h-11 items-center rounded-md border bg-card px-3 text-sm"
-        to="/public-listings"
-      >
-        Manage sales pages
-      </Link>
-      <Link
-        className="inline-flex min-h-11 items-center rounded-md border bg-card px-3 text-sm"
-        to="/sales/inbox"
-      >
-        Inquiry inbox
-      </Link>
-      <Link
-        className="inline-flex min-h-11 items-center rounded-md border bg-card px-3 text-sm"
-        to="/settings?tab=markets"
-      >
-        Connect a market
-      </Link>
-      <Link
-        className="inline-flex min-h-11 items-center rounded-md border bg-card px-3 text-sm"
-        to="/activity"
-      >
-        Record a private sale from Activity
-      </Link>
+    <nav
+      aria-label="Selling workspace"
+      className="flex items-center flex-wrap gap-2"
+    >
+      <Button asChild size="sm" variant="outline">
+        <Link to="/public-listings">Manage sales pages</Link>
+      </Button>
+      <Button asChild size="sm" variant="outline">
+        <Link to="/sales/inbox">Inquiry inbox</Link>
+      </Button>
+      {!empty && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="ghost">
+              More sales tools
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem asChild>
+              <Link to="/settings?tab=markets">Connect a market</Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link to="/activity">Record a private sale from Activity</Link>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </nav>
   );
 }

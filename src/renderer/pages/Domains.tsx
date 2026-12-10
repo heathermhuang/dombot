@@ -1,3 +1,11 @@
+import { usePortfolioChecks } from '../lib/use-portfolio-checks';
+import { PortfolioCheckCell } from '../components/domains/PortfolioCheckCell';
+import {
+  dnsLabels,
+  dnsStatus,
+  websiteStatus,
+  websiteScore,
+} from '../../shared/portfolio-checks';
 import { tldOf } from '../../shared/tlds';
 import {
   Collapsible,
@@ -668,6 +676,8 @@ const VIEW_COLUMNS: Record<DomainsView, ColumnLayout> = {
       'locked',
       'nameservers',
       'publicPage',
+      'websiteReadiness',
+      'forSaleDns',
       FOLDER,
       'binPrice',
       'minOffer',
@@ -1052,6 +1062,14 @@ export default function Domains() {
       ? 'listings'
       : 'owned';
   const ownedView = view === 'owned';
+  const checksEnabled = ownedView && supportsPortfolioReadiness();
+  const {
+    data: checks,
+    error: checksError,
+    refresh: refreshChecks,
+  } = usePortfolioChecks(checksEnabled, refreshTick);
+  const [websiteFilters, setWebsiteFilters] = useState<string[]>([]);
+  const [dnsFilters, setDnsFilters] = useState<string[]>([]);
   // The row and bulk menus name the market when there's only one kind.
   const marketIds = [...new Set((marketAccounts ?? []).map((a) => a.market))];
   // A listing column per connected market, in the catalog's order.
@@ -1236,12 +1254,41 @@ export default function Domains() {
     if (supportsSales() || supportsPortfolioReadiness())
       byKey.set('publicPage', {
         key: 'publicPage',
-        label: supportsSales() ? 'Public page' : 'Agent readiness',
+        label: supportsSales() ? 'Sales page' : 'AI visibility',
         sortValue: (domain: Domain) => toAscii(domain.domainName),
         render: (domain: Domain) => (
           <PublicPageActions domain={toAscii(domain.domainName)} />
         ),
       });
+    if (checksEnabled) {
+      for (const [key, kind, label] of [
+        ['websiteReadiness', 'website', 'AI readiness'],
+        ['forSaleDns', 'dns', 'For-sale DNS'],
+      ] as const) {
+        byKey.set(key, {
+          key,
+          label,
+          sortValue: (d: Domain) => {
+            const row = checks?.get(toAscii(d.domainName));
+            if (kind === 'dns') return dnsStatus(row);
+            return row?.website?.passed != null && row.website.total
+              ? row.website.passed / row.website.total
+              : null;
+          },
+          render: (d: Domain) => (
+            <PortfolioCheckCell
+              key={d.domainName}
+              kind={kind}
+              domain={toAscii(d.domainName)}
+              row={checks?.get(toAscii(d.domainName))}
+              pending={!checks && !checksError}
+              failed={checksError}
+              onRefresh={refreshChecks}
+            />
+          ),
+        });
+      }
+    }
     for (const extra of purchaseColumns({
       purchases,
       preferredCurrency: settings?.preferredCurrency ?? DEFAULT_CURRENCY,
@@ -1268,6 +1315,10 @@ export default function Domains() {
     }
     return byKey;
   }, [
+    checksEnabled,
+    checks,
+    checksError,
+    refreshChecks,
     multipleAccounts,
     purchases,
     listPrices,
@@ -1728,7 +1779,49 @@ export default function Domains() {
       : null;
   };
   // TLD first in the Filters menu, though never a default chip.
+  const checkFilterFields = checksEnabled
+    ? [
+        listFilter(
+          {
+            key: 'websiteReadiness',
+            label: 'AI readiness',
+            icon: Globe,
+            options: [
+              'Ready',
+              'Needs attention',
+              'Inconclusive',
+              'Not checked',
+              '0/4',
+              '1/4',
+              '2/4',
+              '3/4',
+              '4/4',
+            ].map((value) => ({
+              value,
+              label: value.includes('/') ? value + ' passed' : value,
+            })),
+            selected: websiteFilters,
+            plural: 'results',
+          },
+          setWebsiteFilters,
+        ),
+        listFilter(
+          {
+            key: 'forSaleDns',
+            label: 'For-sale DNS',
+            icon: ShieldCheck,
+            options: [...Object.values(dnsLabels), 'Not checked'].map(
+              (value) => ({ value, label: value }),
+            ),
+            selected: dnsFilters,
+            plural: 'statuses',
+          },
+          setDnsFilters,
+        ),
+      ]
+    : [];
   const filterFields: FilterField[] = [
+    ...checkFilterFields,
     listFilter(
       {
         key: 'tld',
@@ -1930,11 +2023,13 @@ export default function Domains() {
         .filter(
           (c) =>
             (marketsOn || !isMarketColumnKey(c.key)) &&
+            (checksEnabled ||
+              (c.key !== 'websiteReadiness' && c.key !== 'forSaleDns')) &&
             (c.key !== 'publicPage' ||
               supportsSales() ||
-              supportsPortfolioReadiness()),
+              (!checksEnabled && supportsPortfolioReadiness())),
         ),
-    [columnView, marketsOn, listingMarkets],
+    [columnView, marketsOn, listingMarkets, checksEnabled],
   );
   const { layout: columnLayout, setLayout: setColumnLayout } = useColumnLayout(
     `domains.${columnView}`,
@@ -1958,6 +2053,10 @@ export default function Domains() {
         .map(([, key]): string => key)
         // A Markets filter keeps its markets' columns on screen too.
         .concat(
+          checksEnabled && websiteFilters.length ? ['websiteReadiness'] : [],
+          checksEnabled && dnsFilters.length ? ['forSaleDns'] : [],
+        )
+        .concat(
           marketFilter
             ? listingMarkets
                 .filter(
@@ -1969,6 +2068,9 @@ export default function Domains() {
             : [],
         ),
     [
+      checksEnabled,
+      websiteFilters,
+      dnsFilters,
       created,
       expires,
       purchased,
@@ -2007,6 +2109,8 @@ export default function Domains() {
       setSold(NO_DATE_RANGE);
     }
     if (next !== 'owned') {
+      setWebsiteFilters([]);
+      setDnsFilters([]);
       setAutoRenewFilter([]);
       setCreated(NO_DATE_RANGE);
     }
@@ -2059,6 +2163,18 @@ export default function Domains() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows = shown.filter((d) => {
+      if (checksEnabled && (websiteFilters.length || dnsFilters.length)) {
+        if (!checks) return false;
+        const row = checks.get(toAscii(d.domainName));
+        if (
+          websiteFilters.length &&
+          !websiteFilters.includes(websiteStatus(row)) &&
+          !websiteFilters.includes(websiteScore(row) ?? '')
+        )
+          return false;
+        if (dnsFilters.length && !dnsFilters.includes(dnsStatus(row)))
+          return false;
+      }
       if (
         forecastMonth &&
         !(
@@ -2161,6 +2277,10 @@ export default function Domains() {
     };
     return sortRows(rows, valueOf, sortDir);
   }, [
+    checksEnabled,
+    checks,
+    websiteFilters,
+    dnsFilters,
     shown,
     pastExpiryOnly,
     standingOfRow,
@@ -2216,6 +2336,8 @@ export default function Domains() {
     folder,
     status,
     autoRenewFilter,
+    websiteFilters,
+    dnsFilters,
     pricingFilter,
     created,
     expires,
@@ -2758,6 +2880,21 @@ export default function Domains() {
             </Link>
           </div>
         )}
+        {checksEnabled &&
+          (checksError ||
+            (!checks &&
+              (websiteFilters.length > 0 || dnsFilters.length > 0))) && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {checksError
+                ? 'Saved checks unavailable.'
+                : 'Loading saved checks…'}{' '}
+              {checksError && (
+                <Button size="xs" variant="outline" onClick={refreshChecks}>
+                  Retry checks
+                </Button>
+              )}
+            </p>
+          )}
         <FilterToolbar
           key={view}
           id={`domains.${view}`}
@@ -2782,7 +2919,14 @@ export default function Domains() {
           presets={VIEW_FILTERS[view].presets}
           presetsIfRoom={VIEW_FILTERS[view].ifRoom}
         >
-          {supportsSales() && <PresenceInspector inline />}
+          {supportsSales() && (
+            <PresenceInspector
+              inline
+              inventorySelection={selectedDomains.map((d) =>
+                toAscii(d.domainName),
+              )}
+            />
+          )}
           {exportNote && (
             <span
               className={cn(
@@ -2904,13 +3048,23 @@ export default function Domains() {
                 <dt className="text-xs text-muted-foreground">Auto-renew</dt>
                 <dd>{renderCell(columnByKey.get('autoRenew')!, d)}</dd>
               </div>
+              {checksEnabled &&
+                (['websiteReadiness', 'forSaleDns'] as const).map((key) => (
+                  <div key={key}>
+                    <dt className="text-xs text-muted-foreground">
+                      {columnByKey.get(key)!.label}
+                    </dt>
+                    <dd>{renderCell(columnByKey.get(key)!, d)}</dd>
+                  </div>
+                ))}
             </dl>
             <Collapsible>
               <CollapsibleTrigger className="flex min-h-11 cursor-pointer items-center text-sm font-medium">
                 Page and domain details
               </CollapsibleTrigger>
               <CollapsibleContent className="space-y-3 pt-2">
-                {(supportsSales() || supportsPortfolioReadiness()) && (
+                {(supportsSales() ||
+                  (!checksEnabled && supportsPortfolioReadiness())) && (
                   <PublicPageActions domain={toAscii(d.domainName)} />
                 )}
                 <DomainLink name={d.domainName} />
@@ -2977,7 +3131,15 @@ export default function Domains() {
           rowLabel: (d) => `Select ${d.domainName}`,
         }}
         empty={
-          noneConfigured && importedList.length === 0 ? (
+          checksEnabled &&
+          !checks &&
+          (websiteFilters.length || dnsFilters.length) ? (
+            checksError ? (
+              'Could not load the saved checks for this filter.'
+            ) : (
+              'Loading saved checks…'
+            )
+          ) : noneConfigured && importedList.length === 0 ? (
             // The first screen of a fresh install: neither way in is on the
             // page otherwise (Import hides in the Sync menu), so these two
             // are the only empty state with buttons.

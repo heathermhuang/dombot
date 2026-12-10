@@ -30,6 +30,8 @@ export function createPublicPortfolioRoutes() {
     if (isOwnerSite(parsed.data)) {
       const slug = c.req.param('slug');
       const queryCollection = new URL(c.req.url).searchParams.get('collection');
+      const url = new URL(c.req.url);
+      url.pathname = (c.env.DOMBOT_PUBLIC_BASE_PATH ?? '') + url.pathname;
       if (
         (slug && !parsed.data.collections.some((v) => v.slug === slug)) ||
         (queryCollection !== null &&
@@ -37,9 +39,7 @@ export function createPublicPortfolioRoutes() {
             (v) => v.slug === queryCollection || v.title === queryCollection,
           ))
       )
-        return c.text('Collection not found', 404, publicHeaders);
-      const url = new URL(c.req.url);
-      url.pathname = (c.env.DOMBOT_PUBLIC_BASE_PATH ?? '') + url.pathname;
+        return c.html(renderOwnerSite(parsed.data, url), 404, publicHeaders);
       return c.html(
         renderOwnerSite(
           parsed.data,

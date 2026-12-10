@@ -210,7 +210,7 @@ export function DataTable<T>({
                   onCheckedChange={() => selection.setMany(keys, !allSelected)}
                   aria-label={selection.allLabel}
                 />
-                Select matching domains
+                Select all matches
               </label>
             )}
             <Button

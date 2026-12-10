@@ -35,7 +35,10 @@ interface EmailProof {
   code_hash: string;
 }
 export class TermsAcceptanceRequired extends Error {
-  constructor(readonly email: string) {
+  constructor(
+    readonly email: string,
+    readonly next: string,
+  ) {
     super(
       'Accept the Terms and acknowledge the Privacy Policy to create your account.',
     );
@@ -107,6 +110,11 @@ export class EmailAuth {
     const url = new URL('/auth/email/confirm', this.env.CANONICAL_ORIGIN);
     url.searchParams.set('id', id);
     url.searchParams.set('token', token);
+    // An expired proof may safely resume private AI setup without exposing a consent request ID.
+    if (next === '/account/mcp' || next === '/account/mcp?import=1')
+      url.searchParams.set('next', next);
+    else if (next.startsWith('/oauth/consent?'))
+      url.searchParams.set('next', '/account/mcp');
     const delivery = sendAuthEmail(
       this.env,
       email,
@@ -192,7 +200,7 @@ export class EmailAuth {
         )
         .bind(id)
         .run();
-      throw new TermsAcceptanceRequired(row.email);
+      throw new TermsAcceptanceRequired(row.email, row.next_path);
     }
     if (!row.user_id && !registrationReady(this.env)) return null;
     if (

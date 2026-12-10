@@ -185,6 +185,7 @@ export function PortfolioDomainPanel() {
   if (!state)
     return error ? (
       <section className="os-address">
+        <h2>Custom domain</h2>
         <p role="alert">{error}</p>
         <button onClick={reload}>Retry domain information</button>
       </section>

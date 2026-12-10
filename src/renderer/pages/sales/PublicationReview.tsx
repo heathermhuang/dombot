@@ -1,51 +1,60 @@
 import { publicDomainPath } from '../../../shared/public-publishing-links';
-import { Fragment, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Button } from '../../components/ui/button';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { SalesReview } from '../../../shared/sales-review';
-import type { PublishedSale } from '../../../shared/hosted-sales';
+import { Input } from '../../components/ui/input';
+import { publicationEffects } from './publication-effects';
 import {
+  downloadSales,
   salesRequest,
   useSalesAction,
   useSalesData,
 } from '../../lib/sales-client';
 import { hostPath } from '../../lib/platform';
 import { SaleDnsDiscovery } from './SaleDnsDiscovery';
-import {
-  SalesShell,
-  SalesFeedback,
-  salePriceLabel,
-  saleModeLabel,
-} from './shared';
+import { SalesShell, SalesFeedback } from './shared';
 
-const terms = (s: PublishedSale | null) =>
-  s
-    ? [
-        s.domain,
-        salePriceLabel(s.publicPrice),
-        saleModeLabel(s.mode),
-        s.description || '—',
-        s.sellerDisplayName || '—',
-        s.destination
-          ? `${s.destination.provider}: ${s.destination.url}`
-          : 'Direct inquiry',
-        s.displayName,
-        s.publicMinimumOffer ? salePriceLabel(s.publicMinimumOffer) : 'None',
-        s.allowQuestions ? 'Questions enabled' : 'Questions disabled',
-        s.categories.join(', ') || 'None',
-      ]
-    : Array(10).fill('Not published');
+const PAGE_SIZE = 10;
+const headlineFields = new Set(['Asking price', 'Buyer action', 'Sales shop']);
 export default function PublicationReview() {
   const { jobId, reviewId } = useParams();
   return <PublicationReviewView key={jobId ?? reviewId} />;
 }
 function PublicationReviewView() {
+  const navigate = useNavigate();
   const { reviewId = '', jobId = '' } = useParams(),
-    review = useSalesData<SalesReview & { digest?: string }>(
+    review = useSalesData<SalesReview & { digest?: string; status?: string }>(
       jobId ? `/jobs/${jobId}/review` : `/reviews/${reviewId}`,
     ),
     action = useSalesAction();
   const [receipt, setReceipt] = useReceiptState(),
-    [page, setPage] = useState(0);
+    [page, setPage] = useState(0),
+    [query, setQuery] = useState(''),
+    [kind, setKind] = useState('All'),
+    [expired, setExpired] = useState(false);
+  const effects = useMemo(
+    () => review.data?.items.map(publicationEffects) ?? [],
+    [review.data],
+  );
+  const filtered = effects.filter(
+    (e) =>
+      (kind === 'All' || e.kind === kind) &&
+      e.item.after.domain.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const pageCount = Math.ceil(filtered.length / PAGE_SIZE);
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1));
+  const start = currentPage * PAGE_SIZE;
+  const expiresAt = review.data?.expiresAt;
+  useEffect(() => {
+    if (expiresAt === undefined) return;
+    const remaining = expiresAt - Date.now();
+    setExpired(remaining <= 0);
+    if (remaining > 0) {
+      const timer = setTimeout(() => setExpired(true), remaining);
+      return () => clearTimeout(timer);
+    }
+  }, [expiresAt]);
   useEffect(() => {
     setReceipt(null);
     setPage(0);
@@ -55,40 +64,40 @@ function PublicationReviewView() {
       <Link className="link" to="/public-listings">
         ← Sales pages
       </Link>
-      <div className="sales-heading">
+      <div className="sales-heading sales-editor-heading">
         <div>
-          <p className="sales-kicker">SALES / PUBLICATION REVIEW</p>
-          <h1>Review exactly what goes public.</h1>
-          <p className="small">
-            Kept private: floors, acquisition and renewal costs, notes,
-            credentials, and buyer records.
-          </p>
+          <h1>Review sales pages</h1>
+          {!review.data && !review.error && (
+            <p role="status">Preparing review…</p>
+          )}
         </div>
-        <button
-          className="primary"
-          disabled={!review.data || action.busy || !!receipt}
-          onClick={() =>
-            void action.run(async () => {
-              if (jobId) {
-                const result = await commitBulkPublication(
-                  jobId,
-                  review.data!.digest!,
-                  action.setNotice,
-                );
-                setReceipt(result);
-                return;
-              }
-              const r = await salesRequest<{
-                items: { id: string; domain: string; revision: string }[];
-                message: string;
-              }>('/publications', 'POST', { reviewId });
-              setReceipt(r);
-            })
-          }
-        >
-          Publish {review.data?.items.length ?? ''} reviewed{' '}
-          {review.data?.items.length === 1 ? 'sales page' : 'changes'}
-        </button>
+        {review.data && !expired && !receipt && (
+          <Button
+            size="sm"
+            disabled={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                if (jobId) {
+                  const result = await commitBulkPublication(
+                    jobId,
+                    review.data!.digest!,
+                    action.setNotice,
+                  );
+                  setReceipt(result);
+                  return;
+                }
+                const r = await salesRequest<{
+                  items: { id: string; domain: string; revision: string }[];
+                  message: string;
+                }>('/publications', 'POST', { reviewId });
+                setReceipt(r);
+              })
+            }
+          >
+            Publish {review.data?.items.length ?? ''}{' '}
+            {review.data?.items.length === 1 ? 'sales page' : 'sales pages'}
+          </Button>
+        )}
       </div>
       <SalesFeedback
         error={review.error || action.error}
@@ -129,122 +138,226 @@ function PublicationReviewView() {
           listingId={receipt.items[0].id}
         />
       )}
-      {review.data && (
+      {review.data && !receipt && (
         <>
-          <p className="small">
-            Review expires {new Date(review.data.expiresAt).toLocaleString()}.
-            Price, draft, control and destination revisions are checked again
-            when you publish.
-          </p>
-          {review.data.items.length > 100 && (
+          {expired ? (
+            <p role="status" className="sales-notice">
+              This review expired.{' '}
+              {!jobId || review.data.status === 'awaiting-review' ? (
+                <Button
+                  size="sm"
+                  disabled={action.busy}
+                  onClick={() =>
+                    void action.run(async () => {
+                      const next = jobId
+                        ? await salesRequest<{ id: string }>(
+                            '/bulk-reviews',
+                            'POST',
+                            {
+                              previousJobId: jobId,
+                              requestKey: crypto.randomUUID(),
+                            },
+                          )
+                        : await salesRequest<{ id: string }>(
+                            '/reviews',
+                            'POST',
+                            { previousReviewId: reviewId },
+                          );
+                      navigate(
+                        '/sales/' +
+                          (jobId ? 'bulk-review/' : 'review/') +
+                          next.id,
+                        { replace: true },
+                      );
+                    })
+                  }
+                >
+                  Review{' '}
+                  {review.data.items.length === 1
+                    ? 'this page'
+                    : 'these ' + review.data.items.length + ' pages'}{' '}
+                  again
+                </Button>
+              ) : (
+                <Link className="link" to="/public-listings">
+                  Open publication results
+                </Link>
+              )}
+            </p>
+          ) : (
+            <p className="small">
+              Review expires {new Date(review.data.expiresAt).toLocaleString()}.
+            </p>
+          )}
+          {effects.length > 1 && (
             <div className="sales-toolbar">
-              <button
-                disabled={page === 0}
-                onClick={() => setPage((v) => v - 1)}
-              >
-                Previous review batch
-              </button>
-              <span>
-                {page * 100 + 1}–
-                {Math.min((page + 1) * 100, review.data.items.length)} of{' '}
-                {review.data.items.length} exact reviewed names
-              </span>
-              <button
-                disabled={(page + 1) * 100 >= review.data.items.length}
-                onClick={() => setPage((v) => v + 1)}
-              >
-                Next review batch
-              </button>
+              <Input
+                type="search"
+                className="max-w-xs"
+                aria-label="Find a reviewed domain"
+                placeholder="Find a reviewed domain…"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(0);
+                }}
+              />
+              <label className="sales-filter-kind">
+                Change type{' '}
+                <select
+                  aria-label="Change type"
+                  value={kind}
+                  onChange={(e) => {
+                    setKind(e.target.value);
+                    setPage(0);
+                  }}
+                >
+                  {['All', 'New', 'Changed', 'Same terms'].map((k) => (
+                    <option key={k} value={k}>
+                      {k} (
+                      {k === 'All'
+                        ? effects.length
+                        : effects.filter((x) => x.kind === k).length}
+                      )
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {pageCount > 1 && (
+                <div className="sale-review-pager">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={currentPage === 0}
+                    onClick={() => setPage(currentPage - 1)}
+                  >
+                    Previous
+                  </Button>
+                  <span>
+                    {start + 1}–{Math.min(start + PAGE_SIZE, filtered.length)}{' '}
+                    of {filtered.length}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={currentPage + 1 >= pageCount}
+                    onClick={() => setPage(currentPage + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
+              {(query || kind !== 'All') && (
+                <p className="small">
+                  Showing {filtered.length} of {effects.length}. Publish applies
+                  to all {effects.length} reviewed pages.
+                </p>
+              )}
             </div>
           )}
-          <div className="sales-review-list">
-            {review.data.items
-              .slice(page * 100, (page + 1) * 100)
-              .map((item) => (
+          <div className="sale-effects">
+            {filtered
+              .slice(start, start + PAGE_SIZE)
+              .map(({ item, kind, fields, price, action }) => (
                 <section key={item.id}>
-                  <h2>{item.after.domain}</h2>
+                  <header>
+                    <h2>{item.after.domain}</h2>
+                    <span>
+                      {kind === 'New'
+                        ? 'New sales page'
+                        : kind === 'Changed'
+                          ? 'Updated publication'
+                          : 'Same buyer terms'}
+                    </span>
+                  </header>
+                  {!item.before ? (
+                    <>
+                      <p className="sale-new-terms">
+                        <strong>{price}</strong> · {action} ·{' '}
+                        {item.includeInShop
+                          ? 'Included in shop'
+                          : 'Outside shop'}
+                      </p>
+                      {fields.some((f) => !headlineFields.has(f.label)) && (
+                        <dl className="sale-new-copy">
+                          {fields
+                            .filter((f) => !headlineFields.has(f.label))
+                            .map((f) => (
+                              <div key={f.label}>
+                                <dt>{f.label}</dt>
+                                <dd>{effectText(f.label, f.after)}</dd>
+                              </div>
+                            ))}
+                        </dl>
+                      )}
+                    </>
+                  ) : fields.length ? (
+                    <table aria-label={'Buyer terms for ' + item.after.domain}>
+                      <thead>
+                        <tr>
+                          <th scope="col">Buyer sees</th>
+                          {item.before && (
+                            <th scope="col">Current publication</th>
+                          )}
+                          <th scope="col">After publication</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {fields.map((f) => (
+                          <tr key={f.label}>
+                            <th scope="row">{f.label}</th>
+                            {item.before && (
+                              <td>{effectText(f.label, f.before)}</td>
+                            )}
+                            <td>{effectText(f.label, f.after)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p>
+                      {price} · {action} ·{' '}
+                      {item.includeInShop ? 'Included in shop' : 'Outside shop'}
+                    </p>
+                  )}{' '}
                   {!!item.profileImpacts?.length && (
-                    <p role="status">
-                      Linked surfaces: {item.profileImpacts.join(', ')}.
-                      Publishing these terms separately makes their old price
-                      and inquiry action unavailable until you explicitly review
-                      and rebind them in Public profile → Domain pages.
+                    <p className="sales-notice">
+                      Linked profile entries: {item.profileImpacts.join(', ')}.
+                      Their old price and inquiry action will be unavailable
+                      until you review their links in Public profile → Featured
+                      domains.
                     </p>
                   )}
-                  <dl>
-                    <dt>Public field</dt>
-                    <dd>
-                      <strong>Before</strong>
-                    </dd>
-                    <dd>
-                      <strong>After</strong>
-                    </dd>
-                    {[
-                      'Domain',
-                      'Public price',
-                      'Sale mode',
-                      'Description',
-                      'Seller name',
-                      'Destination',
-                      'Display name',
-                      'Minimum offer',
-                      'Questions',
-                      'Categories',
-                    ].map((label, i) => (
-                      <ReviewRow
-                        key={label}
-                        label={label}
-                        before={terms(item.before)[i]}
-                        after={terms(item.after)[i]}
-                      />
-                    ))}
-                    <ReviewRow
-                      label="Shop inclusion"
-                      before={item.beforeIncludeInShop ? 'Included' : 'Omitted'}
-                      after={
-                        item.includeInShop
-                          ? 'Include this domain'
-                          : 'Omit this domain'
-                      }
-                    />
-                  </dl>
-                  <details>
-                    <summary>Review inputs</summary>
-                    <p className="small">
-                      Draft revision: {item.revision}
-                      <br />
-                      Source price fingerprint: {item.priceFingerprint}
-                      <br />
-                      Control observed:{' '}
-                      {new Date(item.controlObservedAt).toLocaleString()}
-                      <br />
-                      Destination revision: {item.destinationRevision ?? 'None'}
-                    </p>
-                  </details>
                 </section>
               ))}
+            {filtered.length === 0 && (
+              <p>No reviewed domains match this filter.</p>
+            )}
+          </div>
+          <div className="sales-toolbar">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                downloadSales('sales-publication-review.json', review.data)
+              }
+            >
+              Download review record
+            </Button>
           </div>
         </>
       )}
     </SalesShell>
   );
 }
-function ReviewRow({
-  label,
-  before,
-  after,
-}: {
-  label: string;
-  before: string;
-  after: string;
-}) {
-  return (
-    <Fragment>
-      <dt>{label}</dt>
-      <dd>{before}</dd>
-      <dd>{after}</dd>
-    </Fragment>
-  );
+function effectText(label: string, value: string | null) {
+  if (value === null) return 'None';
+  if (label === 'Marketplace price valid until')
+    return <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
+  return value;
 }
 function useReceiptState() {
   return useState<{

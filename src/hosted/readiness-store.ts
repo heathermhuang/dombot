@@ -89,6 +89,32 @@ export function guardCheck(db: D1Database, key: string[], generation: string) {
     )
     .bind(...key, generation);
 }
+export async function websiteScoreStatements(
+  db: D1Database,
+  w: string,
+  domain: string,
+  r: Observation,
+) {
+  if (!r.score || !(await hasSqliteTable(db, 'portfolio_check_evidence')))
+    return [];
+  return [
+    db
+      .prepare(
+        `INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,fingerprint,passed,total)
+    SELECT ?1,?2,'website',?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM readiness_results WHERE workspace_id=?1 AND domain=?2 AND goal='website' AND checked_at=?3 AND fingerprint=?4)
+    ON CONFLICT(workspace_id,domain,kind) DO UPDATE SET checked_at=excluded.checked_at,fingerprint=excluded.fingerprint,passed=excluded.passed,total=excluded.total`,
+      )
+      .bind(
+        w,
+        domain,
+        r.checkedAt,
+        r.fingerprint,
+        r.score.passed,
+        r.score.total,
+      ),
+  ];
+}
+
 export function saveResult(
   db: D1Database,
   workspace: string,
@@ -332,6 +358,12 @@ export async function refreshReadinessMonitors(env: HostedEnv) {
         ? [
             checkpoint,
             saveResult(db, m.workspace_id, m.domain, result, draft, claim),
+            ...(await websiteScoreStatements(
+              db,
+              m.workspace_id,
+              m.domain,
+              result,
+            )),
           ]
         : [checkpoint],
     );
@@ -354,6 +386,33 @@ export async function trackDnsResponse(
     db = env.CONTROL_DB,
     time = Date.now();
   const work = [];
+  if (
+    status.evidence &&
+    status.listingRevision &&
+    (await hasSqliteTable(db, 'portfolio_check_evidence'))
+  ) {
+    const checkedAt = Date.parse(status.evidence.checkedAt);
+    const outcome =
+      status.state === 'verified'
+        ? 'verified'
+        : status.state === 'multiple' ||
+            status.state === 'conflict' ||
+            status.state === 'review'
+          ? 'conflict'
+          : status.state === 'unavailable'
+            ? 'unknown'
+            : status.state;
+    if (Number.isFinite(checkedAt) && outcome !== 'ineligible')
+      work.push(
+        db
+          .prepare(
+            `INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,dns_status,fingerprint)
+      SELECT ?1,?2,'dns',?3,?4,?5 WHERE EXISTS(SELECT 1 FROM public_domain_routes WHERE workspace_id=?1 AND domain=?2 AND state='active' AND revision=?5)
+      ON CONFLICT(workspace_id,domain,kind) DO UPDATE SET checked_at=excluded.checked_at,dns_status=excluded.dns_status,fingerprint=excluded.fingerprint WHERE excluded.checked_at>=portfolio_check_evidence.checked_at`,
+          )
+          .bind(w, domain, checkedAt, outcome, status.listingRevision),
+      );
+  }
   if (status.attemptedProvider)
     work.push(start(db, w, domain, 'dns-' + status.attemptedProvider, time));
   if (status.state === 'verified' || status.state === 'multiple')

@@ -315,6 +315,35 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
     }
   });
 
+  it('authorizes only the workspace theme script on script-free operator pages', async () => {
+    const { createHash } = await import('node:crypto');
+    const { workspaceThemeIntegrity, workspaceThemePath } =
+      await import('./workspace-theme');
+    const response = await call('/admin');
+    expect(
+      response.headers
+        .get('Content-Security-Policy')
+        ?.split(';')
+        .map((s) => s.trim())
+        .filter((s) => s.startsWith('script-src')),
+    ).toEqual([`script-src '${workspaceThemeIntegrity}'`]);
+    expect(await response.text()).toContain(
+      `src="${workspaceThemePath}" integrity="${workspaceThemeIntegrity}"`,
+    );
+    const script = await call(workspaceThemePath, null);
+    expect(script.status).toBe(200);
+    expect(
+      'sha256-' +
+        createHash('sha256')
+          .update(await script.text())
+          .digest('base64'),
+    ).toBe(workspaceThemeIntegrity);
+    const publicPage = await call('/security', null);
+    expect(publicPage.headers.get('Content-Security-Policy')).not.toContain(
+      workspaceThemeIntegrity,
+    );
+    expect(await publicPage.text()).not.toContain(workspaceThemePath);
+  });
   it('denies anonymous and normal-user access and requires fresh authentication', async () => {
     expect((await call('/admin', null)).headers.get('location')).toBe(
       '/login?next=%2Fadmin',
@@ -453,8 +482,10 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
     const list = await call('/admin?q=%20ADMIN%40EXAMPLE.TEST%20');
     expect(list.status).toBe(200);
     const html = await list.text();
-    expect(html).toContain('href="/admin/users/admin"');
-    expect(html).not.toContain('href="/admin/users/user"');
+    expect(html).toContain(
+      'href="/admin/users/admin?from=q%3DADMIN%2540EXAMPLE.TEST"',
+    );
+    expect(html).not.toContain('href="/admin/users/user');
 
     const refresh = await call('/admin/refresh', 'admin', 'POST', {
       q: ' ADMIN@EXAMPLE.TEST ',
@@ -462,6 +493,21 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
     expect(refresh.status).toBe(303);
     expect(refresh.headers.get('Location')).toBe(
       '/admin?q=ADMIN%40EXAMPLE.TEST&offset=0&refreshed=1&unavailable=0',
+    );
+  });
+  it('refreshes the same accounts shown in the attention filter', async () => {
+    await call('/admin/refresh', 'admin', 'POST', {});
+    const list = await call('/admin?state=attention');
+    const html = await list.text();
+    expect(html).toContain('href="/admin/users/user?from=state%3Dattention"');
+    expect(html).not.toContain('href="/admin/users/admin');
+    const detail = await call('/admin/users/user?from=state%3Dattention');
+    expect(await detail.text()).toContain('href="/admin?state=attention"');
+    const refresh = await call('/admin/refresh', 'admin', 'POST', {
+      state: 'attention',
+    });
+    expect(refresh.headers.get('Location')).toContain(
+      'refreshed=0&unavailable=1&state=attention',
     );
   });
   it('escapes user content, supports search and returns 404 for missing users', async () => {

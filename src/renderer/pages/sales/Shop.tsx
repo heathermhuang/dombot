@@ -1,3 +1,7 @@
+import { Input } from '../../components/ui/input';
+import { Label } from '../../components/ui/label';
+import { Textarea } from '../../components/ui/textarea';
+import { Button } from '../../components/ui/button';
 import { useShopDraft } from '../../lib/sales-drafts';
 import { useEffect, useState } from 'react';
 import type { SaleShop } from '../../../shared/hosted-sales';
@@ -12,11 +16,25 @@ import {
   useSalesData,
 } from '../../lib/sales-client';
 import { hostPath } from '../../lib/platform';
-import { SalesShell, SalesFeedback, Field } from './shared';
+import {
+  SalesShell,
+  SalesFeedback,
+  Field,
+  hasAvailableSalesPage,
+} from './shared';
+
+type ShopReview = {
+  id: string;
+  draft: SaleShop;
+  before: SaleShop | null;
+  terms: { id: string; domain: string }[];
+  removed: { id: string; domain: string }[];
+};
 
 export default function Shop() {
   const [search, setSearch] = useState(''),
     [query, setQuery] = useState(''),
+    [showAll, setShowAll] = useState(false),
     [cursors, setCursors] = useState<string[]>(['']);
   const { editor, state } = useShopDraft();
   const draft = state?.draft ?? null;
@@ -24,42 +42,62 @@ export default function Shop() {
     editor.update(value);
     setReview(null);
   };
-  const remote = useSalesData<SalesShopState>('/shop'),
-    rows = useSalesData<SalesPage<SalesListing>>(
-      `/listings?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursors.at(-1) ?? '')}`,
-    ),
-    action = useSalesAction();
-  const [review, setReview] = useState<{
-    id: string;
-    draft: SaleShop;
-    before: SaleShop | null;
-    terms: { id: string; domain: string }[];
-    removed: { id: string; domain: string }[];
-  } | null>(null);
   useEffect(() => {
-    if (remote.data) editor.initialize(remote.data.draft, remote.data.revision);
+    if (search.trim() === query) return;
+    const timer = setTimeout(() => {
+      setQuery(search.trim());
+      setCursors(['']);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [search, query]);
+  const path = `/listings?state=${showAll ? 'All' : 'Published'}&q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursors.at(-1) ?? '')}`;
+  const remote = useSalesData<SalesShopState>('/shop'),
+    rows = useSalesData<SalesPage<SalesListing>>(path),
+    action = useSalesAction();
+  const [review, setReview] = useState<ShopReview | null>(null);
+  useEffect(() => {
+    if (
+      remote.data &&
+      !editor.isDirty() &&
+      (!editor.getSnapshot() ||
+        editor.getSnapshot()?.revision !== remote.data.revision)
+    ) {
+      editor.reset(remote.data.draft, remote.data.revision);
+    }
   }, [remote.data, editor]);
+  const ready =
+    search.trim() === query &&
+    rows.dataPath === path &&
+    !rows.loading &&
+    !rows.error;
   return (
     <SalesShell>
-      <div className="sales-heading">
+      <div className="sales-heading sales-editor-heading">
         <div>
-          <p className="sales-kicker">SALES / SHOP</p>
           <h1>Sales shop</h1>
-          <p className="small">
-            A selected collection of your sales pages. Choose its names here;
-            your public profile and private portfolio keep their own selections.
-          </p>
         </div>
-        {remote.data?.published && (
-          <a
-            className="sales-button"
-            href={hostPath(`/shop/${remote.data.published.handle}`)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Open published shop
-          </a>
-        )}
+        <div className="sales-toolbar">
+          {remote.data?.published && (
+            <a
+              className="sales-button"
+              href={hostPath(`/shop/${remote.data.published.handle}`)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open published shop
+            </a>
+          )}
+          {draft && !review && (
+            <Button
+              size="sm"
+              form="shop-draft"
+              type="submit"
+              disabled={action.busy}
+            >
+              Review shop
+            </Button>
+          )}
+        </div>
       </div>
       <SalesFeedback
         error={remote.error || rows.error || action.error}
@@ -70,190 +108,233 @@ export default function Shop() {
           void rows.reload();
         }}
       />
-      {draft && (
+      {draft && !review && (
         <form
-          style={{ maxWidth: 800 }}
+          id="shop-draft"
+          className="sales-shop-editor"
           onSubmit={(e) => {
             e.preventDefault();
             void action.run(async () => {
-              const saved = await salesRequest<{ revision: string }>(
-                '/shop',
-                'PUT',
-                { draft, revision: state?.revision ?? null },
+              let revision = state?.revision;
+              if (!revision || editor.isDirty()) {
+                const saved = await salesRequest<{ revision: string }>(
+                  '/shop',
+                  'PUT',
+                  { draft, revision: revision ?? null },
+                );
+                editor.saved(draft, saved.revision);
+                revision = saved.revision;
+              }
+              const value = await salesRequest<ShopReview>(
+                '/shop/reviews',
+                'POST',
+                { revision },
               );
-              editor.saved(draft, saved.revision);
-              const value = await salesRequest<{
-                id: string;
-                draft: SaleShop;
-                before: SaleShop | null;
-                terms: { id: string; domain: string }[];
-                removed: { id: string; domain: string }[];
-              }>('/shop/reviews', 'POST', { revision: saved.revision });
+              if (editor.isDirty()) {
+                action.setNotice(
+                  'You edited the shop during review. Review your latest changes when ready.',
+                );
+                return;
+              }
               setReview(value);
-              await remote.reload();
             });
           }}
         >
-          <Field label="Shop address">
-            <input
-              value={draft.handle}
-              pattern="[a-z0-9][a-z0-9-]{0,39}"
-              onChange={(e) => setDraft({ ...draft, handle: e.target.value })}
-            />
-          </Field>
-          <p className="small">
-            Future shop URL:{' '}
-            {
-              new URL(hostPath(`/shop/${draft.handle}`), window.location.origin)
-                .href
-            }
-            . Your Public profile address is separate. Saving a draft does not
-            publish it.
-          </p>
-          <Field label="Title">
-            <input
-              value={draft.title}
-              maxLength={100}
-              onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-            />
-          </Field>
-          <Field label="Introduction">
-            <textarea
-              value={draft.intro}
-              maxLength={600}
-              onChange={(e) => setDraft({ ...draft, intro: e.target.value })}
-            />
-          </Field>
-          <button
-            type="button"
-            disabled={action.busy || editor.isDirty()}
-            title="Save your current draft before copying another presentation."
-            onClick={() =>
-              void action.run(async () => {
-                setDraft(await salesRequest<SaleShop>('/shop/site-copy'));
-                setReview(null);
-                action.setNotice(
-                  'Presentation copied to this private form. Names stay selected here; your public profile is unchanged.',
-                );
-              })
-            }
-          >
-            Copy saved public-profile presentation
-          </button>
-          <p className="small">
-            Copies the address, title and introduction only. Shop selections and
-            old collections remain independent.
-          </p>
-          <h2>Selected public listings</h2>
-          <p className="small">
-            Only currently published, available listings can appear in search.
-            {draft.listingIds.length} selected across all pages. Page{' '}
-            {cursors.length}.
-          </p>
-          <div className="sales-toolbar">
-            <Field label="Find a domain">
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+          <section>
+            <h2>Featured domains</h2>
+            <p className="small" role="status">
+              {draft.listingIds.length} selected
+            </p>
+            <div className="sales-toolbar">
+              <Field label="Show listings">
+                <select
+                  value={showAll ? 'all' : 'eligible'}
+                  onChange={(e) => {
+                    setShowAll(e.target.value === 'all');
+                    setCursors(['']);
+                  }}
+                >
+                  <option value="eligible">Eligible for shop</option>
+                  <option value="all">All sales pages</option>
+                </select>
+              </Field>
+              <Field label="Find a domain">
+                <input
+                  type="search"
+                  value={search}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setQuery(search.trim());
+                      setCursors(['']);
+                    }
+                  }}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </Field>
+
+              {(cursors.length > 1 || (ready && rows.data?.cursor)) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={cursors.length === 1 || !ready}
+                    onClick={() => setCursors((value) => value.slice(0, -1))}
+                  >
+                    Previous listings
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!rows.data?.cursor || !ready}
+                    onClick={() =>
+                      setCursors((value) => [...value, rows.data!.cursor!])
+                    }
+                  >
+                    Next listings
+                  </button>
+                </>
+              )}
+            </div>
+            {rows.loading && <p role="status">Loading listings…</p>}
+            {ready && !rows.data?.items.length && (
+              <p>
+                {query
+                  ? 'No matching sales pages.'
+                  : showAll
+                    ? 'No sales pages yet.'
+                    : 'No published pages are eligible for the shop.'}{' '}
+                <a className="link" href="#/public-listings">
+                  Manage sales pages
+                </a>
+              </p>
+            )}
+            {ready && !!rows.data?.items.length && (
+              <div
+                className="sales-shop-choices"
+                role="group"
+                aria-label="Shop domain selection"
+              >
+                {rows.data.items.map((r) => {
+                  const eligible = hasAvailableSalesPage(r);
+                  const selected = draft.listingIds.includes(r.draft.id);
+                  return (
+                    <label key={r.draft.id} className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        disabled={!eligible && !selected}
+                        checked={selected}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            listingIds: e.target.checked
+                              ? [...draft.listingIds, r.draft.id]
+                              : draft.listingIds.filter(
+                                  (id) => id !== r.draft.id,
+                                ),
+                          })
+                        }
+                      />
+                      {r.draft.domain}{' '}
+                      {!eligible && (
+                        <span className="small">
+                          {selected
+                            ? 'Unavailable · remove from shop'
+                            : !r.published
+                              ? 'Publish the listing first'
+                              : 'Unavailable'}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+          <section>
+            <h2>Shop details</h2>
+            <div className="sales-field">
+              <Label htmlFor="shop-handle">Shop address</Label>
+              <Input
+                id="shop-handle"
+                value={draft.handle}
+                pattern="[a-z0-9][a-z0-9-]{0,39}"
+                onChange={(e) => setDraft({ ...draft, handle: e.target.value })}
               />
-            </Field>
+            </div>
+            <p className="small">
+              Future shop URL:{' '}
+              {
+                new URL(
+                  hostPath(`/shop/${draft.handle}`),
+                  window.location.origin,
+                ).href
+              }
+              .
+            </p>
+            <div className="sales-field">
+              <Label htmlFor="shop-title">Title</Label>
+              <Input
+                id="shop-title"
+                value={draft.title}
+                maxLength={100}
+                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+              />
+            </div>
+            <div className="sales-field">
+              <Label htmlFor="shop-intro">Introduction</Label>
+              <Textarea
+                id="shop-intro"
+                value={draft.intro}
+                maxLength={600}
+                onChange={(e) => setDraft({ ...draft, intro: e.target.value })}
+              />
+            </div>
             <button
               type="button"
-              onClick={() => {
-                setQuery(search.trim());
-                setCursors(['']);
-              }}
-            >
-              Search listings
-            </button>
-            <button
-              type="button"
-              disabled={cursors.length === 1 || rows.loading}
-              onClick={() => setCursors((value) => value.slice(0, -1))}
-            >
-              Previous listings
-            </button>
-            <button
-              type="button"
-              disabled={!rows.data?.cursor || rows.loading}
+              disabled={action.busy}
               onClick={() =>
-                setCursors((value) => [...value, rows.data!.cursor!])
+                void action.run(async () => {
+                  const initial = editor.getSnapshot()?.draft;
+                  const { handle, title, intro } =
+                    await salesRequest<SaleShop>('/shop/site-copy');
+                  const current = editor.getSnapshot()?.draft;
+                  if (!initial || !current) return;
+                  if (
+                    initial.title !== current.title ||
+                    initial.intro !== current.intro ||
+                    initial.handle !== current.handle
+                  ) {
+                    action.setNotice(
+                      'Your shop details changed while the profile was loading. Copy again to replace those details.',
+                    );
+                    return;
+                  }
+                  setDraft({ ...current, handle, title, intro });
+                  action.setNotice('Profile details copied.');
+                })
               }
             >
-              Next listings
+              Copy saved profile details
             </button>
-          </div>
-          {rows.loading && <p role="status">Loading listings…</p>}
-          {!rows.loading && !rows.error && !rows.data?.items.length && (
-            <p>No listings match. Try another search.</p>
-          )}
-          {rows.data?.items.map((r) => (
-            <label key={r.draft.id} className="checkbox-label">
-              <input
-                type="checkbox"
-                disabled={!r.published}
-                checked={draft.listingIds.includes(r.draft.id)}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    listingIds: e.target.checked
-                      ? [...draft.listingIds, r.draft.id]
-                      : draft.listingIds.filter((id) => id !== r.draft.id),
-                  })
-                }
-              />
-              {r.draft.domain}{' '}
-              {!r.published && (
-                <span className="small">Publish the listing first</span>
-              )}
-            </label>
-          ))}
-          <button className="primary" disabled={action.busy}>
-            Save draft and review shop
-          </button>
+            <p className="small">
+              Copies the profile address, title and introduction into this
+              draft.
+            </p>
+          </section>
         </form>
       )}
       {review && (
         <section className="sales-section">
-          <h2>Review shop publication</h2>
-          <p>
-            Title: {review.before?.title ?? 'Not published'} →{' '}
-            {review.draft.title}
-          </p>
-          <p>
-            Address: {review.before?.handle ?? 'Not published'} →{' '}
-            {review.draft.handle}
-          </p>
-          <p>
-            {review.terms.length} domains will be included. Review the names
-            below before publishing.
-          </p>
-          <ul aria-label="Domains in this publication">
-            {review.terms.map((term) => (
-              <li key={term.id}>
-                {term.domain}
-                {review.before?.listingIds.includes(term.id)
-                  ? ' · Kept'
-                  : ' · Added'}
-              </li>
-            ))}
-          </ul>
-          {!!review.removed.length && (
-            <>
-              <h3>Removed from the shop</h3>
-              <ul>
-                {review.removed.map((term) => (
-                  <li key={term.id}>{term.domain}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          <p className="small">
-            No email address, floors, costs or private notes are included.
-          </p>
-          <button
-            className="primary"
+          <ShopPublication review={review} />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setReview(null)}
+            disabled={action.busy}
+          >
+            Back to editing
+          </Button>{' '}
+          <Button
+            size="sm"
             disabled={action.busy || editor.isDirty()}
             onClick={() =>
               void action.run(async () => {
@@ -261,8 +342,6 @@ export default function Shop() {
                   reviewId: review.id,
                 });
                 setReview(null);
-                const latest = await salesRequest<SalesShopState>('/shop');
-                editor.saved(draft!, latest.revision);
                 await remote.reload();
                 action.setNotice(
                   'Selected shop published. Domain availability is rechecked for each public result.',
@@ -270,10 +349,114 @@ export default function Shop() {
               })
             }
           >
-            Publish this reviewed shop
-          </button>
+            Publish shop
+          </Button>
         </section>
       )}
     </SalesShell>
+  );
+}
+
+function ShopPublication({ review }: { review: ShopReview }) {
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const pageSize = 12;
+  const previouslyIncluded = new Set(review.before?.listingIds);
+  const added = review.terms.filter((term) => !previouslyIncluded.has(term.id));
+  const kept = review.terms.filter((term) => previouslyIncluded.has(term.id));
+  const entries = [
+    ...added.map((t) => ({ ...t, status: 'Added' })),
+    ...review.removed.map((t) => ({ ...t, status: 'Removed' })),
+    ...kept.map((t) => ({ ...t, status: 'Kept' })),
+  ];
+  const filtered = entries.filter((t) =>
+    t.domain.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const current = Math.min(
+    page,
+    Math.max(0, Math.ceil(filtered.length / pageSize) - 1),
+  );
+  const start = current * pageSize;
+  const fields = [
+    ['Title', review.before?.title, review.draft.title],
+    ['Introduction', review.before?.intro, review.draft.intro],
+    ['Address', review.before?.handle, review.draft.handle],
+  ];
+  const changed = fields.filter(([, before, after]) =>
+    review.before ? before !== after : !!after,
+  );
+  return (
+    <div className="sale-effects">
+      <h2>Review shop publication</h2>
+      {changed.length > 0 && (
+        <table aria-label="Shop presentation">
+          <thead>
+            <tr>
+              <th scope="col">Shop detail</th>
+              {review.before && <th scope="col">Current publication</th>}
+              <th scope="col">After publication</th>
+            </tr>
+          </thead>
+          <tbody>
+            {changed.map(([label, before, after]) => (
+              <tr key={label}>
+                <th scope="row">{label}</th>
+                {review.before && <td>{before || 'None'}</td>}
+                <td>{after || 'None'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h3>{review.terms.length} featured domains after publication</h3>
+      <p>
+        {added.length} added · {review.removed.length} removed · {kept.length}{' '}
+        kept
+      </p>
+      {entries.length > pageSize && (
+        <Input
+          type="search"
+          aria-label="Find a shop domain"
+          placeholder="Find a shop domain…"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(0);
+          }}
+        />
+      )}
+      <ul aria-label="Reviewed shop membership">
+        {filtered.slice(start, start + pageSize).map((t) => (
+          <li key={t.id}>
+            {t.domain} · {t.status}
+          </li>
+        ))}
+      </ul>
+      {!filtered.length && query && <p>No domains match this search.</p>}
+      {filtered.length > pageSize && (
+        <div className="sales-toolbar">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={current === 0}
+            onClick={() => setPage(current - 1)}
+          >
+            Previous
+          </Button>
+          <span>
+            {start + 1}–{Math.min(start + pageSize, filtered.length)} of{' '}
+            {filtered.length}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={start + pageSize >= filtered.length}
+            onClick={() => setPage(current + 1)}
+          >
+            Next
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }

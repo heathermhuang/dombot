@@ -3,9 +3,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { verifySitemap } from '../agent-readiness/sitemap';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { qualifyWorkspaceTheme } from '../../scripts/workspace-theme-qualification.mjs';
 import { qualifyPortfolioReadiness } from '../../scripts/readiness-browser-qualification.mjs';
 import { resolve } from 'node:path';
-import { checkGeneration, recordSale, startSaleSetup } from './readiness-store';
+import {
+  checkGeneration,
+  recordSale,
+  startSaleSetup,
+  trackDnsResponse,
+} from './readiness-store';
 import type { Observation } from './readiness-observation';
 import { tokenHash } from './crypto';
 import { recipientEmailHash } from './verified-recipient';
@@ -333,6 +339,19 @@ it('allows portfolio readiness without granting Sales writes', async () => {
   }
 }, 60000);
 it.runIf(process.env.DOMBOT_UI_QA_TOOLS)(
+  'keeps the core appearance when navigating to a signed-in gateway page and back',
+  async () => {
+    await qualifyWorkspaceTheme({
+      origin,
+      workspace,
+      token,
+      request: (path: string, init: RequestInit) =>
+        mf.dispatchFetch(origin + path, { ...init, redirect: 'manual' }),
+    });
+  },
+  60000,
+);
+it.runIf(process.env.DOMBOT_UI_QA_TOOLS)(
   'opens readiness from the packaged desktop row and mobile card',
   async () => {
     await qualifyPortfolioReadiness({
@@ -350,7 +369,7 @@ it('takes an imported private domain through review, public buyer handoff, resol
   const path = '/account/readiness/' + domain;
   expect((await call(path, {}, false)).status).toBe(401);
   expect(await (await call(path)).text()).toContain(
-    'Help agents read my website',
+    'Check website readability',
   );
   expect(await (await form('sale', 'start')).text()).toContain(
     'Prepare a private Sales draft',
@@ -686,7 +705,9 @@ it('preserves an inconclusive first setup and excludes a portfolio already verif
 it('rechecks the recommended sitemap fix and respects an intentional crawler restriction', async () => {
   const path = '/account/readiness/' + domain + '?goal=website';
   const first = await (await form('website', 'start')).text();
-  expect(first).toContain('Publish a sitemap');
+  expect(first).toContain('Page discovery');
+  expect(first).toContain('Open setup guide');
+  expect(first).toContain('View this domain in inventory');
   expect(first).toContain('HTML text excerpt');
   expect(
     (await form('website', 'fix', { check: 'discovery' })).headers.get(
@@ -729,3 +750,177 @@ it('rechecks the recommended sitemap fix and respects an intentional crawler res
     'Website readability and discovery verified',
   );
 }, 45000);
+
+it('separates unchecked, observed DNS and scored website checks in the owner dashboard', async () => {
+  const target = 'table-check.example.com';
+  const dashboard = '/account/readiness/inventory';
+  expect((await call(dashboard, {}, false)).status).toBe(401);
+  await ok(
+    json(base + '/api/importDomains', {
+      args: [[{ line: 1, domain: target }], { importId: 'dashboard-sample' }],
+    }),
+  );
+  const lookup = () =>
+    ok<import('../shared/portfolio-checks').PortfolioCheckPage>(
+      call(dashboard),
+    );
+  const run = (kind: 'website' | 'sale') =>
+    call('/account/readiness/' + target, {
+      method: 'POST',
+      body: new URLSearchParams({
+        goal: kind,
+        action: kind === 'website' ? 'table-check' : 'table-dns',
+      }),
+    });
+  expect(
+    (await lookup()).items.find((r) => r.domain === target),
+  ).toBeUndefined();
+  expect((await run('sale')).status).toBe(200);
+  expect((await lookup()).items.find((r) => r.domain === target)).toMatchObject(
+    { website: null, dns: { outcome: 'missing' } },
+  );
+  expect((await run('website')).status).toBe(200);
+  const saved = (await lookup()).items.find((r) => r.domain === target)!;
+  expect(saved.website?.total).toBe(4);
+  expect(saved.website?.passed).toEqual(expect.any(Number));
+  await control
+    .prepare(
+      "UPDATE readiness_results SET fingerprint='new-observation' WHERE workspace_id=? AND domain=? AND goal='website'",
+    )
+    .bind(workspace, target)
+    .run();
+  expect(
+    (await lookup()).items.find((r) => r.domain === target)?.website?.passed,
+  ).toBeNull();
+  const listingId = crypto.randomUUID(),
+    revision = crypto.randomUUID();
+  await control
+    .prepare(
+      "INSERT INTO public_domain_routes(domain,workspace_id,listing_id,generation,revision,state,updated_at) VALUES(?,?,?,1,?,'active',?)",
+    )
+    .bind(target, workspace, listingId, revision, Date.now())
+    .run();
+  await trackDnsResponse(
+    {
+      CONTROL_DB: control,
+      AGENT_CATALOG_ENABLED: 'true',
+      CANONICAL_ORIGIN: origin,
+    } as HostedEnv,
+    workspace,
+    Response.json({
+      state: 'verified',
+      record: { domain: target },
+      listingRevision: revision,
+      evidence: {
+        domain: target,
+        checkedAt: new Date(Date.now() + 5).toISOString(),
+      },
+    }),
+  );
+  expect(
+    (await lookup()).items.find((r) => r.domain === target)?.dns?.outcome,
+  ).toBe('verified');
+  await control
+    .prepare('UPDATE public_domain_routes SET revision=? WHERE domain=?')
+    .bind(crypto.randomUUID(), target)
+    .run();
+  expect(
+    (await lookup()).items.find((r) => r.domain === target)?.dns,
+  ).toBeNull();
+  const other = crypto.randomUUID();
+  await control
+    .prepare("INSERT INTO workspaces(id,label) VALUES(?,'Other')")
+    .bind(other)
+    .run();
+  await control
+    .prepare(
+      "INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,dns_status) VALUES(?,'foreign.example','dns',1,'published')",
+    )
+    .bind(other)
+    .run();
+  expect(
+    (await lookup()).items.some((r) => r.domain === 'foreign.example'),
+  ).toBe(false);
+  const names = Array.from(
+    { length: 205 },
+    (_, i) => 'batch-' + String(i).padStart(3, '0') + '.example',
+  );
+  await control
+    .prepare(
+      "INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,dns_status) SELECT ?,value,'dns',1,'published' FROM json_each(?)",
+    )
+    .bind(workspace, JSON.stringify(names))
+    .run();
+  const first = await lookup();
+  expect(first.items).toHaveLength(200);
+  const second = await ok<
+    import('../shared/portfolio-checks').PortfolioCheckPage
+  >(call(dashboard + '?after=' + first.next));
+  expect(
+    [...first.items, ...second.items]
+      .filter((r) => r.domain.startsWith('batch-'))
+      .map((r) => r.domain),
+  ).toEqual(names);
+  expect(second.next).toBeNull();
+  expect(
+    (
+      await call('/account/readiness/never-in-portfolio.example', {
+        method: 'POST',
+        body: new URLSearchParams({ goal: 'sale', action: 'table-dns' }),
+      })
+    ).status,
+  ).toBe(404);
+});
+
+it.runIf(process.env.DOMBOT_UI_QA_TOOLS)(
+  'filters saved observations beyond the first portfolio page without probing other holdings',
+  async () => {
+    const target = 'zzz-filter-sample.example';
+    const names = [
+      ...Array.from(
+        { length: 52 },
+        (_, i) => 'qa-' + String(i).padStart(2, '0') + '.example',
+      ),
+      target,
+    ];
+    await ok(
+      json(base + '/api/importDomains', {
+        args: [
+          names.map((domain, i) => ({ line: i + 1, domain })),
+          { importId: 'dashboard-filter-qa' },
+        ],
+      }),
+    );
+    const at = Date.now();
+    await control.batch([
+      control
+        .prepare(
+          "INSERT INTO readiness_results(workspace_id,domain,goal,outcome,checked_at,fingerprint) VALUES(?,?,'website','website-fix',?,'sample')",
+        )
+        .bind(workspace, target, at),
+      control
+        .prepare(
+          "INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,fingerprint,passed,total) VALUES(?,?,'website',?,'sample',2,4)",
+        )
+        .bind(workspace, target, at),
+      control
+        .prepare(
+          "INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,dns_status) VALUES(?,?,'dns',?,'invalid')",
+        )
+        .bind(workspace, target, at),
+    ]);
+    unreachable = false;
+    sitemap = false;
+    block = false;
+    await qualifyPortfolioReadiness({
+      origin,
+      domain,
+      workspace,
+      token,
+      dashboardOnly: true,
+      request: (path: string, init: RequestInit) =>
+        mf.dispatchFetch(origin + path, { ...init, redirect: 'manual' }),
+    });
+  },
+  60000,
+);

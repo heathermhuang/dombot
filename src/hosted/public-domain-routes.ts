@@ -1,3 +1,5 @@
+import { isPublicSiteAsset } from '../shared/public-publishing-links';
+import { page } from './views';
 import { captureInquiryRequest } from '../shared/inquiry-identity';
 import { PublicDomainDirectory } from './public-domain-directory';
 import { z } from 'zod';
@@ -12,13 +14,6 @@ const headers = {
   'Referrer-Policy': 'no-referrer',
   'X-Robots-Tag': 'noindex, nofollow',
 };
-const unavailable = (status = 404) =>
-  new Response(
-    status === 503
-      ? 'Domain page temporarily unavailable'
-      : 'Domain page unavailable',
-    { status, headers },
-  );
 const eligibility = z
   .object({
     revision: z.string().uuid().nullable(),
@@ -66,17 +61,7 @@ export async function publicDomainRequest(
   if (!env.CANONICAL_ORIGIN) return null;
   const incoming = new URL(request.url);
   if (incoming.origin !== new URL(env.CANONICAL_ORIGIN).origin) return null;
-  if (
-    [
-      '/robots.txt',
-      '/sitemap.xml',
-      '/favicon.ico',
-      '/manifest.webmanifest',
-      '/sw.js',
-      '/service-worker.js',
-    ].includes(incoming.pathname)
-  )
-    return null;
+  if (isPublicSiteAsset(incoming.pathname)) return null;
   const legacy = incoming.pathname.match(
     /^\/w\/([a-f0-9-]{36})\/d\/([^/]+)(\/(?:inquiries|provider))?\/?$/,
   );
@@ -87,6 +72,41 @@ export async function publicDomainRequest(
   const raw = legacy?.[2] ?? short![1];
   const suffix = legacy?.[3] ?? short?.[2] ?? '';
   const inquiry = suffix === '/inquiries';
+  function unavailable(status = 404) {
+    const title =
+      status === 503
+        ? 'Domain page temporarily unavailable'
+        : 'Domain page unavailable';
+    if (
+      request.method === 'GET' &&
+      request.headers.get('Accept')?.includes('text/html')
+    ) {
+      const content =
+        status === 503
+          ? '<p>We couldn’t check this page. Try again in a few minutes.</p>'
+          : '<p>There is no public listing available here. Check the spelling or look up another domain.</p>';
+      return new Response(
+        page(
+          title,
+          '<h1>' +
+            title +
+            '</h1>' +
+            content +
+            '<p><a href="/help/find-a-domain">Look up a domain</a></p>',
+          undefined,
+          { href: '/help', label: 'Buyer help' },
+        ),
+        {
+          status,
+          headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' },
+        },
+      );
+    }
+    return new Response(request.method === 'HEAD' ? null : title, {
+      status,
+      headers,
+    });
+  }
   let domain: string;
   try {
     domain = canonicalDomain(decodeURIComponent(raw));

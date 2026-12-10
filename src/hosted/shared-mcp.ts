@@ -10,7 +10,7 @@ import { Accounts, type SessionUser } from './accounts';
 import { opaqueToken, tokenHash } from './crypto';
 import { Passkeys } from './passkeys';
 import { escapeHtml as e } from '../shared/html-escape';
-import { page } from './views';
+import { page, workspacePage } from './views';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { mcpPolicyDenial } from './mcp-policy';
 import {
@@ -141,6 +141,24 @@ const fail = (
   description: string,
   status: 400 | 401 | 403 | 404 | 429 = 400,
 ) => c.json({ error, error_description: description }, status);
+function consentError(
+  c: Context,
+  error: string,
+  message: string,
+  status: 400 | 401 | 403 = 400,
+) {
+  if (!c.req.header('Accept')?.includes('text/html'))
+    return fail(c, error, message, status);
+  return c.html(
+    page(
+      'Assistant connection',
+      `<section class="account"><h1>Review your assistant connection.</h1><p role="alert">${e(message)}</p><p>Return to your assistant to start a new connection request.</p><p><a href="/account/mcp">Open private AI settings</a></p></section>`,
+      undefined,
+      { href: '/account', label: 'Account security' },
+    ),
+    status,
+  );
+}
 const csrfOrigin = (c: Context) => c.req.header('origin') === origin(c);
 async function form(c: Context): Promise<Record<string, string>> {
   const input: unknown = (c.req.header('content-type') ?? '').includes(
@@ -590,7 +608,7 @@ export function sharedMcpRoutes() {
   app.get('/oauth/consent', async (c) => {
     const id = c.req.query('id') ?? '';
     if (!/^[a-f0-9]{64}$/.test(id))
-      return fail(c, 'invalid_request', 'Invalid connection request.');
+      return consentError(c, 'invalid_request', 'Invalid connection request.');
     const next = '/oauth/consent?id=' + id;
     const user = await new Accounts(
       c.env.CONTROL_DB,
@@ -604,14 +622,14 @@ export function sharedMcpRoutes() {
       .bind(id, Date.now())
       .first<Authorization>();
     if (!row)
-      return fail(
+      return consentError(
         c,
         'invalid_request',
         'This connection request expired or was already used.',
       );
     const agentClaim = row.redirect_uri === claimRedirect;
     if (agentClaim && row.state !== hintHash(c.env, user.email))
-      return fail(
+      return consentError(
         c,
         'access_denied',
         'Sign in as the account named by your assistant.',
@@ -626,7 +644,7 @@ export function sharedMcpRoutes() {
       return c.html(
         page(
           'Enable MCP',
-          `<section class="account"><h1>Enable AI access first.</h1><p>Turn on MCP in your portfolio settings, then return to approve this connection.</p><p><a class="button" href="/w/${user.workspace_id}/settings?tab=mcp">Open MCP settings</a></p><p><a href="${e(next)}">Continue connection →</a></p></section>`,
+          `<section class="account"><h1>Enable AI access first.</h1><p>Open your private portfolio settings in a new tab and turn on MCP. Then return here to review this assistant’s permissions.</p><p><a class="button" href="/account/mcp" target="_blank" rel="noopener">Open MCP settings in a new tab</a></p><p><a href="${e(next)}">Review connection →</a></p></section>`,
         ),
       );
     const csrf = opaqueToken();
@@ -641,36 +659,45 @@ export function sharedMcpRoutes() {
       )
       .run();
     const client = await clientFor(c.env, row.client_id);
-    if (!client) return fail(c, 'invalid_client', 'Client expired. Reconnect.');
+    if (!client)
+      return consentError(c, 'invalid_client', 'Client expired. Reconnect.');
     const metadata = JSON.parse(client.metadata) as Metadata;
     return c.html(
-      page(
+      workspacePage(
         'Connect your AI assistant',
         `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access: this connection can change domain settings and DNS, create or change marketplace listings and prices, send marketplace sale messages and auth codes, and approve outgoing transfers using your connected accounts.' : row.scope.split(' ').includes('domains:spend') ? 'You are granting paid registrar access as described below. Other domain-setting and marketplace changes are not included unless separately requested.' : 'This connection can read your portfolio and refresh registrar information. It cannot change domain settings, transfer domains, renew domains, or make purchases.'}</p>${row.scope.split(' ').includes('domains:spend') ? '<p class="notice"><strong>Paid registrar permission:</strong> this client can register, renew and transfer domains using your connected registrar accounts. These operations can charge your registrar account. This permission lasts for the connection and does not ask for approval again on each operation. Approve only an application you trust.</p>' : '<p>Paid registrations, renewals and transfers are not permitted by this connection.</p>'}${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:spend') ? 'paid registrar' : row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
+        user.workspace_id,
+        'account',
       ),
     );
   });
   app.post('/oauth/consent', async (c) => {
-    if (!csrfOrigin(c)) return fail(c, 'access_denied', 'Invalid origin.', 403);
+    if (!csrfOrigin(c))
+      return consentError(c, 'access_denied', 'Invalid origin.', 403);
     const user = await new Accounts(
       c.env.CONTROL_DB,
       c.env.AUTH_PEPPER,
     ).session(readSessionCookie(c.req.raw));
-    if (!user) return fail(c, 'access_denied', 'Sign in again.', 401);
+    if (!user) return consentError(c, 'access_denied', 'Sign in again.', 401);
     if (!(await new Passkeys(c.env).fresh(user)))
-      return fail(c, 'access_denied', 'Confirm your identity again.', 403);
+      return consentError(
+        c,
+        'access_denied',
+        'Confirm your identity again.',
+        403,
+      );
     const body = await form(c);
     if (!['approve', 'deny'].includes(body.decision))
-      return fail(c, 'invalid_request', 'Choose allow or cancel.');
+      return consentError(c, 'invalid_request', 'Choose allow or cancel.');
     if (!/^[a-f0-9]{64}$/.test(body.id ?? ''))
-      return fail(c, 'invalid_request', 'Invalid connection request.');
+      return consentError(c, 'invalid_request', 'Invalid connection request.');
     const pending = await c.env.CONTROL_DB.prepare(
       'SELECT redirect_uri,state FROM mcp_authorizations WHERE id=? AND expires_at>? AND consumed_at IS NULL',
     )
       .bind(body.id, Date.now())
       .first<Pick<Authorization, 'redirect_uri' | 'state'>>();
     if (!pending)
-      return fail(
+      return consentError(
         c,
         'access_denied',
         'This connection request expired or was already used.',
@@ -687,7 +714,7 @@ export function sharedMcpRoutes() {
               Buffer.from(claimCode(c.env, body.id)),
             ))))
     )
-      return fail(
+      return consentError(
         c,
         'access_denied',
         'Use the matching account and code from your assistant.',
@@ -697,7 +724,7 @@ export function sharedMcpRoutes() {
       body.decision === 'approve' &&
       !(await mcpEnabled(c.env, user, origin(c)))
     )
-      return fail(c, 'access_denied', 'MCP is disabled.', 403);
+      return consentError(c, 'access_denied', 'MCP is disabled.', 403);
     const code = opaqueToken(),
       now = Date.now();
     const row = await c.env.CONTROL_DB.prepare(
@@ -715,7 +742,7 @@ export function sharedMcpRoutes() {
       )
       .first<Authorization>();
     if (!row)
-      return fail(
+      return consentError(
         c,
         'access_denied',
         'This consent form expired, changed accounts, or was already used.',

@@ -16,6 +16,17 @@ import {
 } from './views';
 
 describe('managed account help and identity', () => {
+  it('marks the active account destination and keeps owner navigation out of sign-in', () => {
+    const signedIn = accountSecurity({
+      email: 'owner@example.test',
+      label: 'Portfolio',
+    });
+    expect(signedIn).toContain('aria-label="Portfolio navigation"');
+    expect(signedIn).toContain('href="/account" aria-current="location"');
+    expect(accountForm('login')).not.toContain(
+      'aria-label="Portfolio navigation"',
+    );
+  });
   it('provides an actionable recovery contact at login and signup', () => {
     for (const kind of ['login', 'join'] as const)
       expect(accountForm(kind)).toContain('href="/recover"');
@@ -94,6 +105,10 @@ describe('public website brand and product clarity', () => {
       expect(html).toContain('Hong Kong');
       expect(html).toContain(legalVersion);
       expect(html).not.toContain('publication pending');
+      expect(html).toContain('aria-label="Policy sections"');
+      for (const link of html.matchAll(/href="#([a-z-]+)"/g))
+        expect(html).toContain('id="' + link[1] + '"');
+      expect(html).not.toContain('href="/app">Your portfolio');
       expect(html).not.toContain('[Operator');
     }
     expect(legalPage('privacy', env)).toContain(
@@ -126,7 +141,10 @@ describe('public website brand and product clarity', () => {
       accountSecurity({ email: 'owner@example.test', label: 'Portfolio' }),
       recoveryForm(''),
     ]) {
-      expect(html).not.toMatch(/workspace/i);
+      const copy = html
+        .replace(/<style[\s\S]*?<\/style>/g, '')
+        .replace(/<[^>]*>/g, '');
+      expect(copy).not.toMatch(/workspace/i);
       expect(html).not.toContain('Magic Crystal Limited');
     }
     expect(home(true, true)).toContain('Create free account');

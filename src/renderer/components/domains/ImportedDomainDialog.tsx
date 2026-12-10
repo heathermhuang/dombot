@@ -87,10 +87,10 @@ export function ImportedDomainDialog({
         <ActionHeader title="Edit details" names={[domain.domainName]} />
         {(supportsSales() || supportsPortfolioReadiness()) && (
           <section
-            aria-label={supportsSales() ? 'Public page' : 'Agent readiness'}
+            aria-label={supportsSales() ? 'Sales page' : 'AI visibility'}
           >
             {supportsSales() && (
-              <h2 className="text-sm font-medium">Public page</h2>
+              <h2 className="text-sm font-medium">Sales page</h2>
             )}
             <PublicPageActions domain={toAscii(domain.domainName)} />
           </section>
