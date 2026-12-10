@@ -141,10 +141,11 @@ describe('public website brand and product clarity', () => {
       accountSecurity({ email: 'owner@example.test', label: 'Portfolio' }),
       recoveryForm(''),
     ]) {
-      const copy = html
-        .replace(/<style[\s\S]*?<\/style>/g, '')
-        .replace(/<[^>]*>/g, '');
-      expect(copy).not.toMatch(/workspace/i);
+      const textFragments = html.split(
+        /<style\b[^>]*>[\s\S]*?<\/style>|<script\b[^>]*>[\s\S]*?<\/script>|<[^>]+>/i,
+      );
+      for (const fragment of textFragments)
+        expect(fragment).not.toMatch(/workspace/i);
       expect(html).not.toContain('Magic Crystal Limited');
     }
     expect(home(true, true)).toContain('Create free account');

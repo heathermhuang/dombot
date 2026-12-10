@@ -81,9 +81,7 @@ export async function qualifyPortfolioReadiness({
           const cell = (kind, target) =>
             page
               .getByRole('button', {
-                name: new RegExp(
-                  '^' + kind + ' for ' + target.replaceAll('.', '\\.') + ':',
-                ),
+                name: kind + ' for ' + target + ':',
               })
               .filter({ visible: true })
               .first();
@@ -126,17 +124,13 @@ export async function qualifyPortfolioReadiness({
 
         const websiteCell = page
           .getByRole('button', {
-            name: new RegExp(
-              '^AI readiness for ' + domain.replaceAll('.', '\\.'),
-            ),
+            name: 'AI readiness for ' + domain + ':',
           })
           .filter({ visible: true })
           .first();
         const dnsCell = page
           .getByRole('button', {
-            name: new RegExp(
-              '^For-sale DNS for ' + domain.replaceAll('.', '\\.'),
-            ),
+            name: 'For-sale DNS for ' + domain + ':',
           })
           .filter({ visible: true })
           .first();
@@ -151,9 +145,7 @@ export async function qualifyPortfolioReadiness({
         if (salesEditing) {
           await page
             .getByRole('button', {
-              name: new RegExp(
-                '^Sales page for ' + domain.replaceAll('.', '\\.'),
-              ),
+              name: 'Sales page for ' + domain + ':',
             })
             .filter({ visible: true })
             .first()
@@ -180,9 +172,7 @@ export async function qualifyPortfolioReadiness({
         } else {
           const status = page
             .getByRole('button', {
-              name: new RegExp(
-                '^AI readiness for ' + domain.replaceAll('.', '\\.'),
-              ),
+              name: 'AI readiness for ' + domain + ':',
             })
             .filter({ visible: true })
             .first();
