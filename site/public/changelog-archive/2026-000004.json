@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-325",
+      "date": "2026-12-10",
+      "layer": "saas",
+      "title": "Keep long inventory names visible on narrow phones",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #325 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #325",
+          "url": "https://github.com/heathermhuang/dombot/pull/325"
+        }
+      ]
+    },
+    {
       "id": "auto-core-source-03fbcebe0c370d980ebd8c54594796bc858bbd4b",
       "date": "2026-12-07",
       "layer": "core",
