@@ -35,6 +35,12 @@ import { createSalesRoutes } from './sales-routes';
 import { buildAuthConfig, type AuthConfig } from './auth';
 import { publicShop, publicSalesCsv } from './sales-shop';
 import { PublicationStore } from './publication-store';
+import * as registrars from '../core/services/registrars';
+import * as prices from '../core/services/list-prices';
+import {
+  reconcileScheduledSales,
+  salesControlState,
+} from './sales-observation';
 import { emptyDraft } from '../shared/publication';
 import { emptyOwnerSite } from '../shared/owner-site';
 import { aesGcmCipher } from '../core/storage/encrypted';
@@ -3189,6 +3195,95 @@ describe('source maintenance, transactions and honest measurements', () => {
     await store.reconcile(observe, [draft.domain]);
     expect(await readPublicSale(db, draft.domain)).toBeNull();
   });
+  it('renews 28 published pages with one account read and recovers after missed maintenance without republishing', async () => {
+    const names = Array.from({ length: 28 }, (_, i) => `owned-${i}.example`);
+    const pages = [];
+    for (const name of names) pages.push(await live(name));
+    const now = Date.now(),
+      hour = 3600_000,
+      env = {} as Env;
+    let synced = now - 23 * hour;
+    let errorAt: number | null = null;
+    let held = [...names];
+    const account = 'dynadot-test';
+    const inventory = () =>
+      ({
+        domains: held.map((domainName) => ({
+          domainName,
+          registrar: 'dynadot',
+          accountId: account,
+        })),
+      }) as ReturnType<typeof registrars.getCachedPortfolio>;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const metadata = vi
+      .spyOn(registrars, 'getRegistrarMetadata')
+      .mockImplementation(
+        () =>
+          [
+            {
+              name: 'dynadot',
+              accountId: account,
+              configured: true,
+              enabled: true,
+              sync: {
+                lastSyncedAt: synced,
+                lastError: errorAt ? 'inventory unavailable' : null,
+                lastErrorAt: errorAt,
+              },
+            },
+          ] as ReturnType<typeof registrars.getRegistrarMetadata>,
+      );
+    const portfolio = vi
+      .spyOn(registrars, 'getCachedPortfolio')
+      .mockImplementation(inventory);
+    const pricing = vi
+      .spyOn(prices, 'getListPrices')
+      .mockReturnValue(Object.fromEntries(names.map((n) => [n, price])));
+    const sync = vi
+      .spyOn(registrars, 'syncRegistrar')
+      .mockImplementation(async () => {
+        synced = Date.now();
+        errorAt = null;
+        return inventory()!;
+      });
+    const tick = () =>
+      reconcileScheduledSales(store, env, salesControlState(env));
+    try {
+      await tick();
+      expect(sync.mock.calls).toEqual([['dynadot', account, 'scheduled']]);
+      for (const page of pages)
+        expect(await readPublicSale(db, page.domain, now + 2 * hour)).toEqual(
+          page,
+        );
+      await tick();
+      expect(sync).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(now + 25 * hour);
+      sync.mockImplementationOnce(async () => {
+        errorAt = Date.now();
+        return inventory()!;
+      });
+      await tick();
+      expect(await readPublicSale(db, names[0])).toBeNull();
+      await tick();
+      expect(sync).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(now + 26 * hour);
+      held = names.slice(1);
+      await tick();
+      expect(sync).toHaveBeenCalledTimes(3);
+      expect(await readPublicSale(db, names[0])).toBeNull();
+      expect((await store.get(pages[0].id)).availability).toBe(
+        'ownership-uncertain',
+      );
+      for (const page of pages.slice(1))
+        expect(await readPublicSale(db, page.domain)).toEqual(page);
+      held = names;
+      await tick();
+      expect(await readPublicSale(db, names[0])).toBeNull();
+    } finally {
+      for (const spy of [clock, sync, portfolio, metadata, pricing])
+        spy.mockRestore();
+    }
+  }, 60_000);
   it('leaves a replacement publication available when observation of its predecessor finishes later', async () => {
     const page = await live();
     const initial = await store.get(page.id);

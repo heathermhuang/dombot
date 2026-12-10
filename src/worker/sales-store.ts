@@ -40,6 +40,8 @@ export interface SaleObservation {
   marketOffer?: MarketPublicOffer | null;
   transactionState?: 'pending' | 'completed' | null;
   controlSource?: 'registrar' | 'operator-dns' | 'dns';
+  registrarAccountId?: string;
+  awaitingRegistrarRefresh?: boolean;
   price: ListPrice | null;
   ownershipFingerprint: string;
   controlExpiresAt: number;
@@ -950,6 +952,17 @@ export class SalesStore {
     await this.atomic(statements);
   }
 
+  async dueControlDomains(deadline: number): Promise<string[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT p.domain FROM published_sales p JOIN sale_drafts d ON d.id=p.id
+       WHERE d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL}) AND d.control_expires_at<=?`,
+      )
+      .bind(deadline)
+      .all<{ domain: string }>();
+    return rows.results.map((row) => row.domain);
+  }
+
   /** Suppression follows inventory/history; a healthy observation never republishes. */
   async reconcile(observe: SaleObserver, domains: string[]): Promise<void> {
     for (let offset = 0; offset < domains.length; offset += 100) {
@@ -982,7 +995,8 @@ export class SalesStore {
         let state = row.availability;
         if (o.transactionState === 'completed') state = 'sold';
         else if (o.transactionState === 'pending') state = 'sale-pending';
-        else if (!o.available) state = 'ownership-uncertain';
+        else if (!o.available && !o.awaitingRegistrarRefresh)
+          state = 'ownership-uncertain';
         else if (approved.priceSource?.kind === 'market') {
           if (
             o.marketOffer &&
@@ -1000,6 +1014,14 @@ export class SalesStore {
           approved.priceSource.fingerprint !== sourcePriceFingerprint(o.price)
         )
           state = 'source-stale';
+        // Failed inventory reads retain the last successful timestamp. Keep
+        // the approved state retryable, but never extend its previous proof.
+        const expiresAt =
+          !o.available && o.awaitingRegistrarRefresh
+            ? Math.min(row.control_expires_at, o.controlExpiresAt)
+            : o.controlExpiresAt;
+        if (state === row.availability && expiresAt === row.control_expires_at)
+          continue;
         // Observation may await provider evidence. A newer publication or
         // control renewal owns its state even when the availability matches.
         await this.db
@@ -1012,7 +1034,7 @@ export class SalesStore {
           )
           .bind(
             state,
-            o.controlExpiresAt,
+            expiresAt,
             state,
             crypto.randomUUID(),
             row.id,
