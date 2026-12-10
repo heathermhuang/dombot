@@ -21,7 +21,9 @@ import {
 import {
   getCachedPortfolio,
   getRegistrarMetadata,
+  syncRegistrar,
 } from '../core/services/registrars';
+import { isBulkRunning } from '../core/services/bulk-jobs';
 import { getListPrices } from '../core/services/list-prices';
 import { listEvents } from '../core/services/domain-events';
 import { ownershipByDomain } from '../shared/ownership';
@@ -33,6 +35,9 @@ import {
   type SaleObservation,
   type SaleObserver,
 } from './sales-store';
+
+const controlLifetime = 24 * 60 * 60_000;
+const renewalWindow = 6 * 60 * 60_000;
 
 /** A request-local index; it never survives a hydrate or crosses tenants. */
 export function createSaleObserver(
@@ -111,13 +116,17 @@ export function createSaleObserver(
           managed.expiresAt,
         ]),
       };
-    const available =
+    const tracked =
       ids.size === 1 &&
       !archived &&
       rows.every((d) => d.source !== 'imported' && !d.deleted) &&
-      matched.every((a) => a?.configured && a.enabled && !a.sync.lastError) &&
-      observedAt <= now &&
-      observedAt + 86400_000 > now;
+      matched.every((a) => a?.configured && a.enabled) &&
+      observedAt > 0 &&
+      observedAt <= now;
+    const available =
+      tracked &&
+      !matched[0]?.sync.lastError &&
+      observedAt + controlLifetime > now;
     return {
       price: prices[draft.domain] ?? null,
       controlSource: 'registrar',
@@ -126,9 +135,12 @@ export function createSaleObserver(
         [...ids].sort(),
         observedAt,
         !!archived,
+        tracked,
         available,
       ]),
-      controlExpiresAt: observedAt + 86400_000,
+      controlExpiresAt: observedAt + controlLifetime,
+      registrarAccountId: tracked ? [...ids][0] : undefined,
+      awaitingRegistrarRefresh: tracked && !available,
       available,
       transactionState: record?.sale
         ? 'completed'
@@ -263,6 +275,48 @@ export function changedSalesDomains(
   return [...new Set([...before.keys(), ...after.keys()])].filter(
     (name) => before.get(name) !== after.get(name),
   );
+}
+
+/** Read the published deadlines even if portfolio auto-sync is off or its
+ * aggregate cache appears fresh. An inventory read covers its whole account. */
+async function renewSaleControl(store: SalesStore, env: Env) {
+  const deadline = Date.now() + renewalWindow;
+  const due = await store.dueControlDomains(deadline);
+  if (!due.length || isBulkRunning()) return due;
+  const observe = createSaleObserver(env);
+  const accounts = new Set<string>();
+  for (const domain of due) {
+    const proof = observe({ domain } as SaleDraft);
+    if (
+      proof.registrarAccountId &&
+      !proof.transactionState &&
+      (proof.awaitingRegistrarRefresh || proof.controlExpiresAt <= deadline)
+    )
+      accounts.add(proof.registrarAccountId);
+  }
+  for (const account of getRegistrarMetadata()) {
+    const id = account.accountId ?? account.name;
+    if (!accounts.has(id) || !account.enabled || !account.configured) continue;
+    if ((account.sync.lastErrorAt ?? 0) > Date.now() - 60 * 60_000) continue;
+    try {
+      await syncRegistrar(account.name, id, 'scheduled');
+    } catch {
+      console.warn('[cron] sale ownership refresh deferred');
+    }
+  }
+  return due;
+}
+
+export async function reconcileScheduledSales(
+  store: SalesStore,
+  env: Env,
+  before: Map<string, string>,
+) {
+  const due = await renewSaleControl(store, env);
+  const changed = changedSalesDomains(before, salesControlState(env));
+  await store.reconcile(createVerifiedSaleObserver(env), [
+    ...new Set([...due, ...changed]),
+  ]);
 }
 
 /** Market reads add terms; they never grant control. */

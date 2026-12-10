@@ -94,6 +94,7 @@ import {
   createVerifiedSaleObserver,
   salesControlState,
   changedSalesDomains,
+  reconcileScheduledSales,
 } from './sales-observation';
 import { SalesInquiryStore } from './sales-inquiry-store';
 import { reconcileSalesOutcomes } from './sales-reconciliation';
@@ -782,25 +783,18 @@ export default {
         }
         const beforeSales = salesControlState(env);
         const minutes = getSettings().autoSyncIntervalMinutes;
-        if (minutes <= 0) {
-          console.log('[cron] auto-sync disabled in settings');
-          return;
-        }
-        const ran = await syncAll(minutes * 60_000);
-        // Hosted continuation shares the browser quota at the gateway. Avoid
-        // an additional unmetered native step once that service is enabled.
-        if (Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true')
-          await runRenewalPricing(env, stepRenewalPricing);
+        const ran = minutes > 0 && (await syncAll(minutes * 60_000));
         if (await hasSales(env.DB))
-          await (
-            await SalesStore.from(env)
-          ).reconcile(
-            createVerifiedSaleObserver(env),
-            changedSalesDomains(beforeSales, salesControlState(env)),
+          await reconcileScheduledSales(
+            await SalesStore.from(env),
+            env,
+            beforeSales,
           );
-        console.log(
-          ran ? '[cron] portfolio synced' : '[cron] cache fresh; skipped',
-        );
+        if (
+          minutes > 0 &&
+          Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true'
+        )
+          await runRenewalPricing(env, stepRenewalPricing);
         await flushWrites();
         capturePublicationInputs();
         if (ran) {
