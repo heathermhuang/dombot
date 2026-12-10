@@ -453,3 +453,15 @@
     scroll-snap-align: start;
   }
 }
+
+@media (max-width: 639px) {
+  .inventory-page article a.group\/domain {
+    font-size: 14px;
+    line-height: 18px;
+  }
+}
+@media (max-width: 360px) {
+  .inventory-page article:has(a.group\/domain) {
+    padding: 8px;
+  }
+}

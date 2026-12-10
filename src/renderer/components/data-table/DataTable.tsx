@@ -223,32 +223,34 @@ export function DataTable<T>({
           </div>
           {!mobileTable && (
             <>
-              <div
-                className="flex items-center justify-between gap-2"
-                aria-label="Results pages"
-              >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={current === 0}
-                  onClick={() => onPageChange(current - 1)}
+              {pageCount > 1 && (
+                <div
+                  className="flex items-center justify-between gap-2"
+                  aria-label="Results pages"
                 >
-                  Previous
-                </Button>
-                <span className="text-sm">
-                  {rows.length
-                    ? `${start + 1}–${end} of ${rows.length}`
-                    : 'No matching domains'}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={current >= pageCount - 1}
-                  onClick={() => onPageChange(current + 1)}
-                >
-                  Next
-                </Button>
-              </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={current === 0}
+                    onClick={() => onPageChange(current - 1)}
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-sm">
+                    {rows.length
+                      ? `${start + 1}–${end} of ${rows.length}`
+                      : 'No matching domains'}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={current >= pageCount - 1}
+                    onClick={() => onPageChange(current + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
               {floatingBar && (
                 <div className="sticky top-0 z-20 bg-background py-2">
                   {floatingBar}
