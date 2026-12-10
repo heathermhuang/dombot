@@ -2541,8 +2541,8 @@ export default function Domains() {
       // with the name's sticky note (when it has one) just before it.
       const key = domainKey(d);
       return (
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex min-w-0 flex-1 flex-wrap items-center gap-2 break-all">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+          <span className="inline-flex min-w-0 max-w-full flex-1 basis-max flex-wrap items-center gap-2 break-all sm:basis-0">
             {col.render(d, portfolioRegistrarLabels)}
             <SoldBadge standing={standingOfRow(d)} underWay={saleUnderWay(d)} />
           </span>
