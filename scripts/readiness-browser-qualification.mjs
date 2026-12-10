@@ -8,6 +8,7 @@ export async function qualifyPortfolioReadiness({
   request,
   domain,
   salesEditing = true,
+  dashboardOnly = false,
 }) {
   assert.equal(origin, 'https://catalog.example.com');
   const browser = await launchReferralBrowser(process.env.DOMBOT_UI_QA_TOOLS);
@@ -53,58 +54,140 @@ export async function qualifyPortfolioReadiness({
             );
         });
         page.setDefaultTimeout(12000);
+        let checksStarted = 0;
+        page.on('request', (req) => {
+          if (
+            req.method() === 'POST' &&
+            /action=table-/.test(req.postData() ?? '')
+          )
+            checksStarted++;
+        });
         await page.goto(origin + '/w/' + workspace + '/#/');
-        if (width < 500)
+        if (dashboardOnly) {
+          const addFilter = async (name, value) => {
+            await page
+              .getByRole('button', { name: 'Filters', exact: true })
+              .filter({ visible: true })
+              .first()
+              .click();
+            await page
+              .getByRole('menuitemcheckbox', { name, exact: true })
+              .click();
+            await page
+              .getByRole('menuitemcheckbox', { name: value, exact: true })
+              .click();
+            await page.keyboard.press('Escape');
+          };
+          const cell = (kind, target) =>
+            page
+              .getByRole('button', {
+                name: kind + ' for ' + target + ':',
+              })
+              .filter({ visible: true })
+              .first();
+          await addFilter('For-sale DNS', 'Invalid record');
+          await cell('For-sale DNS', 'zzz-filter-sample.example').waitFor();
+          await page
+            .getByRole('button', { name: 'Clear For-sale DNS filter' })
+            .filter({ visible: true })
+            .first()
+            .click();
+          await addFilter('AI readiness', '2/4 passed');
+          await cell('AI readiness', 'zzz-filter-sample.example').waitFor();
+          assert.equal(await cell('AI readiness', domain).count(), 0);
+          await page
+            .getByRole('button', { name: 'Clear AI readiness filter' })
+            .filter({ visible: true })
+            .first()
+            .click();
+          assert.equal(checksStarted, 0);
+          await page
+            .getByRole('searchbox', { name: /Search/ })
+            .filter({ visible: true })
+            .first()
+            .fill(domain);
+          const target = cell('AI readiness', domain);
+          const before = await target.getAttribute('aria-label');
+          await target.click();
+          if (!before.includes('Not checked'))
+            await page
+              .getByRole('button', { name: 'Check again', exact: true })
+              .filter({ visible: true })
+              .first()
+              .click();
+          await page
+            .getByText('3/4 website checks passed.', { exact: true })
+            .waitFor();
+          assert.equal(checksStarted, 1);
+          continue;
+        }
+
+        const websiteCell = page
+          .getByRole('button', {
+            name: 'AI readiness for ' + domain + ':',
+          })
+          .filter({ visible: true })
+          .first();
+        const dnsCell = page
+          .getByRole('button', {
+            name: 'For-sale DNS for ' + domain + ':',
+          })
+          .filter({ visible: true })
+          .first();
+        await websiteCell.waitFor();
+        await dnsCell.waitFor();
+        if (width < 500 && salesEditing)
           await page
             .getByText('Page and domain details', { exact: true })
             .filter({ visible: true })
             .first()
             .click();
-        const ready = page
-          .getByRole('link', { name: 'Agent readiness', exact: true })
-          .filter({ visible: true });
-        await ready
-          .or(
-            page.getByRole('button', {
-              name: 'Public page actions for ' + domain,
-            }),
-          )
-          .first()
-          .waitFor()
-          .catch(async (err) => {
-            throw new Error(
-              String(err) +
-                ' ' +
-                problems.join(', ') +
-                ' ' +
-                (await page.locator('body').innerText()).slice(0, 2400),
-            );
+        if (salesEditing) {
+          await page
+            .getByRole('button', {
+              name: 'Sales page for ' + domain + ':',
+            })
+            .filter({ visible: true })
+            .first()
+            .click();
+          await page
+            .getByRole('menuitem', { name: 'Check sales listing', exact: true })
+            .click();
+          await page
+            .getByRole('navigation', { name: 'Domain checks' })
+            .getByRole('link', { name: 'Sales listing', current: 'page' })
+            .waitFor()
+            .catch(async (e) => {
+              throw new Error(
+                e.message +
+                  ' ' +
+                  page.url() +
+                  ' ' +
+                  problems.join(',') +
+                  ' ' +
+                  (await page.locator('body').innerText()).slice(0, 900),
+              );
+            });
+          await page.getByText('No listing in the public catalog.').waitFor();
+        } else {
+          const status = page
+            .getByRole('button', {
+              name: 'AI readiness for ' + domain + ':',
+            })
+            .filter({ visible: true })
+            .first();
+          await status.click();
+          const check = page.getByRole('button', {
+            name: 'Check again',
+            exact: true,
           });
-        if (await ready.count()) await ready.first().click();
-        else {
+          await check.waitFor();
+          await page.getByRole('link', { name: 'Open website report' }).click();
           await page
-            .getByRole('button', { name: 'Public page actions for ' + domain })
-            .filter({ visible: true })
-            .first()
-            .click();
-          await page
-            .getByRole('menuitem', { name: 'Agent readiness', exact: true })
-            .filter({ visible: true })
-            .first()
-            .click();
+            .getByRole('navigation', { name: 'Domain checks' })
+            .getByRole('link', { name: 'Website readability', current: 'page' })
+            .waitFor();
         }
-        if (
-          await page.getByRole('link', { name: 'Choose another goal' }).count()
-        )
-          await page.getByRole('link', { name: 'Choose another goal' }).click();
-        await page.getByRole('button', { name: 'Sell this domain' }).click();
-        await page
-          .getByText(
-            salesEditing
-              ? 'The public catalog has no current listing for this portfolio.'
-              : 'Sales editing is disabled for this portfolio. This domain has no published Sales listing.',
-          )
-          .waitFor();
       } finally {
         await context.close();
       }

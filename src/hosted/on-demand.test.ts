@@ -247,6 +247,27 @@ describe('on-demand account lifecycle', () => {
     ])
       expect(registrationReady({ ...env, ...patch })).toBe(false);
   });
+  it('offers private AI setup without allocating, then opens MCP settings once the import activates it', async () => {
+    const { token, user } = await signup();
+    const firstRun = await (
+      await request('/w/' + user.workspace_id + '/', token)
+    ).text();
+    expect(firstRun).toContain('href="/account/setup/add-domain"');
+    expect(firstRun).toContain('Choose your registrar');
+    const entry = await request('/account/mcp', token);
+    expect(entry.status).toBe(200);
+    expect(await entry.text()).toContain('data-continue-mcp="true"');
+    const csv = await request('/account/mcp?import=1', token);
+    expect(await csv.text()).toContain(
+      'data-first-import data-continue-mcp="true"',
+    );
+    expect(provision).not.toHaveBeenCalled();
+    const result = await submitImport(user.workspace_id, token);
+    expect(result.status).toBe(200);
+    expect((await request('/account/mcp', token)).headers.get('Location')).toBe(
+      '/w/' + user.workspace_id + '/#/settings?tab=mcp',
+    );
+  });
   it('does not allocate during repeated visits or another user’s request, and rejects forged setup mutations', async () => {
     const a = await signup(),
       b = await signup('other@example.test');
@@ -867,7 +888,9 @@ describe('one-time empty portfolio reminder', () => {
           : await savedDomain.text();
         expect(savedDomain.status(), saveError).toBe(200);
         await page.waitForURL(
-          'https://domains.domains/w/' + user.workspace_id + '/',
+          'https://domains.domains/w/' +
+            user.workspace_id +
+            '/#/?q=single-reminder.example',
         );
 
         await page.goto(links[1]);
@@ -885,6 +908,8 @@ describe('one-time empty portfolio reminder', () => {
         );
         await page.getByRole('button', { name: 'Save domains' }).click();
         expect((await csv).status()).toBe(200);
+        await page.getByRole('heading', { name: 'Import complete' }).waitFor();
+        await page.getByRole('link', { name: 'Open my portfolio' }).click();
         await page.waitForURL(
           'https://domains.domains/w/' + user.workspace_id + '/',
         );

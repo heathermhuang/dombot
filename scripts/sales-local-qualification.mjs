@@ -13,7 +13,7 @@ export { deriveEncryptionKey } from '${root}/src/worker/keys';
 export { SalesStore } from '${root}/src/worker/sales-store';
 export { SalesInquiryStore } from '${root}/src/worker/sales-inquiry-store';
 export { sourcePriceFingerprint } from '${root}/src/core/publication/sales';
-export { emptySale } from '${root}/src/shared/sales';
+export { emptySale } from '${root}/src/shared/hosted-sales';
 `;
 await build({
   stdin: { contents: fixtureEntry, resolveDir: root, loader: 'ts' },

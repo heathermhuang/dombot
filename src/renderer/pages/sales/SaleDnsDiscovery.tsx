@@ -50,10 +50,10 @@ export function SaleDnsDiscovery({
     (listing && status?.state === 'missing' && !plan);
   return (
     <section className="sales-section" aria-label="Listing discovery">
-      <h2>Where buyers can find your listing</h2>
+      <h2>Sale link in public DNS</h2>
       <p>
-        Buyers can open your sales page on Domains.Domains. Public DNS helps
-        other tools find the same listing from the domain name.
+        Domain search tools can read this record to find your listing. Check
+        where it sends a buyer.
       </p>
       <p role="status">
         {adding
@@ -85,10 +85,16 @@ export function SaleDnsDiscovery({
         </p>
       )}
       {status?.observedLinks?.length && status.state === 'conflict' ? (
-        <p>
-          Expected {status.record?.url}. Observed{' '}
-          {status.observedLinks.join(', ')}.
-        </p>
+        <dl className="sales-dns-fields">
+          <div>
+            <dt>Advertised by DNS</dt>
+            <dd>{status.observedLinks.join(', ')}</dd>
+          </div>
+          <div>
+            <dt>Suggested listing address</dt>
+            <dd>{status.record?.url}</dd>
+          </div>
+        </dl>
       ) : null}
       {priceConflict && status?.record && (
         <div>

@@ -756,7 +756,8 @@ describe('one email flow for sign-in and signup', () => {
     expect(response.status).toBe(200);
     expect(html).toContain('<h1>Create your account.</h1>');
     expect(html).toContain('action="/auth/email/request"');
-    expect(html).toContain('<a href="/">Product home</a>');
+    expect(html).toContain('href="/" aria-label="domains.domains"');
+    expect(html).not.toContain('<a href="/">Product home</a>');
     expect(html.indexOf('Verify your email and accept the Terms')).toBeLessThan(
       html.indexOf('Verify my email'),
     );
@@ -1564,6 +1565,62 @@ describe('passkeys and fresh authentication', () => {
   );
 });
 
+it('keeps private AI setup across email switching and renewed sign-in', async () => {
+  const destination = '/account/mcp?import=1';
+  const origin = 'https://domains.domains';
+  await post('/auth/email/request', {
+    email: 'new-switch@example.test',
+    next: destination,
+  });
+  const { url, id, code } = delivered();
+  const switchLink =
+    'href="/login?next=' + encodeURIComponent(destination) + '"';
+  expect(await (await gateway.fetch(new Request(url), env)).text()).toContain(
+    switchLink,
+  );
+  expect(url.searchParams.get('next')).toBe(destination);
+  const staleUrl = new URL(url);
+  staleUrl.searchParams.set('token', 'invalid');
+  const staleLink = await gateway.fetch(new Request(staleUrl), env);
+  expect(await staleLink.text()).toContain(
+    'href="/auth/email/retry?next=' + encodeURIComponent(destination) + '"',
+  );
+  const terms = await post('/auth/email/confirm', { id, code });
+  expect(await terms.text()).toContain(switchLink);
+  const expired = await post('/auth/email/confirm', {
+    id,
+    token: 'invalid',
+    next: destination,
+  });
+  expect(await expired.text()).toContain(
+    'href="/auth/email/retry?next=' + encodeURIComponent(destination) + '"',
+  );
+  const reauth = await gateway.fetch(
+    new Request(
+      origin + '/account/reauth?next=' + encodeURIComponent(destination),
+    ),
+    env,
+  );
+  expect(reauth.headers.get('Location')).toBe(
+    '/login?next=' + encodeURIComponent(destination),
+  );
+});
+
+it('gives browser users a recovery path on expired consent and preserves JSON for protocol clients', async () => {
+  const { token } = await owner();
+  const url = 'https://domains.domains/oauth/consent?id=' + 'c'.repeat(64);
+  const read = (Accept: string) =>
+    gateway.fetch(
+      new Request(url, { headers: { Accept, Cookie: cookie(token) } }),
+      env,
+    );
+  const browser = await read('text/html');
+  expect(browser.status).toBe(400);
+  expect(await browser.text()).toContain('href="/account/mcp"');
+  const protocol = await read('application/json');
+  expect(await protocol.json()).toMatchObject({ error: 'invalid_request' });
+});
+
 it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async () => {
   const origin = 'https://domains.domains';
   const anonymous = await gateway.fetch(
@@ -1586,7 +1643,7 @@ it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async
     ),
   ).toBe('/account/mcp');
   expect((await authenticated('/account/mcp')).headers.get('Location')).toBe(
-    '/w/' + user.workspace_id + '/settings?tab=mcp',
+    '/w/' + user.workspace_id + '/#/settings?tab=mcp',
   );
 });
 
@@ -1773,14 +1830,12 @@ it('records a real verified signup and claim, and wakes the queue from each requ
     env.OPS_TELEGRAM_TOKEN = 'fixture';
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          Response.json({
-            ok: true,
-            result: { message_id: 9, chat: { id: 42, type: 'private' } },
-          }),
-        ),
+      vi.fn().mockResolvedValue(
+        Response.json({
+          ok: true,
+          result: { message_id: 9, chat: { id: 42, type: 'private' } },
+        }),
+      ),
     );
     const ack = vi.fn();
     await consumeOps(

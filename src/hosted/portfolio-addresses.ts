@@ -1,3 +1,4 @@
+import { missingProfile } from './missing-profile';
 import { activePortfolioHostname } from './portfolio-domains';
 import { z } from 'zod';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
@@ -101,10 +102,7 @@ export async function publicAddressRequest(
     if (incoming.pathname === brandFontPath && request.method === 'GET')
       return brandFontResponse();
     if (!/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(incoming.pathname))
-      return new Response('Page not found', {
-        status: 404,
-        headers: { 'Cache-Control': 'no-store' },
-      });
+      return missingProfile(404, request.method);
     publicPath = incoming.pathname.replace(/\/$/, '') || '/';
   }
   const headers = {
@@ -118,10 +116,9 @@ export async function publicAddressRequest(
   )
     .bind(handle)
     .first<{ workspace_id: string }>();
-  if (!row) return new Response('Profile not found', { status: 404, headers });
+  if (!row) return missingProfile(404, request.method);
   const configured = await workspaceFor(env, row.workspace_id);
-  if (!configured)
-    return new Response('Profile not found', { status: 404, headers });
+  if (!configured) return missingProfile(404, request.method);
   if (
     incoming.protocol !== 'https:' &&
     !['localhost', '127.0.0.1'].includes(incoming.hostname)

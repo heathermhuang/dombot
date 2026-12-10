@@ -27,7 +27,7 @@ import { Accounts } from './accounts';
 import { readSessionCookie } from './account-session';
 import { addOneDomainStart, importStart } from './import-start-views';
 import { recipientEmailHash, recipientStatus } from './verified-recipient';
-import { page } from './views';
+import { page, workspacePage } from './views';
 import {
   addOneDomainPath,
   enrollSetupReminder,
@@ -245,11 +245,13 @@ export function setupReminderRoutes() {
         ? 'Your setup reminder is off.'
         : 'The one-time reminder has finished.';
     return c.html(
-      page(
+      workspacePage(
         'Portfolio setup reminder',
         `<form action="${setupReminderPath}" method="post"><h1>Portfolio setup reminder.</h1><p>${status}</p>
     <p>We send one email after 48 hours if your portfolio is still empty.</p>${choice}
     <p><a href="/account">Back to account settings</a></p></form>`,
+        user.workspace_id,
+        'account',
       ),
     );
   });

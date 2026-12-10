@@ -537,18 +537,27 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
     return c.json({ ok: true });
   });
   app.post('/reviews', async (c) => {
-    const v = z
-      .object({
-        items: z
-          .array(z.object({ id: revision, revision }).strict())
-          .min(1)
-          .max(100),
-      })
-      .strict()
+    const value = z
+      .union([
+        z
+          .object({
+            items: z
+              .array(z.object({ id: revision, revision }).strict())
+              .min(1)
+              .max(100),
+          })
+          .strict(),
+        z.object({ previousReviewId: revision }).strict(),
+      ])
       .parse(await c.req.json());
-    const review = await (
-      await SalesStore.from(c.env)
-    ).prepare(v.items, createVerifiedSaleObserver(c.env));
+    const db = await SalesStore.from(c.env);
+    const items =
+      'items' in value
+        ? value.items
+        : await db.currentReviewSelection(
+            (await db.review(value.previousReviewId)).items,
+          );
+    const review = await db.prepare(items, createVerifiedSaleObserver(c.env));
     await requireRecipient(
       c.env,
       c.get('salesRecipientVerified'),
@@ -558,21 +567,38 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
   });
   app.post('/bulk-reviews', async (c) => {
     const value = z
-      .object({
-        items: z
-          .array(z.object({ id: revision, revision }).strict())
-          .min(1)
-          .max(500),
-        requestKey: revision,
-      })
-      .strict()
+      .union([
+        z
+          .object({
+            items: z
+              .array(z.object({ id: revision, revision }).strict())
+              .min(1)
+              .max(500),
+            requestKey: revision,
+          })
+          .strict(),
+        z.object({ previousJobId: revision, requestKey: revision }).strict(),
+      ])
       .parse(await c.req.json());
     const db = await SalesStore.from(c.env),
-      reviews = [],
+      jobs = new SalesJobs(db);
+    let items: { id: string; revision: string }[];
+    if ('items' in value) items = value.items;
+    else {
+      const prior = await jobs.review(value.previousJobId);
+      if (prior.status !== 'awaiting-review')
+        throw new SalesError(
+          'JOB_STARTED',
+          'This publication has already started. Open its results in Sales pages.',
+          409,
+        );
+      items = await db.currentReviewSelection(prior.items);
+    }
+    const reviews = [],
       observe = createVerifiedSaleObserver(c.env);
-    for (let offset = 0; offset < value.items.length; offset += 100) {
+    for (let offset = 0; offset < items.length; offset += 100) {
       const review = await db.prepare(
-        value.items.slice(offset, offset + 100),
+        items.slice(offset, offset + 100),
         observe,
       );
       await requireRecipient(
@@ -583,8 +609,8 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       reviews.push(review.id);
     }
     return c.json(
-      await new SalesJobs(db).create(
-        value.items,
+      await jobs.create(
+        items,
         { kind: 'publish', reviewIds: reviews },
         value.requestKey,
       ),

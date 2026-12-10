@@ -1,3 +1,4 @@
+import { Button } from '../../components/ui/button';
 import { salesDestinationLabel } from '../../lib/sales-destination-label';
 import { PublicPageJourney } from '../../components/domains/PublicPageJourney';
 import { publicDomainPath } from '../../../shared/public-publishing-links';
@@ -24,8 +25,13 @@ import {
   webAuthMode,
   supportsPortfolioReadiness,
 } from '../../lib/platform';
-import { SalesShell, SalesFeedback, Field, listingState } from './shared';
-import { SaleDnsDiscovery } from './SaleDnsDiscovery';
+import {
+  SalesShell,
+  SalesFeedback,
+  Field,
+  hasAvailableSalesPage,
+  listingState,
+} from './shared';
 
 export default function ListingEditor() {
   const { id } = useParams();
@@ -74,6 +80,7 @@ function ListingEditorView() {
     action.setNotice('Draft saved. Public sales page unchanged.');
     return r.revision;
   };
+  const canOpenPublic = remote.data && hasAvailableSalesPage(remote.data);
   const source = remote.data?.observation.price;
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
   const copyPrepared = useRef(false);
@@ -186,60 +193,74 @@ function ListingEditorView() {
       <Link className="link" to="/public-listings">
         ← Sales pages
       </Link>
-      <div className="sales-heading">
+      <div className="sales-heading sales-editor-heading">
         <div>
-          <p className="sales-kicker">SALES / DOMAIN EDITOR</p>
+          <p className="sales-kicker">Sales page</p>
           <h1>{draft?.domain ?? 'Loading listing…'}</h1>
           <p className="small">
-            {remote.data ? listingState(remote.data) : ''}{' '}
-            {dirty ? '· Unsaved changes' : '· Saved draft'}
+            {remote.data && (
+              <>
+                {listingState(remote.data)} ·{' '}
+                {dirty ? 'Unsaved edits' : 'Draft saved'}
+              </>
+            )}
           </p>
         </div>
         <div className="sales-toolbar">
-          {draft && supportsPortfolioReadiness() && (
-            <a
-              className="link"
-              href={
-                '/account/readiness/' +
-                encodeURIComponent(draft.domain) +
-                '?goal=sale&preview=1'
+          {draft && canOpenPublic && (
+            <Button asChild variant="outline" size="sm">
+              <a
+                href={publicDomainPath(hostPath('/'), draft.domain)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open published page
+              </a>
+            </Button>
+          )}
+          {dirty && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!draft || action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  await save();
+                })
               }
             >
-              Preview as a buyer’s assistant
-            </a>
+              Save draft
+            </Button>
           )}
-          <button
+          <Button
+            size="sm"
             disabled={!draft || action.busy}
             onClick={() =>
               void action.run(async () => {
-                await save();
-              })
-            }
-          >
-            Save draft
-          </button>
-          <button
-            className="primary"
-            disabled={!draft || action.busy}
-            onClick={() =>
-              void action.run(async () => {
+                const reviewedDraft = draft;
+                const stillCurrent = () => {
+                  if (editor.getSnapshot()?.draft === reviewedDraft)
+                    return true;
+                  action.setNotice(
+                    'Your draft changed while the review was opening. Review your latest edits when ready.',
+                  );
+                  return false;
+                };
                 const next = dirty ? await save() : revision;
+                if (!stillCurrent()) return;
                 const review = await salesRequest<SalesReview>(
                   '/reviews',
                   'POST',
                   { items: [{ id, revision: next }] },
                 );
-                navigate(`/sales/review/${review.id}`);
+                if (stillCurrent()) navigate(`/sales/review/${review.id}`);
               })
             }
           >
             Review changes
-          </button>
+          </Button>
         </div>
       </div>
-      {remote.data?.published && remote.data.availability === 'available' && (
-        <SaleDnsDiscovery key={remote.data.published.revision} listingId={id} />
-      )}
       <SalesFeedback
         error={remote.error || action.error}
         notice={action.notice}
@@ -398,7 +419,7 @@ function ListingEditorView() {
               </details>
             </section>
             <section className="sales-section">
-              <h2>Sales path</h2>
+              <h2>Buyer action</h2>
               <Field label="What can a buyer do?">
                 <select
                   value={draft.mode}
@@ -423,14 +444,66 @@ function ListingEditorView() {
                   ))}
                 </select>
               </Field>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={draft.allowQuestions}
-                  onChange={(e) => update('allowQuestions', e.target.checked)}
-                />
-                Allow questions alongside this sales path
-              </label>
+              {(draft.mode === 'external' ||
+                draft.mode === 'buy-now' ||
+                draft.priceSource?.kind === 'market' ||
+                !!draft.destinationId) && (
+                <>
+                  <Field label="Provider destination">
+                    <select
+                      value={draft.destinationId ?? ''}
+                      onChange={(e) =>
+                        update('destinationId', e.target.value || null)
+                      }
+                    >
+                      <option value="">
+                        {draft.mode === 'external' || draft.mode === 'buy-now'
+                          ? 'Choose a provider link'
+                          : 'No provider'}
+                      </option>
+                      {remote.data.destinations.map((v: SaleDestination) => (
+                        <option key={v.id} value={v.id}>
+                          {v.provider} · {salesDestinationLabel(v.url)}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {draft.destinationId && (
+                    <p className="small break-all">
+                      Selected destination:{' '}
+                      {
+                        remote.data.destinations.find(
+                          (v) => v.id === draft.destinationId,
+                        )?.url
+                      }{' '}
+                      ·{' '}
+                      {remote.data.destinations.find(
+                        (v) => v.id === draft.destinationId,
+                      )?.check === 'manual'
+                        ? 'Seller-configured; provider availability unverified'
+                        : 'See provider link check'}
+                    </p>
+                  )}
+                  <Link className="link" to="/sales/channels">
+                    Manage provider links
+                  </Link>
+                  <p>
+                    Payment and transfer happen with the selected provider. A
+                    manual link is seller-configured; provider availability and
+                    terms apply.
+                  </p>
+                </>
+              )}
+              {draft.mode !== 'inquiry' && (
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={draft.allowQuestions}
+                    onChange={(e) => update('allowQuestions', e.target.checked)}
+                  />
+                  Allow questions alongside this sales path
+                </label>
+              )}
             </section>
             <section className="sales-section">
               <h2>Price and terms</h2>
@@ -649,48 +722,7 @@ function ListingEditorView() {
                 </Field>
               )}
             </section>
-            <section className="sales-section">
-              <h2>Checkout or contact</h2>
-              <Field label="Provider destination">
-                <select
-                  value={draft.destinationId ?? ''}
-                  onChange={(e) =>
-                    update('destinationId', e.target.value || null)
-                  }
-                >
-                  <option value="">Direct inquiry</option>
-                  {remote.data.destinations.map((v: SaleDestination) => (
-                    <option key={v.id} value={v.id}>
-                      {v.provider} · {salesDestinationLabel(v.url)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              {draft.destinationId && (
-                <p className="small break-all">
-                  Selected destination:{' '}
-                  {
-                    remote.data.destinations.find(
-                      (v) => v.id === draft.destinationId,
-                    )?.url
-                  }{' '}
-                  ·{' '}
-                  {remote.data.destinations.find(
-                    (v) => v.id === draft.destinationId,
-                  )?.check === 'manual'
-                    ? 'Seller-configured; provider availability unverified'
-                    : 'See provider link check'}
-                </p>
-              )}
-              <Link className="link" to="/sales/channels">
-                Manage provider links
-              </Link>
-              <p>
-                Payment and transfer happen with the selected provider. A manual
-                link is seller-configured; provider availability and terms
-                apply.
-              </p>
-            </section>
+
             <section className="sales-section">
               <h2>Visibility</h2>
               <label className="checkbox-label">
@@ -708,68 +740,75 @@ function ListingEditorView() {
               </p>
             </section>
             <section className="sales-section">
-              <h2>Domain setup</h2>
-              <p>
-                {remote.data.observation.available
-                  ? remote.data.observation.controlSource === 'dns'
-                    ? 'DNS verification is current and is checked automatically.'
-                    : remote.data.observation.controlSource === 'operator-dns'
-                      ? 'DNS control verified by the service operator for this managed host.'
-                      : 'Current control observed from a connected registrar.'
-                  : remote.data.observation.reason}
-              </p>
-              <p>
-                Shareable URL:{' '}
-                <a
-                  className="link"
-                  href={publicDomainPath(hostPath('/'), draft.domain)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {publicDomainPath(hostPath('/'), draft.domain)}
-                </a>
-              </p>
-              <p>
-                Publishing the shared page does not activate this domain. Review
-                hostname, DNS and certificate status separately.
-              </p>
-              <Link className="link" to={`/sales/listings/${id}/setup`}>
-                Review domain setup
-              </Link>
+              <h2>Domain connection</h2>
+              {!remote.data.observation.available && (
+                <p role="status">{remote.data.observation.reason}</p>
+              )}
+              <div className="sales-toolbar">
+                <Button asChild variant="outline" size="sm">
+                  <Link to={`/sales/listings/${id}/setup`}>
+                    Website connection
+                  </Link>
+                </Button>
+                {remote.data.published && (
+                  <Button asChild variant="outline" size="sm">
+                    <Link to={`/sales/listings/${id}/setup?view=for-sale`}>
+                      For-sale DNS
+                    </Link>
+                  </Button>
+                )}
+                {supportsPortfolioReadiness() && (
+                  <Button asChild variant="outline" size="sm">
+                    <a
+                      href={
+                        '/account/readiness/' +
+                        encodeURIComponent(draft.domain) +
+                        '?goal=sale&preview=1'
+                      }
+                    >
+                      Preview as a buyer’s assistant
+                    </a>
+                  </Button>
+                )}
+              </div>
             </section>
             {remote.data.published && (
               <section className="sales-section">
-                <h2>Availability</h2>
-                <button
-                  type="button"
-                  disabled={
-                    dirty || !remote.data.hasPreviousPublication || action.busy
-                  }
-                  title={
-                    dirty
-                      ? 'Save your current draft first.'
-                      : !remote.data.hasPreviousPublication
-                        ? 'There is no earlier public revision yet.'
-                        : ''
-                  }
-                  onClick={() =>
-                    void action.run(async () => {
-                      const previous = await salesRequest<{
-                        draft: SaleDraft;
-                        destinationNeedsReview: boolean;
-                      }>(`/listings/${id}/previous`);
-                      setDraft(previous.draft);
-                      setCategoryText(previous.draft.categories.join(', '));
-                      action.setNotice(
-                        previous.destinationNeedsReview
-                          ? 'Previous terms copied into the private form. Select the matching provider destination before saving and reviewing.'
-                          : 'Previous terms copied into the private form. Save and review before publishing. Availability is unchanged.',
-                      );
-                    })
-                  }
-                >
-                  Copy previous public terms to draft
-                </button>
+                <h2>Manage publication</h2>
+                {remote.data.hasPreviousPublication && (
+                  <button
+                    type="button"
+                    disabled={
+                      dirty ||
+                      !remote.data.hasPreviousPublication ||
+                      action.busy
+                    }
+                    title={
+                      dirty
+                        ? 'Save your current draft first.'
+                        : !remote.data.hasPreviousPublication
+                          ? 'There is no earlier public revision yet.'
+                          : ''
+                    }
+                    onClick={() =>
+                      void action.run(async () => {
+                        const previous = await salesRequest<{
+                          draft: SaleDraft;
+                          destinationNeedsReview: boolean;
+                        }>(`/listings/${id}/previous`);
+                        setDraft(previous.draft);
+                        setCategoryText(previous.draft.categories.join(', '));
+                        action.setNotice(
+                          previous.destinationNeedsReview
+                            ? 'Previous terms copied into the private form. Select the matching provider destination before saving and reviewing.'
+                            : 'Previous terms copied into the private form. Save and review before publishing. Availability is unchanged.',
+                        );
+                      })
+                    }
+                  >
+                    Copy previous public terms to draft
+                  </button>
+                )}
                 <div className="sales-toolbar">
                   <button
                     type="button"
@@ -822,7 +861,7 @@ function ListingEditorView() {
           </form>
           <aside className={tab === 'settings' ? 'hide-mobile' : ''}>
             <h2>Buyer preview</h2>
-            <p className="small">Private preview of your current edits.</p>
+
             {preview ? (
               <iframe
                 title="Buyer sales page preview"

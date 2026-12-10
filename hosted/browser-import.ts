@@ -57,7 +57,10 @@ function addOne(form: HTMLFormElement) {
     status.textContent = 'Saving your domain…';
     try {
       await saveImport(form, [{ line: 1, domain }], importId);
-      location.assign(form.dataset.base + '/');
+      const destination = form.dataset.continueMcp
+        ? '/#/settings?tab=mcp'
+        : '/#/?q=' + encodeURIComponent(domain);
+      location.assign(form.dataset.base + destination);
     } catch {
       status.textContent =
         'Your domain could not be saved. Try again in a moment.';
@@ -259,7 +262,24 @@ function start(form: HTMLFormElement) {
         status.textContent = `Saving domains ${offset + 1}–${Math.min(offset + 2000, rows.length)} of ${rows.length}…`;
         await saveImport(form, rows.slice(offset, offset + 2000), importId);
       }
-      location.assign(form.dataset.base + '/');
+      const receipt = document.createElement('section');
+      const heading = document.createElement('h1');
+      heading.textContent = 'Import complete';
+      heading.tabIndex = -1;
+      const summary = document.createElement('p');
+      summary.textContent = `${rows.length.toLocaleString()} domain ${rows.length === 1 ? 'row' : 'rows'} processed.`;
+      const portfolio = document.createElement('a');
+      portfolio.className = 'button';
+      portfolio.href =
+        form.dataset.base +
+        (form.dataset.continueMcp ? '/#/settings?tab=mcp' : '/');
+      portfolio.textContent = form.dataset.continueMcp
+        ? 'Continue to AI settings'
+        : 'Open my portfolio';
+      receipt.append(heading, summary, portfolio);
+      const container = form.closest('.import-start') ?? form;
+      container.replaceChildren(receipt);
+      heading.focus();
     } catch (error) {
       status.textContent =
         error instanceof Error

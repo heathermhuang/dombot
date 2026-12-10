@@ -922,6 +922,30 @@ describe('public agent catalog', () => {
     );
   });
 
+  it('takes an exact-name buyer lookup to the public listing and recovers from invalid and unavailable names', async () => {
+    const response = await gateway.fetch(
+      new Request(origin + '/help/find-a-domain?domain=Example.com'),
+      env,
+    );
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('Location')!, origin).pathname).toBe(
+      '/example.com',
+    );
+    const invalid = await gateway.fetch(
+      new Request(origin + '/help/find-a-domain?domain=%2F%2Fevil.example'),
+      env,
+    );
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain('aria-invalid="true"');
+    const unavailable = await gateway.fetch(
+      new Request(origin + '/absent.example', {
+        headers: { Accept: 'text/html' },
+      }),
+      env,
+    );
+    expect(unavailable.status).toBe(404);
+    expect(await unavailable.text()).toContain('Look up a domain');
+  });
   it('renders only the allowlisted buyer help pages in the sitemap with portfolio routing enabled', async () => {
     const productionEnv = { ...env, PUBLIC_SITE_ADDRESSES_ENABLED: 'true' };
     const get = (path: string) =>

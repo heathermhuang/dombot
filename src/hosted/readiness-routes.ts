@@ -1,3 +1,5 @@
+import { portfolioChecks } from './portfolio-check-routes';
+import { readSaleSignal } from '../agent-readiness/sale-signal';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -8,7 +10,7 @@ import { Accounts, type SessionUser } from './accounts';
 import { readSessionCookie } from './account-session';
 import { agentCatalogEnabled } from './agent-catalog';
 import { activePortfolioHostname } from './portfolio-domains';
-import { page } from './views';
+import { page, workspacePage } from './views';
 import {
   messages,
   observeSale,
@@ -26,14 +28,54 @@ import {
   recordSale,
   startSaleSetup,
   saveResult,
+  websiteScoreStatements,
   start,
   type Monitor,
 } from './readiness-store';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 
 const root = '/account/readiness';
-const link = (url: string, label: string) =>
-  `<a href="${e(url)}">${e(label)}</a>`;
+const checkStyles = `<style>
+.domain-check{max-width:70rem;margin:0 auto;color:var(--ink,#20382c)}.domain-check h1{font-size:clamp(25px,3vw,32px);margin:6px 0 18px}.domain-check h2{font-size:19px;margin:0 0 12px}.domain-check h3{font-size:16px;margin:12px 0 6px}.domain-check p{max-width:75ch}.check-nav{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin:0 0 16px;border-bottom:1px solid var(--line,#d8e0d6);padding-bottom:8px}.check-nav a{padding:6px 10px;border-radius:5px;font-size:14px}.check-nav a[aria-current]{background:var(--surface,#edf2ec);font-weight:650}.check-surface{background:var(--surface,#fff);border:1px solid var(--line,#d8e0d6);border-radius:8px;padding:18px;max-width:840px}.check-surface p{margin:8px 0}.check-surface details{margin-top:10px}.check-surface form{margin:10px 0}.check-surface button{min-height:36px}.check-surface input[type=checkbox]{width:auto;display:inline-block;min-height:1em}.check-status-list{margin:10px 0 14px;padding:0;list-style:none;max-width:620px}.check-status-list li{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line,#d8e0d6);padding:6px 0;font-size:14px}.check-status-list b{font-weight:600}.check-meta{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:12px;font-size:13px}.domain-check .primary-link{display:inline-flex;padding:7px 13px;border-radius:6px;background:var(--green,#295a3c);color:white;font-weight:600}.check-choices{display:grid;gap:0}.check-choices form{display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid var(--line,#d8e0d6);padding:10px 0;margin:0}.check-choices form:last-child{border-bottom:none}.check-choices form p{font-size:14px}.check-choices button{flex:none}
+@media(max-width:600px){.check-surface{padding:14px}.check-choices form{display:block}.check-choices button{min-height:44px}.check-nav a{padding-inline:8px}}
+</style>`;
+const resultTime = (ms: number) =>
+  '<time datetime="' +
+  e(new Date(ms).toISOString()) +
+  '">' +
+  e(
+    new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'UTC',
+    }).format(ms),
+  ) +
+  ' UTC</time>';
+function reportTabs(domain: string, selected: Goal) {
+  return (
+    '<nav class="check-nav" aria-label="Domain checks">' +
+    (['sale', 'website'] as const)
+      .map(
+        (goal) =>
+          '<a href="' +
+          root +
+          '/' +
+          e(domain) +
+          '?goal=' +
+          goal +
+          '"' +
+          (goal === selected ? ' aria-current="page"' : '') +
+          '>' +
+          (goal === 'sale' ? 'Sales listing' : 'Website readability') +
+          '</a>',
+      )
+      .join('') +
+    '</nav>'
+  );
+}
+
+const link = (url: string, label: string, primary = false) =>
+  `<a href="${e(url)}"${primary ? ' class="primary-link"' : ''}>${e(label)}</a>`;
 function action(
   domain: string,
   goal: Goal,
@@ -46,7 +88,6 @@ function action(
 }
 const hidden = (name: string, value: string) =>
   `<input type="hidden" name="${e(name)}" value="${e(value)}">`;
-const stamp = (time: number) => new Date(time).toISOString();
 const salePreview = (sale: Awaited<ReturnType<typeof observeSale>>) => {
   const { listing, destination, dns } = sale;
   if (!listing)
@@ -99,6 +140,18 @@ export function portfolioReadinessRoutes() {
           503,
         ),
   );
+  app.get('/inventory', async (c) => {
+    const after = c.req.query('after') ?? '';
+    if (after && !saleDomainSchema.safeParse(after).success)
+      return c.json({ error: 'Invalid cursor' }, 400);
+    return c.json(
+      await portfolioChecks(
+        c.env.CONTROL_DB,
+        c.get('user').workspace_id,
+        after,
+      ),
+    );
+  });
   app.post('/summaries', async (c) => {
     const names = z
       .array(saleDomainSchema)
@@ -148,24 +201,42 @@ export function portfolioReadinessRoutes() {
     )
       .bind(c.get('user').workspace_id)
       .all<{ domain: string; goal: Goal; notice: Outcome }>();
+    const w = c.get('user').workspace_id;
+    const active = rows.results.length
+      ? null
+      : await c.env.CONTROL_DB.prepare(
+          'SELECT count(*) AS n FROM readiness_monitors WHERE workspace_id=? AND digest=1',
+        )
+          .bind(w)
+          .first<{ n: number }>();
+    const content = rows.results.length
+      ? '<ul>' +
+        rows.results
+          .map(
+            (r) =>
+              '<li>' +
+              link(root + '/' + r.domain + '?goal=' + r.goal, r.domain) +
+              ' · ' +
+              (r.goal === 'sale' ? 'Sales listing' : 'Website readability') +
+              ' · ' +
+              e(noticeLabel(r.notice)) +
+              '</li>',
+          )
+          .join('') +
+        '</ul>'
+      : active?.n
+        ? '<p>Your monitored checks have no new changes.</p>'
+        : '<p>No domain checks are included in this digest. Open a verified check in Domains to include it here.</p>';
     return c.html(
-      page(
+      workspacePage(
         'Readiness digest',
-        '<h1>Readiness digest</h1>' +
-          (rows.results.length
-            ? '<ul>' +
-              rows.results
-                .map(
-                  (r) =>
-                    '<li>' +
-                    link(root + '/' + r.domain + '?goal=' + r.goal, r.domain) +
-                    ' · ' +
-                    e(noticeLabel(r.notice)) +
-                    '</li>',
-                )
-                .join('') +
-              '</ul>'
-            : '<p>No persistent changes to review.</p>'),
+        checkStyles +
+          '<section class="domain-check"><h1>Readiness digest</h1><div class="check-surface">' +
+          content +
+          link('/w/' + w + '/#/', 'Open Domains') +
+          '</div></section>',
+        w,
+        'readiness',
       ),
     );
   });
@@ -184,16 +255,40 @@ export function portfolioReadinessRoutes() {
       .safeParse(posted ? form.goal : c.req.query('goal'));
     const pageFor = (html: string) =>
       c.html(
-        page(
-          'Agent readiness',
-          `<p>${link('/w/' + w + '/#/', 'Portfolio')}</p><h1>${e(domain)}</h1><h2>Agent readiness</h2>${html}`,
+        workspacePage(
+          'AI visibility · ' + domain,
+          checkStyles +
+            '<section class="domain-check"><h1>' +
+            e(domain) +
+            '</h1>' +
+            (goal.success ? reportTabs(domain, goal.data) : '') +
+            '<div class="check-surface">' +
+            (goal.success ? '' : '<h2>What do you want to check?</h2>') +
+            html +
+            '</div></section>',
+          w,
+          'readiness',
         ),
       );
     if (!goal.success && posted) return c.text('Choose a readiness goal.', 400);
     if (!goal.success)
       return pageFor(
-        action(domain, 'sale', 'start', 'Sell this domain') +
-          action(domain, 'website', 'start', 'Help agents read my website'),
+        '<div class="check-choices">' +
+          action(
+            domain,
+            'sale',
+            'start',
+            'Check sales listing',
+            '<p>Find the published price and see where buyers can contact you.</p>',
+          ) +
+          action(
+            domain,
+            'website',
+            'start',
+            'Check website readability',
+            '<p>Test website access, content, crawler rules and page discovery.</p>',
+          ) +
+          '</div>',
       );
     const g = goal.data,
       key = [w, domain, g],
@@ -224,6 +319,40 @@ export function portfolioReadinessRoutes() {
     if (!presence) return c.text('Select a domain in your portfolio.', 404);
     const sales =
       presence.sales.state === 'known' ? presence.sales.value : null;
+    if (
+      g === 'sale' &&
+      !posted &&
+      c.req.query('view') === 'dns-setup' &&
+      sales &&
+      sales.editingEnabled !== false
+    ) {
+      return c.redirect(
+        sales.id
+          ? '/w/' + w + '/#/sales/listings/' + sales.id + '/setup?view=for-sale'
+          : agentReadySetupLink(domain, 'sale'),
+        303,
+      );
+    }
+    if (g === 'sale' && posted && op === 'table-dns' && !sales?.actionable) {
+      if (!(await hasSqliteTable(db, 'portfolio_check_evidence')))
+        return c.json({ error: 'DNS check storage unavailable.' }, 503);
+      const result = await readSaleSignal(domain);
+      const outcome =
+        result.status === 'absent'
+          ? 'missing'
+          : result.status === 'unavailable'
+            ? 'unknown'
+            : result.status;
+      const checkedAt = Date.parse(result.checkedAt);
+      await db
+        .prepare(
+          `INSERT INTO portfolio_check_evidence(workspace_id,domain,kind,checked_at,dns_status) VALUES(?,?,'dns',?,?)
+      ON CONFLICT(workspace_id,domain,kind) DO UPDATE SET checked_at=excluded.checked_at,dns_status=excluded.dns_status,fingerprint=NULL WHERE excluded.checked_at>=portfolio_check_evidence.checked_at`,
+        )
+        .bind(user.workspace_id, domain, checkedAt, outcome)
+        .run();
+      return c.json({ outcome, checkedAt });
+    }
     if (g === 'sale' && !sales)
       return c.text('Could not read the Sales state. Check again.', 503);
     if (
@@ -233,7 +362,7 @@ export function portfolioReadinessRoutes() {
     )
       return pageFor(
         '<p>Sales editing is disabled for this portfolio. This domain has no published Sales listing.</p>' +
-          action(domain, 'website', 'start', 'Help agents read my website'),
+          action(domain, 'website', 'start', 'Check website readability'),
       );
     const generation = await checkGeneration(db, key);
     if (!generation || (op === 'monitor' && form.generation !== generation))
@@ -278,6 +407,8 @@ export function portfolioReadinessRoutes() {
         sale.matches,
         generation,
       );
+      if (posted && op === 'table-dns')
+        return c.json({ checkedAt: observation.checkedAt });
       const next = observation.outcome;
       const dnsPage = editor + '/setup?view=for-sale';
       if (
@@ -288,7 +419,14 @@ export function portfolioReadinessRoutes() {
         if (!sale.provider) await start(db, w, domain, 'dns-manual', at).run();
         return c.redirect(dnsPage, 303);
       }
-      body = '<p>' + e(messages[next]) + '</p>';
+      body =
+        '<h2>' +
+        e(
+          next === 'private'
+            ? 'No listing in the public catalog.'
+            : messages[next],
+        ) +
+        '</h2>';
       if (next === 'private' || next === 'route' || next === 'terms')
         body +=
           sales?.editingEnabled === false
@@ -298,6 +436,7 @@ export function portfolioReadinessRoutes() {
                 sales?.id
                   ? 'Review listing in Sales'
                   : 'Prepare a private Sales draft',
+                true,
               );
       else if (next === 'dns' || next === 'dns-conflict')
         body += action(
@@ -307,8 +446,17 @@ export function portfolioReadinessRoutes() {
           next === 'dns' ? 'Review DNS setup' : 'Review existing DNS',
         );
       else if (next === 'verified')
-        body += link(sale.listing!.urls.listing, 'Open public seller page');
-      body += `<details${c.req.query('preview') === '1' ? ' open' : ''}><summary>Preview as a buyer’s assistant</summary>${!sale.listing && sales?.publishedRevision ? '<p>The last publication is currently unavailable to anonymous buyers.</p>' : salePreview(sale)}</details>`;
+        body += link(
+          sale.listing!.urls.listing,
+          'Open public seller page',
+          true,
+        );
+      if (
+        sale.listing ||
+        sales?.publishedRevision ||
+        c.req.query('preview') === '1'
+      )
+        body += `<details${c.req.query('preview') === '1' ? ' open' : ''}><summary>Preview as a buyer’s assistant</summary>${!sale.listing && sales?.publishedRevision ? '<p>The last publication is currently unavailable to anonymous buyers.</p>' : salePreview(sale)}</details>`;
       if (sale.dns) {
         body += `<p>Public TXT · ${e('_for-sale.' + domain)} · ${e(observation.dnsState ?? 'unknown')} · ${e(sale.dns.checkedAt)}</p>`;
         if (next === 'dns-conflict')
@@ -338,6 +486,7 @@ export function portfolioReadinessRoutes() {
       const work = [
         guardCheck(db, key, generation),
         saveResult(db, w, domain, observation, null),
+        ...(await websiteScoreStatements(db, w, domain, observation)),
       ];
       work.push(
         db
@@ -355,6 +504,8 @@ export function portfolioReadinessRoutes() {
         return c.redirect(agentReadySetupLink(domain, web.first.key), 303);
       }
       await db.batch(work);
+      if (posted && op === 'table-check')
+        return c.json({ checkedAt: observation.checkedAt });
       if (web.first) {
         body =
           '<h3>' +
@@ -362,31 +513,67 @@ export function portfolioReadinessRoutes() {
           '</h3><p>' +
           e(web.first.detail) +
           '</p>';
-        if (web.first.fix)
+        const fix = web.first.fix;
+        if (fix)
           body +=
-            '<p>' +
-            e(web.first.fix.steps) +
+            '<details><summary>How to fix and verify</summary><p>' +
+            e(fix.steps) +
             '</p><p>' +
-            e(web.first.fix.retest) +
-            '</p>';
+            e(fix.retest) +
+            '</p></details>';
         body += action(
           domain,
           g,
           'fix',
-          web.first.fix?.label ?? 'Open setup',
+          'Open setup guide',
           '',
           hidden('check', web.first.key),
         );
         if (web.first.key === 'crawlers' && web.first.state === 'fix')
           body += action(domain, g, 'keep', 'Keep my crawler restriction');
       } else body = '<p>Website readability and discovery verified.</p>';
-      body +=
-        '<p>' +
-        link(
-          agentReadySetupLink(domain, 'discovery'),
-          'Verify specific sitemap pages',
-        ) +
-        '</p>';
+      body =
+        '<h2>' +
+        web.checks.filter((check) => check.state === 'pass').length +
+        ' of ' +
+        web.checks.length +
+        ' website checks passed.</h2>' +
+        '<ul class="check-status-list">' +
+        web.checks
+          .map(
+            (check) =>
+              '<li><span>' +
+              e(
+                {
+                  domain: 'Domain connection',
+                  content: 'Readable content',
+                  crawlers: 'Crawler access',
+                  discovery: 'Page discovery',
+                }[check.key],
+              ) +
+              '</span><b>' +
+              e(
+                check.state === 'pass'
+                  ? 'Passed'
+                  : check.state === 'unknown'
+                    ? 'Inconclusive'
+                    : policy && check.key === 'crawlers'
+                      ? 'Restriction kept'
+                      : 'Needs attention',
+              ) +
+              '</b></li>',
+          )
+          .join('') +
+        '</ul>' +
+        body;
+      if (web.first?.key !== 'discovery')
+        body +=
+          '<p>' +
+          link(
+            agentReadySetupLink(domain, 'discovery'),
+            'Verify specific sitemap pages',
+          ) +
+          '</p>';
       if (policy)
         body +=
           '<p>Keeping your crawler restriction.</p>' +
@@ -447,11 +634,14 @@ export function portfolioReadinessRoutes() {
       return c.redirect(url, 303);
     }
     body +=
-      '<p>Checked ' +
-      e(stamp(r.checkedAt)) +
-      ' · ' +
+      '<div class="check-meta">Checked ' +
+      resultTime(r.checkedAt) +
       link(url, 'Check again') +
-      '</p>';
+      link(
+        '/w/' + w + '/#/?q=' + encodeURIComponent(domain),
+        'View this domain in inventory',
+      ) +
+      '</div>';
     if (monitor) {
       if (monitor.notice)
         body += '<p>' + e(noticeLabel(monitor.notice)) + '</p>';
@@ -472,9 +662,7 @@ export function portfolioReadinessRoutes() {
         '<label><input type="checkbox" name="digest"> Include changes in my portfolio digest</label>',
         hidden('fingerprint', r.fingerprint) + hidden('generation', generation),
       );
-    return pageFor(
-      body + '<p>' + link(root + '/' + domain, 'Choose another goal') + '</p>',
-    );
+    return pageFor(body);
   });
   return app;
 }

@@ -361,7 +361,7 @@ try {
   await page.waitForFunction(
     () => document.querySelectorAll('tbody [role="checkbox"]').length === 50,
   );
-  const column = page.getByRole('columnheader', { name: /public page/i });
+  const column = page.getByRole('columnheader', { name: /sales page/i });
   const inventoryColumns = () =>
     page
       .locator('thead th')
@@ -371,19 +371,26 @@ try {
   const columns = await inventoryColumns();
   const nameservers = columns.indexOf('nameservers');
   assert(nameservers > 0);
-  assert.deepEqual(columns.slice(nameservers, nameservers + 5), [
+  const publishingColumns = columns.includes('ai readiness')
+    ? ['sales page', 'ai readiness', 'for-sale dns']
+    : ['sales page'];
+  const expectedColumns = [
     'nameservers',
-    'public page',
+    ...publishingColumns,
     'folder',
     'bin price',
     'min offer',
-  ]);
+  ];
+  assert.deepEqual(
+    columns.slice(nameservers, nameservers + expectedColumns.length),
+    expectedColumns,
+  );
   await page.getByRole('button', { name: 'Columns', exact: true }).click();
   await page.locator('[data-column-key="publicPage"]').press('Alt+ArrowUp');
-  assert.equal((await inventoryColumns()).indexOf('public page'), nameservers);
+  assert.equal((await inventoryColumns()).indexOf('sales page'), nameservers);
   await page.reload();
   await column.waitFor();
-  assert.equal((await inventoryColumns()).indexOf('public page'), nameservers);
+  assert.equal((await inventoryColumns()).indexOf('sales page'), nameservers);
   await page.getByRole('button', { name: 'Columns', exact: true }).click();
   await page.getByRole('button', { name: 'Reset', exact: true }).click();
   await page.keyboard.press('Escape');
@@ -395,7 +402,7 @@ try {
   results.push('inventory default order and saved keyboard rearrangement');
   await page
     .getByRole('button', {
-      name: `Public page actions for ${domain}`,
+      name: `Sales page for ${domain}: Published`,
       exact: true,
     })
     .waitFor();
@@ -463,7 +470,7 @@ try {
     .fill('lander-fixture-');
   results.push('direct inventory drag saves the order and keeps click-to-sort');
   const menu = page.getByRole('button', {
-    name: `Public page actions for ${domain}`,
+    name: `Sales page for ${domain}: Published`,
     exact: true,
   });
   await menu.waitFor();
@@ -471,18 +478,9 @@ try {
     (await column.boundingBox()).width <= 140,
     'The Public Page column must stay close to its content width.',
   );
-  const published = menu.locator('..').getByText('Published', { exact: true });
-  const [statusBox, menuBox] = await Promise.all([
-    published.boundingBox(),
-    menu.boundingBox(),
-  ]);
-  assert(
-    statusBox.y < menuBox.y + menuBox.height &&
-      menuBox.y < statusBox.y + statusBox.height,
-    'The status and action stay on the same line.',
-  );
+  assert.match(await menu.innerText(), /Published/);
   const prepare = page.getByRole('button', {
-    name: `Prepare public page for ${domains[1]}`,
+    name: `Sales page for ${domains[1]}: No page`,
     exact: true,
   });
   assert(await prepare.isEnabled(), 'A private page can still be prepared.');
@@ -490,13 +488,13 @@ try {
   await page.keyboard.press('Enter');
   assert.match(
     await page
-      .getByRole('menuitem', { name: 'Edit', exact: true })
+      .getByRole('menuitem', { name: 'Edit sales page', exact: true })
       .getAttribute('href'),
     new RegExp(`/sales/listings/${historyJobs[0].id}$`),
   );
   assert.match(
     await page
-      .getByRole('menuitem', { name: 'Preview', exact: true })
+      .getByRole('menuitem', { name: 'Preview draft', exact: true })
       .getAttribute('href'),
     new RegExp(`/sales/listings/${historyJobs[0].id}/preview$`),
   );
@@ -639,7 +637,7 @@ try {
   await page.getByRole('button', { name: 'Table view', exact: true }).click();
   await page
     .getByRole('button', {
-      name: `Public page actions for ${domain}`,
+      name: `Sales page for ${domain}: Published`,
       exact: true,
     })
     .waitFor();
@@ -688,7 +686,7 @@ try {
     .first()
     .click();
   const mobileMenu = page.getByRole('button', {
-    name: `Public page actions for ${domain}`,
+    name: `Sales page for ${domain}: Published`,
     exact: true,
   });
   await mobileMenu.waitFor();
@@ -696,7 +694,9 @@ try {
   assert(mobileMenuBox.width >= 44 && mobileMenuBox.height >= 44);
   await mobileMenu.click();
   assert(
-    await page.getByRole('menuitem', { name: 'Edit', exact: true }).isVisible(),
+    await page
+      .getByRole('menuitem', { name: 'Edit sales page', exact: true })
+      .isVisible(),
   );
   await page.keyboard.press('Escape');
   assert.equal(

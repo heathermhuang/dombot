@@ -55,6 +55,7 @@ export type Observation = {
   dnsState: string | null;
   routeType: string | null;
   websiteCheck: string | null;
+  score?: { passed: number; total: number };
 };
 async function fingerprint(values: unknown[]) {
   return sha256Hex(JSON.stringify(values));
@@ -309,6 +310,10 @@ export async function observeWebsite(
     dnsState: null,
     routeType: null,
     websiteCheck: first?.key ?? null,
+    score: {
+      passed: checks.filter((c) => c.state === 'pass').length,
+      total: checks.length,
+    },
     fingerprint: await fingerprint(checks.map((c) => [c.key, c.state])),
   };
   return { result, website, checks, first };

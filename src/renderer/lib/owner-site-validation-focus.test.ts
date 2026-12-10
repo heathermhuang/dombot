@@ -1,3 +1,5 @@
+import { MemoryRouter } from 'react-router-dom';
+import { DomainDetails } from '../components/owner-site/ProfileDomainDetails';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { emptyOwnerSite } from '../../shared/owner-site';
@@ -44,16 +46,22 @@ describe('owner-site validation recovery', () => {
     ];
     const html = renderToStaticMarkup(
       createElement(
-        'div',
+        MemoryRouter,
         null,
         createElement(ProfileEditor, {
           draft,
           lockedHandle: false,
           onChange: () => {},
         }),
+        createElement(DomainDetails, {
+          draft,
+          d: draft.domainPresentations[0],
+          focusField: 'domainPresentations.0.currency',
+          onChange: () => {},
+        }),
         createElement(SectionsEditor, {
           draft,
-          review: [],
+
           onChange: () => {},
         }),
       ),

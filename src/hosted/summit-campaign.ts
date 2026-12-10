@@ -5,7 +5,7 @@ import { escapeHtml } from '../shared/html-escape';
 import { Accounts } from './accounts';
 import { readSessionCookie } from './account-session';
 import { recipientEmailHash } from './verified-recipient';
-import { bangkokReport, listingCheck, portfolioClip } from './landing';
+import { bangkokReport, listingCheck } from './landing';
 import { page } from './views';
 
 type Source = 'banner' | 'flyer' | 'direct';
@@ -48,11 +48,7 @@ export function summitLanding(source: Source, now: number) {
       ${now < opensAt ? '<p class="summit-status">Claims open December 5.</p>' : ''}
       <div class="summit-action">${claim}<a${open ? '' : ' class="btn offer-btn"'} href="${listingCheck}">${checkLabel}</a></div>
       <p class="summit-terms">${terms}</p>
-    </div><div class="summit-print">${portfolioClip}</div></div></section>
-    <section class="container summit-example"><h2>What can buyers verify for bangkok.vc?</h2>
-      <p>Compare the seller page with the price and contact link found in public records.</p>
-      <a href="${bangkokReport}">Open the bangkok.vc listing report →</a>
-    </section>
+    </div><aside class="summit-print summit-report"><h2>bangkok.vc</h2><p>See the seller page, the advertised price and how a buyer can contact the seller.</p><a href="${bangkokReport}">Open the bangkok.vc listing report →</a></aside></div></section>
     <section class="container summit-more"><a href="/">Explore Domains.Domains →</a>${closed ? '<a href="/app">Open your portfolio →</a>' : '<a href="/#readiness">Connect your AI to your portfolio →</a>'}</section>`,
     undefined,
     undefined,
@@ -98,7 +94,9 @@ export function summitRoutes() {
       return c.html(
         page(
           'Summit lifetime access',
-          '<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><a class="button" href="/app">Open your portfolio →</a></section>',
+          '<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><a class="button" href="/app">Open your portfolio →</a><p><a href="' +
+            listingCheck +
+            '">Check my public listing</a></p></section>',
         ),
       );
     const now = Date.now();

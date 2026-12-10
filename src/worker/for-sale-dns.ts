@@ -62,6 +62,7 @@ export class ForSaleDns {
 
   private async publicStatus(
     record: ForSaleDnsRecordData,
+    listingRevision: string | undefined,
   ): Promise<SaleDnsStatus> {
     const signal = await readSaleSignal(record.domain, this.fetcher);
     const matches = signal.contacts.some(
@@ -84,6 +85,7 @@ export class ForSaleDns {
               ? 'conflict'
               : 'missing',
       record,
+      listingRevision,
       checkedAt: signal.checkedAt,
       evidence: {
         domain: signal.domain,
@@ -132,7 +134,7 @@ export class ForSaleDns {
     saved: SavedSale,
     record: ForSaleDnsRecordData,
   ): Promise<Setup> {
-    const status = await this.publicStatus(record);
+    const status = await this.publicStatus(record, saved.published?.revision);
     if (!(await hasSqliteTable(this.store.db, 'sale_dns_attempts')))
       return { status };
 
@@ -325,7 +327,7 @@ export class ForSaleDns {
 
     // Provider acknowledgement alone is never a public DNS success state.
     await this.setAttempt(id, attemptId, 'accepted');
-    const after = await this.publicStatus(record);
+    const after = await this.publicStatus(record, saved.published?.revision);
     after.attemptedProvider = snapshot.provider;
     if (after.state === 'verified' || after.state === 'multiple')
       await this.setAttempt(id, attemptId, 'observed');

@@ -60,7 +60,7 @@ export function siteDisclosures(
     for (const l of site.salesLinks)
       add(
         `Sales link: ${l.presentationId}`,
-        'Reviewed domain page',
+        'Linked sales page · ' + names.get(l.presentationId),
         `${l.listingId} · revision ${l.expectedPublishedRevision}`,
       );
   for (const d of site.domainPresentations)

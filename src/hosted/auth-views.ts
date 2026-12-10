@@ -1,5 +1,5 @@
 import { escapeHtml as e } from '../shared/html-escape';
-import { page } from './views';
+import { page, workspacePage } from './views';
 import { legalVersion } from './legal';
 import { setupReminderChoice } from './setup-reminder-store';
 export const withAuthScript = (html: string) =>
@@ -18,7 +18,7 @@ export const emailStart = (
   return withAuthScript(
     page(
       signup ? 'Create your account' : 'Sign in or create an account',
-      `<form action="/auth/email/request" method="post"><span class="eyebrow">Your domain portfolio</span><h1>${signup ? 'Create your account.' : 'Continue with email.'}</h1><p>${signup ? 'Verify your email and accept the Terms to create your account, subject to early-access capacity. We’ll send a link and a six-digit code.' : 'One email address for your portfolio. We’ll send a sign-in link and a six-digit code. No password or Google account needed.'}</p>${notice ? `<p class="notice" role="status">${e(notice)}</p>` : ''}<input type="hidden" name="next" value="${e(next)}"><label>Email<input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label><button type="submit">${signup ? 'Verify my email' : 'Email me a sign-in link'}</button>${signup ? '<p><a href="/login">Already have an account? Sign in</a></p>' : '<p class="note">New here? Your account is created after you verify your email and accept the Terms, subject to early-access capacity.</p>'}<p><button type="button" data-passkey="login">Use a passkey</button></p><p id="auth-status" role="status" aria-live="polite"></p><details><summary>Other sign-in options</summary><p><a href="/login/password?next=${encodeURIComponent(next)}">Sign in with a password you previously set</a></p></details></form>`,
+      `<form action="/auth/email/request" method="post"><span class="eyebrow">Your domain portfolio</span><h1>${signup ? 'Create your account.' : 'Continue with email.'}</h1><p>${signup ? 'Verify your email and accept the Terms to create your account, subject to early-access capacity. We’ll send a link and a six-digit code.' : 'One email address for your portfolio. We’ll send a sign-in link and a six-digit code. No password or Google account needed.'}</p>${notice ? `<p class="notice" role="status">${e(notice)}</p>` : ''}<input type="hidden" name="next" value="${e(next)}"><label>Email<input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required maxlength="254"></label><button type="submit">${signup ? 'Verify my email' : 'Email me a sign-in link'}</button>${signup ? '<p><a href="/login">Already have an account? Sign in</a></p>' : '<p class="note">New here? Your account is created after you verify your email and accept the Terms, subject to early-access capacity.</p>'}<details><summary>Other sign-in options</summary><p><button type="button" data-passkey="login">Use a passkey</button></p><p id="auth-status" role="status" aria-live="polite"></p><p><a href="/login/password?next=${encodeURIComponent(next)}">Sign in with a password you previously set</a></p></details></form>`,
       undefined,
       { href: '/', label: 'Product home' },
     ),
@@ -28,7 +28,7 @@ export const emailCode = (id: string, error = '', next = '/app') =>
   withAuthScript(
     page(
       'Check your email',
-      `<form action="/auth/email/confirm" method="post"><h1>Check your email.</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}<p>Enter the six-digit code below to continue in this browser. You can also open the email link in this browser. If the email has not arrived, check Spam.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="next" value="${e(next)}"><label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" minlength="6" required></label><button type="submit">Continue</button><p class="note">Expires in 10 minutes. A new request replaces your previous link and code. Delivery may take a few minutes.</p><p><a href="/auth/email/retry?next=${encodeURIComponent(next)}">Request a new link</a></p></form>`,
+      `<form action="/auth/email/confirm" method="post"><h1>Check your email.</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}<p>Enter the six-digit code below to continue in this browser. You can also use the link in the email. For a sensitive account change, open it in your signed-in browser. If the email has not arrived, check Spam.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="next" value="${e(next)}"><label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" minlength="6" required></label><button type="submit">Continue</button><p class="note">Expires in 10 minutes. A new request replaces your previous link and code. Delivery may take a few minutes.</p><p><a href="/auth/email/retry?next=${encodeURIComponent(next)}">Request a new link</a></p></form>`,
     ),
   );
 export const emailConfirm = (
@@ -39,17 +39,18 @@ export const emailConfirm = (
   error = '',
   proofKind: 'token' | 'code' = 'token',
   offerSetupReminder = false,
+  next = '/app',
 ) =>
   withAuthScript(
     page(
       'Confirm your sign-in',
-      `<form action="/auth/email/confirm" method="post"><h1>${isNew ? 'Create your account.' : 'Continue to your portfolio.'}</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${isNew && proofKind === 'code' ? '<p class="notice" role="status">Email confirmed. Review the Terms below to finish creating your account.</p>' : ''}<p>Continue as <strong>${e(email)}</strong>. Only continue if this is your email address.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="${proofKind}" value="${e(token)}">${isNew ? legal(true) : ''}${isNew && offerSetupReminder ? setupReminderChoice : ''}<button type="submit">${isNew ? 'Create account' : 'Continue'}</button><p class="note">This confirmation can be used once. Your account opens after you continue.</p><p><a href="/login">Use another email</a></p></form>`,
+      `<form action="/auth/email/confirm" method="post"><h1>${isNew ? 'Create your account.' : 'Continue to your portfolio.'}</h1>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${isNew && proofKind === 'code' ? '<p class="notice" role="status">Email confirmed. Review the Terms below to finish creating your account.</p>' : ''}<p>Continue as <strong>${e(email)}</strong>. Only continue if this is your email address.</p><input type="hidden" name="id" value="${e(id)}"><input type="hidden" name="${proofKind}" value="${e(token)}"><input type="hidden" name="next" value="${e(next)}">${isNew ? legal(true) : ''}${isNew && offerSetupReminder ? setupReminderChoice : ''}<button type="submit">${isNew ? 'Create account' : 'Continue'}</button><p class="note">This confirmation can be used once. Your account opens after you continue.</p><p><a href="/login?next=${encodeURIComponent(next)}">Use another email</a></p></form>`,
     ),
   );
-export const authUnavailable = () =>
+export const authUnavailable = (next = '/app') =>
   page(
     'Sign-in link unavailable',
-    '<h1>Request a new sign-in link.</h1><p>This link or code is unavailable. It may have expired, been replaced or already been used.</p><p><a class="button" href="/auth/email/retry">Request a new link</a></p><details><summary>Account and browser requirements</summary><p>New accounts require acceptance of the Terms and available early-access capacity.</p><p>You can open ordinary sign-in links in another browser. For a sensitive account change, return to the browser where you are signed in.</p></details>',
+    `<h1>Request a new sign-in link.</h1><p>This link or code is unavailable. It may have expired, been replaced or already been used.</p><p><a class="button" href="/auth/email/retry${next === '/app' ? '' : '?next=' + encodeURIComponent(next)}">Request a new link</a></p><details><summary>Account and browser requirements</summary><p>New accounts require acceptance of the Terms and available early-access capacity.</p><p>You can open ordinary sign-in links in another browser. For a sensitive account change, return to the browser where you are signed in.</p></details>`,
   );
 export const reauthPage = (
   next: string,
@@ -57,11 +58,14 @@ export const reauthPage = (
   email: string,
   hasPassword = false,
   reason?: 'domain-setup',
+  workspaceId = '',
 ) =>
   withAuthScript(
-    page(
+    workspacePage(
       reason === 'domain-setup' ? 'Confirm domain changes' : 'Confirm it’s you',
       `<section class="account"><h1>${reason === 'domain-setup' ? 'Confirm these domain changes.' : 'Confirm it’s you.'}</h1><p>${reason === 'domain-setup' ? 'You’re signed in. DNS changes need a recent identity check. This confirmation lasts five minutes, then you’ll return to your saved connection.' : 'You’re signed in. Confirm your identity to protect saved credentials, account changes and backups. This confirmation lasts five minutes.'}</p><input id="auth-next" type="hidden" value="${e(next)}">${hasPasskeys ? '<button type="button" data-passkey="reauth">Confirm with a passkey</button><p class="note">Use one of your existing passkeys. Email and password cannot replace this check. Keep a backup passkey on another trusted device.</p>' : `<form action="/auth/email/request" method="post"><input type="hidden" name="intent" value="reauth"><input type="hidden" name="next" value="${e(next)}"><p>We’ll send a confirmation link and code to ${e(email)}.</p><button type="submit">Send confirmation email</button></form>${hasPassword ? `<form action="/auth/password/confirm" method="post"><input type="hidden" name="next" value="${e(next)}"><label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label><button type="submit">Confirm with password</button></form>` : ''}`}<p id="auth-status" role="status" aria-live="polite"></p><p><a href="${reason === 'domain-setup' ? e(next) : '/app'}">${reason === 'domain-setup' ? 'Back to saved connection' : 'Back to your portfolio'}</a></p></section>`,
+      workspaceId,
+      'account',
     ),
   );
 export const passkeyPanel = (
@@ -74,7 +78,7 @@ export const passkeyPanel = (
     authenticator?: string;
   }[],
 ) =>
-  `<section class="session-actions"><h2>Passkeys</h2><p>Your private key stays with your authenticator. Keep a backup passkey on another trusted device. References stay the same when this list changes; authenticator type may include synced passkeys and does not identify a particular device.</p>${
+  `<section class="session-actions"><h2>Passkeys</h2><p>Your private key stays with your authenticator. Keep a backup passkey on another trusted device.</p><details><summary>About passkey references</summary><p>References stay the same when this list changes. Authenticator type may include synced passkeys and does not identify a particular device.</p></details>${
     keys.length
       ? keys
           .map((k) => {

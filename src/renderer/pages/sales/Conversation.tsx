@@ -77,24 +77,9 @@ export default function Conversation({
       {thread && (
         <>
           <h2>{thread.original.snapshot.domain}</h2>
-          <BuyerIdentity
-            thread={thread}
-            requestDisabled={action.busy || !!composeState.reply.body.trim()}
-            onRequest={() => {
-              if (composeState.reply.body.trim()) return;
-              compose.setMode('reply');
-              compose.setBody(
-                'reply',
-                `Thanks for your interest in ${thread.original.snapshot.domain}. Could you share your full name, LinkedIn or professional profile, company website (if applicable), and whether you are inquiring for yourself or on behalf of an organization or client?`,
-              );
-              action.setNotice(
-                'Contact-details request prepared below. Review it before sending.',
-              );
-              requestAnimationFrame(() =>
-                document.getElementById('inquiry-reply')?.focus(),
-              );
-            }}
-          />
+          <p className="small">
+            From {thread.original.name} (self-reported) · {thread.email}
+          </p>
           {listed ? (
             <p className="small">
               Original public terms: {salePriceLabel(listed.publicPrice)} ·{' '}
@@ -147,18 +132,16 @@ export default function Conversation({
               Export loaded thread page
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => document.getElementById('inquiry-reply')?.focus()}
-          >
-            Write a reply or private note
-          </button>
+          {(!!messageCursor || older.length + thread.messages.length > 2) && (
+            <button
+              type="button"
+              onClick={() => document.getElementById('inquiry-reply')?.focus()}
+            >
+              Write a reply or private note
+            </button>
+          )}
           <div className="message">
-            <p className="small">
-              {listed
-                ? `Buyer inquiry · snapshot ${listed.revision}`
-                : 'Buyer inquiry'}
-            </p>
+            <p className="small">Original inquiry</p>
             <p>
               {thread.original.message ||
                 'Monetary offer submitted without a message.'}
@@ -202,61 +185,6 @@ export default function Conversation({
               link.
             </p>
           )}
-          <details className="sales-section">
-            <summary>Sale observations and email delivery details</summary>{' '}
-            <h2>Sale observations</h2>
-            {thread.outcomes?.map((o) => (
-              <p key={o.id} className="small">
-                {outcomeLabel(o.state)} · seller-entered · {o.provider} ·{' '}
-                {new Date(o.createdAt).toLocaleString()}
-                <br />
-                {o.evidence}
-                {o.coreEvidence && (
-                  <span>
-                    <br />
-                    Core Sales: {o.coreEvidence.status} ·{' '}
-                    {o.coreEvidence.source} · payout{' '}
-                    {o.coreEvidence.paidOutOn ?? 'not separately confirmed'}
-                  </span>
-                )}
-              </p>
-            ))}
-            <h2>Delivery records</h2>
-            {thread.deliveries.map((r) => (
-              <p key={r.id} className="small">
-                {r.kind} · {deliveryLabel[r.state] ?? r.state} · {r.attempts}{' '}
-                attempts · {new Date(r.updated_at).toLocaleString()}
-              </p>
-            ))}
-            <details>
-              <summary>Email recovery</summary>
-              <p className="small">
-                If delivery is unknown, the previous email may have arrived.
-                Sending a fresh link may send a duplicate notification. It
-                revokes previous conversation links and retains the delivery
-                history.
-              </p>
-              <button
-                disabled={action.busy}
-                onClick={() =>
-                  void action.run(async () => {
-                    await salesRequest(`/inbox/${id}/fresh-link`, 'POST', {});
-                    await remote.reload();
-                    action.setNotice(
-                      'A fresh inquiry link is queued. Earlier delivery receipts are preserved.',
-                    );
-                  })
-                }
-              >
-                Email a fresh link to this buyer
-              </button>
-            </details>
-          </details>
-          <p className="small" role="status">
-            {compose.isDirty()
-              ? 'Unsent draft kept while you browse this portfolio. Leave this tab open until you save or send.'
-              : 'Replies and private notes have separate drafts.'}
-          </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -320,6 +248,82 @@ export default function Conversation({
                 : 'Save private note'}
             </button>
           </form>
+          <details className="sales-section">
+            <summary>Sale observations and email delivery details</summary>{' '}
+            <h2>Sale observations</h2>
+            {thread.outcomes?.map((o) => (
+              <p key={o.id} className="small">
+                {outcomeLabel(o.state)} · seller-entered · {o.provider} ·{' '}
+                {new Date(o.createdAt).toLocaleString()}
+                <br />
+                {o.evidence}
+                {o.coreEvidence && (
+                  <span>
+                    <br />
+                    Core Sales: {o.coreEvidence.status} ·{' '}
+                    {o.coreEvidence.source} · payout{' '}
+                    {o.coreEvidence.paidOutOn ?? 'not separately confirmed'}
+                  </span>
+                )}
+              </p>
+            ))}
+            <h2>Delivery records</h2>
+            {thread.deliveries.map((r) => (
+              <p key={r.id} className="small">
+                {r.kind} · {deliveryLabel[r.state] ?? r.state} · {r.attempts}{' '}
+                attempts · {new Date(r.updated_at).toLocaleString()}
+              </p>
+            ))}
+            <details>
+              <summary>Email recovery</summary>
+              <p className="small">
+                If delivery is unknown, the previous email may have arrived.
+                Sending a fresh link may send a duplicate notification. It
+                revokes previous conversation links and retains the delivery
+                history.
+              </p>
+              <button
+                disabled={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    await salesRequest(`/inbox/${id}/fresh-link`, 'POST', {});
+                    await remote.reload();
+                    action.setNotice(
+                      'A fresh inquiry link is queued. Earlier delivery receipts are preserved.',
+                    );
+                  })
+                }
+              >
+                Email a fresh link to this buyer
+              </button>
+            </details>
+          </details>
+          <p className="small" role="status">
+            {compose.isDirty()
+              ? 'Unsent draft kept while you browse this portfolio. Leave this tab open until you save or send.'
+              : 'Replies and private notes have separate drafts.'}
+          </p>
+          <details className="sales-tools">
+            <summary>Buyer identity and contact details</summary>{' '}
+            <BuyerIdentity
+              thread={thread}
+              requestDisabled={action.busy || !!composeState.reply.body.trim()}
+              onRequest={() => {
+                if (composeState.reply.body.trim()) return;
+                compose.setMode('reply');
+                compose.setBody(
+                  'reply',
+                  `Thanks for your interest in ${thread.original.snapshot.domain}. Could you share your full name, LinkedIn or professional profile, company website (if applicable), and whether you are inquiring for yourself or on behalf of an organization or client?`,
+                );
+                action.setNotice(
+                  'Contact-details request prepared below. Review it before sending.',
+                );
+                requestAnimationFrame(() =>
+                  document.getElementById('inquiry-reply')?.focus(),
+                );
+              }}
+            />
+          </details>
           <section className="sales-section">
             <h2>Follow up</h2>
             <Field label="Follow-up date">

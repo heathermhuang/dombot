@@ -51,7 +51,7 @@ export function issueFocusTarget(path: readonly PropertyKey[]) {
     };
   if (group === 'catalogue')
     return {
-      section: 'collections',
+      section: 'domains',
       field: index === 'enabled' ? 'catalogue.enabled' : 'catalogue',
     };
   return { section: 'settings', field: 'settings' };

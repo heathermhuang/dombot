@@ -6,7 +6,7 @@ import { Accounts, type SessionUser } from './accounts';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { activateWorkspace, pendingWorkspace } from './on-demand';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
-import { page } from './views';
+import { page, workspacePage } from './views';
 import { PARKIO_SETTINGS_PATH } from '../shared/parkio-status';
 import { parkioNativeContent } from './parkio-native-view';
 import {
@@ -204,9 +204,11 @@ export function parkioConnectorRoutes(
   });
   app.get('/', async (c) =>
     c.html(
-      page(
+      workspacePage(
         'Connect Park.io',
         `<section class="account"><h1>Connect Park.io</h1><p>Bring your active Park.io domains and expiration dates into your private portfolio. Background updates run about once a day.</p><p>Sign in once using native fields. Your password is not saved. The encrypted login session is kept for up to 30 days, or until it expires or you disconnect.</p><form method="post" action="${base}/start"><input type="hidden" name="intentKey" value="${crypto.randomUUID()}"><button>Connect Park.io →</button></form><p><a href="/w/${c.get('user').workspace_id}/#${PARKIO_SETTINGS_PATH}">Back to Park.io settings</a></p></section>`,
+        c.get('user').workspace_id,
+        'setup',
       ),
     ),
   );
@@ -275,6 +277,10 @@ export function parkioConnectorRoutes(
       .replace('Owner-only connection proof', 'Connect Park.io')
       .replace('Initial proof passed', 'Connected')
       .replace(
+        'Return here afterwards to continue the proof.',
+        'Return here after signing in to finish connecting Park.io.',
+      )
+      .replace(
         'This proof requires JavaScript',
         'Connecting requires JavaScript',
       )
@@ -294,7 +300,14 @@ export function parkioConnectorRoutes(
         'Its encrypted session is retained for up to 24 hours for this proof.',
         'Its encrypted session is kept for up to 30 days, or until it expires or you disconnect.',
       );
-    return c.html(page('Connect Park.io', content));
+    return c.html(
+      workspacePage(
+        'Connect Park.io',
+        content,
+        c.get('user').workspace_id,
+        'setup',
+      ),
+    );
   });
   app.get('/status', async (c) => {
     const intent = await parse<{ id: string; sourceId: string }>(

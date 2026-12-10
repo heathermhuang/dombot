@@ -38,7 +38,9 @@ export function changelogPage(
   if (snapshot?.notFound || snapshot?.unavailable)
     return page(
       'Changelog archive',
-      `<section class="changelog"><h1>${snapshot.unavailable ? 'Archive temporarily unavailable' : 'Archive page not found'}</h1><p>${snapshot.unavailable ? 'This archive page could not be loaded. Its records are retained; please try again shortly.' : 'Choose an archive page from the history navigation.'}</p><p><a href="/changelog">Return to the changelog</a></p></section>`,
+      `<section class="changelog"><h1>${snapshot.unavailable ? 'Archive temporarily unavailable' : 'Archive page not found'}</h1><p>${snapshot.unavailable ? 'This archive page could not be loaded. Its records are retained; please try again shortly.' : 'Choose an newer entry in the changelog.'}</p><p><a href="/changelog">Return to the changelog</a></p></section>`,
+      undefined,
+      { href: '/source', label: 'Source code' },
     );
   const archive = snapshot?.archive;
   const years =
@@ -129,5 +131,7 @@ export function changelogPage(
       .join(
         '',
       )}${entries.length ? '' : '<p>No updates in this layer on this archive page. Use the history navigation to browse other pages.</p>'}<p class="changelog-archive">Full published-release and recorded source history, newest first. Browse the <a href="https://github.com/aoxborrow/dombot/releases">upstream release history</a> and <a href="https://github.com/heathermhuang/dombot/commits/main/">SaaS source history</a> for individual discussions and implementation details.</p></section>`,
+    undefined,
+    { href: '/source', label: 'Source code' },
   );
 }
