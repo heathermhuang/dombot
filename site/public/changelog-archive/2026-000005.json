@@ -16,6 +16,22 @@
           "url": "https://github.com/heathermhuang/dombot/commit/a81066c95fc1fa48190a76972860fc330c9ab73d"
         }
       ]
+    },
+    {
+      "id": "auto-saas-pr-326",
+      "date": "2026-12-10",
+      "layer": "saas",
+      "title": "Renew ownership before published domain pages expire",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #326 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #326",
+          "url": "https://github.com/heathermhuang/dombot/pull/326"
+        }
+      ]
     }
   ]
 }
