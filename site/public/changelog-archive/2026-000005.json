@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-330",
+      "date": "2026-12-16",
+      "layer": "saas",
+      "title": "Keep mixed-case names when setting up a portfolio",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #330 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #330",
+          "url": "https://github.com/heathermhuang/dombot/pull/330"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-a81066c95fc1fa48190a76972860fc330c9ab73d-98",
       "date": "2026-12-10",
       "layer": "saas",
