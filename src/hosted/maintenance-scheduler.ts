@@ -165,6 +165,7 @@ const reads = new Set<keyof DombotApi>([
   'getImportedDomains',
   'getDomainEvents',
   'getRegistrarMetadata',
+  'getDomainSpellings',
   'getListPrices',
   'getBulkJob',
   'getProxySettings',

@@ -201,22 +201,39 @@ export function prepareMarketListingRemoval(
   return names.map((name) => listings.prepareDelete(`${accountId}:${name}`));
 }
 
+/**
+ * A sale under its name's key. Some markets send a name in capitals
+ * (`EXAMPLE.COM`); everything that looks a sale up goes by `toAscii`, and
+ * the capitalization DomBot shows is yours, not the market's. A record an
+ * older build stored in the market's spelling reads the same way.
+ */
+function keyedSale(sale: MarketSale): MarketSale {
+  const name = toAscii(sale.name);
+  return name === sale.name ? sale : { ...sale, name };
+}
+
 /** One stored sale by account and id. */
 export function marketSale(
   accountId: string,
   saleId: string,
 ): MarketSale | undefined {
-  return sales.get(`${accountId}:${saleId}`);
+  const sale = sales.get(`${accountId}:${saleId}`);
+  return sale && keyedSale(sale);
 }
 
 /** Store a sale read back after a write, so it shows before a sync. */
 export function putMarketSale(sale: MarketSale): void {
-  void sales.set(saleKey(sale), sale);
+  void sales.set(saleKey(sale), keyedSale(sale));
+}
+
+/** Every stored sale record, each under its name's key. */
+function storedSales(): MarketSale[] {
+  return Object.values(sales.all()).map(keyedSale);
 }
 
 /** Every recorded sale, newest first, whichever account sold it. */
 export function marketSales(): MarketSale[] {
-  return Object.values(sales.all())
+  return storedSales()
     .filter(isShownSale)
     .sort((a, b) => (b.soldOn ?? '').localeCompare(a.soldOn ?? ''));
 }
@@ -250,7 +267,7 @@ function errorMessage(error: unknown): string {
 }
 
 function accountSales(accountId: string): MarketSale[] {
-  return Object.values(sales.all()).filter((s) => s.accountId === accountId);
+  return storedSales().filter((s) => s.accountId === accountId);
 }
 
 /** Names a connected registrar account holds now, per the cached portfolio. */
@@ -407,7 +424,7 @@ async function runMarketSync(accountId: string): Promise<void> {
           read.map((s) => {
             const key = `${accountId}:${s.id}`;
             const sent = s.authCodeSent ?? sales.get(key)?.authCodeSent ?? null;
-            return [key, { ...s, authCodeSent: sent }];
+            return [key, keyedSale({ ...s, authCodeSent: sent })];
           }),
         );
       const known = accountSales(accountId);
@@ -470,7 +487,7 @@ async function runMarketSync(accountId: string): Promise<void> {
           if (!(await observation.isCurrent())) break;
           try {
             const fresh = await adapter.getSale(s.id);
-            if (fresh) void sales.set(saleKey(fresh), fresh);
+            if (fresh) void sales.set(saleKey(fresh), keyedSale(fresh));
           } catch (err) {
             console.error('[markets] reading a sale under way failed', err);
           }
@@ -488,7 +505,7 @@ async function runMarketSync(accountId: string): Promise<void> {
         if (
           s.accountId !== accountId &&
           !live.has(s.accountId) &&
-          mine.has(`${s.market}:${s.name}:${s.id}`)
+          mine.has(`${s.market}:${toAscii(s.name)}:${s.id}`)
         ) {
           void sales.delete(key);
         }

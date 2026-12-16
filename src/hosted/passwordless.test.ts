@@ -942,6 +942,14 @@ describe('one email flow for sign-in and signup', () => {
       ).status,
     ).toBe(403);
     expect(forwarded).toHaveBeenCalledTimes(2);
+    const edits = [{ domainName: 'example.com', spelling: 'Example.com' }];
+    for (const name of ['setDomainSpellings', 'importDomains']) {
+      expect((await request(name, [edits])).status).toBe(428);
+      expect(
+        (await request(name, [edits], 'https://elsewhere.test')).status,
+      ).toBe(403);
+    }
+    expect(forwarded).toHaveBeenCalledTimes(2);
     expect((await request('getProxySettings', [])).status).toBe(428);
     expect((await request('getProxySettings', [false])).status).toBe(428);
     for (const args of [
