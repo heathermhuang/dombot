@@ -131,6 +131,7 @@ afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   await db.batch(
     [
+      'pending_workspaces',
       'notification_preferences',
       'sales_verified_recipients',
       'sales_dispatch_checkpoints',
@@ -1068,6 +1069,41 @@ it('keeps healthy account delivery moving when another dispatcher fails', async 
       .first(),
   ).toBeNull();
 });
+it('skips verified accounts until portfolio activation, including while an import is pending', async () => {
+  const e = await verified();
+  e.PLATFORM_ENABLED = 'true';
+  e.ON_DEMAND_ENABLED = 'true';
+  const mappings = e.WORKSPACES;
+  e.WORKSPACES = '[]';
+  await db
+    .prepare(
+      'INSERT INTO pending_workspaces(workspace_id,created_at) VALUES(?,?)',
+    )
+    .bind(workspace, Date.now())
+    .run();
+  await drainSales(e);
+  await db
+    .prepare(
+      "UPDATE pending_workspaces SET requested_at=?,reason='import' WHERE workspace_id=?",
+    )
+    .bind(Date.now(), workspace)
+    .run();
+  await drainSales(e);
+  expect(
+    await db.prepare('SELECT 1 FROM sales_dispatch_checkpoints').first(),
+  ).toBeNull();
+  expect(sends).toBe(0);
+  e.WORKSPACES = mappings;
+  await db
+    .prepare(
+      'UPDATE pending_workspaces SET activated_at=? WHERE workspace_id=?',
+    )
+    .bind(Date.now(), workspace)
+    .run();
+  await drainSales(e);
+  expect(sends).toBe(1);
+});
+
 it('leases failed platform dispatchers so the next due batch reaches healthy accounts', async () => {
   const now = Math.floor(Date.now() / 120_000) * 120_000 + 60_000;
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

@@ -400,7 +400,9 @@ app.use('*', async (c, next) => {
     ? new Request(request, { method: 'HEAD' })
     : request;
   const domainResponse =
-    url.pathname === buyerHelpSitemapPath || url.pathname === authMdPath
+    url.pathname === buyerHelpSitemapPath ||
+    url.pathname === authMdPath ||
+    url.pathname === '/llms.txt'
       ? null
       : await publicDomainRequest(publicRequest, c.env);
   if (offerRequest && domainResponse?.status === 202) {
@@ -515,6 +517,8 @@ app.use('*', async (c, next) => {
     c.req.path !== '/domains' &&
     c.req.path !== '/changelog' &&
     c.req.path !== buyerHelpSitemapPath &&
+    c.req.path !== '/sitemap.xml' &&
+    c.req.path !== '/llms.txt' &&
     !buyerHelpPaths.includes(c.req.path) &&
     !/^\/w\/[a-f0-9-]+\/p\//.test(c.req.path)
   )
@@ -716,9 +720,38 @@ app.get('/domains', (c) => {
 app.get('/robots.txt', (c) =>
   c.text(
     'User-agent: *\nAllow: /\nDisallow: /login\nDisallow: /join\nDisallow: /account\nDisallow: /session\nDisallow: /app\n' +
-      buyerHelpCrawlerPolicy(new URL(c.req.url).origin),
+      buyerHelpCrawlerPolicy(new URL(c.req.url).origin) +
+      `Sitemap: ${new URL(c.req.url).origin}/sitemap.xml\n`,
   ),
 );
+app.get('/sitemap.xml', (c) => {
+  const origin = new URL(c.req.url).origin;
+  const paths = ['/', '/changelog', ...buyerHelpPaths];
+  return c.body(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.map((path) => `<url><loc>${origin}${path}</loc></url>`).join('\n')}\n</urlset>\n`,
+    200,
+    { 'Content-Type': 'application/xml; charset=utf-8' },
+  );
+});
+app.get('/llms.txt', (c) => {
+  const origin = new URL(c.req.url).origin;
+  return c.text(`# Domains.Domains
+
+> Manage domain portfolios and search seller-published listings. Confirm current terms on the listing before making an inquiry.
+
+## Public listings
+
+- [Buyer help](${origin}/help)
+- [Connect an AI assistant](${origin}/connect-agent)
+- [Public catalog API](${origin}/api/agent)
+- [OpenAPI definition](${origin}/api/agent/openapi.json)
+
+## Portfolio access
+
+- [Owner authorization](${origin}/auth.md)
+- [Product updates](${origin}/changelog)
+`);
+});
 app.get(buyerHelpSitemapPath, (c) =>
   c.body(buyerHelpSitemap(new URL(c.req.url).origin), 200, {
     'Content-Type': 'application/xml; charset=utf-8',
@@ -2732,7 +2765,7 @@ export default {
   queue: consumeOps,
   async scheduled(event: ScheduledController, env: HostedEnv) {
     let maintenanceFailed = false;
-    for (const task of [
+    for (const [name, task] of Object.entries({
       monitorDynadotSync,
       drainSales,
       drainNotifications,
@@ -2745,10 +2778,11 @@ export default {
       continueRenewalPricing,
       refreshAgentCatalog,
       refreshReadinessMonitors,
-    ]) {
+    })) {
       try {
         await task(env);
       } catch {
+        console.error('Scheduled maintenance failed', { task: name });
         maintenanceFailed = true;
       }
     }
