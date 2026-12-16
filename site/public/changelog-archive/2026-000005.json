@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-4637e49fd4e08c3cf8e3b33b03adc9864b731d6e-101",
+      "date": "2026-12-16",
+      "layer": "saas",
+      "title": "Hosted service update observed: Preserve domain capitalization, match marketplace sales and fix Listings and Archive",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/4637e49fd4e08c3cf8e3b33b03adc9864b731d6e"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-5c5d574f07e80b865a953760f7b99602c59649b7-100",
       "date": "2026-12-16",
       "layer": "saas",
