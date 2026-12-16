@@ -59,7 +59,7 @@ export async function refreshPortalQuotes(
     !env.DOMBOT_WORKSPACE_ID ||
     new Set(names).size !== names.length ||
     observedAt > now ||
-    now - observedAt > 300000
+    now - observedAt > 60 * 60_000
   )
     return null;
   const cipher = await tenantDataCipher(parseRootSecret(env.DOMBOT_SECRET));

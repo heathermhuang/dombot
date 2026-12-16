@@ -142,7 +142,7 @@ it('updates exact account prices, including unchanged fees, without accepting re
 it('rejects the wrong expiry, fingerprint, workspace, edited names and stale observations without partial writes', async () => {
   const a = make();
   for (const invalid of [
-    { ...a, observedAt: Date.now() - 301000 },
+    { ...a, observedAt: Date.now() - 3601000 },
     { ...a, observedAt: Date.now() + 60000 },
     { ...a, account: crypto.randomUUID() },
   ])
@@ -219,4 +219,13 @@ it('requires signed private admission and rejects unapproved traffic', async () 
     expect(res.status).toBe(owner === null ? 409 : 403);
   }
   expect(await saved()).toEqual([]);
+});
+
+it('retains the source timestamp after a collector delay', async () => {
+  const batch = make();
+  batch.observedAt = Date.now() - 45 * 60_000;
+  expect((await refreshPortalQuotes(env, batch))?.updated).toBe(7);
+  expect((await saved()).every((q) => q.observedAt === batch.observedAt)).toBe(
+    true,
+  );
 });
