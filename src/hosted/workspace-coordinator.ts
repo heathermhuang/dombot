@@ -1,4 +1,4 @@
-import { refreshPortalQuotes, type PortalBatch } from './dynadot-portal';
+import type { PortalBatch } from '../shared/dynadot-portal';
 import { encodeHex } from '../shared/hex';
 import { ownedInventoryNames } from './admin-metrics';
 import { livePortfolioInventory } from '../shared/portfolio-inventory';
@@ -369,7 +369,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         )
       )
         return null;
-      return refreshPortalQuotes(this.env, batch);
+      return worker.refreshPortalQuotes(this.env, batch);
     });
   }
 

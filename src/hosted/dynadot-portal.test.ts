@@ -4,7 +4,8 @@ import { build } from 'esbuild';
 import { sha256Hex } from '../shared/sha256';
 import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 import { parseRootSecret, tenantDataCipher } from '../worker/keys';
-import { portalBatch, portalPath, refreshPortalQuotes } from './dynadot-portal';
+import { portalBatch, portalPath } from '../shared/dynadot-portal';
+import { refreshPortalQuotes } from '../worker/dynadot-portal';
 const account = crypto.randomUUID(),
   workspace = crypto.randomUUID(),
   fingerprint = 'a'.repeat(64);

@@ -1,4 +1,4 @@
-import { portalBatch, portalPath } from './dynadot-portal';
+import { portalBatch, portalPath } from '../shared/dynadot-portal';
 import { publicSite } from './public-site';
 import { publicDomainEligibility } from './public-domain-reader';
 import {

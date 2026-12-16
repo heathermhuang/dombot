@@ -1,32 +1,11 @@
 import { z } from 'zod';
-import { parseRootSecret, tenantDataCipher } from '../worker/keys';
+import { parseRootSecret, tenantDataCipher } from './keys';
 import { sha256Hex } from '../shared/sha256';
 import { registrarDetailKey } from '../core/storage/names';
 
-export const portalPath = '/platform-internal/dynadot-portal';
+import { portalBatch } from '../shared/dynadot-portal';
+import type { DomBotEnvironment } from './engine-contract';
 const namespace = 'registrar-portal-quotes';
-const observation = z
-  .object({
-    domain: z
-      .string()
-      .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:app|page)$/),
-    expires: z.string().regex(/^\d{4}\/\d\d\/\d\d$/),
-    // Only accept the visible renewal cell. Never read the appraisal or sale columns.
-    cost: z
-      .string()
-      .regex(/^\$(?:\d{1,6}|[1-9]\d{0,2},\d{3})\.\d{2}\s*-\s*Renew$/),
-  })
-  .strict();
-export const portalBatch = z
-  .object({
-    account: z.string().uuid(),
-    observedAt: z.number().int().positive(),
-    currency: z.literal('USD ($)'),
-    term: z.literal('Cost for 1-year renewal (2 years for .ai)'),
-    rows: z.array(observation).length(7),
-  })
-  .strict();
-export type PortalBatch = z.infer<typeof portalBatch>;
 const envelope = z.object({
   __sealed: z.literal(1),
   alg: z.literal('aes-gcm'),
@@ -63,7 +42,14 @@ type Doc = { ns: string; key: string; value: string; updated_at: number };
 /** Signed operator input, serialized by the tenant coordinator. The opt-in digest
  * binds this account, key/route fingerprint, workspace and exact domain set.
  * API quotes and owner overrides remain separate, higher-priority sources. */
-export async function refreshPortalQuotes(env: Env, batch: PortalBatch) {
+export async function refreshPortalQuotes(
+  env: DomBotEnvironment,
+  input: unknown,
+) {
+  if (env.DOMBOT_AUTH !== 'gateway') return null;
+  const accepted = portalBatch.safeParse(input);
+  if (!accepted.success) return null;
+  const batch = accepted.data;
   const scope = Reflect.get(env, 'DYNADOT_PORTAL_SCOPE');
   const now = Date.now(),
     { account, observedAt, rows } = batch;

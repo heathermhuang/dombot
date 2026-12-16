@@ -47,6 +47,10 @@ export interface DomBotSchedule {
   noRetry(): void;
 }
 export interface DomBotEngine {
+  refreshPortalQuotes(
+    env: DomBotEnvironment,
+    input: unknown,
+  ): Promise<{ updated: number; observedAt: number } | null>;
   adminInventory(env: DomBotEnvironment, query: unknown): Promise<unknown>;
   maintenanceState(env: DomBotEnvironment): Promise<DomBotMaintenanceState>;
   syncMonitor(env: DomBotEnvironment, revision?: string): Promise<unknown>;
