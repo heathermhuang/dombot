@@ -1,3 +1,4 @@
+import { portalBatch, portalPath } from './dynadot-portal';
 import { publicSite } from './public-site';
 import { publicDomainEligibility } from './public-domain-reader';
 import {
@@ -33,6 +34,30 @@ export default {
       );
     }
     const platformPath = new URL(request.url).pathname;
+    if (platformPath === portalPath) {
+      if (!Reflect.get(env, 'DYNADOT_PORTAL_SCOPE'))
+        return new Response(null, { status: 404 });
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const proof = await verifyGatewayRequest(
+        env.DOMBOT_GATEWAY_SECRET ?? '',
+        env.DOMBOT_WORKSPACE_ID ?? '',
+        request,
+      );
+      if (!proof || proof.owner !== null || proof.sales || proof.mcp)
+        return new Response(null, { status: 403 });
+      const raw = await request.text();
+      if (raw.length > 4096) return new Response(null, { status: 413 });
+      try {
+        const data = portalBatch.safeParse(JSON.parse(raw));
+        if (!data.success) return new Response(null, { status: 400 });
+        const receipt = await coordinator(env).refreshDynadotPortal(data.data);
+        return receipt
+          ? Response.json(receipt, { headers: { 'Cache-Control': 'no-store' } })
+          : new Response(null, { status: 409 });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (
       [
         '/platform-internal/public-domain',

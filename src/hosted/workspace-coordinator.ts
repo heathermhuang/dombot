@@ -1,3 +1,4 @@
+import { refreshPortalQuotes, type PortalBatch } from './dynadot-portal';
 import { encodeHex } from '../shared/hex';
 import { ownedInventoryNames } from './admin-metrics';
 import { livePortfolioInventory } from '../shared/portfolio-inventory';
@@ -344,6 +345,32 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         ...(await this.maintenance.status()),
       },
     };
+  }
+
+  async refreshDynadotPortal(batch: PortalBatch) {
+    return this.maintenance.run(async () => {
+      if (
+        Reflect.get(this.env, 'DOMBOT_CENTRAL_PRICING') !== 'true' ||
+        (await this.maintenance.status()).paused
+      )
+        return null;
+      const settings = await this.adminRead<AppSettings>('getSettings');
+      if (!(settings.autoSyncIntervalMinutes > 0)) return null;
+      const accounts = await this.adminRead<RegistrarMeta[]>(
+        'getRegistrarMetadata',
+      );
+      if (
+        !accounts.some(
+          (a) =>
+            a.accountId === batch.account &&
+            a.name === 'dynadot' &&
+            a.configured &&
+            a.enabled,
+        )
+      )
+        return null;
+      return refreshPortalQuotes(this.env, batch);
+    });
   }
 
   async renewalPricing(step: boolean) {
