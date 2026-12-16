@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isRateCurrency } from '../shared/currencies';
 import { assertDomainName } from '../shared/domain-name';
+import { typedSpelling } from '../shared/domain-spelling';
 import { readDomain } from '../shared/import-values';
 import { parseCanonicalAmount, parsePurchaseDate } from '../shared/money';
 import { toListPrice } from '../shared/list-prices';
@@ -18,6 +19,7 @@ const importRow = z
   .object({
     line: z.number().int().min(0),
     domain: z.string().trim().min(1).max(253),
+    spelling: z.string().min(1).max(300).optional(),
     status: z.enum(['sold', 'ignored']).optional(),
     folder: z.string().trim().min(1).max(100).optional(),
     notes: z.string().max(4000).optional(),
@@ -83,6 +85,11 @@ export function validFirstImport(value: unknown): boolean {
   try {
     for (const row of parsed.data.args[0]) {
       if (readDomain(row.domain) !== assertDomainName(row.domain)) return false;
+      if (
+        row.spelling !== undefined &&
+        !typedSpelling(row.domain, row.spelling)
+      )
+        return false;
       for (const date of [
         row.registration?.createdDate,
         row.registration?.expirationDate,
