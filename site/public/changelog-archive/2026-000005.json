@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-329",
+      "date": "2026-12-16",
+      "layer": "saas",
+      "title": "Preserve domain capitalization, match marketplace sales and fix Listings and Archive",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #329 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #329",
+          "url": "https://github.com/heathermhuang/dombot/pull/329"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-a81066c95fc1fa48190a76972860fc330c9ab73d-98",
       "date": "2026-12-10",
       "layer": "saas",
