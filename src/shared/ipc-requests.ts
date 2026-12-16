@@ -77,6 +77,8 @@ export const IpcRequests = {
   importDomains: ['domainImport:apply', 2],
   getImportedDomains: ['importedDomains:list', 0],
   updateImportedDomain: ['importedDomains:update', 2],
+  getDomainSpellings: ['spellings:list', 0],
+  setDomainSpellings: ['spellings:set', 1],
   getListPrices: ['listPrices:list', 0],
   setListPrices: ['listPrices:set', 1],
   getMarketCatalog: ['markets:catalog', 0],

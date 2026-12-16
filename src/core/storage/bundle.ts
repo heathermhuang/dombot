@@ -39,6 +39,10 @@ import {
   RENEWAL_PRICES_NAMESPACE,
 } from './names';
 import { LIST_PRICES_NAMESPACE, cleanListPrice } from '../services/list-prices';
+import {
+  SPELLINGS_NAMESPACE,
+  cleanDomainSpelling,
+} from '../services/domain-spellings';
 import { cleanRenewalPrice } from '../services/pricing';
 import {
   IMPORTED_DOMAINS_NAMESPACE,
@@ -85,7 +89,8 @@ export const BUNDLE_FORMAT = 'dombot-data';
 // v17 retains private DNS recovery snapshots; imported jobs never resume.
 // v18 retains Dynadot provider recovery; older readers must not discard it.
 // v19 retains private unlisted-domain inquiries without sale drafts.
-export const BUNDLE_VERSION = 19;
+// v20 retains domain capitalization, including spelling from upstream v10.
+export const BUNDLE_VERSION = 20;
 
 export interface DataBundle {
   format: typeof BUNDLE_FORMAT;
@@ -108,6 +113,7 @@ export interface DataBundle {
     | 16
     | 17
     | 18
+    | 19
     | typeof BUNDLE_VERSION;
   exportedAt: string;
   /** Which DomBot wrote it (informational). */
@@ -182,6 +188,7 @@ export function parseBundle(
       16,
       17,
       18,
+      19,
       BUNDLE_VERSION,
     ].includes(head.version as number)
   ) {
@@ -313,6 +320,13 @@ export function parseBundle(
       LIST_PRICES_NAMESPACE,
       listPrices,
       cleanListPrice,
+    );
+  const spellings = head.namespaces[SPELLINGS_NAMESPACE];
+  if (spellings)
+    head.namespaces[SPELLINGS_NAMESPACE] = cleanEntries(
+      SPELLINGS_NAMESPACE,
+      spellings,
+      cleanDomainSpelling,
     );
   // Validate every proxy profile, and every account's pointer to one, so an
   // import can't smuggle in a private/reserved-IP or otherwise malformed proxy

@@ -60,6 +60,7 @@ function stubApi(overrides: Partial<DombotApi>) {
     getPortfolioPricing: async () => ({}),
     getPurchases: async () => ({}),
     getListPrices: async () => ({}),
+    getDomainSpellings: async () => ({ 'example.com': 'Example.com' }),
     getDomainEvents: async () => [],
     getImportedDomains: async () => ({}),
     getFolders: async () => ({ folders: [], assignments: {} }),
@@ -205,6 +206,7 @@ describe('renderer portfolio transitions', () => {
     });
     await useAppStore.getState().applyPortfolioCacheUpdate();
     expect(useAppStore.getState()).toMatchObject({
+      domainSpellings: { 'example.com': 'Example.com' },
       portfolio: cached.domains,
       portfolioLoadedAt: null,
       portfolioSource: 'live',

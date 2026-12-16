@@ -29,7 +29,11 @@ import { PresenceInspector } from '../components/owner-site/PresenceInspector';
 import { accountNumber, accountTitle } from '../../shared/account-label';
 import { syncProblems } from '../lib/activity';
 import { multiAccountRegistrars } from '../lib/registrar-accounts';
-import { parseDomainsLink } from '../lib/domains-link';
+import {
+  LISTINGS_STATES,
+  marketStatesForView,
+  parseDomainsLink,
+} from '../lib/domains-link';
 import {
   importedRegistrarName,
   registrarFilterOptions,
@@ -168,6 +172,7 @@ import { ImportDomainsDialog } from '../components/domains/ImportDomainsDialog';
 import { PurchaseDialog } from '../components/domains/PurchaseDialog';
 import { BulkPurchaseDialog } from '../components/domains/BulkPurchaseDialog';
 import { ListPriceDialog } from '../components/domains/ListPriceDialog';
+import { CapitalizationDialog } from '../components/domains/CapitalizationDialog';
 import { PriceFromListingsDialog } from '../components/domains/PriceFromListingsDialog';
 import { listedPriceFor } from '../../shared/listed-prices';
 import { MarketListingDialog } from '../components/domains/MarketListingDialog';
@@ -1170,6 +1175,9 @@ export default function Domains() {
   const [preparingPages, setPreparingPages] = useState(false);
   // Asking price for one name (its cell or row menu) or the selection.
   const [listPriceFor, setListPriceFor] = useState<Domain[] | null>(null);
+  const [capitalizationFor, setCapitalizationFor] = useState<string | null>(
+    null,
+  );
   // One name's listing on one market (its cell in that market's column).
   const [listingFor, setListingFor] = useState<{
     domain: Domain;
@@ -1486,7 +1494,12 @@ export default function Domains() {
     () => ({
       ...NO_MARKETS_FILTER,
       markets: linked.markets ?? [],
-      states: linked.states ?? [],
+      // Listings opens on its listed names unless the link picks a Status.
+      states: linked.states?.length
+        ? linked.states
+        : linked.view === 'listings'
+          ? [...LISTINGS_STATES]
+          : [],
       comparisons: linked.comparisons ?? [],
     }),
   );
@@ -2100,6 +2113,28 @@ export default function Domains() {
     setSortDir(useDefault ? fallback.sortDir : 'asc');
   }, [shownColumnKeys, sortKey]);
 
+  // Listings shows the names for sale: the Markets filter's Active, on and
+  // visible so it can be changed (Not listed, Pending, …). Leaving clears
+  // it, so Owned is every name again. Driven by the URL's view, so the
+  // logo and the Domains tab (both plain links to /) leave it the same way,
+  // and market accounts loading after a ?view=listings link (which flips the
+  // shown view) keep the Status the link picked.
+  const urlView: DomainsView = archiveView
+    ? 'archive'
+    : params.get('view') === 'listings'
+      ? 'listings'
+      : 'owned';
+  const prevView = useRef(urlView);
+  useEffect(() => {
+    const from = prevView.current;
+    if (from === urlView) return;
+    prevView.current = urlView;
+    setMarketsFilter((f) => ({
+      ...f,
+      states: marketStatesForView(from, urlView, f.states),
+    }));
+  }, [urlView]);
+
   function setListView(next: DomainsView) {
     // The filters every view has stay: a folder's Owned names, then its
     // listings, then the ones you no longer hold. Those a view lacks go,
@@ -2564,6 +2599,7 @@ export default function Domains() {
               onAuthCode={() => setAuthCodeFor(d)}
               onRenew={() => setRenewFor(d)}
               onNotes={() => setNotesFor(key)}
+              onCapitalization={() => setCapitalizationFor(d.domainName)}
               onEditPurchase={() => setPurchaseFor(d)}
               onEditSale={() => setSaleFor(d)}
               onEditListPrice={() => setListPriceFor([d])}
@@ -2775,6 +2811,7 @@ export default function Domains() {
             rows={filtered}
             listings={marketListings}
             markets={marketsOn ? cardMarkets : []}
+            states={marketsFilter.states}
             listPrices={listPrices}
             traffic={marketTraffic.domains}
             expiresWithin={expiresWithin}
@@ -3010,6 +3047,7 @@ export default function Domains() {
         />
       )}
       <DataTable
+        key={view}
         className="mt-[13px] min-h-64"
         mobileRow={(d) => (
           <div className="space-y-3">
@@ -3211,6 +3249,12 @@ export default function Domains() {
         <ImportedDomainDialog
           domain={detailsFor}
           onClose={() => setDetailsFor(null)}
+        />
+      )}
+      {capitalizationFor && (
+        <CapitalizationDialog
+          domainName={capitalizationFor}
+          onClose={() => setCapitalizationFor(null)}
         />
       )}
       {listPriceFor && (

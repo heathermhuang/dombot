@@ -2247,6 +2247,7 @@ app.all('/w/:workspace/*', async (c) => {
       );
   }
   const sensitive = new Set([
+    'setDomainSpellings',
     'writeMarketListings',
     'pushMarketPrices',
     'deleteMarketListings',
@@ -2295,6 +2296,17 @@ app.all('/w/:workspace/*', async (c) => {
     'connectRegistrarAccount',
     'connectMarketAccount',
   ].includes(apiMethod);
+  // A capitalized import can also update an existing marketplace listing.
+  // Plain imports retain the ordinary onboarding flow.
+  if (apiMethod === 'importDomains' && c.req.method === 'POST') {
+    const body = await c.req.raw
+      .clone()
+      .json<{ args?: unknown }>()
+      .catch(() => null);
+    const rows = Array.isArray(body?.args) ? body.args[0] : null;
+    if (Array.isArray(rows) && rows.some((row) => row?.spelling))
+      sensitive.add(apiMethod);
+  }
   let publicProxyOptions = false;
   if (apiMethod === 'getProxySettings' && c.req.method === 'POST') {
     const body = (await c.req.raw

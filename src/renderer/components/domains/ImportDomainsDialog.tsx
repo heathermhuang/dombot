@@ -451,6 +451,7 @@ export function ImportDomainsDialog({ onClose }: { onClose: () => void }) {
           store.loadFolders(),
           store.loadPricing(),
           store.loadListPrices(),
+          store.loadDomainSpellings(),
         ]).catch(() => {});
       }
       setBusy(false);
@@ -488,7 +489,9 @@ export function ImportDomainsDialog({ onClose }: { onClose: () => void }) {
       : step === 'match'
         ? `${fileName ?? 'The file'} · ${(table?.rows.length ?? 0).toLocaleString('en-US')} rows. Check what each column holds.`
         : step === 'review'
-          ? 'Review what changes. Nothing is saved until you import.'
+          ? built?.rows.some((row) => row.spelling)
+            ? 'Importing capitalization also updates matching listings on Afternic and SellerHub. Your registrar records stay the same.'
+            : 'Review what changes. Nothing is saved until you import.'
           : 'Done.';
 
   // Matching and reviewing want the room; choosing stays compact.

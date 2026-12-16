@@ -48,6 +48,7 @@ const tools: Record<string, (typeof HOSTED_SCOPES)[number]> = {
   registrar_set_enabled: 'domains:write',
   domain_set_folder: 'domains:write',
   domain_note_set: 'domains:write',
+  domain_capitalization_set: 'domains:write',
   domain_asking_price_set: 'domains:write',
   domain_renewal_price_set: 'domains:write',
   domain_ownership_set: 'domains:write',
