@@ -874,7 +874,7 @@ describe('one-time empty portfolio reminder', () => {
         await page.goto(links[0]);
         await page
           .getByLabel('Domain name', { exact: true })
-          .fill('single-reminder.example');
+          .fill('Single-Reminder.example');
         expect(provision).not.toHaveBeenCalled();
         const one = page.waitForResponse(
           (res) =>
@@ -896,10 +896,13 @@ describe('one-time empty portfolio reminder', () => {
         await page.goto(links[1]);
         await page
           .locator('[data-import-text]')
-          .fill('Domain\nsecond-reminder.example');
+          .fill('Domain\nSecond-Reminder.example');
         await page.getByRole('button', { name: 'Review import' }).click();
         await page
           .getByText('1 domain ready to save.', { exact: false })
+          .waitFor();
+        await page
+          .getByText('Second-Reminder.example', { exact: true })
           .waitFor();
         const csv = page.waitForResponse(
           (res) =>
@@ -918,6 +921,13 @@ describe('one-time empty portfolio reminder', () => {
           await tenantDb
             .prepare(
               "SELECT count(*) AS n FROM docs WHERE ns='imported-domains'",
+            )
+            .first('n'),
+        ).toBe(2);
+        expect(
+          await tenantDb
+            .prepare(
+              "SELECT count(*) AS n FROM docs WHERE ns='domain-spellings'",
             )
             .first('n'),
         ).toBe(2);

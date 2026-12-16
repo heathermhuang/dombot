@@ -1,3 +1,9 @@
+import {
+  readTable,
+  guessSetup,
+  buildRows,
+  type ImportContext,
+} from '../shared/domain-import';
 import { expect, it } from 'vitest';
 import { validFirstImport } from './first-import';
 const submission = (rows: unknown[]) => ({
@@ -90,4 +96,26 @@ it('requires the real import API envelope and bounded rows', () => {
       ),
     ),
   ).toBe(false);
+});
+
+it('accepts the mixed-case rows produced by the first CSV review', () => {
+  const context = {
+    preferredCurrency: 'USD',
+    numberFormat: 'us',
+    registrars: [],
+    today: '2026-12-16',
+  } satisfies ImportContext;
+  const table = readTable('Domain\nWorking.io\n');
+  const { rows } = buildRows(table, guessSetup(table, context), context);
+  expect(rows[0]).toMatchObject({
+    domain: 'working.io',
+    spelling: 'Working.io',
+  });
+  expect(validFirstImport(submission(rows))).toBe(true);
+  expect(
+    validFirstImport(submission([{ ...rows[0], spelling: 'Other.io' }])),
+  ).toBe(false);
+  expect(validFirstImport(submission([{ ...rows[0], spelling: '' }]))).toBe(
+    false,
+  );
 });

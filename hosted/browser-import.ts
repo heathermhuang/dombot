@@ -9,6 +9,8 @@ import {
 import { FIELD_INFO, type ImportField } from '../src/shared/import-columns';
 import { RATE_CURRENCIES } from '../src/shared/currencies';
 import type { ImportRow } from '../src/shared/ipc';
+import { typedSpelling } from '../src/shared/domain-spelling';
+import { submitFirstImport } from './submit-first-import';
 import { assertDomainName } from '../src/shared/domain-name';
 
 const form = document.querySelector<HTMLFormElement>('[data-first-import]');
@@ -21,11 +23,9 @@ async function saveImport(
   rows: ImportRow[],
   importId: string,
 ) {
-  const response = await fetch(form.action, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ args: [rows, { importId }] }),
+  const response = await submitFirstImport(form.action, rows, importId, () => {
+    form.querySelector<HTMLElement>('[role=status]')!.textContent =
+      'Your portfolio is still being prepared. We’ll retry automatically.';
   });
   const result = await response.json();
   if (!response.ok || result.error)
@@ -56,7 +56,12 @@ function addOne(form: HTMLFormElement) {
     button.disabled = input.disabled = true;
     status.textContent = 'Saving your domain…';
     try {
-      await saveImport(form, [{ line: 1, domain }], importId);
+      const spelling = typedSpelling(domain, input.value);
+      await saveImport(
+        form,
+        [{ line: 1, domain, spelling: spelling ?? undefined }],
+        importId,
+      );
       const destination = form.dataset.continueMcp
         ? '/#/settings?tab=mcp'
         : '/#/?q=' + encodeURIComponent(domain);
@@ -198,7 +203,7 @@ function start(form: HTMLFormElement) {
         const tr = document.createElement('tr'),
           domain = document.createElement('td'),
           details = document.createElement('td');
-        domain.textContent = row.domain;
+        domain.textContent = row.spelling ?? row.domain;
         const values = [
           row.registration?.registrar &&
             `Registrar: ${row.registration.registrar}`,
