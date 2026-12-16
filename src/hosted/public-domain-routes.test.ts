@@ -978,6 +978,16 @@ describe('public agent catalog', () => {
       'User-agent: Cloudflare-AI-Search\nDisallow: /\nAllow: /help$',
     );
     expect(policy).toContain(`Sitemap: ${origin}/sitemap-help.xml`);
+    expect(policy).toContain(`Sitemap: ${origin}/sitemap.xml`);
+    const root = await get('/sitemap.xml');
+    expect(root.headers.get('Content-Type')).toContain('application/xml');
+    expect(root.headers.get('X-Robots-Tag')).toBeNull();
+    const xml = await root.text();
+    expect(xml).toContain(`<loc>${origin}/</loc>`);
+    expect(xml).not.toContain('/account');
+    const guide = await get('/llms.txt');
+    expect(guide.headers.get('Content-Type')).toContain('text/plain');
+    expect(await guide.text()).toContain(`${origin}/api/agent/openapi.json`);
   });
 
   it('discovers anonymous help retrieval and rolls back without hiding the catalog', async () => {

@@ -8,7 +8,12 @@ export const buyerHelpPath = '/help';
 export const buyerLookupPath = '/help/find-a-domain';
 export function buyerLookupTarget(value: string): string | null {
   const parsed = saleDomainSchema.safeParse(value);
-  if (!parsed.success || isPublicSiteAsset('/' + parsed.data)) return null;
+  if (
+    !parsed.success ||
+    parsed.data === 'llms.txt' ||
+    isPublicSiteAsset('/' + parsed.data)
+  )
+    return null;
   return '/' + encodeURIComponent(parsed.data);
 }
 export const buyerHelpSitemapPath = '/sitemap-help.xml';

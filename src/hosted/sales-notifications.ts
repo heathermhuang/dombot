@@ -16,6 +16,7 @@ import {
   reserveEmailBudgets,
   type EmailBudgetBucket,
 } from './email-campaign';
+import { onDemandSchemaReady } from './on-demand';
 import { createHash } from 'node:crypto';
 import { newReplyAddress, relayDisplayName } from './sales-relay-address';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
@@ -505,7 +506,11 @@ export async function drainSales(env: HostedEnv): Promise<void> {
     env.PLATFORM_ENABLED === 'true'
       ? (
           await env.CONTROL_DB.prepare(
-            'SELECT w.id FROM workspaces w JOIN users u ON u.workspace_id=w.id LEFT JOIN sales_dispatch_checkpoints c ON c.workspace_id=w.id WHERE w.enabled=1 AND COALESCE(c.next_check_at,0)<=?1 ORDER BY COALESCE(c.next_check_at,0),w.id LIMIT 50',
+            `SELECT w.id FROM workspaces w JOIN users u ON u.workspace_id=w.id
+             LEFT JOIN sales_dispatch_checkpoints c ON c.workspace_id=w.id
+             WHERE w.enabled=1 AND COALESCE(c.next_check_at,0)<=?1
+             ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''}
+             ORDER BY COALESCE(c.next_check_at,0),w.id LIMIT 50`,
           )
             .bind(Date.now())
             .all<{ id: string }>()
