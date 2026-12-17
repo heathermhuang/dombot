@@ -1,0 +1,785 @@
+diff --git a/src/client.ts b/src/client.ts
+index f8d9adc..1c26a71 100644
+--- a/src/client.ts
++++ b/src/client.ts
+@@ -13,6 +13,7 @@ import type {
+   RegisterDomainInput,
+   RequestOptions,
+   SetPrivacyOptions,
++  RenewalQuote,
+   TldPricing,
+   TransferDomainInput,
+ } from './types';
+@@ -87,6 +88,10 @@ export class RegistrarClient {
+     return this.provider.checkAvailability(domainNames.map(normalizeDomain), opts);
+   }
+ 
++  getRenewalQuote(domain: string, opts?: RequestOptions): Promise<RenewalQuote> {
++    return this.provider.getRenewalQuote(normalizeDomain(domain), opts);
++  }
++
+   getPricing(tldOrDomain: string, opts?: RequestOptions): Promise<TldPricing> {
+     return this.provider.getPricing(normalizeDomain(tldOrDomain), opts);
+   }
+diff --git a/src/errors.ts b/src/errors.ts
+index 84e28fd..ed75b23 100644
+--- a/src/errors.ts
++++ b/src/errors.ts
+@@ -43,6 +43,8 @@ export class RegistrarError extends Error {
+   public status: number;
+   // optional machine-readable code from the underlying registrar API
+   public providerCode?: string;
++  public requestId?: string;
++  public issue?: string;
+ 
+   constructor(message: string) {
+     super(message);
+diff --git a/src/features.ts b/src/features.ts
+index 27ed300..ac4358b 100644
+--- a/src/features.ts
++++ b/src/features.ts
+@@ -47,6 +47,7 @@ export const Feature = {
+   SetDnsRecords: 'setDnsRecords', // write DNS records
+ 
+   // --- extended (opt-in; declared per provider) ---
++  GetRenewalQuote: 'getRenewalQuote', // owned, one year, read-only
+   GetAuthCode: 'getAuthCode', // retrieve transfer auth/EPP code (transfer out)
+   GetTransferOut: 'getTransferOut', // read an outbound transfer another registrar requested
+   ApproveTransferOut: 'approveTransferOut', // release a pending outbound transfer now
+@@ -88,6 +89,7 @@ export const CORE_FEATURES = [
+ // Every feature that is not part of the core contract. A provider opts into any
+ // of these via its static `extendedFeatures`.
+ export const EXTENDED_FEATURES = [
++  Feature.GetRenewalQuote,
+   Feature.GetAuthCode,
+   Feature.GetTransferOut,
+   Feature.ApproveTransferOut,
+@@ -130,6 +132,7 @@ export const FEATURE_CALLS: Record<
+   listDomains: { intent: 'read', optsIndex: 0 },
+   getDomain: { intent: 'read', optsIndex: 1 },
+   checkAvailability: { intent: 'read', optsIndex: 1 },
++  getRenewalQuote: { intent: 'read', optsIndex: 1 },
+   getPricing: { intent: 'read', optsIndex: 1 },
+   registerDomain: { intent: 'write', optsIndex: 2 },
+   renewDomain: { intent: 'write', optsIndex: 2 },
+diff --git a/src/http.ts b/src/http.ts
+index bb8adb8..7d50f07 100644
+--- a/src/http.ts
++++ b/src/http.ts
+@@ -41,6 +41,10 @@ export const REST_SAFE_METHODS: readonly string[] = ['GET', 'HEAD'];
+ 
+ // options for a single request
+ export interface RequestConfig {
++  // Sensitive responses must not enter generic HTTP, network or parser diagnostics.
++  safeErrorDetails?: (
++    response: Response
++  ) => Promise<Pick<RegistrarError, 'providerCode' | 'issue' | 'requestId'>>;
+   method?: string;
+   // path appended to baseUrl, or an absolute URL
+   path: string;
+@@ -70,12 +74,13 @@ export class HttpClient {
+ 
+   // perform a request and parse a JSON response body
+   async request<T = unknown>(req: RequestConfig): Promise<T> {
+-    return this.withRetries(req, async () => {
+-      const text = await this.send(req);
++    return this.withRetries(req, async attemptReq => {
++      const text = await this.send(attemptReq);
+       if (text.length === 0) return undefined as T;
+       try {
+         return JSON.parse(text) as T;
+       } catch (error) {
++        if (req.safeErrorDetails) throw new ParsingError('Invalid JSON response');
+         throw new ParsingError(
+           `Failed to parse JSON response from '${stripUrl(this.buildUrl(req))}': ${errorMessage(error)}`
+         );
+@@ -85,7 +90,7 @@ export class HttpClient {
+ 
+   // perform a request and return the raw response body text (e.g. XML APIs)
+   async requestText(req: RequestConfig): Promise<string> {
+-    return this.withRetries(req, () => this.send(req));
++    return this.withRetries(req, attemptReq => this.send(attemptReq));
+   }
+ 
+   // Shared retry-with-backoff wrapper around a single-attempt operation.
+@@ -102,14 +107,22 @@ export class HttpClient {
+   // A write whose outcome is unknown may have been applied, so it is never
+   // re-sent: a second renewal charges twice, a second record-create leaves a
+   // duplicate. The caller re-reads the domain instead.
+-  protected async withRetries<T>(req: RequestConfig, attemptFn: () => Promise<T>): Promise<T> {
++  protected async withRetries<T>(
++    req: RequestConfig,
++    attemptFn: (attemptReq: RequestConfig) => Promise<T>
++  ): Promise<T> {
+     const retries = req.retries ?? this.config.options.retries;
+     const backoff = req.backoff ?? this.config.options.backoff;
+ 
++    // One timeout budget covers all attempts and backoff, rather than resetting
++    // a full 30-second deadline for each retry.
++    const deadline = Date.now() + (req.timeout ?? this.config.options.timeout);
+     let lastError: RegistrarError | undefined;
+     for (let attempt = 0; attempt <= retries; attempt++) {
+       try {
+-        return await attemptFn();
++        const remaining = deadline - Date.now();
++        if (remaining <= 0) throw new TimeoutError('Registrar request deadline exceeded');
++        return await attemptFn({ ...req, timeout: remaining });
+       } catch (error) {
+         lastError = toRegistrarError(error);
+ 
+@@ -133,6 +146,8 @@ export class HttpClient {
+           lastError instanceof RateLimitError && lastError.retryAfter != null
+             ? lastError.retryAfter * 1000
+             : backoffDelay(backoff, attempt);
++        // Never retry sooner than Retry-After, or extend the operation budget.
++        if (delay >= deadline - Date.now()) throw lastError;
+         await sleep(delay);
+       }
+     }
+@@ -214,12 +229,21 @@ export class HttpClient {
+           if (externalSignal?.aborted) throw new AbortError('Request was aborted');
+           throw new TimeoutError(`Request to '${shown}' timed out after ${timeout}ms`);
+         }
+-        throw new ConnectionError(`Failed to reach '${shown}': ${errorMessage(error)}`, {
+-          notSent: wasNotSent(error),
+-        });
++        throw new ConnectionError(
++          `Failed to reach '${shown}'${req.safeErrorDetails ? '' : ': ' + errorMessage(error)}`,
++          {
++            notSent: wasNotSent(error),
++          }
++        );
+       }
+ 
+       if (!response.ok) {
++        if (req.safeErrorDetails) {
++          const details = await req.safeErrorDetails(response);
++          const empty = new Response(null, { status: response.status, headers: response.headers });
++          const error = await this.toStatusError(empty, shown);
++          throw Object.assign(error, details, { status: response.status });
++        }
+         throw await this.toStatusError(response, shown);
+       }
+ 
+@@ -238,7 +262,7 @@ export class HttpClient {
+           throw new TimeoutError(`Response from '${shown}' timed out after ${timeout}ms`);
+         }
+         throw new ConnectionError(
+-          `Connection to '${shown}' was lost while reading the response: ${errorMessage(error)}`
++          `Connection to '${shown}' was lost while reading the response${req.safeErrorDetails ? '' : ': ' + errorMessage(error)}`
+         );
+       }
+     } finally {
+diff --git a/src/registrar.ts b/src/registrar.ts
+index 64c1fb6..119368b 100644
+--- a/src/registrar.ts
++++ b/src/registrar.ts
+@@ -24,6 +24,7 @@ import type {
+   RegistrarOptions,
+   RequestOptions,
+   SetPrivacyOptions,
++  RenewalQuote,
+   TldPricing,
+   TransferDomainInput,
+   TransferOut,
+@@ -230,6 +231,10 @@ export abstract class BaseRegistrar implements Registrar {
+     return this.notImplemented('checkAvailability');
+   }
+ 
++  getRenewalQuote(_domain: string, _opts?: RequestOptions): Promise<RenewalQuote> {
++    return this.notImplemented('getRenewalQuote');
++  }
++
+   getPricing(_tldOrDomain: string, _opts?: RequestOptions): Promise<TldPricing> {
+     return this.notImplemented('getPricing');
+   }
+diff --git a/src/registrars/cloudflare.ts b/src/registrars/cloudflare.ts
+index 82497ff..27f478a 100644
+--- a/src/registrars/cloudflare.ts
++++ b/src/registrars/cloudflare.ts
+@@ -595,7 +595,7 @@ export class CloudflareRegistrar extends BaseRegistrar {
+       const rules = settable.map(f => {
+         const fqdn = toFqdn(f.host || '@', zone.name);
+         return {
+-          expression: `http.host eq "${fqdn}"`,
++          expression: `http.host eq ${JSON.stringify(fqdn)}`,
+           description: `forward ${fqdn}`,
+           action: 'redirect',
+           action_parameters: {
+diff --git a/src/registrars/gandi.ts b/src/registrars/gandi.ts
+index 599f7a9..a2ae9ca 100644
+--- a/src/registrars/gandi.ts
++++ b/src/registrars/gandi.ts
+@@ -33,6 +33,37 @@ import { BaseRegistrar, selectBaseUrl } from '../registrar';
+ import { Feature, type RegistrarFeature } from '../features';
+ import type { RegistrarCredentials } from '../types';
+ 
++// Reject separators even after Unicode compatibility normalization. Encoded
++// separators must never depend on an upstream router's decoding behavior.
++function gandiPathSegment(value: string): string {
++  const normalized = value.normalize('NFKC');
++  if (!normalized || normalized === '.' || normalized === '..' || /[\\/?#%]/.test(normalized)) {
++    throw new Error('Invalid Gandi request path component');
++  }
++  return encodeURIComponent(value);
++}
++
++function gandiDomainPath(value: string): string {
++  gandiPathSegment(value);
++  let hostname: string;
++  try {
++    if (/[\s:@[\]]/.test(value)) throw new Error();
++    hostname = new URL('https://' + value).hostname.replace(/\.$/, '');
++  } catch {
++    throw new Error('Invalid Gandi domain path component');
++  }
++  const labels = hostname.split('.');
++  if (
++    hostname.length > 253 ||
++    labels.length < 2 ||
++    /^[0-9.]+$/.test(hostname) ||
++    !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
++  ) {
++    throw new Error('Invalid Gandi domain path component');
++  }
++  return encodeURIComponent(hostname);
++}
++
+ // A contact as returned under `GET /v5/domain/domains/{fqdn}/contacts` (and
+ // nested in the domain-detail `contacts` object). Gandi names fields `given`/
+ // `family`/`streetaddr`/`zip`; privacy is `data_obfuscated` on the detail
+@@ -278,7 +309,9 @@ export class GandiRegistrar extends BaseRegistrar {
+       status: statuses.join(','),
+       createdDate: d.dates?.created_at ?? d.dates?.registry_created_at,
+       expirationDate: d.dates?.registry_ends_at,
+-      renewalDate: d.dates?.updated_at,
++      // updated_at is the last modification, not a renewal deadline. Gandi
++      // supplies registry_ends_at for expiry; an actual next charge is unknown.
++      renewalDate: null,
+       autoRenew,
+       locked: statuses.some(s => /transferprohibited|locked/i.test(s)),
+       privacy:
+@@ -292,7 +325,7 @@ export class GandiRegistrar extends BaseRegistrar {
+   // `GET /v5/domain/domains/{fqdn}` and normalize through the shared toDomain.
+   override async getDomain(domainName: string, opts?: RequestOptions): Promise<Domain> {
+     const d = await this.http.request<GandiDomain>({
+-      path: `/domain/domains/${domainName}`,
++      path: `/domain/domains/${gandiDomainPath(domainName)}`,
+       ...opts,
+     });
+     return this.toDomain({ ...d, fqdn: d.fqdn ?? domainName });
+@@ -302,7 +335,7 @@ export class GandiRegistrar extends BaseRegistrar {
+   // JSON array of hostname strings.
+   override async getNameservers(domainName: string, opts?: RequestOptions): Promise<string[]> {
+     const res = await this.http.request<string[]>({
+-      path: `/domain/domains/${domainName}/nameservers`,
++      path: `/domain/domains/${gandiDomainPath(domainName)}/nameservers`,
+       ...opts,
+     });
+     return Array.isArray(res) ? res.map(String) : [];
+@@ -312,7 +345,7 @@ export class GandiRegistrar extends BaseRegistrar {
+   // owner/admin/tech/bill; `owner` is the registrant and `bill` the billing role.
+   override async getContacts(domainName: string, opts?: RequestOptions): Promise<ContactSet> {
+     const res = await this.http.request<GandiContacts>({
+-      path: `/domain/domains/${domainName}/contacts`,
++      path: `/domain/domains/${gandiDomainPath(domainName)}/contacts`,
+       ...opts,
+     });
+     return {
+@@ -332,7 +365,7 @@ export class GandiRegistrar extends BaseRegistrar {
+    */
+   override async getDnsRecords(domainName: string, opts?: RequestOptions): Promise<DnsRecord[]> {
+     const rrsets = await this.http.request<GandiRecord[]>({
+-      path: `/livedns/domains/${domainName}/records`,
++      path: `/livedns/domains/${gandiDomainPath(domainName)}/records`,
+       ...opts,
+     });
+     const records: DnsRecord[] = [];
+@@ -445,7 +478,11 @@ export class GandiRegistrar extends BaseRegistrar {
+     opts?: RequestOptions
+   ): Promise<OperationResult> {
+     return this.mutate(
+-      { method: 'POST', path: `/domain/domains/${domainName}/renew`, body: { duration: years } },
++      {
++        method: 'POST',
++        path: `/domain/domains/${gandiDomainPath(domainName)}/renew`,
++        body: { duration: years },
++      },
+       'Domain renewed successfully',
+       opts
+     );
+@@ -460,7 +497,11 @@ export class GandiRegistrar extends BaseRegistrar {
+       throw new Error('At least 1 nameserver is required');
+     }
+     return this.mutate(
+-      { method: 'PUT', path: `/domain/domains/${domainName}/nameservers`, body: { nameservers } },
++      {
++        method: 'PUT',
++        path: `/domain/domains/${gandiDomainPath(domainName)}/nameservers`,
++        body: { nameservers },
++      },
+       'Nameservers updated successfully',
+       opts
+     );
+@@ -483,7 +524,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     try {
+       await this.http.request({
+         method: 'POST',
+-        path: `/domain/domains/${domainName}/livedns`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}/livedns`,
+         ...opts,
+       });
+       return { success: true, message };
+@@ -504,7 +545,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     return this.mutate(
+       {
+         method: 'PATCH',
+-        path: `/domain/domains/${domainName}/status`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}/status`,
+         body: { clientTransferProhibited: true },
+       },
+       'Domain locked successfully',
+@@ -516,7 +557,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     return this.mutate(
+       {
+         method: 'PATCH',
+-        path: `/domain/domains/${domainName}/status`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}/status`,
+         body: { clientTransferProhibited: false },
+       },
+       'Domain unlocked successfully',
+@@ -530,7 +571,7 @@ export class GandiRegistrar extends BaseRegistrar {
+   // domain-details endpoint (present for domains the account manages).
+   override async getAuthCode(domainName: string, opts?: RequestOptions): Promise<string> {
+     const d = await this.http.request<{ authinfo?: string }>({
+-      path: `/domain/domains/${domainName}`,
++      path: `/domain/domains/${gandiDomainPath(domainName)}`,
+       ...opts,
+     });
+     return d.authinfo ?? '';
+@@ -549,7 +590,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     opts?: RequestOptions
+   ): Promise<TransferOut | null> {
+     const d = await this.http.request<GandiDomain>({
+-      path: `/domain/domains/${domainName}`,
++      path: `/domain/domains/${gandiDomainPath(domainName)}`,
+       ...opts,
+     });
+     return pendingTransferOut(d);
+@@ -585,7 +626,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     let d: GandiDomain;
+     try {
+       d = await this.http.request<GandiDomain>({
+-        path: `/domain/domains/${domainName}`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}`,
+         ...opts,
+       });
+     } catch (error) {
+@@ -597,7 +638,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     return this.mutate(
+       {
+         method: 'POST',
+-        path: `/domain/domains/${domainName}/transferout`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}/transferout`,
+         body: { accept, authinfo: d.authinfo ?? '' },
+       },
+       `Transfer of ${domainName} ${accept ? 'approved' : 'rejected'}`,
+@@ -612,7 +653,7 @@ export class GandiRegistrar extends BaseRegistrar {
+    */
+   override async getDnssec(domainName: string, opts?: RequestOptions): Promise<DnssecStatus> {
+     const keys = await this.http.request<GandiKey[]>({
+-      path: `/livedns/domains/${domainName}/keys`,
++      path: `/livedns/domains/${gandiDomainPath(domainName)}/keys`,
+       ...opts,
+     });
+     const active = (keys ?? []).filter(k => !k.deleted);
+@@ -630,14 +671,14 @@ export class GandiRegistrar extends BaseRegistrar {
+   ): Promise<OperationResult> {
+     try {
+       const keys = await this.http.request<GandiKey[]>({
+-        path: `/livedns/domains/${domainName}/keys`,
++        path: `/livedns/domains/${gandiDomainPath(domainName)}/keys`,
+         ...opts,
+       });
+       for (const k of keys ?? []) {
+         if (k.deleted || !k.id) continue;
+         await this.http.request({
+           method: 'DELETE',
+-          path: `/livedns/domains/${domainName}/keys/${encodeURIComponent(k.id)}`,
++          path: `/livedns/domains/${gandiDomainPath(domainName)}/keys/${encodeURIComponent(k.id)}`,
+           ...opts,
+         });
+       }
+@@ -657,7 +698,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     opts?: RequestOptions
+   ): Promise<EmailForward[]> {
+     const forwards = await this.http.request<GandiForward[]>({
+-      path: `/email/forwards/${domainName}`,
++      path: `/email/forwards/${gandiDomainPath(domainName)}`,
+       ...opts,
+     });
+     const out: EmailForward[] = [];
+@@ -687,7 +728,7 @@ export class GandiRegistrar extends BaseRegistrar {
+         desired.set(f.alias, list);
+       }
+       const current = await this.http.request<GandiForward[]>({
+-        path: `/email/forwards/${domainName}`,
++        path: `/email/forwards/${gandiDomainPath(domainName)}`,
+         ...opts,
+       });
+       const currentSources = new Set(
+@@ -698,7 +739,7 @@ export class GandiRegistrar extends BaseRegistrar {
+         if (!desired.has(source)) {
+           await this.http.request({
+             method: 'DELETE',
+-            path: `/email/forwards/${domainName}/${encodeURIComponent(source)}`,
++            path: `/email/forwards/${gandiDomainPath(domainName)}/${gandiPathSegment(source)}`,
+             ...opts,
+           });
+         }
+@@ -707,14 +748,14 @@ export class GandiRegistrar extends BaseRegistrar {
+         if (currentSources.has(source)) {
+           await this.http.request({
+             method: 'PUT',
+-            path: `/email/forwards/${domainName}/${encodeURIComponent(source)}`,
++            path: `/email/forwards/${gandiDomainPath(domainName)}/${gandiPathSegment(source)}`,
+             body: { destinations },
+             ...opts,
+           });
+         } else {
+           await this.http.request({
+             method: 'POST',
+-            path: `/email/forwards/${domainName}`,
++            path: `/email/forwards/${gandiDomainPath(domainName)}`,
+             body: { source, destinations },
+             ...opts,
+           });
+@@ -790,7 +831,7 @@ export class GandiRegistrar extends BaseRegistrar {
+ 
+       const writes: { label: string; run: () => Promise<unknown> }[] = [];
+       const webredirPath = (host: string): string =>
+-        `/domain/domains/${domainName}/webredirs/${gandiHostToFqdn(host, domainName)}`;
++        `/domain/domains/${gandiDomainPath(domainName)}/webredirs/${gandiPathSegment(gandiHostToFqdn(host, domainName))}`;
+       for (const [host, f] of desired) {
+         const existing = current.get(host);
+         if (!existing) {
+@@ -799,7 +840,7 @@ export class GandiRegistrar extends BaseRegistrar {
+             run: () =>
+               this.http.request({
+                 method: 'POST',
+-                path: `/domain/domains/${domainName}/webredirs`,
++                path: `/domain/domains/${gandiDomainPath(domainName)}/webredirs`,
+                 body: {
+                   host: gandiHostToFqdn(host, domainName),
+                   type: GANDI_FORWARD_TYPE[f.type],
+@@ -862,7 +903,7 @@ export class GandiRegistrar extends BaseRegistrar {
+ 
+   private async listWebredirs(domainName: string, opts?: RequestOptions): Promise<GandiWebredir[]> {
+     const redirs = await this.http.request<GandiWebredir[]>({
+-      path: `/domain/domains/${domainName}/webredirs`,
++      path: `/domain/domains/${gandiDomainPath(domainName)}/webredirs`,
+       ...opts,
+     });
+     return redirs ?? [];
+@@ -876,7 +917,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     try {
+       await this.http.request({
+         method: 'PATCH',
+-        path: `/domain/domains/${domainName}/autorenew`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}/autorenew`,
+         body: { enabled },
+         ...opts,
+       });
+@@ -913,7 +954,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     return this.mutate(
+       {
+         method: 'PATCH',
+-        path: `/domain/domains/${domainName}/contacts`,
++        path: `/domain/domains/${gandiDomainPath(domainName)}/contacts`,
+         body: { owner: { data_obfuscated: enabled } },
+       },
+       `WHOIS privacy ${enabled ? 'enabled' : 'disabled'} successfully`,
+@@ -935,7 +976,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     return this.mutate(
+       {
+         method: 'PUT',
+-        path: `/livedns/domains/${domainName}/records`,
++        path: `/livedns/domains/${gandiDomainPath(domainName)}/records`,
+         body: { items: toGandiRrsets(records) },
+       },
+       'DNS records updated successfully',
+@@ -962,7 +1003,7 @@ export class GandiRegistrar extends BaseRegistrar {
+       throw new Error(`${this.name}: updateContacts requires at least one contact role`);
+     }
+     return this.mutate(
+-      { method: 'PATCH', path: `/domain/domains/${domainName}/contacts`, body },
++      { method: 'PATCH', path: `/domain/domains/${gandiDomainPath(domainName)}/contacts`, body },
+       'Contacts updated successfully',
+       opts
+     );
+@@ -1023,7 +1064,7 @@ export class GandiRegistrar extends BaseRegistrar {
+     };
+     if (input.years != null) body.duration = input.years;
+     return this.mutate(
+-      { method: 'POST', path: `/domain/transferin/${domainName}`, body },
++      { method: 'POST', path: `/domain/transferin/${gandiDomainPath(domainName)}`, body },
+       `Domain ${domainName} transfer requested successfully`,
+       opts
+     );
+diff --git a/src/registrars/godaddy.ts b/src/registrars/godaddy.ts
+index 7ff5382..23de764 100644
+--- a/src/registrars/godaddy.ts
++++ b/src/registrars/godaddy.ts
+@@ -15,6 +15,7 @@ import type {
+   RegistrarOptions,
+   RequestOptions,
+   SetPrivacyOptions,
++  RenewalQuote,
+   TldPricing,
+   TransferDomainInput,
+   TransferOut,
+@@ -23,6 +24,7 @@ import type {
+ import { REST_SAFE_METHODS } from '../http';
+ import { createDomain, filterDomains, parseDate, settableForwards } from '../utils';
+ import {
++  ParsingError,
+   ConfigurationError,
+   ConsentRequiredError,
+   NotFoundError,
+@@ -331,6 +333,7 @@ export class GoDaddyRegistrar extends BaseRegistrar {
+   // endpoint (DS records go through the generic DNS API), and there's no
+   // glue-record, email, or push-webhook API.
+   static readonly extendedFeatures: readonly RegistrarFeature[] = [
++    Feature.GetRenewalQuote,
+     Feature.GetAuthCode,
+     Feature.GetDomainForwarding,
+     Feature.SetDomainForwarding,
+@@ -487,6 +490,33 @@ export class GoDaddyRegistrar extends BaseRegistrar {
+     return domain.nameservers;
+   }
+ 
++  /** Production PAT only. This request never executes the renewal. */
++  override async getRenewalQuote(domain: string, opts?: RequestOptions): Promise<RenewalQuote> {
++    if (!this.useV3)
++      throw new NotImplementedError('GoDaddy renewal quotes require a production PAT');
++    const ascii = quoteDomain(domain);
++    const result = await this.http.request<{ domain?: string; period?: number; price?: GdV3Money }>(
++      {
++        ...opts,
++        method: 'POST',
++        path: '/v3/domains/renewal-quotes',
++        body: { domain: ascii, period: 1 },
++        safeErrorDetails: quoteErrorDetails,
++      }
++    );
++    if (
++      typeof result?.domain !== 'string' ||
++      result.domain.toLowerCase() !== ascii ||
++      result.period !== 1
++    ) {
++      throw new ParsingError('Unexpected GoDaddy renewal domain or term');
++    }
++    const renewal = moneyToMajor(result.price);
++    if (renewal == null || !result.price?.currencyCode)
++      throw new ParsingError('Missing GoDaddy renewal price');
++    return { domain: ascii, period: 1, renewal, currency: result.price.currencyCode };
++  }
++
+   override async checkAvailability(
+     domainNames: string[],
+     opts?: RequestOptions
+@@ -534,8 +564,7 @@ export class GoDaddyRegistrar extends BaseRegistrar {
+    * returned inline with an availability check. So `getPricing` requires a full
+    * domain (e.g. "example.com"), checks its availability, and reports the
+    * registration price. A bare TLD throws, since GoDaddy can't price a TLD
+-   * without a specific name. Only `registration` is known here (GoDaddy's
+-   * availability response carries no separate renewal/transfer price).
++   * without a specific name. v3 may also include an annual renewal estimate.
+    */
+   override async getPricing(tldOrDomain: string, opts?: RequestOptions): Promise<TldPricing> {
+     if (!tldOrDomain.includes('.')) {
+@@ -553,10 +582,18 @@ export class GoDaddyRegistrar extends BaseRegistrar {
+         body: { domains: [tldOrDomain] },
+         ...opts,
+       });
+-      const term = pickTerm(res.items?.[0]?.prices);
++      const term = res.items?.[0]?.prices?.find(p => p.period === 1);
++      const currency = term?.price?.currencyCode ?? term?.renewalPrice?.currencyCode;
++      if (
++        !currency ||
++        (term?.price && term.renewalPrice && term.renewalPrice.currencyCode !== currency)
++      ) {
++        throw new ParsingError('Missing or conflicting GoDaddy annual pricing currency');
++      }
+       return {
+         tld,
+-        currency: term?.price?.currencyCode ?? 'USD',
++        currency,
++        ...(isPremiumInventory(res.items?.[0]?.inventory) ? { premium: true } : {}),
+         registration: moneyToMajor(term?.price),
+         renewal: moneyToMajor(term?.renewalPrice),
+       };
+@@ -1481,6 +1518,46 @@ function fqdnToHost(fqdn: string, domain: string): string {
+   return fqdn.endsWith(suffix) ? fqdn.slice(0, -suffix.length) : fqdn;
+ }
+ 
++function quoteDomain(input: string): string {
++  const name = input.trim().replace(/\.$/, '');
++  if (/^[\p{L}\p{M}\p{N}.-]+$/u.test(name)) {
++    try {
++      const ascii = new URL('https://' + name).hostname;
++      if (
++        ascii.length <= 253 &&
++        ascii.includes('.') &&
++        !/\.\d+$/.test(ascii) &&
++        ascii.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
++      )
++        return ascii;
++    } catch {
++      /* no raw URL in errors */
++    }
++  }
++  throw new ConfigurationError('Invalid domain for GoDaddy renewal quote');
++}
++
++async function quoteErrorDetails(response: Response) {
++  const id = response.headers.get('x-request-id');
++  const requestId = id && /^[a-z0-9-]{1,64}$/i.test(id) ? id : undefined;
++  const code = (v: unknown) =>
++    typeof v === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(v) ? v : undefined;
++  try {
++    const data = (await response.json()) as {
++      code?: string;
++      issue?: string;
++      fields?: { issue?: string }[];
++    };
++    return {
++      requestId,
++      providerCode: code(data.code),
++      issue: code(data.fields?.[0]?.issue ?? data.issue),
++    };
++  } catch {
++    return { requestId };
++  }
++}
++
+ // --- v3 helpers ------------------------------------------------------------
+ 
+ // Pick the pricing term to report — prefer the 1-year term, else the first.
+@@ -1497,12 +1574,28 @@ function isPremiumInventory(inventory?: string): boolean | undefined {
+   return /PREMIUM/i.test(inventory);
+ }
+ 
+-// Convert v3 "Simple Money" (integer minor units) to major units. Assumes
+-// 2-decimal currencies (USD/EUR/…); zero-decimal currencies like JPY would need
+-// currency-aware scaling, but GoDaddy prices in USD by default.
++// Intl.NumberFormat accepts arbitrary three-letter codes and defaults unknown
++// codes to two decimals. Require a known currency before asking for its scale.
++const currencies = new Set(Intl.supportedValuesOf('currency'));
++
+ function moneyToMajor(m?: GdV3Money): number | undefined {
+-  if (!m || m.value == null) return undefined;
+-  return m.value / 100;
++  if (m == null) return undefined;
++  const { currencyCode, value } = m;
++  if (
++    !currencyCode ||
++    !currencies.has(currencyCode) ||
++    value == null ||
++    !Number.isSafeInteger(value) ||
++    value < 0
++  ) {
++    throw new ParsingError('Invalid GoDaddy money');
++  }
++  const digits = new Intl.NumberFormat('en', {
++    style: 'currency',
++    currency: currencyCode,
++  }).resolvedOptions().maximumFractionDigits;
++  if (digits == null) throw new ParsingError('Unknown GoDaddy currency scale');
++  return value / 10 ** digits;
+ }
+ 
+ // map a v3 DNS record to the normalized DnsRecord shape
+diff --git a/src/registrars/porkbun.ts b/src/registrars/porkbun.ts
+index a2a5d98..c50ad42 100644
+--- a/src/registrars/porkbun.ts
++++ b/src/registrars/porkbun.ts
+@@ -114,6 +114,14 @@ const PB_TYPE_TO_FORWARD: Record<string, DomainForwardType> = {
+   masked: 'masked', // read-only; setDomainForwarding rejects it
+ };
+ 
++// Porkbun's unzoned SQL-style API dates are UTC, not the caller machine's zone.
++// Explicitly zoned/ISO values are retained and parsed normally by createDomain.
++function porkbunDate(value: string | undefined): string | undefined {
++  return value && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value)
++    ? value.replace(' ', 'T') + 'Z'
++    : value;
++}
++
+ // Porkbun's contact shape: phone is split into a national number plus a numeric
+ // country code, distinct from the library's single international `phone`.
+ interface PbContact {
+@@ -288,9 +296,9 @@ export class PorkbunRegistrar extends BaseRegistrar {
+             domainName: d.domain,
+             registrar: this.name,
+             status: d.status ?? 'ok',
+-            createdDate: d.createDate,
+-            expirationDate: d.expireDate,
+-            renewalDate: d.expireDate,
++            createdDate: porkbunDate(d.createDate),
++            expirationDate: porkbunDate(d.expireDate),
++            renewalDate: porkbunDate(d.expireDate),
+             autoRenew: isYes(d.autoRenew),
+             locked: isYes(d.securityLock),
+             privacy: isYes(d.whoisPrivacy),
+diff --git a/src/types.ts b/src/types.ts
+index 872d1e2..52adb64 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -225,6 +225,8 @@ export interface DomainAvailability {
+ // Pricing for a TLD (or a specific domain), in major currency units. Fields are
+ // optional because not every registrar exposes all three price points.
+ export interface TldPricing {
++  // A premium availability price applies only to the requested name.
++  premium?: boolean;
+   // the TLD the prices apply to, without a leading dot, e.g. "com"
+   tld: string;
+   // ISO 4217 currency code, e.g. "USD"
+@@ -428,6 +430,8 @@ export interface Registrar {
+ 
+   // look up pricing for a TLD (or a specific domain)
+   getPricing(tldOrDomain: string, opts?: RequestOptions): Promise<TldPricing>;
++  /** Read a one-year quote for a domain held by this account. */
++  getRenewalQuote(domain: string, opts?: RequestOptions): Promise<RenewalQuote>;
+ 
+   // register a new domain
+   registerDomain(
+@@ -570,3 +574,11 @@ export interface RegistrarConstructor {
+   // the full capability set: the core contract plus `extendedFeatures`
+   readonly features: readonly RegistrarFeature[];
+ }
++
++/** One year in major currency units. No execution token is exposed. */
++export interface RenewalQuote {
++  domain: string;
++  period: 1;
++  renewal: number;
++  currency: string;
++}
+diff --git a/src/utils.ts b/src/utils.ts
+index 6fbcd22..78f7188 100644
+--- a/src/utils.ts
++++ b/src/utils.ts
+@@ -78,9 +78,10 @@ export function normalizeDomain(domain: string): string {
+   return domain.trim().toLowerCase().replace(/\.$/, '');
+ }
+ 
+-// exponential backoff delay: backoff * 2^attempt
++// Equal jitter spreads retries over the upper half of the exponential window.
+ export function backoffDelay(backoff: number, attempt: number): number {
+-  return backoff * Math.pow(2, attempt);
++  const ceiling = backoff * Math.pow(2, attempt);
++  return Math.floor(ceiling / 2 + (Math.random() * ceiling) / 2);
+ }
+ 
+ // parse a variety of date representations into a Date (or null)

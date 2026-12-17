@@ -98,6 +98,7 @@ const clientMethods = {
   getDomain: vi.fn(),
   getNameservers: vi.fn(),
   getPricing: vi.fn(),
+  getRenewalQuote: vi.fn(),
   checkAvailability: vi.fn(),
 };
 const listPortfolio = vi.fn();
@@ -179,6 +180,7 @@ const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
   prepareRegistrarPriceRemoval: () => [],
   usesPerNameQuote: () => false,
+  supportsOwnedRenewalQuote: () => true,
   prepareTldRate: (...a: unknown[]) => ({
     write: async () => {
       setTldRate(...a);
@@ -212,6 +214,7 @@ import {
   getDomainDetail,
   getMergedPortfolio,
   getPortfolio,
+  getRegistrarRenewalQuote,
   getRenewalPriceLive,
   registerDomainCached,
   renewDomainCached,
@@ -829,6 +832,66 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
     storedCredentials.godaddy = { apiToken: 'pat' };
   });
 
+  it('checks a held IDN even without flags and refuses deleted or absent names', async () => {
+    const domainName = 'xn--bcher-kva.io';
+    seedSlice('godaddy', [
+      gd(domainName),
+      { ...gd('deleted.io'), deleted: true },
+    ]);
+    const target = {
+      registrar: 'godaddy' as const,
+      accountId: 'godaddy',
+      domainName: 'bücher.io',
+    };
+    clientMethods.getRenewalQuote
+      .mockResolvedValueOnce({
+        domain: domainName,
+        period: 1,
+        renewal: 1159,
+        currency: 'JPY',
+      })
+      .mockRejectedValueOnce({ status: 422 });
+    expect(await getRegistrarRenewalQuote(target)).toMatchObject({
+      renewal: 1159,
+      currency: 'JPY',
+    });
+    expect(await getRegistrarRenewalQuote(target)).toBeNull();
+    for (const name of ['deleted.io', 'absent.io']) {
+      await expect(
+        getRegistrarRenewalQuote({ ...target, domainName: name }),
+      ).rejects.toThrow();
+    }
+    expect(clientMethods.getRenewalQuote).toHaveBeenCalledTimes(2);
+    expect(clientMethods.getRenewalQuote).toHaveBeenCalledWith(domainName, {
+      retries: 0,
+      timeout: 15000,
+    });
+    expect(clientMethods.getPricing).not.toHaveBeenCalled();
+    expect(store.detail).toEqual({});
+  });
+  it.each([401, 403, 429])(
+    'stops queued premium reads on %s',
+    async (status) => {
+      const domains = Array.from({ length: 12 }, (_, i) =>
+        gd('sample' + i + '.io'),
+      );
+      listPortfolio.mockResolvedValue({ domains, errors: [] });
+      clientMethods.checkAvailability.mockResolvedValue(
+        domains.map(({ domainName }) => ({ domainName, premium: true })),
+      );
+      clientMethods.getRenewalQuote.mockRejectedValue({ status });
+      await getPortfolio(true);
+      expect(clientMethods.getRenewalQuote.mock.calls.length).toBeGreaterThan(
+        0,
+      );
+      expect(
+        clientMethods.getRenewalQuote.mock.calls.length,
+      ).toBeLessThanOrEqual(4);
+      expect(clientMethods.getPricing).not.toHaveBeenCalled();
+      expect(setTldRate).not.toHaveBeenCalled();
+    },
+  );
+
   it('prices each TLD off a dummy name and quotes premiums per name', async () => {
     listPortfolio.mockResolvedValue({
       domains: [gd('404cosgrove.com'), gd('cheap.io'), gd('fancy.io')],
@@ -842,14 +905,23 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
       // A name you already own comes back with no prices at all — quoting one
       // is what left every .com on the bundled list rate.
       if (name === '404cosgrove.com') return { tld: 'com', currency: 'USD' };
-      if (name === 'fancy.io')
-        return { tld: 'io', currency: 'USD', renewal: 199 };
+      if (name === 'fancy.io') throw new Error('Expected an owned quote');
       return name.endsWith('.com')
         ? { tld: 'com', currency: 'USD', registration: 11.99, renewal: 8.99 }
         : { tld: 'io', currency: 'USD', registration: 44, renewal: 44 };
     });
 
+    clientMethods.getRenewalQuote.mockResolvedValueOnce({
+      domain: 'fancy.io',
+      period: 1,
+      renewal: 199,
+      currency: 'JPY',
+    });
     await getPortfolio(true);
+    expect(clientMethods.getRenewalQuote).toHaveBeenCalledExactlyOnceWith(
+      'fancy.io',
+      { retries: 0, timeout: 15000 },
+    );
 
     expect(setTldRate.mock.calls).toEqual([
       ['godaddy', 'com', 8.99, 'godaddy'],
@@ -859,7 +931,7 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
     expect(quotedNames()).not.toContain('404cosgrove.com');
     expect(quotedNames().filter((n) => n.endsWith('.com'))).toHaveLength(1);
     expect(store.detail['godaddy:fancy.io'].data).toMatchObject({
-      renewalQuote: { renewal: 199, currency: 'USD' },
+      renewalQuote: { renewal: 199, currency: 'JPY' },
     });
     // Standard names ride the TLD rate; nothing per-name is stored for them.
     expect(store.detail['godaddy:cheap.io']).toBeUndefined();
@@ -918,13 +990,12 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
       { domainName: 'cheap.io', available: false, premium: false },
       { domainName: 'fancy.io', available: false, premium: true },
     ]);
-    clientMethods.getPricing.mockImplementation(async (name: string) =>
-      // The known gap: an owned premium name reports no prices, so it has to
-      // ride the TLD rate rather than pin an empty entry over it.
-      name === 'fancy.io'
-        ? { tld: 'io', currency: 'USD' }
-        : { tld: 'io', currency: 'USD', renewal: 44 },
-    );
+    clientMethods.getRenewalQuote.mockRejectedValueOnce({ status: 422 });
+    clientMethods.getPricing.mockResolvedValue({
+      tld: 'io',
+      currency: 'USD',
+      renewal: 44,
+    });
 
     await getPortfolio(true);
 
@@ -937,7 +1008,7 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
       domains: [gd('cheap.io'), gd('fancy.io')],
       errors: [],
     });
-    clientMethods.checkAvailability.mockRejectedValue(new Error('429'));
+    clientMethods.checkAvailability.mockRejectedValue(new Error('offline'));
     clientMethods.getPricing.mockResolvedValue({
       tld: 'io',
       currency: 'USD',
