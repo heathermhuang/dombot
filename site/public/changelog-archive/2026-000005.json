@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-331",
+      "date": "2026-12-17",
+      "layer": "saas",
+      "title": "Read owned GoDaddy renewal quotes and isolate extension estimates",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #331 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #331",
+          "url": "https://github.com/heathermhuang/dombot/pull/331"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-4637e49fd4e08c3cf8e3b33b03adc9864b731d6e-101",
       "date": "2026-12-16",
       "layer": "saas",
