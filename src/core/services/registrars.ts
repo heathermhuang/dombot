@@ -1570,6 +1570,42 @@ async function fetchRenewalQuote(
   }
 }
 
+function stopGoDaddyReads(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === 'object' &&
+    'status' in error &&
+    (error.status === 401 || error.status === 403 || error.status === 429)
+  );
+}
+
+async function readGoDaddyQuote(
+  client: RegistrarClient,
+  domain: string,
+  onStop?: () => void,
+): Promise<RenewalQuote | null> {
+  try {
+    const ascii = toAscii(domain);
+    const result = await client.getRenewalQuote(ascii, {
+      retries: 0,
+      timeout: 15_000,
+    });
+    if (
+      result?.domain !== ascii ||
+      result.period !== 1 ||
+      !Number.isFinite(result.renewal) ||
+      result.renewal < 0 ||
+      result.renewal > 1e12 ||
+      !currencyInfo(result.currency)
+    )
+      return null;
+    return { renewal: result.renewal, currency: result.currency };
+  } catch (error) {
+    if (stopGoDaddyReads(error)) onStop?.();
+    return null;
+  }
+}
+
 /**
  * The account's own renewal rate for one TLD, from GoDaddy's v3 availability
  * price. Quotes a random unregistered name rather than an owned one: a taken
@@ -1579,21 +1615,23 @@ async function fetchRenewalQuote(
  */
 async function fetchGodaddyTldRenewal(
   tld: string,
-  ownedSample: string,
+  ownedSample: string | undefined,
   accountId: string,
   publication: RegistrarObservation,
 ): Promise<number | null> {
   const names = [dummyNameForTld(tld), dummyNameForTld(tld), ownedSample];
   for (const domain of names) {
     if (!(await publication.isCurrent())) return null;
+    if (!domain) continue;
     try {
       const pricing = await getRegistrarClient('godaddy', accountId).getPricing(
         domain,
+        { retries: 0 },
       );
       const renewal = renewalFromGodaddyPricing(pricing);
       if (renewal != null) return renewal;
     } catch (err) {
-      console.warn(`[pricing] GoDaddy getPricing(${domain}) failed`, err);
+      if (stopGoDaddyReads(err)) throw err;
     }
   }
   return null;
@@ -1656,11 +1694,8 @@ type RegistrarObservation = ReturnType<typeof registrarObservation>;
  * authenticated user and reads premium renewals off its availability check
  * (see syncNamecheapRenewalQuotes).
  *
- * Known gap: a premium name we *own* is quoted by its real name, and GoDaddy
- * often returns no prices for a registered name — so that quote can come back
- * empty and the name falls back to its TLD rate, understating it. Quoting a
- * dummy instead is not an option there; a premium price belongs to the
- * specific name.
+ * Missing flags leave an estimate. Individual checks use the owned endpoint
+ * even when availability could not identify a premium name.
  */
 async function syncRenewalQuotes(
   name: RegistrarName,
@@ -1705,12 +1740,13 @@ async function syncGoDaddyRenewalQuotes(
   accountId: string,
   publication: RegistrarObservation,
 ): Promise<void> {
+  domains = domains.filter((row) => !row.deleted);
   if (domains.length === 0) return;
 
+  const client = getRegistrarClient('godaddy', accountId);
   const premiumByDomain = new Map<string, boolean | undefined>();
   const needFlags = new Set(tldsNeedingPremiumFlags(domains));
   if (needFlags.size > 0) {
-    const client = getRegistrarClient('godaddy', accountId);
     const names = domains
       .filter((d) => needFlags.has(tldOf(d.domainName)))
       .map((d) => d.domainName);
@@ -1718,11 +1754,12 @@ async function syncGoDaddyRenewalQuotes(
       if (!(await publication.isCurrent())) return;
       const chunk = names.slice(i, i + AVAILABILITY_BATCH);
       try {
-        const results = await client.checkAvailability(chunk);
+        const results = await client.checkAvailability(chunk, { retries: 0 });
         for (const r of results) {
           premiumByDomain.set(r.domainName.toLowerCase(), r.premium);
         }
-      } catch {
+      } catch (error) {
+        if (stopGoDaddyReads(error)) return;
         // Flags stay unknown — we fall back to one TLD sample.
       }
     }
@@ -1731,12 +1768,21 @@ async function syncGoDaddyRenewalQuotes(
   const plan = planGoDaddyRenewalFetches(domains, premiumByDomain);
   for (const sample of plan.tldSamples) {
     if (!publication.active()) return;
-    const renewal = await fetchGodaddyTldRenewal(
-      sample.tld,
-      sample.domain,
-      accountId,
-      publication,
-    );
+    let renewal;
+    try {
+      renewal = await fetchGodaddyTldRenewal(
+        sample.tld,
+        !needFlags.has(sample.tld) ||
+          premiumByDomain.get(sample.domain.toLowerCase()) === false
+          ? sample.domain
+          : undefined,
+        accountId,
+        publication,
+      );
+    } catch (error) {
+      if (stopGoDaddyReads(error)) return;
+      throw error;
+    }
     if (!publication.active()) return;
     if (renewal != null) {
       await publication.write(() =>
@@ -1751,11 +1797,15 @@ async function syncGoDaddyRenewalQuotes(
 
   const CONCURRENCY = 4;
   let next = 0;
+  let stopped = false;
   const worker = async (): Promise<void> => {
-    while (publication.active() && next < plan.premiums.length) {
+    while (!stopped && publication.active() && next < plan.premiums.length) {
       const domain = plan.premiums[next++];
       if (!(await publication.isCurrent())) return;
-      const quote = await fetchRenewalQuote('godaddy', domain, accountId);
+      if (stopped) return;
+      const quote = await readGoDaddyQuote(client, domain, () => {
+        stopped = true;
+      });
       // A priceless quote is no better than nothing: storing it would only
       // pin an empty entry over the TLD rate on the next read.
       if (quote?.renewal != null)
@@ -2279,7 +2329,9 @@ export function getPortfolioPricing(): Record<string, RenewalPricing> {
       )?.data.lastSyncedAt,
     );
     out[key] =
-      (info.source === 'tld' || info.source === 'base') &&
+      (registrar === 'godaddy' ||
+        info.source === 'tld' ||
+        info.source === 'base') &&
       d.source === 'registrar' &&
       d.accountId &&
       !d.deleted &&
@@ -2321,7 +2373,9 @@ async function readDirectRenewalQuote(
     kind === 'held-name' ? { retries: 0, timeout: 15_000 } : undefined;
   let quote: RenewalQuote | null;
   try {
-    if (exactPremium) {
+    if (registrar === 'godaddy') {
+      quote = await readGoDaddyQuote(client, domain);
+    } else if (exactPremium) {
       const rows = await client.checkAvailability([domain], options);
       const match = rows.find((row) => toAscii(row.domainName) === domain);
       quote = match?.premium
@@ -2397,10 +2451,17 @@ export async function getRenewalPriceLive(
 ): Promise<RenewalPricing> {
   const account = resolveDomainAccount(name, domain, accountId);
   accountId = account.id;
-  const live =
-    name === 'godaddy' || usesPerNameQuote(name, tldOf(domain))
-      ? await readDirectRenewalQuote(account, domain, 'estimate')
-      : null;
+  const entry = name === 'godaddy' ? readRegistrarEntry(accountId) : null;
+  const held =
+    entry &&
+    ownedRegistrarRows(entry, account).some(
+      (row) => !row.deleted && toAscii(row.domainName) === toAscii(domain),
+    );
+  const live = (
+    name === 'godaddy' ? held : usesPerNameQuote(name, tldOf(domain))
+  )
+    ? await readDirectRenewalQuote(account, domain, 'estimate')
+    : null;
   // A concurrent edit can retire persisted estimates as well as the in-flight quote.
   const discarded = live === 'discarded';
   const read = discarded ? readPersistedCacheEntry : readEntry;
@@ -2414,7 +2475,13 @@ export async function getRenewalPriceLive(
     ? await resolvePersistedPricing(name, domain, quote, accountId)
     : resolvePricing(name, domain, quote, accountId);
   return observedPricing(
-    { ...estimate, accountId },
+    {
+      ...estimate,
+      accountId,
+      ...(name === 'godaddy' && estimate.source === 'api'
+        ? { quoteSource: validLive ? ('live' as const) : ('saved' as const) }
+        : {}),
+    },
     validLive ? Date.now() : cached?.data.renewalQuoteFetchedAt,
     inventory?.data.lastSyncedAt,
   );

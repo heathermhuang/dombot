@@ -1,3 +1,4 @@
+import { GODADDY_QUOTE_NOTE } from '../../shared/ipc';
 import { jsonToolResult } from '../../shared/mcp-json';
 import { mergeDomainDetail } from '../../shared/creation-date';
 import { parkioSourceStatus } from '../services/parkio-projection';
@@ -2391,7 +2392,12 @@ export function registerTools(
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
         const account = resolveDomainAccount(r, domain, accountId);
-        return jsonToolResult(await getRenewalPriceLive(r, domain, account.id));
+        const price = await getRenewalPriceLive(r, domain, account.id);
+        return jsonToolResult(
+          r === 'godaddy' && price.source === 'api'
+            ? { ...price, note: GODADDY_QUOTE_NOTE }
+            : price,
+        );
       },
     );
 

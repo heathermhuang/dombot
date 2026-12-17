@@ -123,6 +123,7 @@ async function withFixture<T>(
       | 'market claim'
       | 'ownership'
       | 'quote'
+      | 'owned renewal'
       | 'shopper rate'
       | 'detail'
       | 'dns fallback'
@@ -259,6 +260,20 @@ async function withFixture<T>(
                   },
                 ],
               });
+            if (url.pathname === '/v3/domains/renewal-quotes') {
+              expect(request.method).toBe('POST');
+              expect(await request.json()).toEqual({
+                domain: 'fixture.com',
+                period: 1,
+              });
+              await beforeFollowup('owned renewal');
+              return Response.json({
+                domain: 'fixture.com',
+                period: 1,
+                price: { currencyCode: 'JPY', value: 1159 },
+                quoteToken: 'fixture-secret',
+              });
+            }
             expect(url.pathname).toBe('/v3/domains/check-availability');
             await beforeFollowup('shopper rate');
             return Response.json({
@@ -4176,4 +4191,102 @@ it.each([
     );
   },
   20_000,
+);
+
+it.each(['stable', 'credentials', 'route'] as const)(
+  'binds the packaged GoDaddy quote to its connection during %s',
+  async (scenario) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let requests = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'godaddy',
+          { apiToken: 'synthetic' },
+          'godaddy',
+        ]);
+        expect(setup.status, await setup.text()).toBe(200);
+        const synced = await api('one', 'syncRegistrar', [
+          'godaddy',
+          'godaddy',
+        ]);
+        expect(synced.status, await synced.text()).toBe(200);
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const before = await store.get(
+          'registrar-details',
+          'godaddy:fixture.com',
+        );
+        const pending = api('one', 'getRegistrarRenewalQuote', [
+          {
+            registrar: 'godaddy',
+            accountId: 'godaddy',
+            domainName: 'fixture.com',
+          },
+        ]);
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw Error('Expected one owned quote');
+            }),
+          ]);
+          if (scenario === 'route') {
+            const profile = await api('two', 'saveProxySettings', [
+              {
+                url: 'https://proxy:fixture@1.1.1.1:8080/',
+                egressIp: '1.0.0.1',
+              },
+            ]);
+            expect(profile.status, await profile.text()).toBe(200);
+          }
+          if (scenario !== 'stable') {
+            const changed = await api('two', 'saveRegistrarCredentials', [
+              'godaddy',
+              { apiToken: scenario === 'route' ? 'synthetic' : 'replacement' },
+              'godaddy',
+              scenario === 'route',
+            ]);
+            expect(changed.status, await changed.text()).toBe(200);
+          }
+          release.resolve();
+          const response = await pending;
+          expect(response.status).toBe(200);
+          const { result } = await response.json<{ result: unknown }>();
+          expect(requests).toBe(1);
+          if (scenario === 'stable')
+            expect(result).toMatchObject({
+              domain: 'fixture.com',
+              accountId: 'godaddy',
+              renewal: 1159,
+              currency: 'JPY',
+              source: 'api',
+              observedAt: expect.any(Number),
+              inventoryAt: expect.any(Number),
+            });
+          else expect(result).toBeNull();
+          expect(JSON.stringify(result)).not.toContain('fixture-secret');
+          expect(
+            await store.get('registrar-details', 'godaddy:fixture.com'),
+          ).toEqual(before);
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read === 'owned renewal') {
+          requests++;
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    );
+  },
+  30000,
 );

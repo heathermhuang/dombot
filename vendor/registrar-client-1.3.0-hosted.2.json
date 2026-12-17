@@ -1,0 +1,27 @@
+{
+  "package": "@aoxborrow/registrar-client",
+  "version": "1.3.0-hosted.2",
+  "upstreamVersion": "1.3.0",
+  "upstreamRevision": "b90595051df3133d26ba7eff84ddfa9ce4f0a02d",
+  "archive": "vendor/aoxborrow-registrar-client-1.3.0-hosted.2.tgz",
+  "sha256": "ca303276c1dd72f99874f2cc3d29d65176a49360186f62914b15f5f40c7b79d7",
+  "integrity": "sha512-45jmbvQDKVumwfDtDB+6X0kw6KvL9YV8UZVyn+kz263L/5J0r6I/oVQ+L6yIhAN87zViFzMf6SbYhTyEpnS4sw==",
+  "patches": [
+    {
+      "path": "vendor/registrar-client-1.3.0-hosted.2.patch",
+      "sha256": "1efd18e0b99824f297f6abe55d2429b1c838efb34a2d744f959709c1e70aa376"
+    },
+    {
+      "path": "vendor/registrar-client-1.3.0-hosted.2.tests.patch",
+      "sha256": "640dad767bdc257d2651408d5f3448d1d642ab7d33a50d40cf37a78b4e53dca9"
+    }
+  ],
+  "license": "MIT",
+  "checks": "741 offline SDK tests, lint, typecheck and ESM/CJS/declaration builds pass.",
+  "changes": [
+    "Full SDK 1.3.0 including registrar default nameserver reset.",
+    "Retains cumulative hosted deadline/retry budget, Gandi path validation, Cloudflare expression escaping and provider date safety patches.",
+    "The new Gandi default-reset operation also retains the hosted domain path validator; malformed paths fail before dispatch.",
+    "GoDaddy owned one-year renewal quotes, currency-aware v3 amounts, safe failures and premium sample identification."
+  ]
+}
