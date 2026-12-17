@@ -6,6 +6,7 @@ import {
   ObservationFailure,
   type ProbeReport,
 } from './workspace-observation';
+import { inventoryHealth, inventoryIncident } from '../shared/inventory-health';
 import { z } from 'zod';
 import {
   syncDiagnosticsSchema,
@@ -17,10 +18,17 @@ import {
 export const SYNC_ALERT_RECIPIENT = 'heathermhuang@gmail.com';
 const MAX_USERS = 25;
 const responseSchema = z.union([
-  z.object({ unchanged: z.literal(true) }),
-  z.object({ diagnostics: syncDiagnosticsSchema.nullable() }),
+  z.object({
+    unchanged: z.literal(true),
+    inventory: inventoryHealth.optional(),
+  }),
+  z.object({
+    diagnostics: syncDiagnosticsSchema.nullable(),
+    inventory: inventoryHealth.optional(),
+  }),
 ]);
 type Check = {
+  probe_json: string | null;
   workspace_id: string;
   revision: string | null;
   seq: number;
@@ -126,6 +134,9 @@ export async function ingestSyncEvent(
 async function observe(env: HostedEnv, row: Check): Promise<void> {
   const now = Date.now();
   let probe: ProbeReport | undefined;
+  const previous = inventoryHealth.safeParse(
+    row.probe_json ? JSON.parse(row.probe_json)?.inventory : null,
+  ).data;
   try {
     const observed = await readWorkspace(
       env,
@@ -169,10 +180,29 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         revision,
         seq,
         Date.now(),
-        JSON.stringify(probe),
+        JSON.stringify({ ...probe, inventory: result.inventory ?? previous }),
         probe.failure ? JSON.stringify(probe.failure) : null,
       ),
     ];
+    const prior = previous ? inventoryIncident(previous) : null;
+    const current = result.inventory
+      ? inventoryIncident(result.inventory)
+      : prior;
+    const changed = env.OPS_TELEGRAM_QUEUE && prior !== current;
+    if (changed) {
+      updates.push(
+        env.CONTROL_DB.prepare(
+          "INSERT OR IGNORE INTO ops_telegram_events(id,kind,detail,at) VALUES(?,'inventory',?,?)",
+        ).bind(
+          'inventory:' + row.workspace_id + ':' + now,
+          'Portfolio ' +
+            row.workspace_id.slice(0, 8) +
+            ' · ' +
+            (current ?? 'Inventory alert cleared'),
+          now,
+        ),
+      );
+    }
     if (row.error_alerted)
       updates.push(
         insertAlert(
@@ -185,7 +215,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     await env.CONTROL_DB.batch(updates);
-    if (row.error_alerted) await dispatchOpsSafely(env);
+    if (row.error_alerted || changed) await dispatchOpsSafely(env);
   } catch (error) {
     const errors = row.errors + 1,
       since = row.error_since ?? now;
@@ -217,7 +247,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         errors,
         since,
         errors >= 2 ? 1 : 0,
-        JSON.stringify(failedProbe),
+        JSON.stringify({ ...failedProbe, inventory: previous }),
         JSON.stringify(failedProbe.failure),
       ),
     ];
@@ -398,7 +428,7 @@ export async function monitorDynadotSync(env: HostedEnv): Promise<void> {
   try {
     const rows = (
       await env.CONTROL_DB.prepare(
-        `SELECT u.workspace_id,c.revision,COALESCE(c.seq,0) seq,COALESCE(c.errors,0) errors,c.error_since,COALESCE(c.error_alerted,0) error_alerted FROM users u JOIN workspaces w ON w.id=u.workspace_id LEFT JOIN sync_monitor_checks c ON c.workspace_id=u.workspace_id WHERE w.enabled=1 ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''} GROUP BY u.workspace_id ORDER BY COALESCE(c.checked_at,0),u.workspace_id LIMIT ?`,
+        `SELECT u.workspace_id,c.probe_json,c.revision,COALESCE(c.seq,0) seq,COALESCE(c.errors,0) errors,c.error_since,COALESCE(c.error_alerted,0) error_alerted FROM users u JOIN workspaces w ON w.id=u.workspace_id LEFT JOIN sync_monitor_checks c ON c.workspace_id=u.workspace_id WHERE w.enabled=1 ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''} GROUP BY u.workspace_id ORDER BY COALESCE(c.checked_at,0),u.workspace_id LIMIT ?`,
       )
         .bind(MAX_USERS)
         .all<Check>()

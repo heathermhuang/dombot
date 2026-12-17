@@ -2,6 +2,7 @@ import {
   SYNC_MONITOR_NAMESPACE,
   SYNC_DIAGNOSTICS_KEY,
 } from '../core/storage/names';
+import { readInventoryHealth } from './inventory-health';
 import { tenantDataCipher, parseRootSecret } from './keys';
 import { syncDiagnosticsSchema } from '../shared/sync-monitor';
 import type { DomBotEnvironment } from './engine-contract';
@@ -15,7 +16,7 @@ export class SyncMonitorReadError extends Error {
   }
 }
 
-/** Single indexed encrypted row; no portfolio hydration, registrar calls or
+/** Indexed diagnostic and inventory reads without registrar calls or
  * writes. The revision and attempts are always from the same atomic value. */
 export async function readSyncMonitor(
   env: DomBotEnvironment,
@@ -28,7 +29,8 @@ export async function readSyncMonitor(
     )
       .bind(SYNC_MONITOR_NAMESPACE, SYNC_DIAGNOSTICS_KEY)
       .first<{ value: string }>();
-    if (!row) return { diagnostics: null };
+    const inventory = await readInventoryHealth(env);
+    if (!row) return { diagnostics: null, inventory };
     stage = 'envelope';
     const envelope = JSON.parse(row.value) as {
       __sealed: number;
@@ -48,8 +50,8 @@ export async function readSyncMonitor(
     stage = 'validation';
     const diagnostics = syncDiagnosticsSchema.parse(JSON.parse(plain));
     return diagnostics.revision === revision
-      ? { unchanged: true }
-      : { diagnostics };
+      ? { unchanged: true, inventory }
+      : { diagnostics, inventory };
   } catch {
     throw new SyncMonitorReadError(stage);
   }

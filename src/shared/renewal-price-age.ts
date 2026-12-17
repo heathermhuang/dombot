@@ -112,6 +112,10 @@ export function renewalProgressText(
     parts.push(
       `${progress.blocked} renewal prices waiting for inventory recovery`,
     );
+  if (progress.unsupported)
+    parts.push(
+      `Registrar API does not provide ${progress.unsupported} renewal prices. Check saved price dates.`,
+    );
   if (progress.failed)
     parts.push(`${progress.failed} renewal prices could not update`);
   return parts.length ? parts.join(' · ') : null;
