@@ -27,6 +27,7 @@ import {
   AbortError,
   NotImplementedError,
   OutcomeUnknownError,
+  AuthenticationError,
   RateLimitError,
   RegistrarError,
   RegistrarClient,
@@ -274,6 +275,9 @@ export interface RegistrarPortfolioEntry {
   lastError: string | null;
   /** Absent in entries written before it was recorded. */
   lastErrorAt?: number | null;
+  /** Account-local backoff. A successful sync replaces the whole entry. */
+  inventoryFailures?: number;
+  inventoryRetryAt?: number;
   recovery?: RegistrarMeta['sync']['recovery'];
 }
 
@@ -416,37 +420,44 @@ function currentRenewalJobs(): [string, RenewalPricingJob][] {
   });
 }
 
-function failedRenewals(job: RenewalPricingJob): number {
+function renewalIssues(job: RenewalPricingJob) {
   const keys = Object.keys(job.failures ?? {});
   const pending = new Set(job.pending);
   // A prior failed quote being retried is pending. Retain its failure record
   // until an actual successful read replaces it, and retain unattributed counts.
-  return (
-    Math.max(0, job.failed - keys.length) +
-    keys.filter((key) => !pending.has(key)).length
-  );
+  let failed = Math.max(0, job.failed - keys.length);
+  let unsupported = 0;
+  for (const key of keys) {
+    if (pending.has(key)) continue;
+    if (job.failures?.[key].code === 'NotImplementedError') unsupported++;
+    else failed++;
+  }
+  return { failed, unsupported };
 }
 export function getRenewalPricingStatus(): RenewalPricingProgress {
   const active = new Set(getActiveAccounts().map((a) => a.id));
   let remaining = 0;
   let blocked = 0;
   let failed = 0;
+  let unsupported = 0;
   let nextAt = Infinity;
   for (const [id, job] of currentRenewalJobs()) {
     const entry = readRegistrarEntry(id);
     if (!active.has(id) || entry?.lastSyncedAt !== job.syncedAt) continue;
+    const issues = renewalIssues(job);
+    unsupported += issues.unsupported;
+    failed += issues.failed;
     if (entry.lastError) {
       blocked += job.pending.length;
-      failed += failedRenewals(job);
       continue;
     }
     remaining += job.pending.length;
-    failed += failedRenewals(job);
     if (job.pending.length > 0) nextAt = Math.min(nextAt, job.notBefore ?? 0);
   }
   return {
     remaining,
     failed,
+    ...(unsupported ? { unsupported } : {}),
     ...(blocked ? { blocked } : {}),
     ...(nextAt > Date.now() && Number.isFinite(nextAt) ? { nextAt } : {}),
   };
@@ -1339,6 +1350,21 @@ async function performInventorySync(
     };
   }
   if (!publication.active()) return 'discarded';
+  if (entry.lastError) {
+    const failures = Math.min(8, (prev?.inventoryFailures ?? 0) + 1);
+    const retryAfter =
+      syncError instanceof RateLimitError ? syncError.retryAfter : undefined;
+    entry.inventoryFailures = failures;
+    entry.inventoryRetryAt =
+      Date.now() +
+      Math.max(
+        syncError instanceof AuthenticationError
+          ? 86400
+          : Math.min(6 * 3600, 300 * 2 ** (failures - 1)),
+        retryAfter != null && Number.isFinite(retryAfter) ? retryAfter : 0,
+      ) *
+        1000;
+  }
   const queueCooldown =
     syncError instanceof Error &&
     readDynadotCooldownSource(syncError.message) !== undefined;
@@ -1515,22 +1541,36 @@ function syncRegistrarInto(
   return work;
 }
 
-/** Due inventory recovery bypasses aggregate portfolio freshness (a healthy
- * sibling must not hide a failed account). The ordinary host scheduler owns it. */
-export async function retryDeferredSyncs(): Promise<boolean> {
+/** Select accounts before batching, so one recently refreshed account cannot
+ * postpone its siblings. Provider-specific recovery deadlines take priority. */
+export async function syncDueAccounts(intervalMs: number): Promise<boolean> {
   const now = Date.now();
   const due = getActiveAccounts().filter((account) => {
-    if (account.registrar !== 'dynadot') return false;
     const entry = readRegistrarEntry(account.id);
-    if (!entry?.lastError) return false;
-    if (!entry.recovery)
-      return /429|rate.?limit|too many/i.test(entry.lastError);
+    if (account.registrar === 'dynadot' && entry?.recovery) {
+      if (dynadotInventorySyncHeld(entry.recovery, 'scheduled', now))
+        return false;
+      if (entry.lastError && entry.recovery.state !== 'recovered') return true;
+    }
+    if (entry?.lastError && entry.inventoryRetryAt != null) {
+      return now >= entry.inventoryRetryAt;
+    }
+    if (
+      account.registrar === 'dynadot' &&
+      entry?.lastError &&
+      /429|rate.?limit|too many/i.test(entry.lastError)
+    )
+      return true;
+    const at = entry?.lastSyncedAt;
     return (
-      entry.recovery.state !== 'recovered' &&
-      !dynadotInventorySyncHeld(entry.recovery, 'scheduled', now)
+      at == null ||
+      !Number.isFinite(at) ||
+      at > now + 60_000 ||
+      now - at >= intervalMs
     );
   });
   if (!due.length) return false;
+  await refreshParkioProjection(false);
   await syncAccounts(due, 'scheduled');
   return true;
 }

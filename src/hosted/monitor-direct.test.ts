@@ -91,7 +91,10 @@ it('the stateless monitor works without the owner coordinator or its request que
   const response = await worker.fetch(await request());
   expect(response.status).toBe(200);
   expect(response.headers.get('X-DomBot-Monitor-Path')).toBe('direct-d1');
-  expect(await response.json()).toEqual({ diagnostics: null });
+  expect(await response.json()).toMatchObject({
+    diagnostics: null,
+    inventory: { enabled: 0 },
+  });
 });
 it('retains the private-proof and null-owner admission requirements', async () => {
   const worker = await mf.getWorker('current');

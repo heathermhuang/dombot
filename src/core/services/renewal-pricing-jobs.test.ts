@@ -72,6 +72,23 @@ afterEach(async () => {
 });
 
 describe('hosted renewal pricing', () => {
+  it('distinguishes unsupported API quotes from failures without losing pending work', async () => {
+    await getPortfolio(true);
+    pricing.mockRejectedValueOnce(
+      Object.assign(new Error('no quote'), { name: 'NotImplementedError' }),
+    );
+    expect(await stepRenewalPricing()).toMatchObject({
+      remaining: 2,
+      unsupported: 1,
+      failed: 0,
+    });
+    pricing.mockRejectedValueOnce(new Error('invalid response'));
+    expect(await stepRenewalPricing()).toMatchObject({
+      remaining: 1,
+      unsupported: 1,
+      failed: 1,
+    });
+  });
   it('defers quote steps through the application API while a registrar bulk job is running', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await getPortfolio(true);

@@ -454,3 +454,73 @@ it('retains a brief first probe failure even when retry and later checks succeed
   expect(JSON.stringify(next)).not.toContain('private upstream payload');
   expect(send).not.toHaveBeenCalled();
 });
+
+import { watchCollector } from './inventory-watchdog';
+import { summarizeInventory } from '../shared/inventory-health';
+it('warns at 26h, escalates at 36h, flags stale imminent expiries and clears once', async () => {
+  const now = Date.now(),
+    hour = 3600000;
+  const sample = (age: number, days = 15, failures = 0) =>
+    summarizeInventory(
+      [
+        {
+          lastSyncedAt: now - age * hour,
+          expiry: now + days * 24 * hour,
+          failures,
+        },
+      ],
+      24 * hour,
+      now,
+    );
+  expect(sample(24, 7)).toMatchObject({ overdue: 1, expiring: 1, warning: 0 });
+  expect(sample(1, 1, 2)).toMatchObject({
+    overdue: 0,
+    failing: 1,
+    expiring: 0,
+  });
+  const wake = vi.fn();
+  Object.assign(env, { OPS_TELEGRAM_QUEUE: { sendBatch: wake } });
+  for (const age of [18, 26, 26, 36, 36, 0, 0]) {
+    fetch.mockImplementation(async () =>
+      Response.json({ diagnostics: null, inventory: sample(age) }),
+    );
+    await monitorDynadotSync(env);
+  }
+  const rows = await db
+    .prepare(
+      "SELECT detail FROM ops_telegram_events WHERE kind='inventory' ORDER BY at",
+    )
+    .all<{ detail: string }>();
+  expect(rows.results).toHaveLength(3);
+  expect(rows.results[0].detail).toContain('Warning 1');
+  expect(rows.results[1].detail).toContain('critical 1');
+  expect(rows.results[2].detail).toContain('cleared');
+  expect(wake).toHaveBeenCalled();
+});
+it('uses a separate scheduled producer when the collector stops and deduplicates recovery', async () => {
+  const now = Date.now(),
+    send = vi.fn();
+  const watchdog = {
+    CONTROL_DB: db,
+    OPS_TELEGRAM_QUEUE: { send } as unknown as Queue<{ id: string }>,
+  };
+  await db
+    .prepare('INSERT OR IGNORE INTO ops_telegram_settings(id) VALUES(1)')
+    .run();
+  await watchCollector(watchdog, now);
+  await watchCollector(watchdog, now + 1);
+  expect(send).toHaveBeenCalled();
+  await db
+    .prepare('UPDATE sync_monitor_control SET completed_at=?')
+    .bind(now + 2)
+    .run();
+  await watchCollector(watchdog, now + 3);
+  await watchCollector(watchdog, now + 4);
+  expect(
+    await db
+      .prepare(
+        "SELECT count(*) n FROM ops_telegram_events WHERE kind='watchdog'",
+      )
+      .first('n'),
+  ).toBe(2);
+});

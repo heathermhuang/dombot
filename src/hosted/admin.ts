@@ -1,3 +1,4 @@
+import { inventoryHealth } from '../shared/inventory-health';
 import {
   dynadotRestrictionDisposition,
   type DynadotCircuitStatus,
@@ -317,6 +318,16 @@ export function adminRoutes(
         email: string;
       }>()
     ).results;
+    const inventory = probes.flatMap((p) => {
+      if (p.errors || p.checked_at <= now - 600000 || !p.probe_json) return [];
+      const health = inventoryHealth.safeParse(
+        JSON.parse(p.probe_json).inventory,
+      );
+      return health.success ? [health.data] : [];
+    });
+    const total = (
+      key: 'enabled' | 'overdue' | 'critical' | 'expiring' | 'failing',
+    ) => inventory.reduce((sum, row) => sum + row[key], 0);
     const pending = await c.env.CONTROL_DB.prepare(
       "SELECT COUNT(*) n FROM sync_monitor_alerts WHERE kind IN ('failure','test') AND status!='sent'",
     ).first<{ n: number }>();
@@ -327,6 +338,7 @@ export function adminRoutes(
         c.get('admin').workspace_id,
         `<h1>Dynadot sync monitoring</h1><p>${pill(c.env.SYNC_MONITOR_ENABLED === 'true' ? 'Enabled' : 'Disabled', c.env.SYNC_MONITOR_ENABLED !== 'true')} Last completed check: ${timestamp(control?.completed_at)}. Refresh this page for current readings.</p>
       <div class="summary">${metric('Portfolios covered', coverage?.current ?? 0, `of ${coverage?.total ?? 0} enabled, checked within 10 minutes`)}${metric('Observation errors', coverage?.unavailable ?? 0, 'Not treated as healthy')}${metric('Email deliveries outstanding', pending?.n ?? 0, 'Queued or delivery uncertain')}${metric('Retained days', 30, 'Up to 200 attempts per portfolio before collection')}</div>
+      <section class="surface"><h2>Registrar inventory</h2><p>Current reports from ${inventory.length} portfolios. A successful probe can still find overdue accounts. Missing and failed reads are excluded.</p><div class="summary">${metric('Scheduled accounts', total('enabled'), 'Across all registrars')}${metric('Overdue', total('overdue'), 'Past the configured sync interval')}${metric('Critical', total('critical'), 'At least 12 hours overdue')}${metric('Expiry risk', total('expiring'), 'Overdue accounts with expiry within 7 days or earlier')}${metric('Repeated failures', total('failing'), 'At least two failed attempts')}</div></section>
       <details class="surface"><summary>Alert policy</summary><p>Actual Dynadot inventory failures and changes in failure cause are grouped and emailed to ${e(SYNC_ALERT_RECIPIENT)}. Repeated failures with the same cause remain recorded without repeated incident emails. The production cron checks every two minutes, up to 25 portfolios per run; fleet coverage currently takes approximately ${Math.max(1, Math.ceil((coverage?.total ?? 0) / 25)) * 2} minutes. No registrar calls are initiated by this monitor.</p><p>Monitoring availability, recovery and retention-gap notices stay in this dashboard, including previously queued notices. They are not emailed. Actual sync failures are grouped into at most one email every 30 minutes across all portfolios; remaining new failures stay queued for the next digest. An uncertain send may have reached the mailbox and is retried up to three times, subject to the same fleet-wide cooldown. After that, it remains visible here for operator follow-up. This view records provider acceptance, not inbox delivery.</p><p class="muted">Capture begins with engine 1.5.2-hosted.14. Earlier failures cannot be reconstructed. Successful retries do not erase retained failures. Attempts retain correlation ID, account ID, timing, trigger, route class, classified failure, HTTP status and exact engine/source version. Provider messages, credentials and domain names are excluded.</p></details>
       <section class="surface"><h2>Observer diagnostics</h2><p class="muted">Latest probe and last classified read failure, including failures recovered by retry. A failed probe remains unknown until a read succeeds. Earlier incidents may lack detailed traces.</p><div class="scroll" tabindex="0" role="region" aria-label="Observer probe diagnostics"><table><thead><tr><th>User / last check</th><th>Observation</th><th>Probe details</th></tr></thead><tbody>${probes.map((probe) => `<tr><td>${e(probe.email)}<br>${timestamp(probe.checked_at)}</td><td>${pill(probe.errors ? 'Unavailable' : 'Read succeeded', probe.errors > 0)}</td><td><details><summary>Latest probe / last failure</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${e(JSON.stringify({ latest: probe.probe_json ? JSON.parse(probe.probe_json) : null, lastFailure: probe.last_failure_json ? JSON.parse(probe.last_failure_json) : null }, null, 2))}</pre></details></td></tr>`).join('') || '<tr><td colspan="3">No probe telemetry retained yet.</td></tr>'}</tbody></table></div></section>
       <section class="surface"><h2>Recent sync attempts</h2><p class="muted">Latest 100 across all users, retained for 30 days. Times are UTC.</p><div class="scroll" tabindex="0" role="region" aria-label="Dynadot sync attempts"><table><thead><tr><th>Time / user</th><th>Outcome</th><th>Diagnostics</th></tr></thead><tbody>${events.map((row) => `<tr><td>${timestamp(row.at)}<br><a href="/admin/users/${encodeURIComponent(row.user_id)}">${e(row.email ?? row.user_id)}</a></td><td>${pill(row.ok ? 'Succeeded' : 'Failed', !row.ok)}</td><td><details><summary>Sanitized attempt ${e(row.id.slice(0, 8))}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${e(JSON.stringify(JSON.parse(row.diagnostic), null, 2))}</pre></details></td></tr>`).join('') || '<tr><td colspan="3">No Dynadot attempts collected yet.</td></tr>'}</tbody></table></div></section>

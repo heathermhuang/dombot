@@ -7,6 +7,7 @@ import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 export const renewalContinuationSchema = z.object({
   remaining: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
+  unsupported: z.number().int().nonnegative().optional(),
   blocked: z.number().int().nonnegative().optional(),
   nextAt: z.number().finite().nonnegative().optional(),
   paused: z.boolean().optional(),
@@ -130,7 +131,9 @@ export async function continueRenewalPricing(env: HostedEnv): Promise<void> {
               ? 'pending'
               : status.failed
                 ? 'failed'
-                : 'complete';
+                : status.unsupported
+                  ? 'unsupported'
+                  : 'complete';
       nextAt =
         status.paused || status.disabled || !status.remaining
           ? Date.now() + 3600_000

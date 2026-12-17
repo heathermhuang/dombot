@@ -113,6 +113,8 @@ async function render(env: HostedEnv, event: EventRow) {
       .replace('T', ' ') + ' SGT';
   if (event.kind === 'canary')
     return 'Domains Ops production delivery test\n' + time;
+  if (event.kind === 'inventory' || event.kind === 'watchdog')
+    return 'Domains.Domains inventory\n' + event.detail + '\n' + time;
   if (event.kind === 'ops')
     return 'Domains.Domains registrar sync: ' + event.detail + '\n' + time;
   if (event.kind === 'health')

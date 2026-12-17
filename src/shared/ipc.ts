@@ -773,6 +773,7 @@ export interface Portfolio {
 }
 
 export interface RenewalPricingProgress {
+  unsupported?: number;
   /** Queued prices waiting for successful inventory recovery. */
   blocked?: number;
   remaining: number;
