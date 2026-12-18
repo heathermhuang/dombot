@@ -2,6 +2,14 @@ import {
   registrarDetailKey as detailKey,
   RENEWAL_PRICING_JOBS_NAMESPACE,
 } from '../storage/names';
+import {
+  matchesWatch,
+  readWatchQuote,
+  advanceWatch,
+  watchStatus,
+  type WatchState,
+} from './dynadot-watch';
+import { portalObservations } from './pricing';
 import { projectDynadotRestriction } from '../../shared/dynadot-circuit';
 import { tldOf } from '../../shared/tlds';
 import {
@@ -341,6 +349,7 @@ const inventoryInFlight = new Map<string, Promise<InventorySyncOutcome>>();
 
 const RENEWAL_QUOTE_STRATEGY = 'rest-single-search-v1';
 interface RenewalPricingJob {
+  watch?: WatchState;
   quoteStrategy?: string;
   syncedAt: number;
   pending: string[];
@@ -403,6 +412,7 @@ function currentRenewalJob(
   }
   return {
     ...current,
+    ...(saved?.watch ? { watch: saved.watch } : {}),
     syncedAt: entry.lastSyncedAt,
     quoteStrategy: RENEWAL_QUOTE_STRATEGY,
     pending: [...pending],
@@ -461,6 +471,165 @@ export function getRenewalPricingStatus(): RenewalPricingProgress {
     ...(blocked ? { blocked } : {}),
     ...(nextAt > Date.now() && Number.isFinite(nextAt) ? { nextAt } : {}),
   };
+}
+
+// Called exclusively by the signed, centrally budgeted pricing continuation.
+// No enrollment comes from a caller or a domain in an HTTP request.
+export async function enrolledDynadotPricing(
+  workspace: string,
+  scope: string,
+  step: boolean,
+) {
+  const unavailable = {
+    due: false,
+    next: 0,
+    oldest: 0,
+    checked: 0,
+    unsupported: 0,
+    errors: 1,
+    changes: [],
+  };
+  for (const account of getActiveAccounts()) {
+    if (account.registrar !== 'dynadot') continue;
+    const id = account.id,
+      portal = portalObservations(id);
+    if (portal.length !== 7) continue;
+    const names = portal.map((r) => r.domain);
+    const route = registrarRouteSnapshot(account),
+      proxy = route.proxy;
+    if (!proxy || account.proxyId) continue;
+    const { apiKey, apiSecret } = resolveCredentials('dynadot', id);
+    if (
+      !apiKey ||
+      !apiSecret ||
+      !(await matchesWatch(scope, workspace, id, apiKey, proxy, names))
+    )
+      continue;
+    const entry = readRegistrarEntry(id),
+      now = Date.now();
+    if (
+      !entry?.lastSyncedAt ||
+      entry.lastError ||
+      entry.lastSyncedAt > now ||
+      now - entry.lastSyncedAt > 2 * 86400000 ||
+      inventoryInFlight.has(id)
+    )
+      break;
+    if (
+      !portal.every(
+        (r) =>
+          r.currency === 'USD' &&
+          r.observedAt > 0 &&
+          r.observedAt <= now &&
+          Number.isFinite(r.renewal) &&
+          r.renewal > 0 &&
+          entry.domains.filter(
+            (d) =>
+              d.domainName === r.domain &&
+              !d.deleted &&
+              d.expirationDate &&
+              new Date(d.expirationDate).getTime() > now,
+          ).length === 1,
+      )
+    )
+      break;
+    const job = currentRenewalJob(id, entry);
+    if (!job) break;
+    let state: WatchState =
+      job.watch?.scope === scope
+        ? job.watch
+        : { scope, results: {}, changes: {} };
+    const latest = portal.map((r) => {
+      const d = readEntry<DetailRecord>(
+        'detail',
+        detailKey(id, r.domain),
+      )?.data;
+      if (
+        d?.renewalQuote?.renewal != null &&
+        d.renewalQuote.currency === 'USD' &&
+        d.renewalQuoteFetchedAt &&
+        d.renewalQuoteFetchedAt > r.observedAt &&
+        d.renewalQuoteFetchedAt <= now
+      )
+        return {
+          at: d.renewalQuoteFetchedAt,
+          cents: Math.round(d.renewalQuote.renewal * 100),
+        };
+      return { at: r.observedAt, cents: Math.round(r.renewal * 100) };
+    });
+    const dates = latest.map((r) => r.at);
+    const dueIndex = names.findIndex(
+      (n) => (state.results[n]?.next ?? 0) <= now,
+    );
+    if (!step || dueIndex < 0 || (job.notBefore ?? 0) > now)
+      return {
+        handled: false,
+        watch: watchStatus(state, names, dates, now, job.notBefore),
+      };
+    if (
+      entry.recovery &&
+      dynadotInventorySyncHeld(entry.recovery, 'scheduled', now)
+    )
+      break;
+    const name = names[dueIndex];
+    const authority = await captureRoutedRegistrarAuthority(id, route);
+    if (!authority) break;
+    const generation = generations.get(id) ?? 0;
+    const publication = registrarObservation(id, () => generation, authority);
+    const current = async () =>
+      publication.active() &&
+      (await publication.isCurrent()) &&
+      readRegistrarEntry(id)?.lastSyncedAt === entry.lastSyncedAt &&
+      isRegistrarEnabled(id);
+    if (!(await current())) break;
+    const result = await readWatchQuote(
+      id,
+      name,
+      proxy,
+      apiKey,
+      apiSecret,
+      async () => {
+        if (!(await current()))
+          throw Error('Renewal check no longer authorized');
+      },
+    ).catch(() => ({ kind: 'retry' as const, delay: 600000, shared: false }));
+    if (!(await current())) break;
+    const at = Date.now();
+    state = advanceWatch(
+      state,
+      names,
+      name,
+      result,
+      latest[dueIndex].cents,
+      at,
+    );
+    const puts: NamespacePut[] = [];
+    if (result.kind === 'quoted') {
+      puts.push(
+        prepareRenewalQuote(id, name, {
+          currency: 'USD',
+          renewal: result.cents / 100,
+        }),
+      );
+      dates[dueIndex] = at;
+      job.pending = job.pending.filter((n) => n !== name);
+      if (job.failures?.[name]) {
+        job.failures = { ...job.failures };
+        delete job.failures[name];
+        job.failed = Math.max(0, job.failed - 1);
+      }
+    }
+    if (result.kind === 'retry' && result.shared)
+      job.notBefore = Math.max(job.notBefore ?? 0, state.results[name].next);
+    puts.push(renewalJobs.prepareSet(id, { ...job, watch: state }));
+    if (!(await publication.publish(puts, commitNamespacePuts))) break;
+    if (result.kind === 'quoted') broadcastPortfolioChanged();
+    return {
+      handled: true,
+      watch: watchStatus(state, names, dates, at, job.notBefore),
+    };
+  }
+  return { handled: false, watch: unavailable };
 }
 
 /** At most one quote per account per request. Never performs a paid operation.

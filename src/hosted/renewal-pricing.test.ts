@@ -1,3 +1,4 @@
+import { recordQuoteAlerts, quoteMessage, watchDeadline } from './quote-alerts';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -181,4 +182,91 @@ it('notices a new successful inventory before a completed checkpoint is due', as
   await continueRenewalPricing(env);
   expect(pending).toBe(0);
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('runs a bounded enrollment even with an empty standard queue and records unsupported separately', async () => {
+  const now = Date.now();
+  const watch = {
+    due: true,
+    oldest: now - 20 * 3600000,
+    checked: 0,
+    unsupported: 0,
+    errors: 0,
+    next: 0,
+    changes: [],
+  };
+  fetch
+    .mockResolvedValueOnce(Response.json({ remaining: 0, failed: 0, watch }))
+    .mockResolvedValueOnce(
+      Response.json({
+        remaining: 0,
+        failed: 0,
+        watch: { ...watch, checked: 5, unsupported: 5 },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        remaining: 0,
+        failed: 0,
+        watch: {
+          ...watch,
+          checked: 7,
+          unsupported: 7,
+          due: false,
+          next: now + 12 * 3600000,
+        },
+      }),
+    );
+  await continueRenewalPricing(env);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(
+    await db
+      .prepare('SELECT outcome,failed,remaining FROM renewal_pricing_checks')
+      .first(),
+  ).toEqual({ outcome: 'unsupported', failed: 0, remaining: 0 });
+});
+it('protects price changes and sends one private notice per incident transition', async () => {
+  const now = Date.now(),
+    hour = 3600000;
+  const watch = {
+    due: false,
+    oldest: now,
+    checked: 7,
+    unsupported: 7,
+    errors: 0,
+    next: now + 12 * hour,
+    changes: [{ domain: 'private.app', at: now, before: 1530, after: 1620 }],
+  };
+  const configured = {
+    ...env,
+    AUTH_PEPPER: 'x'.repeat(36),
+    OPS_TELEGRAM_QUEUE: {},
+  } as HostedEnv;
+  for (const n of [0, 1, 24, 25, 48, 49])
+    await recordQuoteAlerts(configured, id, watch, now + n * hour);
+  await recordQuoteAlerts(
+    configured,
+    id,
+    { ...watch, oldest: now + 50 * hour, unsupported: 0 },
+    now + 50 * hour,
+  );
+  const notices = (
+    await db
+      .prepare(
+        "SELECT id,kind,detail FROM ops_telegram_events WHERE kind LIKE 'quote-%' ORDER BY at",
+      )
+      .all<{ id: string; kind: string; detail: string }>()
+  ).results;
+  expect(
+    notices
+      .filter((x) => x.kind === 'quote-health')
+      .map((x) => x.detail.split(' ')[0]),
+  ).toEqual(['The', 'Warning', 'Critical', 'All']);
+  const changes = notices.filter((x) => x.kind === 'quote-change');
+  expect(changes).toHaveLength(1);
+  expect(changes[0].detail).not.toContain('private.app');
+  expect(await quoteMessage(configured, changes[0])).toContain(
+    'USD 15.30 → 16.20',
+  );
+  expect(watchDeadline(watch, now + 24 * hour - 100)).toEqual(now + 24 * hour);
 });

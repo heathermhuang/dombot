@@ -1,3 +1,4 @@
+import { quoteMessage } from './quote-alerts';
 import { readWorkspace } from './workspace-observation';
 import { adminSnapshotSchema } from './admin-metrics';
 
@@ -111,6 +112,8 @@ async function render(env: HostedEnv, event: EventRow) {
       .toISOString()
       .slice(0, 19)
       .replace('T', ' ') + ' SGT';
+  if (event.kind === 'quote-health' || event.kind === 'quote-change')
+    return (await quoteMessage(env, event)) + '\n' + time;
   if (event.kind === 'canary')
     return 'Domains Ops production delivery test\n' + time;
   if (event.kind === 'inventory' || event.kind === 'watchdog')

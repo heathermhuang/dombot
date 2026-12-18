@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { renewalContinuationSchema, watchSchema } from './quote-contract';
 import type { PortalBatch } from '../shared/dynadot-portal';
 import { encodeHex } from '../shared/hex';
 import { ownedInventoryNames } from './admin-metrics';
@@ -383,6 +385,25 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         settings.autoSyncIntervalMinutes <= 0
       )
         return { remaining: 0, failed: 0, disabled: true };
+      if (Reflect.get(this.env, 'DYNADOT_PORTAL_SCOPE')) {
+        const observation = z
+          .object({
+            handled: z.boolean(),
+            watch: watchSchema.optional(),
+            progress: renewalContinuationSchema.optional(),
+          })
+          .parse(await worker.enrolledPrices(this.env, step));
+        if (observation.progress) {
+          if (!step || observation.handled)
+            return { ...observation.progress, watch: observation.watch };
+          const run = () =>
+            this.adminRead<RenewalPricingProgress>('stepRenewalPricing');
+          const progress = await (this.sleepPolicy
+            ? this.maintenance.mutate(run)
+            : run());
+          return { ...progress, watch: observation.watch };
+        }
+      }
       if (step) {
         const run = () =>
           this.adminRead<RenewalPricingProgress>('stepRenewalPricing');

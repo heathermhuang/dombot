@@ -47,6 +47,7 @@ export interface DomBotSchedule {
   noRetry(): void;
 }
 export interface DomBotEngine {
+  enrolledPrices(env: DomBotEnvironment, step: boolean): Promise<unknown>;
   refreshPortalQuotes(
     env: DomBotEnvironment,
     input: unknown,

@@ -1,18 +1,12 @@
+import { recordQuoteAlerts, watchDeadline } from './quote-alerts';
 import { z } from 'zod';
 import { Accounts } from './accounts';
 import { onDemandSchemaReady } from './on-demand';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 
-export const renewalContinuationSchema = z.object({
-  remaining: z.number().int().nonnegative(),
-  failed: z.number().int().nonnegative(),
-  unsupported: z.number().int().nonnegative().optional(),
-  blocked: z.number().int().nonnegative().optional(),
-  nextAt: z.number().finite().nonnegative().optional(),
-  paused: z.boolean().optional(),
-  disabled: z.boolean().optional(),
-});
+import { renewalContinuationSchema } from './quote-contract';
+export { renewalContinuationSchema };
 export type RenewalContinuation = z.infer<typeof renewalContinuationSchema>;
 
 /** These exact counters are also used by browser pricing. Keep five of the
@@ -111,7 +105,7 @@ export async function continueRenewalPricing(env: HostedEnv): Promise<void> {
         if (
           status.paused ||
           status.disabled ||
-          !status.remaining ||
+          (!status.remaining && !status.watch?.due) ||
           (status.nextAt ?? 0) > Date.now()
         )
           break;
@@ -125,19 +119,32 @@ export async function continueRenewalPricing(env: HostedEnv): Promise<void> {
         ? 'paused'
         : status.disabled
           ? 'disabled'
-          : status.blocked
-            ? 'blocked'
-            : status.remaining
-              ? 'pending'
-              : status.failed
-                ? 'failed'
-                : status.unsupported
-                  ? 'unsupported'
-                  : 'complete';
+          : status.watch?.errors
+            ? 'unavailable'
+            : status.blocked
+              ? 'blocked'
+              : status.remaining
+                ? 'pending'
+                : status.failed
+                  ? 'failed'
+                  : status.unsupported || status.watch?.unsupported
+                    ? 'unsupported'
+                    : 'complete';
       nextAt =
-        status.paused || status.disabled || !status.remaining
+        status.paused ||
+        status.disabled ||
+        (!status.remaining && !status.watch?.due)
           ? Date.now() + 3600_000
           : Math.max(nextAt, status.nextAt ?? 0);
+      if (status.watch) {
+        nextAt = Math.min(nextAt, watchDeadline(status.watch, Date.now()));
+        await recordQuoteAlerts(
+          env,
+          row.workspace_id,
+          status.watch,
+          Date.now(),
+        );
+      }
     } catch {
       // No raw provider messages, account credentials or holdings in diagnostics.
       outcome = 'unavailable';
