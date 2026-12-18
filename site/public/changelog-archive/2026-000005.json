@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-f82d6786282a21d4a1e99da7899c6f4199eb39bf-105",
+      "date": "2026-12-18",
+      "layer": "saas",
+      "title": "Hosted service update observed: Recheck enrolled Dynadot renewal prices through the managed scheduler",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/f82d6786282a21d4a1e99da7899c6f4199eb39bf"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-333",
       "date": "2026-12-18",
       "layer": "saas",
