@@ -37,12 +37,13 @@ import { enableRateFetch } from '../core/services/exchange-rates';
 import { configureSyncDiagnostics } from '../core/services/sync-diagnostics';
 import {
   configureIncrementalRenewalPricing,
+  enrolledDynadotPricing,
   connectRegistrarAccount,
   getRenewalPricingStatus,
   getCachedPortfolio,
   getRegistrarMetadata,
 } from '../core/services/registrars';
-import { resetBulkMemory } from '../core/services/bulk-jobs';
+import { isBulkRunning, resetBulkMemory } from '../core/services/bulk-jobs';
 import { getSettings } from '../core/services/settings';
 import { BundleError } from '../core/storage/bundle';
 import {
@@ -809,6 +810,35 @@ export default {
     });
   },
 } satisfies ExportedHandler<Env>;
+
+export async function enrolledPrices(
+  env: Env,
+  step: boolean,
+): Promise<unknown> {
+  const scope = Reflect.get(env, 'DYNADOT_PORTAL_SCOPE');
+  const workspace = env.DOMBOT_WORKSPACE_ID;
+  if (
+    env.DOMBOT_AUTH !== 'gateway' ||
+    !workspace ||
+    !env.DOMBOT_PROXY_SCHEDULER ||
+    typeof scope !== 'string' ||
+    !scope ||
+    Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true'
+  )
+    throw Error('Enrolled pricing unavailable');
+  return withRequestLock(async () => {
+    await bootOnce(env);
+    await hydrateStores();
+    try {
+      if (getSettings().autoSyncIntervalMinutes <= 0 || isBulkRunning())
+        return { handled: false };
+      const result = await enrolledDynadotPricing(workspace, scope, step);
+      return { ...result, progress: getRenewalPricingStatus() };
+    } finally {
+      await flushWrites();
+    }
+  });
+}
 
 /** Host-only cached inventory read. It shares the engine lock so holdings,
  * ownership and renewal prices belong to one hydrated state. */

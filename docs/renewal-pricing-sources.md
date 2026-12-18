@@ -9,3 +9,11 @@ A verified registrar-portal observation can be retained in the encrypted, accoun
 Portal observations resolve with source `portal` and the original `observedAt` timestamp. The UI identifies a registrar portal snapshot, MCP retains the source and date, and the admin observer ages it from that date. This supplies a truthful last-known estimate when a registrar's API cannot yet quote the held domain; it does not qualify as an automatic API refresh. Keep captured evidence and import receipts private, and never relabel a portal observation as `api`.
 
 An old engine ignores the separate portal namespace during rollback, and no permanent user override needs to be removed. Verify the rolled-out engine and source, actual provider continuation and the consumer's price provenance separately.
+
+## Opted-in Dynadot checks
+
+An opted-in hosted portfolio can recheck its seven saved annual USD portal quotes through the existing central pricing scheduler. DYNADOT_PORTAL_SCOPE must match the immutable workspace, registrar account, API key and managed route fingerprint, and sorted name set. All seven names must still be held, unexpired and backed by recent inventory. Removing the binding disables the check. Losing the enrollment or clearing the saved observations requires review.
+
+The worker uses signed, read-only REST search. It never submits a renewal. Every step uses the existing central pricing budget and shared Dynadot queue. An explicit unsupported-extension response stops further searches for that extension for twelve hours. No timestamp or price is refreshed by an unsuccessful request. A matching domain, taken status, USD currency and one-year term are required before writing an API observation. Manual prices keep precedence. Provider errors back off independently of the last successful observation.
+
+The existing private operations queue reports failed checks, unsupported extensions, old observations at 24 and 48 hours, recovery and verified price changes. Change details are encrypted at rest. No browser session or model is required for these checks. Coverage depends on Dynadot returning an exact renewal quote. An unsupported result never establishes a new price.
