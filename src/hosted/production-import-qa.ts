@@ -342,7 +342,10 @@ export async function cleanupProductionImportQa(
                     'Content-Type': 'application/json',
                     Origin: 'https://workspace.internal',
                   },
-                  body: JSON.stringify({ args: [] }),
+                  body: JSON.stringify({
+                    args:
+                      method === 'renewalEvidence' ? [{ action: 'list' }] : [],
+                  }),
                 },
               );
               request.headers.set(
