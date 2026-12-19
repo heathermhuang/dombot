@@ -28,6 +28,7 @@ export const IpcRequests = {
   cancelBulk: ['bulk:cancel', 1],
   getBulkJob: ['bulk:get', 0],
   stepBulk: ['bulk:step', 1],
+  renewalEvidence: ['pricing:renewalEvidence', 1],
   getPortfolioPricing: ['pricing:getPortfolio', 0],
   getRegistrarRenewalQuote: ['pricing:getRegistrarRenewalQuote', 1],
   stepRenewalPricing: ['pricing:step', 0],

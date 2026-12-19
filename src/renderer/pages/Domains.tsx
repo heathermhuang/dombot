@@ -333,6 +333,10 @@ const FOLDER = 'folder';
 const RENEWAL = 'renewal';
 
 const SOURCE_LABEL: Record<RenewalPricing['source'], string> = {
+  paid: 'Last paid',
+  notice: 'Upcoming notice',
+  snapshot: 'Saved dashboard price',
+  external: 'External estimate',
   portal: 'Dated registrar portal snapshot',
   api: 'registrar quote',
   tld: 'account rate',
@@ -391,9 +395,16 @@ function RenewalCell({
   const content = (
     <>
       {amount}
+      {info.conflict && (
+        <span className="block text-xs text-amber-700 dark:text-amber-300">
+          Review price
+        </span>
+      )}
       {age !== 'current' && (
         <span className="block text-[11px] font-normal text-muted-foreground">
-          {RENEWAL_AGE_LABEL[age]}
+          {['notice', 'snapshot', 'paid', 'external'].includes(info.source)
+            ? SOURCE_LABEL[info.source]
+            : RENEWAL_AGE_LABEL[age]}
         </span>
       )}
     </>

@@ -488,6 +488,10 @@ export function adminRoutes(
       const sources: Record<(typeof data.rows)[number]['priceSource'], string> =
         {
           api: 'Cached API quote',
+          paid: 'Last paid',
+          notice: 'Upcoming notice',
+          snapshot: 'Saved dashboard price',
+          external: 'External estimate',
           portal: 'Registrar portal snapshot',
           manual: 'Manual price',
           base: 'Bundled estimate',

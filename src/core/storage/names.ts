@@ -41,6 +41,9 @@ export function storageLogKey(namespace: string, key: string): string {
   return (
     namespace +
     '/' +
-    (namespace === RENEWAL_DECISIONS_NAMESPACE ? '[private-choice]' : key)
+    (namespace === RENEWAL_DECISIONS_NAMESPACE ||
+    namespace.startsWith('renewal-')
+      ? '[private-choice]'
+      : key)
   );
 }

@@ -1,3 +1,5 @@
+import { evidenceAction } from '../../shared/renewal-evidence';
+import { manageEvidence } from '../services/renewal-evidence';
 import { toAscii } from '../../shared/domain-name';
 import {
   withParkioProjection,
@@ -319,6 +321,9 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   }),
 
   // ── Pricing ───────────────────────────────────────────────────────────────
+  renewalEvidence: method(z.tuple([evidenceAction]), async (input) =>
+    manageEvidence(input, getPortfolioPricing),
+  ),
   getPortfolioPricing: method(none, async () => getPortfolioPricing()),
   getRegistrarRenewalQuote: method(
     z.tuple([s.domainTarget]),

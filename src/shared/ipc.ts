@@ -1,3 +1,4 @@
+import type { EvidenceAction, Inbox, EvidenceView } from './renewal-evidence';
 /**
  * Shared IPC contract used by both the main process and the renderer (via the
  * preload bridge). Keeping channel names and payload/return types in one place
@@ -566,7 +567,16 @@ export interface McpClient {
  *                  or a manual override covers this domain yet.
  */
 export type PriceSource =
-  'api' | 'portal' | 'tld' | 'base' | 'manual' | 'unavailable';
+  | 'api'
+  | 'portal'
+  | 'notice'
+  | 'paid'
+  | 'external'
+  | 'snapshot'
+  | 'tld'
+  | 'base'
+  | 'manual'
+  | 'unavailable';
 
 export type RenewalPriceAge =
   'current' | 'stale' | 'unknown' | 'estimate' | 'manual' | 'unavailable';
@@ -574,7 +584,7 @@ export type RenewalPriceAge =
 /** A domain's annual renewal price (USD), with provenance. */
 export const GODADDY_QUOTE_NOTE =
   'GoDaddy includes active add-ons and excludes taxes and fees. Dashboard checkout may differ.';
-export interface RenewalPricing {
+export interface RenewalPricing extends EvidenceView {
   quoteSource?: 'saved' | 'live';
 
   accountId?: string;
@@ -915,6 +925,7 @@ export interface DombotApi {
   /** Renewal prices for the whole cached portfolio, keyed `accountId:domain`.
    *  Computed locally (base rates + TLD rates + Sync-captured quotes +
    *  manual overrides). */
+  renewalEvidence: (input: EvidenceAction) => Promise<Inbox>;
   getPortfolioPricing: () => Promise<Record<string, RenewalPricing>>;
   getRegistrarRenewalQuote: (
     target: DomainTarget,
