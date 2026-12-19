@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-334",
+      "date": "2026-12-19",
+      "layer": "saas",
+      "title": "Reconcile renewal records and estimates across portfolio accounts",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #334 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #334",
+          "url": "https://github.com/heathermhuang/dombot/pull/334"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-f82d6786282a21d4a1e99da7899c6f4199eb39bf-105",
       "date": "2026-12-18",
       "layer": "saas",
