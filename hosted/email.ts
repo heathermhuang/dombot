@@ -124,3 +124,32 @@ export async function parseRelayEmail(message: ForwardableEmailMessage) {
     body: text,
   };
 }
+
+/** Forwarded invoices are untrusted suggestions. Ignore attachments and links. */
+export async function renewalMailText(message: ForwardableEmailMessage) {
+  if (message.rawSize <= 0 || message.rawSize > 256 * 1024)
+    throw new RelayInputError('Invalid receipt size');
+  const data = await PostalMime.parse(message.raw, {
+    maxNestingDepth: 8,
+    maxHeadersSize: 16384,
+    maxPartCount: 20,
+    maxRfc822NestingDepth: 0,
+    forceRfc822Attachments: true,
+  });
+  const text = data.html
+    ? convert(data.html, {
+        wordwrap: false,
+        selectors: [
+          { selector: 'img', format: 'skip' },
+          { selector: 'a', options: { ignoreHref: true } },
+          { selector: 'style', format: 'skip' },
+          { selector: 'script', format: 'skip' },
+        ],
+      })
+    : data.text;
+  const at = Date.parse(data.date ?? '');
+  return {
+    text: text ?? '',
+    at: Number.isFinite(at) && at <= Date.now() ? at : Date.now(),
+  };
+}

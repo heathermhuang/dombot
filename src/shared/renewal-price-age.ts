@@ -31,7 +31,12 @@ export function renewalPriceAge(
   )
     return 'unavailable';
   if (price.source === 'manual') return 'manual';
-  if (price.source === 'tld' || price.source === 'base') return 'estimate';
+  if (
+    ['paid', 'external', 'notice', 'snapshot', 'tld', 'base'].includes(
+      price.source,
+    )
+  )
+    return 'estimate';
   const at = observationAt(price.observedAt, now);
   return at === null
     ? 'unknown'
@@ -72,6 +77,10 @@ export const RENEWAL_AGE_LABEL: Record<RenewalPriceAge, string> = {
 
 export const RENEWAL_SOURCE_LABEL: Record<RenewalPricing['source'], string> = {
   api: 'API quote',
+  paid: 'Last paid',
+  notice: 'Upcoming notice',
+  snapshot: 'Saved dashboard price',
+  external: 'External estimate',
   portal: 'Portal observation',
   tld: 'Account TLD rate',
   base: 'Base TLD rate',

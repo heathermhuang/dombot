@@ -1,3 +1,4 @@
+import { forgetEvidence } from './renewal-evidence';
 import { parkioProjection } from './parkio-projection';
 import { forgetRenewalDecisions } from './renewal-decisions';
 import { assertDomainName, toAscii } from '../../shared/domain-name';
@@ -365,6 +366,7 @@ export function deleteDomains(
       domain,
     );
     assignFolder(domain, null);
+    forgetEvidence(domain);
     setManualPrice(domain, null);
     deleteListPrices([domain]);
     deleteDomainSpellings([domain]);

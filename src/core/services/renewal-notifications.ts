@@ -122,7 +122,7 @@ export function renewalNotificationRows(now = Date.now()): RenewalNoticeRow[] {
         stale,
         imported,
         price: knownPrice
-          ? `${price.currency} ${price.renewal!.toFixed(currency!.decimals)}${['tld', 'base'].includes(price.source) ? ' (TLD estimate; premium renewals may differ)' : price.source === 'manual' ? ' (manual estimate)' : ' (last known quote)'}`
+          ? `${price.currency} ${price.renewal!.toFixed(currency!.decimals)}${['tld', 'base'].includes(price.source) ? ' (TLD estimate; premium renewals may differ)' : price.source === 'manual' ? ' (manual estimate)' : price.source === 'paid' ? ' (last paid)' : price.source === 'notice' ? ' (upcoming notice)' : price.source === 'external' ? ' (external estimate)' : ' (last known quote)'}${price.conflict ? ' · Review price difference' : ''}`
           : null,
         failure:
           expiredStatus && Number.isFinite(expiry)

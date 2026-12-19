@@ -1,3 +1,4 @@
+import { refreshComparisons } from '../core/services/renewal-evidence';
 import { publishSelfHostedRegistrar } from './registrar-publication';
 import { acquireRenewalPricingLease } from './renewal-pricing-lease';
 import { configureNamecomTransferEvidence } from '../core/services/namecom-transfer-evidence';
@@ -39,6 +40,7 @@ import {
   configureIncrementalRenewalPricing,
   enrolledDynadotPricing,
   connectRegistrarAccount,
+  getPortfolioPricing,
   getRenewalPricingStatus,
   getCachedPortfolio,
   getRegistrarMetadata,
@@ -785,6 +787,10 @@ export default {
         const beforeSales = salesControlState(env);
         const minutes = getSettings().autoSyncIntervalMinutes;
         const ran = minutes > 0 && (await syncAll(minutes * 60_000));
+        if (minutes > 0)
+          await refreshComparisons(getPortfolioPricing, ran).catch(() =>
+            console.warn('Comparison refresh deferred'),
+          );
         if (await hasSales(env.DB))
           await reconcileScheduledSales(
             await SalesStore.from(env),

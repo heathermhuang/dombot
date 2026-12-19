@@ -136,6 +136,10 @@ export interface RenewalEstimate {
   observedAt?: number;
   inventoryAt?: number | null;
   priceAge?: RenewalPricing['priceAge'];
+  conflict?: boolean;
+  confidence?: string;
+  lastPaid?: RenewalPricing['lastPaid'];
+  upcoming?: RenewalPricing['upcoming'];
 }
 
 /** The per-name data DomBot keeps beside the registrar's, keyed as the
@@ -370,10 +374,7 @@ export function queryPortfolio(
 
   const renewalOf = (d: Domain): RenewalEstimate | null => {
     const p = extras.pricing?.[domainKey(d)];
-    const at =
-      p?.source === 'api' || p?.source === 'portal'
-        ? observationAt(p.observedAt, now)
-        : null;
+    const at = p?.observedAt != null ? observationAt(p.observedAt, now) : null;
     return p && p.renewal != null
       ? {
           amount: p.renewal,
@@ -382,6 +383,14 @@ export function queryPortfolio(
           ...(at !== null ? { observedAt: at } : {}),
           inventoryAt: observationAt(p.inventoryAt, now),
           priceAge: renewalPriceAge(p, now),
+          ...(p.confidence
+            ? {
+                confidence: p.confidence,
+                conflict: p.conflict,
+                lastPaid: p.lastPaid,
+                upcoming: p.upcoming,
+              }
+            : {}),
         }
       : null;
   };

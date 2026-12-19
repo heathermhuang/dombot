@@ -1,3 +1,4 @@
+import { withEvidence } from './renewal-evidence';
 import {
   registrarDetailKey as detailKey,
   RENEWAL_PRICING_JOBS_NAMESPACE,
@@ -187,12 +188,14 @@ import type {
 type DetailRecord = Partial<Domain> & {
   renewalQuote?: RenewalQuote;
   renewalQuoteFetchedAt?: number;
+  previousRenewalQuote?: RenewalPricing['previousQuote'];
 };
 
 /** A detail record without its renewal quote — the domain-only view callers get. */
 function withoutQuote(record: DetailRecord): Partial<Domain> {
   const rest = { ...record };
   delete rest.renewalQuote;
+  delete rest.previousRenewalQuote;
   delete rest.renewalQuoteFetchedAt;
   delete rest.accountId;
   delete rest.accountLabel;
@@ -2153,6 +2156,17 @@ function prepareRenewalQuote(
   const previous = readEntry<DetailRecord>('detail', key);
   const data: DetailRecord = {
     ...previous?.data,
+    ...(previous?.data.renewalQuote?.renewal != null &&
+    (previous.data.renewalQuote.renewal !== quote.renewal ||
+      previous.data.renewalQuote.currency !== quote.currency)
+      ? {
+          previousRenewalQuote: {
+            amount: previous.data.renewalQuote.renewal,
+            currency: previous.data.renewalQuote.currency,
+            at: previous.data.renewalQuoteFetchedAt,
+          },
+        }
+      : {}),
     renewalQuote: quote,
     renewalQuoteFetchedAt: Date.now(),
   };
@@ -2179,6 +2193,7 @@ async function clearRenewalQuote(
   if (!previous?.data.renewalQuote) return;
   const data = { ...previous.data };
   delete data.renewalQuote;
+  delete data.previousRenewalQuote;
   await publication.write(() =>
     prepareCachePut('detail', key, data, previous.fetchedAt),
   );
@@ -2511,9 +2526,8 @@ export function getPortfolioPricing(): Record<string, RenewalPricing> {
     getImportedDomains(),
     portfolio?.domains ?? [],
   )) {
-    out[domainKey(d)] = resolvePricing(
-      d.registrar as RegistrarName,
-      d.domainName,
+    out[domainKey(d)] = withEvidence(
+      resolvePricing(d.registrar as RegistrarName, d.domainName),
     );
   }
   if (!portfolio) return out;
@@ -2521,21 +2535,26 @@ export function getPortfolioPricing(): Record<string, RenewalPricing> {
   for (const d of portfolio.domains) {
     const registrar = d.registrar as RegistrarName;
     const key = domainKey(d);
-    const info = observedPricing(
-      {
-        ...resolvePricing(
-          registrar,
-          d.domainName,
-          quotes[key]?.data.renewalQuote,
-          d.accountId,
-        ),
-        accountId: d.accountId,
-      },
-      quotes[key]?.data.renewalQuoteFetchedAt,
-      readEntry<RegistrarPortfolioEntry>(
-        'portfolio',
-        d.accountId ?? d.registrar,
-      )?.data.lastSyncedAt,
+    const info = withEvidence(
+      observedPricing(
+        {
+          ...resolvePricing(
+            registrar,
+            d.domainName,
+            quotes[key]?.data.renewalQuote,
+            d.accountId,
+          ),
+          accountId: d.accountId,
+          ...(quotes[key]?.data.previousRenewalQuote
+            ? { previousQuote: quotes[key].data.previousRenewalQuote }
+            : {}),
+        },
+        quotes[key]?.data.renewalQuoteFetchedAt,
+        readEntry<RegistrarPortfolioEntry>(
+          'portfolio',
+          d.accountId ?? d.registrar,
+        )?.data.lastSyncedAt,
+      ),
     );
     out[key] =
       (registrar === 'godaddy' ||
@@ -2683,7 +2702,7 @@ export async function getRenewalPriceLive(
   const estimate = discarded
     ? await resolvePersistedPricing(name, domain, quote, accountId)
     : resolvePricing(name, domain, quote, accountId);
-  return observedPricing(
+  const resolved = observedPricing(
     {
       ...estimate,
       accountId,
@@ -2694,6 +2713,7 @@ export async function getRenewalPriceLive(
     validLive ? Date.now() : cached?.data.renewalQuoteFetchedAt,
     inventory?.data.lastSyncedAt,
   );
+  return discarded ? resolved : withEvidence(resolved);
 }
 
 // The registrar-client library lists its config fields in an order that puts a
@@ -3096,6 +3116,9 @@ export async function getDomainDetail(
     prior?.renewalQuote
       ? {
           ...record,
+          ...(prior.previousRenewalQuote
+            ? { previousRenewalQuote: prior.previousRenewalQuote }
+            : {}),
           renewalQuote: prior.renewalQuote,
           renewalQuoteFetchedAt: prior.renewalQuoteFetchedAt,
         }

@@ -1,3 +1,8 @@
+import {
+  EVIDENCE_NAMESPACE,
+  validHistoryKey,
+} from '../services/renewal-evidence';
+import { evidenceSchema } from '../../shared/renewal-evidence';
 import '../services/renewal-decisions';
 import {
   notificationPreferencesSchema,
@@ -90,7 +95,8 @@ export const BUNDLE_FORMAT = 'dombot-data';
 // v18 retains Dynadot provider recovery; older readers must not discard it.
 // v19 retains private unlisted-domain inquiries without sale drafts.
 // v20 retains domain capitalization, including spelling from upstream v10.
-export const BUNDLE_VERSION = 20;
+// v21 retains owner-confirmed renewal records. Inbox addresses and external consent never travel.
+export const BUNDLE_VERSION = 21;
 
 export interface DataBundle {
   format: typeof BUNDLE_FORMAT;
@@ -114,6 +120,7 @@ export interface DataBundle {
     | 17
     | 18
     | 19
+    | 20
     | typeof BUNDLE_VERSION;
   exportedAt: string;
   /** Which DomBot wrote it (informational). */
@@ -189,6 +196,7 @@ export function parseBundle(
       17,
       18,
       19,
+      20,
       BUNDLE_VERSION,
     ].includes(head.version as number)
   ) {
@@ -274,6 +282,15 @@ export function parseBundle(
       throw new BundleError(
         'Invalid notification preference draft. Nothing was imported.',
       );
+  }
+  for (const [key, value] of Object.entries(
+    head.namespaces[EVIDENCE_NAMESPACE] ?? {},
+  )) {
+    if (
+      !validHistoryKey(key) ||
+      !evidenceSchema.array().max(100).safeParse(value).success
+    )
+      throw new BundleError('Invalid renewal records. Nothing was imported.');
   }
   head.version = BUNDLE_VERSION;
   try {

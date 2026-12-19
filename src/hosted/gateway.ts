@@ -143,7 +143,7 @@ import { adminRoutes, isAdmin } from './admin';
 import { parkioPilotRoutes } from './parkio-pilot';
 export { ParkioPilot } from './parkio-pilot';
 export { ParkioLogin } from './parkio-login';
-import { receiveSalesReply } from './sales-relay';
+import { receiveAccountEmail } from './renewal-inbox';
 import {
   domainControlRequest,
   refreshDomainControls,
@@ -2292,6 +2292,21 @@ app.all('/w/:workspace/*', async (c) => {
   } catch {
     return c.json({ error: 'Invalid API path' }, 400);
   }
+  if (apiMethod === 'renewalEvidence') {
+    if (!user || user.workspace_id !== id || !sameOrigin(c.req.raw))
+      return c.json({ error: 'Owner session required.' }, 403);
+    const action = (
+      await c.req.raw
+        .clone()
+        .json<{ args?: { action?: string }[] }>()
+        .catch(() => null)
+    )?.args?.[0]?.action;
+    if (
+      action === 'compare' &&
+      !(await account(c.env).rateLimit('price-comparison:' + id, 20))
+    )
+      return c.json({ error: 'Comparison limit reached.' }, 429);
+  }
   const connecting = [
     'connectRegistrarAccount',
     'connectMarketAccount',
@@ -2773,7 +2788,7 @@ app.get('*', (c) =>
 
 export default {
   fetch: app.fetch,
-  email: receiveSalesReply,
+  email: receiveAccountEmail,
   queue: consumeOps,
   async scheduled(event: ScheduledController, env: HostedEnv) {
     let maintenanceFailed = false;

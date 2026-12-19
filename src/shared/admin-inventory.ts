@@ -30,6 +30,10 @@ export const adminInventoryRowSchema = z.object({
   priceSource: z.enum([
     'api',
     'portal',
+    'paid',
+    'notice',
+    'external',
+    'snapshot',
     'tld',
     'base',
     'manual',
