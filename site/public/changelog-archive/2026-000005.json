@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-336",
+      "date": "2026-12-19",
+      "layer": "saas",
+      "title": "Run independent renewal comparisons with Worker-compatible redirects",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #336 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #336",
+          "url": "https://github.com/heathermhuang/dombot/pull/336"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-f82d6786282a21d4a1e99da7899c6f4199eb39bf-105",
       "date": "2026-12-18",
       "layer": "saas",
