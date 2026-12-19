@@ -131,7 +131,7 @@ export function forgetEvidence(domain: string) {
 async function readPublic(path: string) {
   const response = await fetch('https://www.cheapest.domains/api/v1/' + path, {
     method: 'GET',
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(6000),
     headers: { Accept: 'application/json' },
   });
