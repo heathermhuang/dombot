@@ -1,3 +1,4 @@
+import { importProgress } from './import-progress';
 import {
   readTable,
   guessSetup,
@@ -27,7 +28,26 @@ async function saveImport(
     form.querySelector<HTMLElement>('[role=status]')!.textContent =
       'Your portfolio is still being prepared. We’ll retry automatically.';
   });
-  const result = await response.json();
+  if (response.status === 428 || response.status === 401) {
+    const link = document.createElement('a');
+    link.href = '/account/reauth?next=%2Faccount';
+    link.textContent = 'Confirm your identity in a new tab';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    form.querySelector('[data-reauth]')?.remove();
+    link.dataset.reauth = 'true';
+    form.append(link);
+    throw Error('Confirm your identity, then return here and retry.');
+  }
+  const result = await response.json().catch(() => null);
+  if (!result || (!result.error && !Object.hasOwn(result, 'result')))
+    throw Error('Save unconfirmed. Check your portfolio before retrying.');
+  if (response.status === 503 && response.headers.has('X-Setup-Reference'))
+    throw Error(
+      'Setup is still pending. Retry in a moment. Support reference ' +
+        response.headers.get('X-Setup-Reference') +
+        '.',
+    );
   if (!response.ok || result.error)
     throw Error(result.error || 'Import could not complete. Please retry.');
 }
@@ -66,9 +86,11 @@ function addOne(form: HTMLFormElement) {
         ? '/#/settings?tab=mcp'
         : '/#/?q=' + encodeURIComponent(domain);
       location.assign(form.dataset.base + destination);
-    } catch {
+    } catch (error) {
       status.textContent =
-        'Your domain could not be saved. Try again in a moment.';
+        error instanceof Error
+          ? error.message
+          : 'Save unconfirmed. Check your portfolio before retrying.';
       button.disabled = input.disabled = false;
     }
   });
@@ -101,7 +123,11 @@ function start(form: HTMLFormElement) {
     registrars: JSON.parse(form.dataset.registrars ?? '[]'),
     today: new Date().toISOString().slice(0, 10),
   });
+  let checkpoint:
+    ReturnType<typeof importProgress<ImportRow, void>> | undefined;
   const invalidate = () => {
+    checkpoint = undefined;
+    submit.textContent = 'Save domains';
     revision++;
     rows = [];
     importId = '';
@@ -140,7 +166,47 @@ function start(form: HTMLFormElement) {
       mapping.append(label);
     });
   }
-  text.addEventListener('input', load);
+  // Recovery is opt-in and scoped to this tab and immutable workspace. Never submit restored text.
+  const keep = find<HTMLInputElement>('[data-keep-draft]');
+  const key = 'portfolio-import:' + form.dataset.base;
+  function clearDraft() {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  function remember() {
+    clearDraft();
+    if (!keep.checked || !text.value) return;
+    try {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({ value: text.value, until: Date.now() + 1800000 }),
+      );
+    } catch {
+      keep.checked = false;
+      status.textContent =
+        'This tab cannot store the draft. Keep the original file and leave this page open.';
+    }
+  }
+  keep.addEventListener('change', remember);
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    if (draft && typeof draft.value === 'string' && draft.until > Date.now()) {
+      text.value = draft.value;
+      keep.checked = true;
+      load();
+      status.textContent =
+        'Restored your list. Check saved domains, columns and currency before reviewing again.';
+    } else clearDraft();
+  } catch {
+    clearDraft();
+  }
+  text.addEventListener('input', () => {
+    load();
+    remember();
+  });
   file.addEventListener('change', async () => {
     const selected = file.files?.[0];
     invalidate();
@@ -155,6 +221,7 @@ function start(form: HTMLFormElement) {
       if (current !== revision) return;
       text.value = value;
       load();
+      remember();
     } catch {
       status.textContent =
         'The file could not be read. Try again or paste its contents.';
@@ -197,6 +264,7 @@ function start(form: HTMLFormElement) {
       }
       rows = built.rows;
       importId = crypto.randomUUID();
+      checkpoint = importProgress(rows, importId, 2000);
       const body = find<HTMLTableSectionElement>('[data-import-rows]');
       body.replaceChildren();
       for (const row of rows.slice(0, 100)) {
@@ -263,10 +331,11 @@ function start(form: HTMLFormElement) {
     inputs.forEach((input) => (input.disabled = true));
     status.textContent = 'Saving your domains…';
     try {
-      for (let offset = 0; offset < rows.length; offset += 2000) {
-        status.textContent = `Saving domains ${offset + 1}–${Math.min(offset + 2000, rows.length)} of ${rows.length}…`;
-        await saveImport(form, rows.slice(offset, offset + 2000), importId);
-      }
+      await checkpoint!.resume(async (chunk, id, offset) => {
+        status.textContent = `Saving domains ${offset + 1}–${offset + chunk.length} of ${rows.length}…`;
+        await saveImport(form, chunk, id);
+      });
+      clearDraft();
       const receipt = document.createElement('section');
       const heading = document.createElement('h1');
       heading.textContent = 'Import complete';
@@ -281,16 +350,31 @@ function start(form: HTMLFormElement) {
       portfolio.textContent = form.dataset.continueMcp
         ? 'Continue to AI settings'
         : 'Open my portfolio';
-      receipt.append(heading, summary, portfolio);
+      const details = document.createElement('p');
+      const today = context().today;
+      const cutoff = new Date(Date.now() + 30 * 86400000)
+        .toISOString()
+        .slice(0, 10);
+      const expiries = rows.flatMap((row) =>
+        row.registration?.expirationDate
+          ? [row.registration.expirationDate]
+          : [],
+      );
+      details.textContent = `From your file, ${expiries.filter((d) => d < today).length} past expiry, ${expiries.filter((d) => d >= today && d <= cutoff).length} due within 30 days and ${rows.length - expiries.length} without an expiry date. Connect a registrar to check current dates and renewal costs.`;
+      const health = document.createElement('a');
+      health.href = '/account/health';
+      health.textContent = 'Review expiry dates and renewal prices';
+      const next = document.createElement('p');
+      next.append(health);
+      receipt.append(heading, summary, details, portfolio, next);
       const container = form.closest('.import-start') ?? form;
       container.replaceChildren(receipt);
       heading.focus();
     } catch (error) {
       status.textContent =
-        error instanceof Error
-          ? error.message +
-            ' Your list is still here; retrying keeps any saved rows.'
-          : 'Import could not complete. Your list is still here; please retry.';
+        (error instanceof Error ? error.message : 'Import interrupted.') +
+        ` ${checkpoint?.confirmed ?? 0} rows confirmed. Your list is still here. Check your portfolio before retrying unconfirmed rows.`;
+      submit.textContent = 'Resume import';
       busy = false;
       submit.disabled = false;
       review.disabled = false;

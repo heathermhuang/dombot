@@ -1,3 +1,5 @@
+import { activityReport } from './activity';
+import { activityView } from './activity-view';
 import { inventoryHealth } from '../shared/inventory-health';
 import {
   dynadotRestrictionDisposition,
@@ -149,6 +151,7 @@ const metric = (label: string, value: number, help: string) =>
 function shell(path: string, workspaceId: string, body: string) {
   const links = [
     { href: '/admin', label: 'Users and portfolios' },
+    { href: '/admin/analytics', label: 'Usage and operations' },
     { href: '/admin/sync-monitor', label: 'Dynadot monitoring' },
     { href: '/admin/summit', label: 'Summit statistics' },
   ];
@@ -278,6 +281,11 @@ export function adminRoutes(
       }</tbody></table></div><nav aria-label="User pages">${offset > 0 ? `<a href="/admin?q=${encodeURIComponent(q)}${stateQuery}&offset=${Math.max(0, offset - PAGE_SIZE)}">← Previous</a>` : ''}${offset + PAGE_SIZE < filtered.length ? `<a href="/admin?q=${encodeURIComponent(q)}${stateQuery}&offset=${offset + PAGE_SIZE}">Next users →</a>` : ''}</nav></section>`,
       ),
     );
+  });
+  app.get('/analytics', async (c) => {
+    await audit(c.env, c.get('admin'), 'view');
+    const body = activityView(await activityReport(c.env));
+    return c.html(shell(c.req.path, c.get('admin').workspace_id, body));
   });
   app.get('/sync-monitor', async (c) => {
     const now = Date.now();

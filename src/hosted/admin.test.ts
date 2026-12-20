@@ -737,3 +737,40 @@ it('renders dated portal provenance through the actual admin inventory route', a
       .run();
   }
 });
+
+it('limits analytics to recently verified admins and excludes internal activity', async () => {
+  const { activityAction, activityReport, recordActivity } =
+    await import('./activity');
+  const env = { CONTROL_DB: db, ADMIN_USER_IDS: '["admin"]' } as HostedEnv;
+  expect(activityAction('getRevisions', 200)).toBeUndefined();
+  expect(activityAction('importDomains', 503)).toBe('import_error');
+  expect(activityAction('connectRegistrarAccount', 401)).toBeUndefined();
+  for (const id of ['admin', 'user', 'user'])
+    await recordActivity(env, id, 'open');
+  await recordActivity(env, 'user', 'open', Date.now() - 7 * 86400000);
+  const report = await activityReport(env);
+  expect(report.counts).toMatchObject({
+    daily: 1,
+    weekly: 1,
+    returning_users: 1,
+  });
+  expect(report.actions).toEqual([{ action: 'open', users: 1, hits: 2 }]);
+  expect((await call('/admin/analytics', 'user')).status).toBe(403);
+  expect((await call('/admin/analytics', 'old')).status).toBe(303);
+  const r = await call('/admin/analytics');
+  expect(r.status).toBe(200);
+  expect(r.headers.get('cache-control')).toContain('no-store');
+  const html = await r.text();
+  expect(html).toContain('Usage and operations');
+  expect(html).not.toContain('private-holding.test');
+  expect(html).not.toContain('user@example.test');
+});
+
+it('reads only the signed-in portfolio for health and recovery', async () => {
+  expect((await call('/account/health', null)).status).toBe(303);
+  const own = await call('/account/health');
+  expect(own.status).toBe(200);
+  expect(await own.text()).toContain('private-holding.test');
+  const foreign = await call('/account/health?workspace=' + workspace, 'user');
+  expect(await foreign.text()).not.toContain('private-holding.test');
+});
