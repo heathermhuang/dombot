@@ -112,7 +112,11 @@ export async function activityReport(env: HostedEnv, now = Date.now()) {
  AND NOT EXISTS(SELECT 1 FROM production_import_qa_runs q WHERE q.workspace_id=w.id)`),
     db
       .prepare(
-        `SELECT event, count(distinct substr(id,1,36)) requests,count(*) results,count(distinct domain) names FROM agent_catalog_events WHERE occurred_at>=? GROUP BY event ORDER BY event`,
+        `SELECT event, CASE WHEN source LIKE '%ReleaseQA%' OR source LIKE '%node%' OR source LIKE '%curl%' OR source LIKE '%python%' THEN 'Tooling'
+ WHEN source LIKE '%Mozilla%' THEN 'Browser label' WHEN source LIKE '%OpenAI%' OR source LIKE '%ChatGPT%' THEN 'AI label' ELSE 'Other' END channel,
+ count(distinct CASE WHEN substr(id,1,8)='receipt:' THEN id ELSE substr(id,1,36) END) requests,
+ count(*) results,count(distinct domain) names FROM agent_catalog_events WHERE occurred_at>=?
+ AND domain NOT IN ('working.io','sales-pilot.alternative.domains') GROUP BY 1,2 ORDER BY 1,2`,
       )
       .bind((today - 6) * dayMs),
     read(

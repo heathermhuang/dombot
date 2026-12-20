@@ -454,6 +454,27 @@ describe('on-demand account lifecycle', () => {
         .bind(a.user.workspace_id)
         .first(),
     ).toEqual(before);
+    const resume = await request(
+      '/w/' + a.user.workspace_id + '/import',
+      a.token,
+    );
+    expect(resume.status).toBe(303);
+    expect(resume.headers.get('location')).toBe('/account/setup/import');
+    await db
+      .prepare('INSERT INTO ops_telegram_domain_watch(user_id) VALUES(?)')
+      .bind(a.user.id)
+      .run();
+    env.OPS_TELEGRAM_QUEUE = {} as HostedEnv['OPS_TELEGRAM_QUEUE'];
+    expect((await request('/app', a.token)).headers.get('location')).toBe(
+      '/account/health',
+    );
+    await db
+      .prepare('DELETE FROM ops_telegram_domain_watch WHERE user_id=?')
+      .bind(a.user.id)
+      .run();
+    expect((await request('/app', a.token)).headers.get('location')).toBe(
+      '/w/' + a.user.workspace_id + '/',
+    );
     expect(forwarded).toHaveBeenCalledTimes(2);
     expect(
       await db
