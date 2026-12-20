@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-b6e383bb4743e02b8e65d8a72e87ba0e236edcf4-110",
+      "date": "2026-12-20",
+      "layer": "saas",
+      "title": "Hosted service update observed: Automate annual fee capture and review across registrar portfolios",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/b6e383bb4743e02b8e65d8a72e87ba0e236edcf4"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-ccd19273ece63759d80676df799b4d86ad8bc56c-108",
       "date": "2026-12-20",
       "layer": "saas",
