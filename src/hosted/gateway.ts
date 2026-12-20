@@ -1,3 +1,4 @@
+import { checkPortfolioSignals } from './portfolio-signals';
 import { healthPage, readHealth } from './portfolio-health';
 import { activityAction, recordActivity } from './activity';
 import { legacyAsset } from './legacy-asset';
@@ -170,6 +171,7 @@ import { Passkeys, passkeyNameSchema } from './passkeys';
 import { PARKIO_SETTINGS_PATH } from '../shared/parkio-status';
 import {
   authScript,
+  compareScript,
   importStartScript,
   parkioMobileScript,
   parkioNativeScript,
@@ -776,6 +778,9 @@ app.get('/privacy', (c) =>
 );
 app.get(onboardingScriptPath, (c) =>
   c.body(onboardingScript, 200, { 'Content-Type': 'text/javascript' }),
+);
+app.get('/auth/compare-costs.js', (c) =>
+  c.body(compareScript, 200, { 'Content-Type': 'text/javascript' }),
 );
 app.get(importStartScriptPath, (c) =>
   c.body(importStartScript, 200, { 'Content-Type': 'text/javascript' }),
@@ -1712,6 +1717,19 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
 });
 app.get('/app', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  // Direct a returning importer to recovery only while first-domain observation
+  // is outstanding. Health reads live cached holdings before suggesting a retry.
+  if (
+    user &&
+    c.env.OPS_TELEGRAM_QUEUE &&
+    (await c.env.CONTROL_DB.prepare(
+      "SELECT 1 FROM pending_workspaces p JOIN ops_telegram_domain_watch d ON d.user_id=? WHERE p.workspace_id=? AND p.reason='import' AND p.activated_at IS NOT NULL",
+    )
+      .bind(user.id, user.workspace_id)
+      .first()
+      .catch(() => null))
+  )
+    return c.redirect('/account/health', 303);
   return user
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
     : c.redirect('/login', 303);
@@ -1774,7 +1792,7 @@ app.get('/account/health', async (c) => {
     c.req.query('q') ?? '',
     offset,
   ).catch(() => null);
-  return c.html(healthPage(id, info), info?.available ? 200 : 503);
+  return c.html(healthPage(id, info), info ? 200 : 503);
 });
 app.get('/account', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
@@ -2133,6 +2151,10 @@ app.all('/w/:workspace/*', async (c) => {
       user ? 403 : 401,
     );
   }
+  // An interrupted first import can finish allocating the tenant while the
+  // browser still has the pre-allocation editor URL. Keep that link usable.
+  if (path === '/import' && c.req.method === 'GET' && user?.workspace_id === id)
+    return c.redirect(importCsvPath, 303);
   if (path.startsWith('/connectors/parkio/') && c.req.method !== 'GET') {
     if (!user) return c.json({ error: 'Not signed in' }, 401);
     if (
@@ -2870,6 +2892,10 @@ export default {
         maintenanceFailed = true;
       }
     }
+    if (event.cron === '17 * * * *')
+      await checkPortfolioSignals(env, Date.now()).catch(() =>
+        console.warn('Weekly adoption comparison unavailable'),
+      );
     await repairOps(env, maintenanceFailed);
     if (event.cron === '*/2 * * * *') {
       // The public statistic retries from its checkpoint independently of inquiry delivery.

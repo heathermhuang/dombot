@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { writeFile } from 'node:fs/promises';
 const scripts = [];
 for (const [name, entry] of [
+  ['compareScript', 'hosted/browser-compare.ts'],
   ['authScript', 'hosted/browser-auth.ts'],
   ['importStartScript', 'hosted/browser-import.ts'],
   ['parkioMobileScript', 'hosted/parkio-mobile.ts'],

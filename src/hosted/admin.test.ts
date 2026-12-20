@@ -774,3 +774,79 @@ it('reads only the signed-in portfolio for health and recovery', async () => {
   const foreign = await call('/account/health?workspace=' + workspace, 'user');
   expect(await foreign.text()).not.toContain('private-holding.test');
 });
+
+it('distinguishes never-synced empty holdings, missing observations and failed account syncs', async () => {
+  const { healthPage } = await import('./portfolio-health');
+  const { adminInventorySchema, adminInventoryQuerySchema } =
+    await import('../shared/admin-inventory');
+  const empty = adminInventorySchema.parse({
+    at: Date.now(),
+    available: false,
+    owned: 0,
+    archived: 0,
+    unobservedAccounts: 0,
+    failedAccounts: 0,
+    staleAccounts: 0,
+    priced: 0,
+    unpriced: 0,
+    ambiguous: 0,
+    stalePrices: 0,
+    totals: [],
+    matched: 0,
+    rows: [],
+    query: adminInventoryQuerySchema.parse({}),
+  });
+  expect(healthPage(workspace, empty)).toContain('Resume import');
+  expect(healthPage(workspace, { ...empty, unobservedAccounts: 1 })).toContain(
+    'Check the connection',
+  );
+  expect(healthPage(workspace, null)).toContain('Inventory unavailable');
+  expect(healthPage(workspace, null)).not.toContain('Resume import');
+});
+
+it('suppresses small samples and deduplicates material weekly changes', async () => {
+  const { declines, checkPortfolioSignals } =
+    await import('./portfolio-signals');
+  expect(
+    declines([{ week: 1, signups: 9, activated: 4, publishers: 1 }]),
+  ).toEqual([]);
+  expect(
+    declines([
+      { week: 1, signups: 12, activated: 6, publishers: 0 },
+      { week: 0, signups: 12, activated: 2, publishers: 0 },
+    ]),
+  ).toHaveLength(1);
+  const now = Date.parse('2026-12-21T00:17:00Z');
+  const env = {
+    CONTROL_DB: db,
+    ADMIN_USER_IDS: '["admin"]',
+    OPS_TELEGRAM_QUEUE: {},
+  } as HostedEnv;
+  await db
+    .prepare('INSERT OR IGNORE INTO ops_telegram_settings(id) VALUES(1)')
+    .run();
+  for (let i = 0; i < 10; i++) {
+    const id = 'weekly' + i;
+    await db.batch([
+      db.prepare('INSERT INTO workspaces(id,label) VALUES(?,?)').bind(id, id),
+      db
+        .prepare('INSERT INTO users VALUES(?,?,?,?,?)')
+        .bind(id, id + '@example.test', id, 'dummy', now - 12 * 86400000),
+    ]);
+  }
+  try {
+    await checkPortfolioSignals(env, now);
+    await checkPortfolioSignals(env, now);
+    expect(
+      await db
+        .prepare(
+          "SELECT count(*) n FROM ops_telegram_events WHERE kind='adoption'",
+        )
+        .first('n'),
+    ).toBe(1);
+  } finally {
+    await db.exec(
+      "DELETE FROM users WHERE id LIKE 'weekly%'; DELETE FROM workspaces WHERE id LIKE 'weekly%';",
+    );
+  }
+});
