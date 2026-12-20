@@ -14,6 +14,7 @@ import {
   type EvidenceAction,
 } from '../../shared/renewal-evidence';
 import {
+  quoteReview,
   observationLabel,
   RENEWAL_SOURCE_LABEL,
   renewalPriceAge,
@@ -27,8 +28,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const price = (v: number, c: string) =>
   c + ' ' + formatAmountInput(String(v), c, DEFAULT_NUMBER_FORMAT);
-const issue = (p?: RenewalPricing) =>
-  p?.conflict || renewalPriceAge(p) === 'stale';
+
 export function RenewalEvidence({
   rows,
   pricing,
@@ -49,7 +49,9 @@ export function RenewalEvidence({
   const [text, setText] = useState(''),
     [preview, setPreview] = useState<Candidate[]>([]);
   const [fromMail, setFromMail] = useState<Candidate | null>(null);
-  const addresses = rows.filter((d) => issue(pricing[domainKey(d)]));
+  const addresses = rows.filter((d) =>
+    quoteReview(pricing[domainKey(d)], d.expirationDate),
+  );
   const d = rows.find((r) => domainKey(r) === selected);
   const p = d ? pricing[selected] : undefined;
   const watching =
@@ -145,32 +147,52 @@ export function RenewalEvidence({
       );
   }
   const candidates = (list: Candidate[], mail: boolean) =>
-    list.map((c, i) => (
-      <div key={i} className="flex flex-wrap items-center gap-2 py-1">
-        <span className="flex-1 break-all">
-          {c.name} · {evidenceLabels[c.record.kind]} ·{' '}
-          {price(c.record.amount, c.record.currency)} · {day(c.record.at)}
-        </span>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={busy}
-          onClick={() => review(c, mail)}
-        >
-          Review
-        </Button>
-        {mail && (
+    list.map((c, i) => {
+      const matches = rows.filter((r) => toAscii(r.domainName) === c.name);
+      const prior =
+        matches.length === 1 ? pricing[domainKey(matches[0])] : undefined;
+      const changed =
+        prior?.renewal != null &&
+        (prior.currency !== c.record.currency ||
+          prior.renewal !== c.record.amount);
+      return (
+        <div key={i} className="flex flex-wrap items-center gap-2 py-1">
+          <span className="flex-1 break-all">
+            {c.name} · {evidenceLabels[c.record.kind]} ·{' '}
+            {price(c.record.amount, c.record.currency)} · {day(c.record.at)}
+            {changed && (
+              <strong className="block">
+                Different from saved {price(prior.renewal!, prior.currency)}.
+                Verify before saving.
+              </strong>
+            )}
+            {matches.length > 1 && (
+              <strong className="block">
+                Choose the correct registrar account.
+              </strong>
+            )}
+          </span>
           <Button
             size="xs"
-            variant="ghost"
+            variant="outline"
             disabled={busy}
-            onClick={() => void run({ action: 'dismiss', row: c })}
+            onClick={() => review(c, mail)}
           >
-            Dismiss
+            Review
           </Button>
-        )}
-      </div>
-    ));
+          {mail && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void run({ action: 'dismiss', row: c })}
+            >
+              Dismiss
+            </Button>
+          )}
+        </div>
+      );
+    });
   return (
     <details className="rounded-md border bg-card p-3 text-sm">
       <summary className="cursor-pointer font-medium">
@@ -193,9 +215,7 @@ export function RenewalEvidence({
                 onClick={() => choose(domainKey(row))}
               >
                 {row.domainName} ·{' '}
-                {pricing[domainKey(row)]?.conflict
-                  ? 'Price difference'
-                  : 'Stale'}
+                {quoteReview(pricing[domainKey(row)], row.expirationDate)}
               </Button>
             ))}
           </div>
@@ -203,13 +223,27 @@ export function RenewalEvidence({
         {webAuthMode() === 'gateway' && workspace && (
           <details>
             <summary className="cursor-pointer font-medium">
-              Forward renewal emails
+              Forward renewal emails or connect a browser
             </summary>
             <p className="my-2 text-muted-foreground">
               Use a private address to collect itemized renewal emails for
               review. Anyone with the address can submit suggestions. Only
               matching records are kept. Check the original date and currency
-              before saving.
+              before saving. Set a mail rule for itemized renewal receipts and
+              notices from your registrar. Combined totals cannot be split among
+              names.
+            </p>
+            <p className="my-2">
+              <a
+                className="underline"
+                href="/account/renewal-capture"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Set up optional browser capture
+              </a>{' '}
+              for the annual renewal fees you see when visiting a registrar.
+              Suggestions need your approval.
             </p>
             {inbox ? (
               <>
@@ -255,7 +289,7 @@ export function RenewalEvidence({
         )}
         {state.pending.length > 0 && (
           <div>
-            <h3 className="font-medium">Review forwarded items</h3>
+            <h3 className="font-medium">Review incoming prices</h3>
             {candidates(state.pending, true)}
           </div>
         )}
@@ -390,9 +424,18 @@ export function RenewalEvidence({
                     ? Number(amount)
                     : NaN,
                   currency,
-                  at: Date.parse(date),
+                  at:
+                    fromMail && day(fromMail.record.at) === date
+                      ? fromMail.record.at
+                      : Date.parse(date),
                   ...(kind === 'notice'
-                    ? { until: Date.parse(until) + 86399999 }
+                    ? {
+                        until:
+                          fromMail?.record.until &&
+                          day(fromMail.record.until) === until
+                            ? fromMail.record.until
+                            : Date.parse(until) + 86399999,
+                      }
                     : {}),
                 });
                 if (

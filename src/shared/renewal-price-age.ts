@@ -31,11 +31,16 @@ export function renewalPriceAge(
   )
     return 'unavailable';
   if (price.source === 'manual') return 'manual';
-  if (
-    ['paid', 'external', 'notice', 'snapshot', 'tld', 'base'].includes(
-      price.source,
-    )
-  )
+  if (price.source === 'portal' || price.source === 'snapshot') {
+    const at = observationAt(price.observedAt, now);
+    if (at === null) return 'unknown';
+    const age = now - at;
+    if (age >= 90 * 86400000) return 'stale';
+    return age >= 30 * 86400000 || price.source === 'snapshot'
+      ? 'estimate'
+      : 'current';
+  }
+  if (['paid', 'external', 'notice', 'tld', 'base'].includes(price.source))
     return 'estimate';
   const at = observationAt(price.observedAt, now);
   return at === null
@@ -64,6 +69,46 @@ export function observedPricing(
     inventoryAt: observationAt(inventoryAt, now),
   };
   return { ...observed, priceAge: renewalPriceAge(observed, now) };
+}
+
+// An upcoming expiry affects review priority, never the observation time.
+export function quoteReview(
+  price: RenewalPricing | undefined,
+  expiry: unknown,
+  now = Date.now(),
+) {
+  if (price?.conflict) return 'Price difference';
+  if (renewalPriceAge(price, now) === 'stale') return 'Stale';
+  if (
+    !price ||
+    ![
+      'portal',
+      'snapshot',
+      'notice',
+      'paid',
+      'external',
+      'base',
+      'tld',
+      'unavailable',
+    ].includes(price.source)
+  )
+    return null;
+  const end =
+    expiry instanceof Date
+      ? expiry.getTime()
+      : typeof expiry === 'string'
+        ? Date.parse(expiry)
+        : NaN;
+  if (!Number.isFinite(end) || end > now + 30 * 86400000) return null;
+  if (end <= now) return 'Check expiry';
+  const at = observationAt(price.observedAt, now);
+  if (
+    (price.source === 'portal' || price.source === 'snapshot') &&
+    at &&
+    now - at < 7 * 86400000
+  )
+    return null;
+  return 'Verify before renewal';
 }
 
 export const RENEWAL_AGE_LABEL: Record<RenewalPriceAge, string> = {

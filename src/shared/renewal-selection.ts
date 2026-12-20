@@ -28,9 +28,16 @@ export function reconcile(
   const recent = [paid, snapshot]
     .filter((v): v is Evidence => !!v)
     .sort((a, b) => b.at - a.at)[0];
-  const best =
-    manual || current
-      ? undefined
+  // A newly confirmed dashboard fee can supersede an older portal
+  // observation, while a current API quote and a manual price keep priority.
+  const newerSnapshot =
+    p.source === 'portal' && snapshot && snapshot.at > (p.observedAt ?? 0)
+      ? snapshot
+      : undefined;
+  const best = manual
+    ? undefined
+    : current
+      ? newerSnapshot
       : (upcoming ??
         (recent && (!exact || recent.at > (p.observedAt ?? 0))
           ? recent
@@ -79,7 +86,7 @@ export function reconcile(
     ? 'manual'
     : result.renewal === null
       ? 'unavailable'
-      : current
+      : current && !best
         ? 'current'
         : ['paid', 'snapshot', 'api', 'portal'].includes(result.source)
           ? 'historical'

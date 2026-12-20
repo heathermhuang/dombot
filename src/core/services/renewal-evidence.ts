@@ -242,10 +242,27 @@ export async function manageEvidence(
       if (!current?.token || current.token !== input.token)
         throw Error('Receipt inbox disabled');
       const pending = current.pending.slice();
-      for (const row of input.rows)
-        if (held.has(row.name) && !pending.some((x) => same(x, row)))
-          pending.push(row);
-      return { ...current, pending: pending.slice(0, 100) };
+      for (const row of input.rows) {
+        if (!held.has(row.name) || pending.some((x) => same(x, row))) continue;
+        // Repeated dashboard visits must not fill an inbox with the same fee.
+        // Never replace a newer observation or silently discard an item.
+        const index =
+          row.record.kind === 'snapshot'
+            ? pending.findIndex(
+                (x) =>
+                  x.name === row.name &&
+                  x.record.kind === 'snapshot' &&
+                  x.record.currency === row.record.currency &&
+                  x.record.amount === row.record.amount,
+              )
+            : -1;
+        if (index >= 0) {
+          if (row.record.at > pending[index].record.at) pending[index] = row;
+        } else pending.push(row);
+      }
+      if (pending.length > 100)
+        throw Error('Review pending renewal records before adding more');
+      return { ...current, pending };
     });
     return { watching: [], pending: [] };
   }

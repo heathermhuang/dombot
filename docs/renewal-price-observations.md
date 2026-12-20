@@ -2,8 +2,7 @@
 
 Owner pricing responses carry `observedAt`, `inventoryAt` and `priceAge`
 independently. A fresh inventory snapshot does not establish a fresh quote.
-Current API/portal quotes were observed less than 24 hours ago; stale starts at
-24 hours. Missing, invalid or future observation times mean unknown age. TLD/base
+Current API quotes are less than 24 hours old. Verified portal observations are current for 30 days, estimates from day 30 and stale at day 90. Owner-confirmed dashboard suggestions remain estimates until stale at day 90. Missing, invalid or future observation times mean unknown age. TLD/base
 rates are estimates, manual rates retain their provenance, and unavailable values
 are not zero. These are annualized estimates, never guaranteed next-charge amounts.
 

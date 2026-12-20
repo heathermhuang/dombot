@@ -1,3 +1,4 @@
+import { summarySchema } from './renewal-review-summary';
 import { z } from 'zod';
 const time = z.number().int().nonnegative().safe();
 const count = z.number().int().min(0).max(7);
@@ -16,11 +17,13 @@ export const watchSchema = z.object({
   unsupported: count,
   errors: count,
   oldest: time,
+  nearExpiry: z.boolean().optional(),
   next: time,
   changes: z.array(change).max(7),
 });
 export const renewalContinuationSchema = z.object({
   watch: watchSchema.optional(),
+  review: summarySchema.optional(),
   remaining: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
   unsupported: z.number().int().nonnegative().optional(),

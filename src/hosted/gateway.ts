@@ -147,7 +147,7 @@ import { adminRoutes, isAdmin } from './admin';
 import { parkioPilotRoutes } from './parkio-pilot';
 export { ParkioPilot } from './parkio-pilot';
 export { ParkioLogin } from './parkio-login';
-import { receiveAccountEmail } from './renewal-inbox';
+import { receiveAccountEmail, receiveCapture } from './renewal-inbox';
 import {
   domainControlRequest,
   refreshDomainControls,
@@ -171,6 +171,7 @@ import { Passkeys, passkeyNameSchema } from './passkeys';
 import { PARKIO_SETTINGS_PATH } from '../shared/parkio-status';
 import {
   authScript,
+  renewalCaptureZip,
   compareScript,
   importStartScript,
   parkioMobileScript,
@@ -300,6 +301,7 @@ const safeNext = (value: unknown) =>
         value === '/admin/parkio-pilot' ||
         value === '/account' ||
         value === '/account/health' ||
+        value === '/account/renewal-capture' ||
         value === '/account/close' ||
         value === '/account/agent-listings' ||
         value === '/account/mcp' ||
@@ -1774,6 +1776,36 @@ app.get('/session', async (c) => {
     : c.json({ error: 'Not signed in' }, 401);
 });
 
+app.post('/api/renewal-capture', (c) => receiveCapture(c.req.raw, c.env));
+app.get('/downloads/renewal-capture.zip', (c) =>
+  c.body(
+    Uint8Array.from(atob(renewalCaptureZip), (ch) => ch.charCodeAt(0)),
+    200,
+    {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': 'attachment; filename="renewal-capture.zip"',
+      'Cache-Control': 'no-store',
+    },
+  ),
+);
+app.get('/account/renewal-capture', async (c) => {
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (!user) return c.redirect('/login?next=%2Faccount%2Frenewal-capture', 303);
+  return c.html(
+    workspacePage(
+      'Renewal capture',
+      `<section class="account"><h1>Capture annual fees</h1><p>Collect renewal fees when you visit your registrar. The helper never signs you in or places an order.</p>
+ <ol><li>In <a href="/w/${user.workspace_id}/#/renewals">Renewals</a>, open Renewal records and create a private forwarding address. Keep it private. Anyone with it can submit suggestions.</li>
+ <li><a href="/downloads/renewal-capture.zip">Download the Chrome extension</a>, unzip it, open chrome://extensions, enable Developer mode and choose Load unpacked. Select the extracted folder.</li>
+ <li>On your registrar’s domain list, open Renewal capture. Enter your private address, selected names and the exact table headings. Confirm the currency and one-year term. Enable access only on a trusted registrar page.</li>
+ <li>Review matches in Renewals before saving. A browser suggestion cannot override a current API quote or manual price.</li></ol>
+ <p>Requires a visible table with one domain and one annual fee per row. Multi-year fees, combined totals and unsupported layouts need manual review. The helper stores this site’s settings, selected names and last fees locally. It sends only matching names, fees, currency, term, time and your private address to Domains.Domains. Disconnect from the extension on the same site to clear the local settings. Disable the address in Renewals to revoke delivery.</p>
+ <p>Prefer email? Forward itemized renewal messages to the same address. A rule in your email provider can automate forwarding. Check your provider’s forwarding permissions before enabling it.</p></section>`,
+      user.workspace_id,
+      'setup',
+    ),
+  );
+});
 app.get('/account/health', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login?next=%2Faccount%2Fhealth', 303);
@@ -1807,6 +1839,10 @@ app.get('/account', async (c) => {
   links.push({
     href: '/account/health',
     label: 'Portfolio health and import recovery',
+  });
+  links.push({
+    href: '/account/renewal-capture',
+    label: 'Capture annual renewal fees',
   });
   if (await setupReminderSchemaReady(c.env))
     links.push({

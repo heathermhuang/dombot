@@ -1,4 +1,8 @@
-import { recordQuoteAlerts, watchDeadline } from './quote-alerts';
+import {
+  notifyRenewalReview,
+  recordQuoteAlerts,
+  watchDeadline,
+} from './quote-alerts';
 import { z } from 'zod';
 import { Accounts } from './accounts';
 import { onDemandSchemaReady } from './on-demand';
@@ -55,24 +59,29 @@ async function pricingRequest(
 }
 
 /** Existing two-minute gateway cron; durable claims fence overlapping runs.
- * Only owned, admitted portfolios with recorded Dynadot activity are visited.
+ * Include portfolios with enabled inventory even without a Dynadot monitor row.
  * An uncertain step is never immediately replayed. Tenant jobs remain the source
  * of truth, and all provider calls still enter the shared Dynadot lane. */
 export async function continueRenewalPricing(env: HostedEnv): Promise<void> {
   if (env.RENEWAL_PRICING_ENABLED !== 'true') return;
   const started = Date.now();
+  const monitored = `LEFT JOIN sync_monitor_accounts a ON a.workspace_id=w.id
+  LEFT JOIN sync_monitor_checks m ON m.workspace_id=w.id`;
+  const active = `NOT EXISTS (SELECT 1 FROM closure_requests r WHERE r.workspace_id=w.id)
+    AND NOT EXISTS (SELECT 1 FROM production_import_qa_runs t WHERE t.workspace_id=w.id)
+    AND (a.workspace_id IS NOT NULL OR (m.errors=0 AND m.checked_at>unixepoch()*1000-900000 AND json_extract(CASE WHEN json_valid(m.probe_json) THEN m.probe_json END,'$.inventory.enabled')>0))`;
   await env.CONTROL_DB.prepare(
     `INSERT OR IGNORE INTO renewal_pricing_checks(workspace_id)
     SELECT DISTINCT u.workspace_id FROM users u JOIN workspaces w ON w.id=u.workspace_id
-    JOIN sync_monitor_accounts a ON a.workspace_id=w.id WHERE w.enabled=1
+    ${monitored} WHERE w.enabled=1 AND ${active}
     ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''}`,
   ).run();
   const rows = (
     await env.CONTROL_DB.prepare(
       `SELECT c.workspace_id,MAX(COALESCE(a.last_good_at,0)) inventory_at
     FROM renewal_pricing_checks c JOIN workspaces w ON w.id=c.workspace_id
-    JOIN users u ON u.workspace_id=w.id JOIN sync_monitor_accounts a ON a.workspace_id=w.id
-    WHERE w.enabled=1 AND c.lease_until<?1
+    JOIN users u ON u.workspace_id=w.id ${monitored}
+    WHERE w.enabled=1 AND ${active} AND c.lease_until<?1
     ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''}
     GROUP BY c.workspace_id HAVING c.next_at<=?1 OR MAX(COALESCE(a.last_good_at,0))>c.inventory_at
     ORDER BY c.checked_at,c.workspace_id LIMIT 25`,
@@ -101,6 +110,18 @@ export async function continueRenewalPricing(env: HostedEnv): Promise<void> {
     let outcome = 'unavailable';
     try {
       status = await pricingRequest(env, row.workspace_id, false);
+      if (status.review) {
+        // The legacy opt-in already emits age and near-expiry notices.
+        const review = status.watch
+          ? { ...status.review, older: 0, expired: 0, near: 0 }
+          : status.review;
+        await notifyRenewalReview(
+          env,
+          row.workspace_id,
+          review,
+          Date.now(),
+        ).catch(() => console.warn('Renewal review notification deferred'));
+      }
       for (let step = 0; step < 15 && Date.now() - started < 90_000; step++) {
         if (
           status.paused ||
