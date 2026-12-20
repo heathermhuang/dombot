@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-ccd19273ece63759d80676df799b4d86ad8bc56c-108",
+      "date": "2026-12-20",
+      "layer": "saas",
+      "title": "Hosted service update observed: Recover interrupted first imports and measure portfolio adoption and health",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/ccd19273ece63759d80676df799b4d86ad8bc56c"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-337",
       "date": "2026-12-20",
       "layer": "saas",
