@@ -112,6 +112,7 @@ it('checks both extensions once, persists seven blocked outcomes without advanci
     unsupported: 7,
     errors: 0,
     oldest: now - 5000,
+    nearExpiry: false,
   });
   expect((await run(true)).handled).toBe(false);
   expect(network).toHaveBeenCalledTimes(2);

@@ -256,8 +256,12 @@ it('excludes archived holdings from annual costs and includes historical archive
   });
 });
 
-it('retains portal provenance and its original observation date for freshness', () => {
-  const observedAt = now - 2 * 86400_000;
+it.each([
+  [2, 'current'],
+  [30, 'estimate'],
+  [90, 'stale'],
+] as const)('retains portal provenance after %i days', (days, age) => {
+  const observedAt = now - days * 86400_000;
   const data = project([domain('portal.test')], {
     'dynadot:portal.test': {
       ...price('portal.test', 45, 'USD', 'portal'),
@@ -267,6 +271,6 @@ it('retains portal provenance and its original observation date for freshness', 
   expect(data.rows[0]).toMatchObject({
     priceSource: 'portal',
     quoteAt: observedAt,
-    priceAge: 'stale',
+    priceAge: age,
   });
 });

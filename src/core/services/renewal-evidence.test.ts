@@ -84,7 +84,7 @@ it('separates exactly matched historical fees, manual overrides, upcoming notice
   });
   expect(
     reconcile({ ...p, source: 'portal', observedAt: now - 2 * day }, [receipt]),
-  ).toMatchObject({ source: 'portal', priceAge: 'stale' });
+  ).toMatchObject({ source: 'portal', priceAge: 'current' });
   expect(
     reconcile({ ...p, source: 'base' }, [], {
       premium: true,
@@ -233,4 +233,76 @@ it('retains the previous extension rate on change, independently per account', a
   expect(
     withEvidence({ ...first, accountId: 'sibling', renewal: 35 }).previousQuote,
   ).toBeUndefined();
+});
+
+it('handles itemized notices, price changes and payments without splitting totals or guessing periods', () => {
+  const due = new Date(now + 5 * day).toISOString().slice(0, 10);
+  const input = [
+    'Renewal paid: sample.app | 1 year | USD 1,234.56',
+    'Renewal notice: next.page, 1 yr, EUR 19.55, due ' + due,
+    'Renewal price change: held.com | 1 year | GBP 13.19',
+    'Renewal paid: other.ai | 2 years | USD 100',
+    'Renewal notice: other.app | 1 year | USD 10',
+    'Renewal notice: invalid.com | 1 year | USD 23 | due 2027-02-31',
+    'Renewal receipt: name.net | 1 year | JPY 13.14',
+    'Renewal paid: original.com | 1 year | USD 20 total',
+  ].join('\n');
+  expect(parseRenewalLines(input, now)).toEqual([
+    {
+      name: 'sample.app',
+      record: { kind: 'paid', currency: 'USD', amount: 1234.56, at: now },
+    },
+    {
+      name: 'next.page',
+      record: {
+        kind: 'notice',
+        currency: 'EUR',
+        amount: 19.55,
+        at: now,
+        until: Date.parse(due + 'T23:59:59.999Z'),
+      },
+    },
+    {
+      name: 'held.com',
+      record: { kind: 'external', currency: 'GBP', amount: 13.19, at: now },
+    },
+  ]);
+});
+it('keeps one candidate per repeated fee, preserves timestamps and respects higher-priority quotes', async () => {
+  const { token } = await manageEvidence(
+    { action: 'inbox', enable: true },
+    prices,
+  );
+  const send = (at: number) =>
+    manageEvidence(
+      {
+        action: 'receive',
+        token: token!,
+        rows: [
+          { name: 'sample.app', record: { ...receipt, at, kind: 'snapshot' } },
+        ],
+      },
+      prices,
+    );
+  await send(now - 3000);
+  await send(now - 1000);
+  await send(now - 2000);
+  const { pending } = await manageEvidence({ action: 'list' }, prices);
+  expect(pending).toHaveLength(1);
+  expect(pending[0].record.at).toBe(now - 1000);
+  expect(withEvidence(p).records).toBeUndefined();
+  const records = [pending[0].record];
+  expect(
+    reconcile({ ...p, source: 'portal', observedAt: now - day }, records),
+  ).toMatchObject({
+    source: 'snapshot',
+    renewal: 89,
+    conflict: true,
+    savedQuote: { amount: 74 },
+    confidence: 'historical',
+  });
+  expect(
+    reconcile({ ...p, source: 'api', observedAt: now - 3000 }, records).source,
+  ).toBe('api');
+  expect(reconcile({ ...p, source: 'manual' }, records).source).toBe('manual');
 });

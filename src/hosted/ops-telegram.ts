@@ -114,6 +114,8 @@ async function render(env: HostedEnv, event: EventRow) {
       .replace('T', ' ') + ' SGT';
   if (event.kind === 'quote-health' || event.kind === 'quote-change')
     return (await quoteMessage(env, event)) + '\n' + time;
+  if (event.kind === 'evidence-review')
+    return 'Domains.Domains renewal evidence\n' + event.detail + '\n' + time;
   if (event.kind === 'adoption')
     return 'Domains.Domains weekly review\n' + event.detail + '\n' + time;
   if (event.kind === 'portfolio')

@@ -242,13 +242,19 @@ it('protects price changes and sends one private notice per incident transition'
     AUTH_PEPPER: 'x'.repeat(36),
     OPS_TELEGRAM_QUEUE: {},
   } as HostedEnv;
-  for (const n of [0, 1, 24, 25, 48, 49])
+  for (const n of [0, 1, 24, 25, 48, 49, 720, 721, 2160, 2161])
     await recordQuoteAlerts(configured, id, watch, now + n * hour);
   await recordQuoteAlerts(
     configured,
     id,
-    { ...watch, oldest: now + 50 * hour, unsupported: 0 },
-    now + 50 * hour,
+    { ...watch, nearExpiry: true },
+    now + 2162 * hour,
+  );
+  await recordQuoteAlerts(
+    configured,
+    id,
+    { ...watch, oldest: now + 2163 * hour, unsupported: 0 },
+    now + 2163 * hour,
   );
   const notices = (
     await db
@@ -261,12 +267,94 @@ it('protects price changes and sends one private notice per incident transition'
     notices
       .filter((x) => x.kind === 'quote-health')
       .map((x) => x.detail.split(' ')[0]),
-  ).toEqual(['The', 'Warning', 'Critical', 'All']);
+  ).toEqual(['The', 'Older', 'Verify', 'Check', 'All']);
   const changes = notices.filter((x) => x.kind === 'quote-change');
   expect(changes).toHaveLength(1);
   expect(changes[0].detail).not.toContain('private.app');
   expect(await quoteMessage(configured, changes[0])).toContain(
     'USD 15.30 → 16.20',
   );
-  expect(watchDeadline(watch, now + 24 * hour - 100)).toEqual(now + 24 * hour);
+  expect(watchDeadline(watch, now + 720 * hour - 100)).toEqual(
+    now + 720 * hour,
+  );
+});
+
+it('continues pricing for a monitored non-Dynadot account but never an empty portfolio', async () => {
+  await db.prepare('DELETE FROM sync_monitor_accounts').run();
+  await db
+    .prepare(
+      'INSERT INTO sync_monitor_checks(workspace_id,checked_at,probe_json) VALUES(?,?,?)',
+    )
+    .bind(
+      id,
+      Date.now(),
+      JSON.stringify({ inventory: { enabled: 0, oldest: null } }),
+    )
+    .run();
+  await continueRenewalPricing(env);
+  expect(fetch).not.toHaveBeenCalled();
+  await db
+    .prepare('UPDATE sync_monitor_checks SET probe_json=?')
+    .bind(JSON.stringify({ inventory: { enabled: 1, oldest: Date.now() } }))
+    .run();
+  pending = 1;
+  await continueRenewalPricing(env);
+  expect(pending).toBe(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('summarizes due dashboard fees and conflicts across registrars without exposing names or repeating an alert', async () => {
+  const { notifyRenewalReview } = await import('./quote-alerts');
+  const { summarizeRenewals } = await import('./renewal-review-summary');
+  const now = Date.now(),
+    day = 86400000;
+  const rows = ['gandi', 'namecheap', 'dynadot', 'godaddy'].map(
+    (registrar, i) => ({
+      domainName: 'test' + i + '.org',
+      registrar,
+      expirationDate: new Date(now + (i === 0 ? 5 : 60) * day),
+    }),
+  );
+  const prices = Object.fromEntries(
+    rows.map((r, i) => [
+      r.registrar + ':' + r.domainName,
+      {
+        source: i === 3 ? 'api' : 'snapshot',
+        renewal: 15,
+        currency: 'USD',
+        domain: r.domainName,
+        registrar: r.registrar,
+        conflict: i === 3,
+        observedAt: now - [8, 31, 95, 1][i] * day,
+      },
+    ]),
+  );
+  const data = summarizeRenewals(
+    rows as Parameters<typeof summarizeRenewals>[0],
+    prices as Parameters<typeof summarizeRenewals>[1],
+    now,
+  );
+  expect(data).toEqual({ near: 1, older: 1, expired: 1, conflicts: 1 });
+  const configured = { ...env, OPS_TELEGRAM_QUEUE: {} } as HostedEnv;
+  await db
+    .prepare('INSERT OR IGNORE INTO ops_telegram_settings(id) VALUES(1)')
+    .run();
+  await notifyRenewalReview(configured, id, data, now);
+  await notifyRenewalReview(configured, id, data, now + 1);
+  await notifyRenewalReview(
+    configured,
+    id,
+    { near: 0, older: 0, expired: 0, conflicts: 0 },
+    now + 2,
+  );
+  const events = (
+    await db
+      .prepare(
+        "SELECT detail FROM ops_telegram_events WHERE kind='evidence-review' ORDER BY at",
+      )
+      .all()
+  ).results;
+  expect(events).toHaveLength(2);
+  expect(JSON.stringify(events)).not.toContain('.org');
+  expect(events[1].detail).toBe('Review cleared');
 });

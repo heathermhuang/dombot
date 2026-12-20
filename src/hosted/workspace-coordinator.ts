@@ -1,3 +1,5 @@
+import { toAscii } from '../shared/domain-name';
+import { summarizeRenewals } from './renewal-review-summary';
 import { z } from 'zod';
 import { renewalContinuationSchema, watchSchema } from './quote-contract';
 import type { PortalBatch } from '../shared/dynadot-portal';
@@ -27,6 +29,7 @@ import type {
   AppSettings,
   Portfolio,
   RenewalPricingProgress,
+  RenewalPricing,
 } from '../shared/ipc';
 
 /** One coordinator per tenant deployment. DomBot owns a single-instance,
@@ -385,6 +388,28 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         settings.autoSyncIntervalMinutes <= 0
       )
         return { remaining: 0, failed: 0, disabled: true };
+      // One cached assessment per scheduled status check. Provider steps never
+      // repeat it. A failed assessment must not block a pricing job.
+      const review = step
+        ? undefined
+        : await (async () => {
+            const { domains, imported, events } = await this.storedHoldings();
+            const { live } = livePortfolioInventory(domains, imported);
+            if (!live.length) return undefined;
+            const owned = new Set(
+              ownedInventoryNames(live, ownershipByDomain(events), Date.now()),
+            );
+            const pricing = await this.adminRead<
+              Record<string, RenewalPricing>
+            >('getPortfolioPricing');
+            return summarizeRenewals(
+              live.filter((d) => owned.has(toAscii(d.domainName))),
+              pricing,
+            );
+          })().catch(() => {
+            console.warn('Renewal review deferred');
+            return undefined;
+          });
       if (Reflect.get(this.env, 'DYNADOT_PORTAL_SCOPE')) {
         const observation = z
           .object({
@@ -395,7 +420,11 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
           .parse(await worker.enrolledPrices(this.env, step));
         if (observation.progress) {
           if (!step || observation.handled)
-            return { ...observation.progress, watch: observation.watch };
+            return {
+              ...observation.progress,
+              watch: observation.watch,
+              review,
+            };
           const run = () =>
             this.adminRead<RenewalPricingProgress>('stepRenewalPricing');
           const progress = await (this.sleepPolicy
@@ -412,7 +441,10 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
       const portfolio = await this.adminRead<Portfolio>('listPortfolio', [
         false,
       ]);
-      return portfolio.renewalPricing ?? { remaining: 0, failed: 0 };
+      return {
+        ...(portfolio.renewalPricing ?? { remaining: 0, failed: 0 }),
+        review,
+      };
     });
   }
 

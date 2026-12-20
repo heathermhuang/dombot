@@ -561,13 +561,26 @@ export async function enrolledDynadotPricing(
       return { at: r.observedAt, cents: Math.round(r.renewal * 100) };
     });
     const dates = latest.map((r) => r.at);
+    const summary = (at: number) => ({
+      ...watchStatus(state, names, dates, at, job.notBefore),
+      nearExpiry: names.some((name, index) => {
+        const expiry = entry.domains.find(
+          (d) => d.domainName === name && !d.deleted,
+        )?.expirationDate;
+        return (
+          expiry != null &&
+          new Date(expiry).getTime() <= at + 30 * 86400000 &&
+          at - dates[index] >= 7 * 86400000
+        );
+      }),
+    });
     const dueIndex = names.findIndex(
       (n) => (state.results[n]?.next ?? 0) <= now,
     );
     if (!step || dueIndex < 0 || (job.notBefore ?? 0) > now)
       return {
         handled: false,
-        watch: watchStatus(state, names, dates, now, job.notBefore),
+        watch: summary(now),
       };
     if (
       entry.recovery &&
@@ -629,7 +642,7 @@ export async function enrolledDynadotPricing(
     if (result.kind === 'quoted') broadcastPortfolioChanged();
     return {
       handled: true,
-      watch: watchStatus(state, names, dates, at, job.notBefore),
+      watch: summary(at),
     };
   }
   return { handled: false, watch: unavailable };

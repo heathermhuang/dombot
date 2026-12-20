@@ -11,7 +11,7 @@ cannot replace an existing quote. Manual overrides retain their precedence.
 
 With control migration 0019 and `RENEWAL_PRICING_ENABLED=true`, the existing
 two-minute gateway cron continues jobs without an open browser. It visits only
-owned, enabled, admitted portfolios with recorded Dynadot sync activity. Empty
+owned, enabled, admitted portfolios with an existing Dynadot monitor or a recent successful inventory probe reporting an enabled connection. Exclude closing portfolios and registered QA. Per-name jobs remain specific to registrar capabilities. The hourly review reads cached holdings, without invoking a registrar. Empty
 signup metadata and unused resources are not invoked. Per-portfolio durable
 leases fence overlapping runs, including checkpoints selected before another
 run finishes. No names, quote amounts or credentials enter the control ledger.

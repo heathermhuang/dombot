@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { STALE_AFTER_MS, type Domain, type RenewalPricing } from './ipc';
 import {
   observedPricing,
+  quoteReview,
   renewalPriceAge,
   renewalProgressText,
 } from './renewal-price-age';
@@ -70,7 +71,7 @@ describe('renewal observation age', () => {
         now,
         now,
       ).priceAge,
-    ).toBe('stale');
+    ).toBe('current');
   });
   it('does not label invalid prices or unknown currencies current', () => {
     for (const p of [
@@ -113,4 +114,45 @@ it('reconciles source/age subtotals exactly per currency and preserves separate 
     totals: [],
   });
   expect(pricing).toEqual(before);
+});
+
+it('ages portal observations at 30 and 90 days without extending API freshness', () => {
+  const day = 86400000;
+  for (const [days, expected] of [
+    [2, 'current'],
+    [29, 'current'],
+    [30, 'estimate'],
+    [89, 'estimate'],
+    [90, 'stale'],
+  ] as const)
+    expect(
+      renewalPriceAge(
+        price({ source: 'portal', observedAt: now - days * day }),
+        now,
+      ),
+    ).toBe(expected);
+  expect(
+    renewalPriceAge(
+      price({ source: 'snapshot', observedAt: now - 90 * day }),
+      now,
+    ),
+  ).toBe('stale');
+  expect(
+    renewalPriceAge(price({ source: 'api', observedAt: now - 2 * day }), now),
+  ).toBe('stale');
+});
+
+it('promotes only aging near-expiry observations and all conflicts for review', () => {
+  const day = 86400000,
+    p = price({ source: 'portal', observedAt: now - 7 * day });
+  expect(quoteReview(p, new Date(now + 31 * day), now)).toBeNull();
+  expect(quoteReview(p, new Date(now + 30 * day), now)).toBe(
+    'Verify before renewal',
+  );
+  expect(
+    quoteReview({ ...p, observedAt: now }, new Date(now + 1), now),
+  ).toBeNull();
+  expect(quoteReview({ ...p, conflict: true }, null, now)).toBe(
+    'Price difference',
+  );
 });

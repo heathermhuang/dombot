@@ -101,7 +101,8 @@ export function parseRenewalLines(input: string, at: number): Candidate[] {
     name: string,
     price: string,
     currency: string,
-    kind: 'notice' | 'paid' = 'paid',
+    kind: Evidence['kind'] = 'paid',
+    until?: number,
   ) => {
     if (!/^([0-9]+|[0-9]{1,3}(,[0-9]{3})+)([.][0-9]+)?$/.test(price)) return;
     const value = candidateSchema.safeParse({
@@ -111,7 +112,7 @@ export function parseRenewalLines(input: string, at: number): Candidate[] {
         amount: Number(price.replaceAll(',', '')),
         currency,
         kind,
-        ...(kind === 'notice' ? { until: at + 7 * 86400000 } : {}),
+        ...(kind === 'notice' ? { until } : {}),
       },
     });
     if (
@@ -135,18 +136,47 @@ export function parseRenewalLines(input: string, at: number): Candidate[] {
     /Product Renewal Duration Price\s+([a-z0-9.-]{3,253})\s+1 year\s+([$€£])([\d,.]+)\s+ICANN Fee/gi,
   ))
     if (/Final Cost/i.test(text)) add(m[1], m[3], money(m[2]));
+  // A bundled total, even for two names on the same TLD, is never a
+  // per-name rate. The message's five-day window is the only known deadline.
   const single =
     /domain\(s\)\s*-\s*([a-z0-9.-]{3,253})\s+The total price to renew is:\s*([$€£])([\d,.]+)(?=\s|$)/i.exec(
       text,
     );
-  if (single && /within 5 days/i.test(text))
-    add(single[1], single[3], money(single[2]), 'notice');
+  if (
+    single &&
+    /within 5 days/i.test(text) &&
+    (text.match(/The total price to renew is:/gi) ?? []).length === 1
+  )
+    add(single[1], single[3], money(single[2]), 'notice', at + 5 * 86400000);
   for (const line of input.split(/\r?\n/)) {
     const m =
       /^(?:domain )?renewal\s*[,|]\s*([a-z0-9.-]{3,253})\s*[,|]\s*1\s*[,|]\s*([A-Z]{3})\s*[,|]\s*(\d+(?:\.\d+)?)\s*$/i.exec(
         line.trim(),
       );
     if (m) add(m[1], m[3], money(m[2]));
+    // Anchor every field to one line. No totals, transfer charges, bare
+    // currency symbols, redirects or free-form interpretation.
+    const item =
+      /^(?:domain )?renewal (paid|receipt|notice|price change)\s*[:|,]\s*([a-z0-9.-]{3,253})\s*[|,]\s*1\s*(?:year|yr)\s*[|,]\s*([a-z]{3})\s+([0-9,.]+)(?:\s*[|,]\s*(?:due|until)\s+(\d{4}-\d\d-\d\d))?$/i.exec(
+        line.trim(),
+      );
+    if (!item) continue;
+    const [, event, name, code, charge, due] = item;
+    if (/paid|receipt/i.test(event)) {
+      if (!due) add(name, charge, money(code));
+      continue;
+    }
+    if (!due) {
+      if (/price change/i.test(event))
+        add(name, charge, money(code), 'external');
+      continue;
+    }
+    const end = Date.parse(due + 'T23:59:59.999Z');
+    if (
+      Number.isFinite(end) &&
+      new Date(end).toISOString().slice(0, 10) === due
+    )
+      add(name, charge, money(code), 'notice', end);
   }
   return result;
 }
