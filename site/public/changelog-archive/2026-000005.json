@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-338",
+      "date": "2026-12-20",
+      "layer": "saas",
+      "title": "Recover empty imports, compare confirmed fees and classify weekly signals",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #338 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #338",
+          "url": "https://github.com/heathermhuang/dombot/pull/338"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-48e5db821568d6e757b846e450a8d5a99924d992-106",
       "date": "2026-12-19",
       "layer": "saas",
