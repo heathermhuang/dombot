@@ -1,3 +1,6 @@
+import { healthPage, readHealth } from './portfolio-health';
+import { activityAction, recordActivity } from './activity';
+import { legacyAsset } from './legacy-asset';
 import {
   workspaceThemeIntegrity,
   workspaceThemePath,
@@ -290,9 +293,11 @@ const safeNext = (value: unknown) =>
   !/[\r\n\\]/.test(value)
     ? value
     : value === '/admin' ||
+        value === '/admin/analytics' ||
         value === '/connectors/parkio' ||
         value === '/admin/parkio-pilot' ||
         value === '/account' ||
+        value === '/account/health' ||
         value === '/account/close' ||
         value === '/account/agent-listings' ||
         value === '/account/mcp' ||
@@ -356,6 +361,10 @@ app.use('*', async (c, next) => {
   if (redirect) return redirect;
   let request = c.req.raw;
   const url = new URL(request.url);
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const asset = legacyAsset(url.pathname, request.method);
+    if (asset) return asset;
+  }
   const agentEnabled = agentCatalogEnabled(c.env);
   const referralTicket = url.searchParams.get('referral');
   const referralDomain =
@@ -527,6 +536,7 @@ app.use('*', async (c, next) => {
   const themeOnly =
     [
       '/admin',
+      '/admin/analytics',
       '/admin/sync-monitor',
       '/admin/summit',
       '/connectors/parkio',
@@ -1746,6 +1756,26 @@ app.get('/session', async (c) => {
     : c.json({ error: 'Not signed in' }, 401);
 });
 
+app.get('/account/health', async (c) => {
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (!user) return c.redirect('/login?next=%2Faccount%2Fhealth', 303);
+  const id = user.workspace_id;
+  if (await pendingWorkspace(c.env, id))
+    return c.redirect('/w/' + id + '/', 303);
+  if (!(await account(c.env).rateLimit('health:' + user.id, 60)))
+    return c.text('Please try again shortly.', 429);
+  const offset = Math.min(
+    1000000,
+    Math.max(0, Number.parseInt(c.req.query('offset') ?? '0', 10) || 0),
+  );
+  const info = await readHealth(
+    c.env,
+    id,
+    c.req.query('q') ?? '',
+    offset,
+  ).catch(() => null);
+  return c.html(healthPage(id, info), info?.available ? 200 : 503);
+});
 app.get('/account', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
@@ -1756,6 +1786,10 @@ app.get('/account', async (c) => {
     .bind(user.id)
     .first<{ password_hash: string }>();
   const links: { href: string; label: string }[] = [];
+  links.push({
+    href: '/account/health',
+    label: 'Portfolio health and import recovery',
+  });
   if (await setupReminderSchemaReady(c.env))
     links.push({
       href: '/account/setup-reminder',
@@ -2009,6 +2043,17 @@ app.all('/w/:workspace/*', async (c) => {
         operationId: setupReference,
         code: 'setup_unavailable',
       });
+      if (importing) {
+        try {
+          c.executionCtx.waitUntil(
+            recordActivity(c.env, user.id, 'setup_error').catch(() =>
+              console.warn('Activity observation unavailable'),
+            ),
+          );
+        } catch {
+          /* no execution context in local fixtures */
+        }
+      }
       c.header('X-Setup-Reference', setupReference);
       c.header('Retry-After', '30');
       return c.json(
@@ -2611,6 +2656,18 @@ app.all('/w/:workspace/*', async (c) => {
     ].includes(apiMethod ?? '')
   )
     wakeOps(c.env, c.executionCtx, id);
+  const activity = activityAction(apiMethod, response.status);
+  if (activity && owner && user && c.req.method === 'POST') {
+    try {
+      c.executionCtx.waitUntil(
+        recordActivity(c.env, user.id, activity).catch(() =>
+          console.warn('Activity observation unavailable'),
+        ),
+      );
+    } catch {
+      /* no execution context in local fixtures */
+    }
+  }
   if (deletionBindings)
     await consumeDeletionReceipt(
       c.env.CONTROL_DB,
@@ -2825,6 +2882,10 @@ export default {
         throw Error('Inquiry maintenance needs attention.');
       return;
     }
+    await env.CONTROL_DB.prepare('DELETE FROM portfolio_activity WHERE day < ?')
+      .bind(Math.floor(Date.now() / 86400000) - 60)
+      .run()
+      .catch(() => console.warn('Activity expiry unavailable'));
     await env.CONTROL_DB.batch([
       env.CONTROL_DB.prepare(
         'DELETE FROM email_signins WHERE expires_at<?1',
