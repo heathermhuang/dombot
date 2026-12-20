@@ -66,6 +66,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-339",
+      "date": "2026-12-20",
+      "layer": "saas",
+      "title": "Automate annual fee capture and review across registrar portfolios",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #339 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #339",
+          "url": "https://github.com/heathermhuang/dombot/pull/339"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-48e5db821568d6e757b846e450a8d5a99924d992-106",
       "date": "2026-12-19",
       "layer": "saas",
