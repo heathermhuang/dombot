@@ -7,7 +7,16 @@ export function reconcile(
   reference?: Reference,
   now = Date.now(),
 ): RenewalPricing {
-  if (!records.length && !reference && !p.previousQuote) return p;
+  if (!records.length && !reference && !p.previousQuote && !p.tianhu) return p;
+  const quote = p.tianhu?.quote;
+  const fresh =
+    quote && quote.checked <= now && now - quote.checked < 86400000
+      ? quote
+      : undefined;
+  const disagreement =
+    !!quote &&
+    reference?.premium != null &&
+    reference.premium !== quote.premium;
   const latest = (k: Evidence['kind']) =>
     records
       .filter((x) => x.kind === k && x.at <= now)
@@ -45,6 +54,7 @@ export function reconcile(
         (!exact ? external : undefined));
   const result: RenewalPricing = {
     ...p,
+    ...(quote && !fresh ? { tianhuExpired: true } : {}),
     records,
     reference,
     lastPaid: paid,
@@ -63,7 +73,19 @@ export function reconcile(
         at: p.observedAt,
       };
   } else if (!manual && !exact) {
-    if (reference?.premium === true) {
+    // A name-specific premium warning rules out every generic extension rate.
+    // Keep the warning after an outage, but never renew an estimate's timestamp.
+    if (
+      fresh?.renewal &&
+      (fresh.premium ||
+        (reference?.premium !== true && (p.source !== 'tld' || !valid)))
+    ) {
+      result.source = 'external';
+      result.currency = 'USD';
+      result.renewal = fresh.renewal;
+      result.observedAt = fresh.checked;
+      result.tianhuEstimate = true;
+    } else if (reference?.premium === true || quote?.premium) {
       result.source = 'unavailable';
       result.renewal = null;
       result.observedAt = undefined;
@@ -97,6 +119,8 @@ export function reconcile(
       Math.abs(result.renewal - v.amount) >=
         Math.max(0.01, Math.min(10, v.amount * 0.05)) - 1e-8);
   result.conflict =
+    disagreement ||
+    !!(quote?.premium && result.renewal == null) ||
     !!(
       reference?.standard &&
       reference.previous &&

@@ -1,4 +1,8 @@
-import { refreshComparisons } from '../core/services/renewal-evidence';
+import { tianhuLookup } from './tianhu';
+import {
+  configureTianhu,
+  refreshComparisons,
+} from '../core/services/renewal-evidence';
 import { publishSelfHostedRegistrar } from './registrar-publication';
 import { acquireRenewalPricingLease } from './renewal-pricing-lease';
 import { configureNamecomTransferEvidence } from '../core/services/namecom-transfer-evidence';
@@ -212,6 +216,7 @@ async function bootOnce(env: Env): Promise<Boot> {
       env.DOMBOT_AUTH === 'gateway' ? env.DOMBOT_WORKSPACE_ID : undefined,
       Reflect.get(env, 'DOMBOT_NAMECOM_TRANSFER_EVIDENCE'),
     );
+    configureTianhu(tianhuLookup(env));
     configureIncrementalRenewalPricing(true);
     configureSyncDiagnostics(env.DOMBOT_AUTH === 'gateway');
     configureConsentIp(async () => {

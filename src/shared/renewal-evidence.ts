@@ -51,6 +51,7 @@ export const evidenceAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }),
   z.object({ action: z.literal('add'), key, record: evidenceSchema }),
   z.object({ action: z.literal('remove'), key, record: evidenceSchema }),
+  z.object({ action: z.literal('tianhu'), key, enable: z.boolean() }),
   z.object({ action: z.literal('compare'), key, enable: z.boolean() }),
   z.object({ action: z.literal('inbox'), enable: z.boolean() }),
   z.object({ action: z.literal('dismiss'), row: candidateSchema }),
@@ -65,6 +66,7 @@ export type Inbox = {
   token?: string;
   pending: Candidate[];
   watching: string[];
+  tianhu?: string[];
 };
 export type Reference = {
   premium: boolean | null;
@@ -75,7 +77,22 @@ export type Reference = {
   attempted?: number;
   previous?: number;
 };
+export const tianhuResult = z
+  .object({
+    premium: z.boolean(),
+    renewal: z.number().positive().max(1_000_000).nullable(),
+  })
+  .strict();
+export type TianhuResult = z.infer<typeof tianhuResult>;
+export type TianhuCheck = {
+  attempted: number;
+  error?: boolean;
+  quote?: TianhuResult & { checked: number };
+};
 export type EvidenceView = {
+  tianhu?: TianhuCheck;
+  tianhuEstimate?: boolean;
+  tianhuExpired?: boolean;
   previousQuote?: { amount: number; currency: string; at?: number };
   savedQuote?: {
     source: string;

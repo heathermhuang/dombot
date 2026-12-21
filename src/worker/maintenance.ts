@@ -77,6 +77,7 @@ const noMaintenance: readonly string[] = [
   'renewal-evidence',
   'renewal-evidence-options',
   'renewal-comparisons',
+  'renewal-tianhu',
   'renewal-rate-history',
   SETTINGS_NAMESPACE,
   FOLDERS_NAMESPACE,
