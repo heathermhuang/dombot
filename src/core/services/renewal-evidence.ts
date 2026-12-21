@@ -6,6 +6,8 @@ import {
   type Evidence,
   type Inbox,
   type Reference,
+  type TianhuCheck,
+  type TianhuResult,
 } from '../../shared/renewal-evidence';
 import { toAscii, isDomainKey } from '../../shared/domain-name';
 import type { RenewalPricing } from '../../shared/ipc';
@@ -23,6 +25,15 @@ const checks = new Namespace<Reference>('renewal-comparisons', {
   local: true,
   cache: true,
 });
+const tianhuChecks = new Namespace<TianhuCheck>('renewal-tianhu', {
+  local: true,
+  cache: true,
+});
+type TianhuLookup = (domain: string) => Promise<TianhuResult>;
+let lookupTianhu: TianhuLookup | undefined;
+export function configureTianhu(lookup: TianhuLookup | undefined) {
+  lookupTianhu = lookup;
+}
 type Rate = {
   amount: number;
   currency: string;
@@ -108,7 +119,14 @@ export function withEvidence(p: RenewalPricing) {
     rate.currency === p.currency
   )
     p = { ...p, previousQuote: rate.previous };
-  return reconcile(p, history.get(key) ?? [], checks.get(key));
+  const tianhu = state().tianhu?.includes(key)
+    ? tianhuChecks.get(key)
+    : undefined;
+  return reconcile(
+    tianhu ? { ...p, tianhu } : p,
+    history.get(key) ?? [],
+    checks.get(key),
+  );
 }
 
 export function forgetEvidence(domain: string) {
@@ -117,10 +135,13 @@ export function forgetEvidence(domain: string) {
     if (JSON.parse(k)[2] === name) void history.delete(k);
   for (const k of Object.keys(checks.all()))
     if (JSON.parse(k)[2] === name) void checks.delete(k);
+  for (const k of Object.keys(tianhuChecks.all()))
+    if (JSON.parse(k)[2] === name) void tianhuChecks.delete(k);
   void options.update('options', (o) =>
     o
       ? {
           ...o,
+          tianhu: o.tianhu?.filter((k) => JSON.parse(k)[2] !== name),
           watching: o.watching.filter((k) => JSON.parse(k)[2] !== name),
           pending: o.pending.filter((r) => r.name !== name),
         }
@@ -209,6 +230,23 @@ async function refresh(p: RenewalPricing) {
         : {}),
   });
 }
+async function refreshTianhu(p: RenewalPricing) {
+  const key = keyOf(p);
+  if (!lookupTianhu || !state().tianhu?.includes(key)) return;
+  let value: TianhuCheck;
+  try {
+    const result = await lookupTianhu(toAscii(p.domain));
+    const checked = Date.now();
+    value = { attempted: checked, quote: { ...result, checked } };
+  } catch {
+    value = {
+      attempted: Date.now(),
+      quote: tianhuChecks.get(key)?.quote,
+      error: true,
+    };
+  }
+  if (state().tianhu?.includes(key)) await tianhuChecks.set(key, value);
+}
 // Bound scheduled work independently of portfolio size. Never send a name
 // before its owner has opted in, or re-enable consent from a portable backup.
 export async function refreshComparisons(
@@ -216,7 +254,8 @@ export async function refreshComparisons(
   ran = false,
 ) {
   if (ran) await trackRenewalRates(prices());
-  if (!state().watching.length) return;
+  const names = state().tianhu ?? [];
+  if (!state().watching.length && !names.length) return;
   const index = new Map(Object.values(prices()).map((p) => [keyOf(p), p]));
   const due = state()
     .watching.map((k) => index.get(k))
@@ -224,8 +263,18 @@ export async function refreshComparisons(
       (p): p is RenewalPricing =>
         !!p && Date.now() - (checks.get(keyOf(p))?.attempted ?? 0) >= day,
     );
-  for (const p of due.slice(0, 2)) await refresh(p);
-  if (due.length) broadcastPortfolioChanged();
+  const pending = names
+    .map((k) => index.get(k))
+    .filter(
+      (p): p is RenewalPricing =>
+        !!p && Date.now() - (tianhuChecks.get(keyOf(p))?.attempted ?? 0) >= day,
+    );
+  const tasks = [
+    ...due.slice(0, pending.length ? 1 : 2).map(refresh),
+    ...pending.slice(0, due.length ? 1 : 2).map(refreshTianhu),
+  ];
+  await Promise.all(tasks);
+  if (tasks.length) broadcastPortfolioChanged();
 }
 const same = (a: Evidence | Candidate, b: Evidence | Candidate) =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -289,7 +338,21 @@ export async function manageEvidence(
       throw Error('Select a current holding in this portfolio');
     const price = map[input.key],
       key = keyOf(price);
-    if (input.action === 'compare') {
+    if (input.action === 'tianhu') {
+      if (input.enable && !lookupTianhu) throw Error('Tian.hu is unavailable');
+      await options.update('options', (current) => {
+        const o = current ?? state(),
+          names = new Set(o.tianhu);
+        if (input.enable) names.add(key);
+        else names.delete(key);
+        if (names.size > 50)
+          throw Error('Up to 50 Tian.hu checks per portfolio');
+        return { ...o, tianhu: names.size ? [...names] : undefined };
+      });
+      if (!input.enable) await tianhuChecks.delete(key);
+      else if (Date.now() - (tianhuChecks.get(key)?.attempted ?? 0) > 600000)
+        await refreshTianhu(price);
+    } else if (input.action === 'compare') {
       await options.update('options', (current) => {
         const o = current ?? state(),
           watching = new Set(o.watching);

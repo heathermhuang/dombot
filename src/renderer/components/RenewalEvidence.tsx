@@ -59,6 +59,12 @@ export function RenewalEvidence({
     state.watching.includes(
       JSON.stringify([p.accountId ?? null, p.registrar, toAscii(p.domain)]),
     );
+  const usesTianhu =
+    p &&
+    state.tianhu?.includes(
+      JSON.stringify([p.accountId ?? null, p.registrar, toAscii(p.domain)]),
+    );
+  const tianhu = p?.tianhu?.quote;
   const workspace = (
     typeof window === 'undefined' ? '' : window.location.pathname
   ).match(/^\/w\/([a-f0-9-]{36})\//)?.[1];
@@ -367,8 +373,11 @@ export function RenewalEvidence({
                   ? 'No individual price'
                   : price(p.renewal, p.currency)}
               </strong>{' '}
-              · {RENEWAL_SOURCE_LABEL[p.source]} ·{' '}
-              {RENEWAL_AGE_LABEL[renewalPriceAge(p)]}{' '}
+              ·{' '}
+              {p.tianhuEstimate
+                ? 'Tian.hu estimate'
+                : RENEWAL_SOURCE_LABEL[p.source]}{' '}
+              · {RENEWAL_AGE_LABEL[renewalPriceAge(p)]}{' '}
               {p.observedAt && ' · ' + observationLabel(p.observedAt)}
               {p.conflict && (
                 <p className="mt-2 text-amber-700 dark:text-amber-300">
@@ -512,9 +521,46 @@ export function RenewalEvidence({
                 Save renewal record
               </Button>
             </form>
+            {webAuthMode() === 'gateway' && workspace && (
+              <div className="space-y-2 border-t pt-3">
+                <p className="font-medium">Tian.hu premium check</p>
+                {usesTianhu && tianhu && (
+                  <p>
+                    {tianhu.premium ? 'Premium' : 'Standard'} ·{' '}
+                    {observationLabel(tianhu.checked)}
+                    {tianhu.renewal != null &&
+                      ' · Estimated renewal ' + price(tianhu.renewal, 'USD')}
+                    {p.tianhuExpired && ' · Expired estimate'}
+                  </p>
+                )}
+                {usesTianhu && p.tianhu?.error && (
+                  <p role="status">Latest Tian.hu check unavailable.</p>
+                )}
+                <p className="text-muted-foreground">
+                  Send only {p.domain} to Tian.hu now and during daily sync. If
+                  the registrar has no individual quote, we can use the USD
+                  estimate for planning. Confirm the amount and term before
+                  renewing.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void run({
+                      action: 'tianhu',
+                      key: selected,
+                      enable: !usesTianhu,
+                    })
+                  }
+                >
+                  {usesTianhu ? 'Stop Tian.hu checks' : 'Check with Tian.hu'}
+                </Button>
+              </div>
+            )}
             {p.reference && (
               <p>
-                Independent check ·{' '}
+                Cheapest Domains ·{' '}
                 {p.reference.premium === true
                   ? 'Premium'
                   : p.reference.premium === false

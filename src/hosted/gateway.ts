@@ -1,3 +1,4 @@
+import { tianhuInternal } from './tianhu';
 import { checkPortfolioSignals } from './portfolio-signals';
 import { healthPage, readHealth } from './portfolio-health';
 import { activityAction, recordActivity } from './activity';
@@ -349,6 +350,8 @@ app.use('*', async (c, next) => {
   await next();
 });
 app.use('*', async (c, next) => {
+  const tianhuPath = c.req.path.match(/^\/internal\/tianhu\/([a-f0-9-]{36})$/);
+  if (tianhuPath) return tianhuInternal(c.req.raw, c.env, tianhuPath[1]);
   const directoryPath = c.req.path.match(
     /^\/internal\/public-directory\/([a-f0-9-]{36})$/,
   );
@@ -2405,7 +2408,7 @@ app.all('/w/:workspace/*', async (c) => {
         .catch(() => null)
     )?.args?.[0]?.action;
     if (
-      action === 'compare' &&
+      (action === 'compare' || action === 'tianhu') &&
       !(await account(c.env).rateLimit('price-comparison:' + id, 20))
     )
       return c.json({ error: 'Comparison limit reached.' }, 429);

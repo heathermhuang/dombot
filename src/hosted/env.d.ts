@@ -1,4 +1,5 @@
 interface HostedEnv {
+  TIANHU_API_KEY?: string;
   OPS_TELEGRAM_QUEUE?: Queue<{ id: string }>;
   OPS_TELEGRAM_TOKEN?: string;
   OPS_TELEGRAM_CHAT?: string;
