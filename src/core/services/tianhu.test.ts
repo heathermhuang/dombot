@@ -1,3 +1,4 @@
+import { clearRegistrarCaches, clearAll } from './cache';
 import { vi, it, expect, beforeEach, afterEach } from 'vitest';
 import { MemoryDocStore } from '../storage/doc-store';
 import {
@@ -136,4 +137,25 @@ it('requires a current selection, scopes by account, skips backups, cools down a
   vi.setSystemTime(now + day * 2);
   await refreshComparisons(prices);
   expect(lookup).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an imported name’s estimate through startup without registrar credentials, but clears it on explicit cache reset', async () => {
+  configureTianhu(async () => ({ premium: true, renewal: 150 }));
+  const imported = {
+    ...p,
+    accountId: undefined,
+    registrar: '',
+    source: 'unavailable' as const,
+    renewal: null,
+  };
+  await manageEvidence(
+    { action: 'tianhu', enable: true, key: ':sample.app' },
+    () => ({ ':sample.app': imported }),
+  );
+  clearRegistrarCaches();
+  await flushWrites();
+  await hydrateStores();
+  expect(withEvidence(imported).renewal).toBe(150);
+  clearAll();
+  expect(withEvidence(imported).renewal).toBeNull();
 });
