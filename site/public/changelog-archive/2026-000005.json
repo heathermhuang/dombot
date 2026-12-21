@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-340",
+      "date": "2026-12-21",
+      "layer": "saas",
+      "title": "Add optional Tian.hu premium checks and secondary renewal estimates",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #340 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #340",
+          "url": "https://github.com/heathermhuang/dombot/pull/340"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-a42f1b7dec19a899a473e32bf776150ad97416d9-109",
       "date": "2026-12-20",
       "layer": "saas",
