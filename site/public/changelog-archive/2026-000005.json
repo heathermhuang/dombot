@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-8ab00d6493f7e7a4386fb8e8cf72563c87138c22-111",
+      "date": "2026-12-21",
+      "layer": "saas",
+      "title": "Hosted service update observed: Add optional Tian.hu premium checks and secondary renewal estimates",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/8ab00d6493f7e7a4386fb8e8cf72563c87138c22"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-340",
       "date": "2026-12-21",
       "layer": "saas",
