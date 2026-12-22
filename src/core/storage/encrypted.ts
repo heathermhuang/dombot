@@ -220,10 +220,9 @@ export class EncryptedDocStore implements DocStore {
     if (!isEnvelope(value)) return value;
     try {
       return JSON.parse(await this.cipher.open(value.ct)) as unknown;
-    } catch (err) {
+    } catch {
       console.warn(
         `[storage] can't open sealed value ${storageLogKey(ns, key)}; skipping it`,
-        err instanceof Error ? err.message : err,
       );
       return undefined;
     }

@@ -316,6 +316,13 @@ type Vars = {
 };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 
+// Hydration and middleware may fail before the method-level catch runs.
+// Avoid Hono's default logging of arbitrary exception objects.
+app.onError((_error, c) => {
+  console.error('[worker] request failed');
+  return c.json({ error: 'The request could not be completed.' }, 500);
+});
+
 function retainRequestWork(c: Context, work: Promise<unknown>): void {
   let context: Pick<ExecutionContext, 'waitUntil'>;
   try {
