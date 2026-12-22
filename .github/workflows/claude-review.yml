@@ -33,4 +33,4 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
-    uses: aoxborrow/skills/.github/workflows/reusable-claude-review.yml@main
+    uses: aoxborrow/skills/.github/workflows/reusable-claude-review.yml@55a923abc9fc1bd08c890a435334dffa45dec0bf # main
