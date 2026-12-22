@@ -74,7 +74,7 @@ function publicDestination(
       ? 'GoDaddy'
       : marketplace(host);
   if (source === 'Homepage redirect' && !market) return null;
-  // Keep the public DNS link clickable. Exclude query strings and fragments
+  // Only secure web destinations are clickable. Exclude query strings and fragments
   // from visible evidence and homepage redirects, which can contain tokens.
   const address = url.origin + url.pathname;
   return {
@@ -82,7 +82,12 @@ function publicDestination(
       market ?? (url.origin === hostedOrigin ? 'Domains.Domains' : 'Sale page'),
     source,
     address,
-    href: source === 'Homepage redirect' ? address : url.href,
+    href:
+      url.protocol !== 'https:'
+        ? undefined
+        : source === 'Homepage redirect'
+          ? address
+          : url.href,
     marketplace: market,
   };
 }

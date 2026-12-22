@@ -276,3 +276,36 @@ describe('public sale scanner', () => {
     expect(limit.status).toBe(429);
   });
 });
+
+it('keeps HTTP seller evidence as text on both reports', async () => {
+  const calls: URL[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    calls.push(url);
+    if (url.hostname === 'cloudflare-dns.com') {
+      if (url.searchParams.get('type') === 'A')
+        return Response.json({
+          Status: 0,
+          Answer: [{ type: 1, data: '8.8.4.4' }],
+        });
+      if (url.searchParams.get('name') === name)
+        return result(['"v=FORSALE1;furi=http://seller.example.com/old"']);
+      return Response.json({ Status: 0, Answer: [] });
+    }
+    return new Response('', { status: 404 });
+  });
+  const r = await worker.fetch(
+    new Request('https://scan.example.com/listing-check?domain=' + domain),
+    env,
+  );
+  const html = await r.text();
+  expect(html).toContain('http://seller.example.com/old');
+  expect(html).not.toContain('href="http://seller.example.com/old"');
+  const { saleVisibility } = await import('./sale-visibility');
+  const dns = await readSaleSignal(domain);
+  const visibility = saleVisibility({ dns, hosted: null, aliases: [] }, null);
+  expect(visibility.destinations[0]?.href).toBeUndefined();
+  expect(calls.every((x) => x.protocol === 'https:')).toBe(true);
+  expect(calls.some((x) => x.hostname === domain)).toBe(true);
+  expect(calls.length > 2).toBe(true);
+});
