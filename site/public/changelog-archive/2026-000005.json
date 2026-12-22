@@ -2,6 +2,214 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-341",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Keep unexpected Worker errors out of responses and logs",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #341 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #341",
+          "url": "https://github.com/heathermhuang/dombot/pull/341"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-342",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Restrict IPC to the registered window and its trusted main frame",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #342 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #342",
+          "url": "https://github.com/heathermhuang/dombot/pull/342"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-343",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Claim individual web renewals once and replay the encrypted receipt",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #343 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #343",
+          "url": "https://github.com/heathermhuang/dombot/pull/343"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-344",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Verify storage before retiring legacy secrets and seal unmatched recovery files",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #344 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #344",
+          "url": "https://github.com/heathermhuang/dombot/pull/344"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-345",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Require the selected callback when redeeming an OAuth code",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #345 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #345",
+          "url": "https://github.com/heathermhuang/dombot/pull/345"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-346",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Store expiring OAuth client verifiers and upgrade legacy records",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #346 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #346",
+          "url": "https://github.com/heathermhuang/dombot/pull/346"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-347",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Pin external actions and the reusable review to immutable commits",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #347 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #347",
+          "url": "https://github.com/heathermhuang/dombot/pull/347"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-348",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Show HTTP seller destinations as evidence without active links",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #348 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #348",
+          "url": "https://github.com/heathermhuang/dombot/pull/348"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-349",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Limit native save suggestions to safe filenames",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #349 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #349",
+          "url": "https://github.com/heathermhuang/dombot/pull/349"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-350",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Constrain Worker proxy destinations to supported HTTPS provider origins",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #350 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #350",
+          "url": "https://github.com/heathermhuang/dombot/pull/350"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-351",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Guard scanner public routing against missing and conflicting flags",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #351 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #351",
+          "url": "https://github.com/heathermhuang/dombot/pull/351"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-352",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Use account sync time to reconcile stale cached domain settings",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #352 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #352",
+          "url": "https://github.com/heathermhuang/dombot/pull/352"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-353",
+      "date": "2026-12-22",
+      "layer": "saas",
+      "title": "Share tool scope classification and reject unclassified hosted calls",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #353 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #353",
+          "url": "https://github.com/heathermhuang/dombot/pull/353"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-8ab00d6493f7e7a4386fb8e8cf72563c87138c22-111",
       "date": "2026-12-21",
       "layer": "saas",
