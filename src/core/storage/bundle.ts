@@ -98,7 +98,9 @@ export const BUNDLE_FORMAT = 'dombot-data';
 // v19 retains private unlisted-domain inquiries without sale drafts.
 // v20 retains domain capitalization, including spelling from upstream v10.
 // v21 retains owner-confirmed renewal records. Inbox addresses and external consent never travel.
-export const BUNDLE_VERSION = 21;
+// v22 contains confidential OAuth client verifiers. A pre-verifier
+// reader must reject the export before replacing any current state.
+export const BUNDLE_VERSION = 22;
 
 export interface DataBundle {
   format: typeof BUNDLE_FORMAT;
@@ -123,6 +125,7 @@ export interface DataBundle {
     | 18
     | 19
     | 20
+    | 21
     | typeof BUNDLE_VERSION;
   exportedAt: string;
   /** Which DomBot wrote it (informational). */
@@ -199,6 +202,7 @@ export function parseBundle(
       18,
       19,
       20,
+      21,
       BUNDLE_VERSION,
     ].includes(head.version as number)
   ) {

@@ -62,7 +62,7 @@ describe('buildBundle', () => {
     );
     expect(b.namespaces.meta).toBeUndefined();
     expect(b.namespaces.auth).toBeUndefined();
-    expect(b.version).toBe(21);
+    expect(b.version).toBe(22);
     expect(b.namespaces['registrar-credentials'].godaddy).toEqual({
       apiToken: 'k',
     });
@@ -290,7 +290,7 @@ describe('export → import', () => {
     const v4 = { ...buildBundle(APP), version: 4 };
     await importBundle(JSON.stringify(v4));
     expect(getFolders().folders.map((f) => f.name)).toEqual(['Keepers']);
-    expect(buildBundle(APP).version).toBe(21);
+    expect(buildBundle(APP).version).toBe(22);
     expect(() =>
       parseBundle(JSON.stringify({ ...v4, version: BUNDLE_VERSION + 1 })),
     ).toThrow(/newer Domains\.Domains/);
@@ -331,7 +331,7 @@ describe('export → import', () => {
     };
     await importBundle(JSON.stringify(bundle));
     const restored = buildBundle(APP);
-    expect(restored.version).toBe(21);
+    expect(restored.version).toBe(22);
     expect(restored.namespaces['market-accounts']).toEqual(
       bundle.namespaces['market-accounts'],
     );

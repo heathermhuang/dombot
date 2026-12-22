@@ -77,7 +77,7 @@ export async function upgradeClientRecord(key: string, raw: unknown) {
   const deadline = metadata.client_secret_expires_at;
   return {
     ...metadata,
-    secretHash: await sha256Hex(client_secret),
+    client_secret: { sha256: await sha256Hex(client_secret) },
     client_secret_expires_at:
       typeof deadline === 'number' && deadline > 0
         ? deadline

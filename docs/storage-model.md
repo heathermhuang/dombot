@@ -491,6 +491,13 @@ both, so the step now only sets `schemaVersion = 2`.
    deletions on import, so the bundle version is unchanged: an older build
    reading a newer file loses nothing.
 
+**Migration 6** replaces the reusable value on confidential MCP client
+registrations with a SHA-256 verifier object. The non-string value occupies
+the previous field so a schema 5 process cannot mistake the registration for
+a public client. Keep a schema 6 reader during rollback. Existing finite
+deadlines are preserved. Previously unbounded registrations have one token
+lifetime from migration to rotate. Public clients are unaffected.
+
 ## Data bundle versions
 
 **Rule:** any release that adds a namespace that isn't a cache bumps
@@ -499,6 +506,9 @@ the bump it would import a newer file "successfully" and silently drop that
 data. The bump makes the older build refuse the file with "made by a newer
 DomBot".
 
+- **Hosted v22** stores confidential client verifiers. Older readers reject the
+  file. Import upgrades earlier plaintext client records before writing.
+- **Hosted v21** retains owner-confirmed renewal records.
 - **Hosted v20** retains `domain-spellings` from upstream v10 and reads earlier hosted backups through v19.
 - **v9** adds the market namespaces.
 - **v8** adds `imported-domains`.

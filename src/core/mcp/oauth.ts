@@ -49,9 +49,22 @@ export interface AuthorizationParams {
   resource?: string;
 }
 
-interface StoredClient extends OAuthClientInformationFull {
+// Schema 5 treats a missing client_secret as public and only accepts
+// exact string equality otherwise. Keep a non-string verifier here so an
+// older process fails closed during rollback. Never expose it to the client.
+interface StoredClient extends Omit<
+  OAuthClientInformationFull,
+  'client_secret'
+> {
   registeredAt: number;
-  secretHash?: string;
+  client_secret?: { sha256: string };
+}
+
+function clientMetadata(client: StoredClient): OAuthClientInformationFull {
+  const { client_secret, registeredAt, ...info } = client;
+  void client_secret;
+  void registeredAt;
+  return info;
 }
 
 interface StoredAuthCode {
@@ -135,7 +148,8 @@ export function pruneStale(now = Date.now()): void {
 // ── clients (dynamic registration) ───────────────────────────────────────────
 
 export function getClient(id: string): OAuthClientInformationFull | undefined {
-  return store.get(CLIENT + id) as StoredClient | undefined;
+  const client = store.get(CLIENT + id) as StoredClient | undefined;
+  return client && clientMetadata(client);
 }
 
 /** Registers a client (RFC 7591). Public clients get no secret. */
@@ -155,9 +169,8 @@ export async function registerClient(
   const stored: StoredClient = {
     ...info,
     registeredAt: Date.now(),
-    secretHash,
+    client_secret: secretHash ? { sha256: secretHash } : undefined,
   };
-  delete stored.client_secret;
   await store.set(CLIENT + info.client_id, stored);
   return { ...info, client_secret: secret };
 }
@@ -169,24 +182,20 @@ export async function authenticateClient(
 ): Promise<OAuthClientInformationFull | null> {
   const client = store.get(CLIENT + clientId) as StoredClient | undefined;
   if (!client) return null;
-  if (
-    client.token_endpoint_auth_method === 'none' &&
-    !client.secretHash &&
-    !client.client_secret
-  )
-    return client;
+  if (client.token_endpoint_auth_method === 'none' && !client.client_secret)
+    return clientMetadata(client);
+  const hash = client.client_secret?.sha256;
   if (
     !clientSecret ||
-    !client.secretHash ||
+    typeof hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(hash) ||
+    !Number.isSafeInteger(client.client_secret_expires_at) ||
     !client.client_secret_expires_at ||
     client.client_secret_expires_at <= nowSec()
   )
     return null;
-  return (await timingSafeEqualStrings(
-    client.secretHash,
-    await sha256Hex(clientSecret),
-  ))
-    ? client
+  return (await timingSafeEqualStrings(hash, await sha256Hex(clientSecret)))
+    ? clientMetadata(client)
     : null;
 }
 
