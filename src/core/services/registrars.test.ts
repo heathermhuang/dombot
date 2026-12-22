@@ -1953,3 +1953,50 @@ describe('creation date validation and reconciliation', () => {
     expect(clientMethods.getDomain).toHaveBeenCalledWith('two-year.example');
   });
 });
+
+it('prefers newer inventory for reported fields in MCP and renderer cache reads', async () => {
+  const name = 'fixture.example',
+    key = 'dynadot:' + name;
+  const stamp = Date.now();
+  seedSlice(
+    'dynadot',
+    [
+      domain({
+        registrar: 'dynadot',
+        domainName: name,
+        privacy: false,
+        locked: false,
+        nameservers: ['fresh.example'],
+      }),
+    ],
+    { lastSyncedAt: stamp },
+  );
+  store.detail[key] = {
+    data: {
+      privacy: true,
+      locked: true,
+      nameservers: ['older.example'],
+      createdDate: new Date('2020-01-01'),
+    },
+    fetchedAt: stamp - 100,
+  };
+  const fresh = {
+    privacy: false,
+    locked: false,
+    nameservers: ['fresh.example'],
+    createdDate: new Date('2020-01-01'),
+  };
+  expect(getMergedPortfolio().domains[0]).toMatchObject(fresh);
+  expect(getCachedDetail()[key]).toMatchObject(fresh);
+  expect(await getDomainDetail('dynadot', name)).toMatchObject(fresh);
+  expect(store.detail[key].fetchedAt).toBe(stamp - 100);
+  seedSlice('dynadot', [domain({ registrar: 'dynadot', domainName: name })], {
+    lastSyncedAt: stamp - 200,
+  });
+  seedSlice('porkbun', [], { lastSyncedAt: stamp + 200 });
+  expect(getMergedPortfolio().domains[0]).toMatchObject({
+    privacy: true,
+    locked: true,
+    nameservers: ['older.example'],
+  });
+});
