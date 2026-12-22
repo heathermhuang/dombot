@@ -9,13 +9,19 @@ it('keeps unexpected API error details out of responses and logs', async () => {
         resolveDir: process.cwd(),
         contents: `
  import worker from './src/worker/index.ts';
+ import {D1DocStore} from './src/worker/storage/d1-doc-store.ts';
  import {webApi} from './src/worker/api.ts';
  let sentinel;
  let copied=false;
  console.error=(...args)=>{if(args.some(arg=>String(arg).includes(sentinel)))copied=true};
  webApi.ping.handler=async()=>{throw new Error('https://example.invalid/?key='+sentinel)};
  export default {async fetch(req,env,ctx){
- sentinel=crypto.randomUUID(); const response=await worker.fetch(req,env,ctx);
+ copied=false;
+ sentinel=crypto.randomUUID();
+ if(new URL(req.url).searchParams.has('hydrate')){
+ D1DocStore.prototype.loadAll=async()=>{throw new Error(sentinel)};
+ }
+ const response=await worker.fetch(req,env,ctx);
  const body=await response.text();
  return Response.json({status:response.status,log:copied,body:body.includes(sentinel)});
  }}`,
@@ -54,15 +60,20 @@ it('keeps unexpected API error details out of responses and logs', async () => {
           .replace(/^--.*$/gm, '')
           .replace(/\n/g, ' '),
       );
-    const r = await mf.dispatchFetch('https://local.example/api/ping', {
-      method: 'POST',
-      headers: {
-        Origin: 'https://local.example',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ args: [] }),
-    });
-    expect(await r.json()).toEqual({ status: 500, log: false, body: false });
+    for (const suffix of ['', '?hydrate']) {
+      const r = await mf.dispatchFetch(
+        'https://local.example/api/ping' + suffix,
+        {
+          method: 'POST',
+          headers: {
+            Origin: 'https://local.example',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ args: [] }),
+        },
+      );
+      expect(await r.json()).toEqual({ status: 500, log: false, body: false });
+    }
   } finally {
     await mf.dispose();
   }
