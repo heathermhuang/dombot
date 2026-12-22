@@ -38,6 +38,7 @@ export const MARKET_SEARCH_SNAPSHOTS_NAMESPACE = 'market-search-snapshots';
 
 /** Private reminder choices may use domain keys; diagnostics never print those keys. */
 export function storageLogKey(namespace: string, key: string): string {
+  if (namespace === MCP_NAMESPACE) return 'mcp/[private]';
   return (
     namespace +
     '/' +

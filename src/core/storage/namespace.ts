@@ -69,8 +69,7 @@ function enqueue<Result>(
       }
     },
   );
-  if (reportFailure)
-    p.catch((err) => console.error(`[storage] ${label} failed`, err));
+  if (reportFailure) p.catch(() => console.error(`[storage] ${label} failed`));
   return p;
 }
 

@@ -1283,8 +1283,8 @@ it('rolls back incomplete revocation and retries cleanup after retirement', asyn
     try {
       const failed = await api('two', 'removeRegistrarAccount', ['namecom']);
       expect(failed.status).toBe(500);
-      expect((await failed.json<{ error: string }>()).error).toContain(
-        'synthetic retirement fault',
+      expect((await failed.json<{ error: string }>()).error).toMatch(
+        /^(Could not save changes|The request could not be completed)\.$/,
       );
       expect(await store.get('registrar-credentials', 'namecom')).toEqual(
         creds,
@@ -1299,8 +1299,8 @@ it('rolls back incomplete revocation and retries cleanup after retirement', asyn
     try {
       const failed = await api('two', 'removeRegistrarAccount', ['namecom']);
       expect(failed.status).toBe(500);
-      expect((await failed.json<{ error: string }>()).error).toContain(
-        'synthetic cleanup fault',
+      expect((await failed.json<{ error: string }>()).error).toMatch(
+        /^(Could not save changes|The request could not be completed)\.$/,
       );
       expect(await store.get('registrar-credentials', 'namecom')).toBeNull();
       expect(await store.get('registrar-accounts', 'namecom')).toMatchObject({
@@ -1723,8 +1723,8 @@ it.each(['rotate', 'rollback'] as const)(
           const completed = await rotation;
           if (action === 'rollback') {
             expect(completed.status).toBe(500);
-            expect((await completed.json<{ error: string }>()).error).toContain(
-              'synthetic rotation cleanup fault',
+            expect((await completed.json<{ error: string }>()).error).toMatch(
+              /^(Could not save changes|The request could not be completed)\.$/,
             );
           } else {
             expect(completed.status).toBe(200);
