@@ -310,3 +310,28 @@ describe('helpers', () => {
     expect(listMcpClients()[0]?.clientName).toBe('Old Client');
   });
 });
+
+it('returns a confidential secret once, persists only a verifier and enforces expiry',async()=>{
+ const issued=await registerClient({redirect_uris:[REDIRECT]});
+ await flushWrites();
+ const raw=await store.get(MCP_NAMESPACE,'client:'+issued.client_id);
+ expect(JSON.stringify(raw).includes(issued.client_secret!)).toBe(false)
+ expect(issued.client_secret_expires_at! > Date.now()/1000).toBe(true)
+ await hydrateStores();
+ expect(Boolean(await authenticateClient(issued.client_id,issued.client_secret))).toBe(true)
+ vi.useFakeTimers()
+ try{
+ vi.setSystemTime(issued.client_secret_expires_at!*1000)
+ expect(Boolean(await authenticateClient(issued.client_id,issued.client_secret))).toBe(false)
+ }finally{vi.useRealTimers()}
+});
+it('upgrades existing confidential records without invalidating the client',async()=>{
+ const {runMigrations}=await import('../storage/migrations');
+ const client_id=crypto.randomUUID(),client_secret=crypto.randomUUID();
+ await store.put('meta','schemaVersion',5)
+ await store.put(MCP_NAMESPACE,'client:'+client_id,{client_id,client_secret,client_secret_expires_at:0,redirect_uris:[REDIRECT],registeredAt:Date.now()})
+ await runMigrations(store,store);await hydrateStores()
+ expect(JSON.stringify(await store.list(MCP_NAMESPACE)).includes(client_secret)).toBe(false)
+ expect(Boolean(await authenticateClient(client_id,client_secret))).toBe(true)
+ expect(Boolean(await authenticateClient(client_id,undefined))).toBe(false)
+})
