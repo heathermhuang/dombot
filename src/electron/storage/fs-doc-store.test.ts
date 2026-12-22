@@ -153,7 +153,7 @@ describe('migrateLegacyCredentials', () => {
     expect(await store.list('registrar-credentials')).toEqual({});
   });
 
-  it('imports a plaintext legacy blob and renames it', async () => {
+  it('removes the legacy blob only after a verified import', async () => {
     const legacy = path.join(dir, 'credentials.dat');
     fs.writeFileSync(
       legacy,
@@ -165,7 +165,7 @@ describe('migrateLegacyCredentials', () => {
       dynadot: { apiKey: 'k' },
     });
     expect(fs.existsSync(legacy)).toBe(false);
-    expect(fs.existsSync(`${legacy}.pre-v1.bak`)).toBe(true);
+    expect(fs.existsSync(`${legacy}.pre-v1.bak`)).toBe(false);
   });
 
   it('decrypts an encrypted legacy blob through the reader', async () => {
@@ -219,6 +219,26 @@ it('migrates a legacy pairing to its existing durable key once', async () => {
     },
   });
   expect(fs.existsSync(file)).toBe(false);
-  expect(fs.existsSync(file + '.pre-v1.bak')).toBe(true);
+  expect(fs.existsSync(file + '.pre-v1.bak')).toBe(false);
   expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
+});
+
+it('keeps a recovery source when readback fails and never restores stale backups',async()=>{
+ const legacy=path.join(dir,'credentials.dat');
+ const value={apiKey:crypto.randomUUID()};
+ fs.writeFileSync(legacy,JSON.stringify({fixture:value}));
+ const broken=new MemoryDocStore();
+ broken.put=async()=>{};
+ expect(await migrateLegacyCredentials(dir,broken,{decrypt:()=>null})).toBe(false);
+ expect(fs.existsSync(legacy)).toBe(true);
+ const backup=legacy+'.pre-v1.bak';
+ fs.renameSync(legacy,backup);
+ const store=new MemoryDocStore();
+ const check=()=>migrateLegacyCredentials(dir,store,{decrypt:()=>null});
+ await check();
+ expect(fs.existsSync(backup)).toBe(true);
+ expect(await store.get('registrar-credentials','fixture')).toBeNull();
+ await store.put('registrar-credentials','fixture',value);
+ await check();
+ expect(fs.existsSync(backup)).toBe(false)
 });
