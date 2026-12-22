@@ -166,7 +166,10 @@ function buyerRoute(report: Report) {
       label: 'Open hosted listing',
       checked: false,
     };
-  const advertised = dns.contacts.find((contact) => contact.kind === 'website');
+  const advertised = dns.contacts.find(
+    (contact) =>
+      contact.kind === 'website' && contact.uri.startsWith('https://'),
+  );
   if (advertised)
     return {
       url: advertised.uri,
