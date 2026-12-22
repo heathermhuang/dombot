@@ -357,3 +357,18 @@ it('upgrades existing confidential records without invalidating the client', asy
   );
   expect(Boolean(await authenticateClient(client_id, undefined))).toBe(false);
 });
+
+it('fails closed for a legacy client reader and keeps verifiers out of protocol metadata', async () => {
+  const issued = await registerClient({ redirect_uris: [REDIRECT] });
+  const raw = (await store.get(
+    MCP_NAMESPACE,
+    'client:' + issued.client_id,
+  )) as Record<string, unknown>;
+  // Schema 5 only checks authentication when the field is truthy and
+  // compares it directly with a submitted string. A verifier must not match.
+  expect(
+    Boolean(raw.client_secret) && typeof raw.client_secret !== 'string',
+  ).toBe(true);
+  expect(getClient(issued.client_id)).not.toHaveProperty('client_secret');
+  expect(getClient(issued.client_id)).not.toHaveProperty('secretHash');
+});

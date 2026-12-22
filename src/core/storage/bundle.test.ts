@@ -424,3 +424,33 @@ describe('export → import', () => {
     expect(await store.list('manual-domains')).toEqual({});
   });
 });
+
+it('upgrades version 21 confidential registrations and exports only to verifier-aware readers', async () => {
+  const { registerClient, authenticateClient } = await import('../mcp/oauth');
+  await hydrateStores();
+  const issued = await registerClient({
+    redirect_uris: ['http://localhost/callback'],
+  });
+  const id = issued.client_id;
+  const data = buildBundle(APP);
+  expect(data.version).toBe(22);
+  const legacy = {
+    ...data,
+    version: 21,
+    namespaces: {
+      ...data.namespaces,
+      mcp: { ['client:' + id]: { ...issued, registeredAt: Date.now() } },
+    },
+  };
+  await importBundle(JSON.stringify(legacy));
+  await flushWrites();
+  const exported = exportBundle(APP);
+  expect(exported.includes(issued.client_secret!)).toBe(false);
+  expect(JSON.parse(exported).version).toBe(22);
+  await importBundle(exported);
+  await flushWrites();
+  expect(Boolean(await authenticateClient(id, undefined))).toBe(false);
+  expect(Boolean(await authenticateClient(id, issued.client_secret))).toBe(
+    true,
+  );
+});
