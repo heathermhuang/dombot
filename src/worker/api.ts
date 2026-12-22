@@ -101,7 +101,14 @@ export const webApi: ApiTable = {
       const saved = (await store.update(ns, id, (current) =>
         Promise.resolve(current === null ? { intent, owner } : undefined),
       )) as { intent: string; owner: string; result?: DomainOpResult } | null;
-      if (!saved || saved.intent !== intent)
+      if (!saved)
+        return {
+          target,
+          status: 'unknown',
+          message:
+            'Cannot verify the renewal receipt. Check the registrar before trying again.',
+        };
+      if (saved.intent !== intent)
         return {
           target,
           status: 'failed',
@@ -117,7 +124,13 @@ export const webApi: ApiTable = {
           }
         );
       const result = await coreMethods.applyDomainOp.handler(target, op);
-      await store.put(ns, id, { intent, owner, result });
+      // The first durable claim still prevents replay if completion cannot
+      // be saved. Do not turn a confirmed charge into an apparent failure.
+      try {
+        await store.put(ns, id, { intent, owner, result });
+      } catch {
+        console.warn('[worker] renewal receipt completion unavailable');
+      }
       return result;
     },
   },

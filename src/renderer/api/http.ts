@@ -378,8 +378,22 @@ export function createHttpApi(): DombotApi {
       return d ? reviveDomain(d) : null;
     },
     applyDomainOp: async (target, op) => {
-      const r = await call('applyDomainOp', target, op);
-      return r.patch ? { ...r, patch: reviveDomain(r.patch) } : r;
+      try {
+        const r = await call('applyDomainOp', target, op);
+        return r.patch ? { ...r, patch: reviveDomain(r.patch) } : r;
+      } catch (error) {
+        if (
+          op.kind !== 'renew' ||
+          (error instanceof HttpApiError && error.status < 500)
+        )
+          throw error;
+        return {
+          target,
+          status: 'unknown',
+          message:
+            'The renewal could not be confirmed. Check the registrar before trying again.',
+        };
+      }
     },
 
     startBulk: async (targets, op) => {
