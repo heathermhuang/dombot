@@ -163,3 +163,40 @@ it('accepts a matching isolated plan through a local command stub', () => {
     readFileSync(join(dir, 'writes'), 'utf8').trim().split('\n'),
   ).toHaveLength(13);
 });
+it('rejects duplicate or changed databases without recycling old plan secrets', () => {
+  const { dir } = fixture(origin);
+  const file = join(dir, '.wrangler/hosted/resources.json');
+  const inputs = JSON.parse(readFileSync(file, 'utf8'));
+  const again = () =>
+    spawnSync(process.execPath, [prepare], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+  expect(again().status).toBe(0);
+  for (const databases of [
+    ['0', '1', '1', '3'],
+    ['4', '5', '6', '7'],
+  ]) {
+    writeFileSync(file, JSON.stringify({ ...inputs, databases }));
+    expect(again().status).not.toBe(0);
+  }
+});
+it.each(['public', 'schedule', 'auth', 'secret'])(
+  'blocks tenant %s drift before migrations',
+  (kind) => {
+    const { dir } = fixture(origin);
+    const cfg = plan(dir, 'tenant-1');
+    if (kind === 'public') cfg.workers_dev = true;
+    if (kind === 'schedule') cfg.triggers = { crons: ['0 * * * *'] };
+    if (kind === 'auth') cfg.vars.DOMBOT_AUTH = 'external';
+    if (kind === 'secret')
+      writeFileSync(join(dir, '.wrangler/hosted/tenant-1-secrets.json'), '{}');
+    writeFileSync(
+      join(dir, '.wrangler/hosted/tenant-1.jsonc'),
+      JSON.stringify(cfg),
+    );
+    expect(mockDeploy(dir, inventory()).status).not.toBe(0);
+    expect(existsSync(join(dir, 'writes'))).toBe(false);
+  },
+);

@@ -87,33 +87,42 @@ These scopes are workspace-wide; per-account grants, monetary budgets, and
 per-operation approvals are later work. There is no refresh-token grant in this
 initial implementation; reconnect when the access token expires.
 
-## Deployment
+## Isolated staging
 
-Public templates are `hosted/wrangler.gateway.jsonc` and
-`hosted/wrangler.tenant.jsonc`. The scripts operate only on new `domains-staging*`
-resources and reject production routes. Prepare a private
-`.wrangler/hosted/resources.json` with the account ID, HTTPS staging origin and
-four new database IDs (control first, then three tenants). Then:
+**The original `domains-staging` services were promoted in place.** Never
+deploy the public templates, seed SQL or a historical resources file to those
+targets. [Public launch](public-launch.md) describes the promotion.
 
-```sh
-DOMBOT_OWNER_EMAIL=you@example.com node scripts/prepare-hosted-staging.mjs
-npm run web:build
-node scripts/deploy-hosted-staging.mjs
-```
+For a no-spend rehearsal, use separate local workerd instances with persistent
+D1 and Durable Object storage, generated identities and an outbound service
+that supplies synthetic provider responses and rejects all other traffic.
+Keep the production deployment workflow disabled. Restore only from a stopped
+instance into a separate directory. Keep the provider write fence active during
+rollback. An old reader cannot use the new confidential client records or
+import a v22 backup. Restore a compatible checkpoint together with its keys,
+and check revocation and renewal receipts before permitting writes.
 
-The generator copies the exact HTTPS staging origin into `CANONICAL_ORIGIN`.
-The deployer checks every generated config before running any migration or
-upload; regenerate older configs that lack this value. The gateway also
-redirects unconfigured non-loopback HTTP reads to HTTPS and rejects HTTP
-credential writes without replaying their bodies. Plain HTTP is retained only
-for local loopback development.
+### Separately provisioned remote environments
 
-The preparation script preserves existing keys on reruns. It writes private
-configs, secrets and hashed invitation seed SQL under the ignored `.wrangler`
-directory; back up those files securely. It does not send invitations. The deploy
-script applies migrations, deploys tenants with public ingress disabled, installs
-secrets, then deploys the gateway and seeds invitations. It does not delete
-resources or modify an existing self-hosted deployment.
+The remote helper performs real Cloudflare writes and does not mock providers.
+Use only with an authorized isolated account, pre-provisioned Workers and
+databases, synthetic data and a separate egress control. Use a clean checkout
+and a new private `.wrangler/hosted/resources.json` with `accountId`, `origin`
+and four distinct `databases` IDs in control, tenant 0, tenant 1, tenant 2 order.
+
+Use an HTTPS origin of the form
+`https://domains-hosted-qa-<8 lowercase hex digits>.<account>.workers.dev`.
+The first label names the gateway. Append `-control` for the control database
+and `-tenant-0`, `-tenant-1`, `-tenant-2` for the respective private Workers and
+databases. The gateway and tenant service bindings refer only to this group.
+Cron triggers and observability start off.
+
+Run `node scripts/prepare-hosted-staging.mjs` with a synthetic
+`DOMBOT_OWNER_EMAIL`. Preparation reuses keys only for the same plan.
+Keep the generated files private. Before any migrations or uploads,
+`node scripts/deploy-hosted-staging.mjs` checks the generated plan and the
+database name and ID pairs from Wrangler. Do not hand-edit the generated
+configs. Regenerate the complete plan when required.
 
 Enable the existing repository CI workflow on pushes to the foundation branch.
 CI checks all three TypeScript configurations, lint, the complete test suite, the

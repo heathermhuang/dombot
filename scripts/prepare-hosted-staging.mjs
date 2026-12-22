@@ -1,6 +1,7 @@
 // Generate local deployment configs and secrets for a pre-provisioned staging
 // pool. Resource IDs come from the operator. Never overwrites existing keys.
 import fs from 'node:fs/promises';
+import { stagingTarget, planDigest } from './staging-target.mjs';
 import path from 'node:path';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 const root = process.cwd();
@@ -9,33 +10,24 @@ await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 const resources = JSON.parse(
   await fs.readFile(path.join(dir, 'resources.json'), 'utf8'),
 );
-let origin;
-try {
-  const parsed = new URL(resources.origin);
-  if (
-    parsed.protocol === 'https:' &&
-    parsed.origin === resources.origin &&
-    !parsed.username &&
-    !parsed.password
-  )
-    origin = parsed.origin;
-} catch {
-  // The validation below reports the required resource shape.
-}
-if (!resources.accountId || resources.databases?.length !== 4 || !origin)
-  throw Error(
-    'Provide an account, HTTPS staging origin, and four D1 database IDs in .wrangler/hosted/resources.json',
-  );
+const stage = stagingTarget(resources);
+const { origin } = resources;
+const identity = createHash('sha256')
+  .update(JSON.stringify([origin, resources.accountId, resources.databases]))
+  .digest('hex');
 let saved;
 try {
   saved = JSON.parse(await fs.readFile(path.join(dir, 'secrets.json'), 'utf8'));
 } catch (error) {
   if (error.code !== 'ENOENT') throw error;
 }
+if (saved && saved.identity !== identity)
+  throw Error('Refusing to reuse secrets from another staging plan');
 if (!saved) {
   if (!process.env.DOMBOT_OWNER_EMAIL)
     throw Error('Set DOMBOT_OWNER_EMAIL for the reserved founder account');
   saved = {
+    identity,
     pepper: randomBytes(48).toString('base64url'),
     workspaces: ['Founder portfolio', 'Pilot A', 'Pilot B'].map((label, i) => ({
       id: randomUUID(),
@@ -61,16 +53,14 @@ const json = (p, value) =>
   });
 for (const [i, w] of saved.workspaces.entries()) {
   await json(`tenant-${i}.jsonc`, {
-    name: `domains-staging-tenant-${i}`,
+    name: `${stage}-tenant-${i}`,
     account_id: resources.accountId,
     main: path.join(root, 'src/hosted/tenant.ts'),
     compatibility_date: '2026-09-09',
     compatibility_flags: ['nodejs_compat'],
     workers_dev: false,
     preview_urls: false,
-    services: [
-      { binding: 'DOMBOT_PUBLIC_DIRECTORY', service: 'domains-staging' },
-    ],
+    services: [{ binding: 'DOMBOT_PUBLIC_DIRECTORY', service: stage }],
     durable_objects: {
       bindings: [
         { name: 'WORKSPACE_COORDINATOR', class_name: 'WorkspaceCoordinator' },
@@ -94,7 +84,7 @@ for (const [i, w] of saved.workspaces.entries()) {
     d1_databases: [
       {
         binding: 'DB',
-        database_name: `domains-staging-tenant-${i}`,
+        database_name: `${stage}-tenant-${i}`,
         database_id: resources.databases[i + 1],
         migrations_dir: path.join(root, 'migrations'),
       },
@@ -104,8 +94,8 @@ for (const [i, w] of saved.workspaces.entries()) {
       DOMBOT_WORKSPACE_ID: w.id,
       DOMBOT_PUBLIC_BASE_PATH: `/w/${w.id}`,
     },
-    triggers: { crons: ['0 * * * *'] },
-    observability: { enabled: true, head_sampling_rate: 1 },
+    triggers: { crons: [] },
+    observability: { enabled: false },
   });
   await json(`tenant-${i}-secrets.json`, {
     DOMBOT_SECRET: w.root,
@@ -113,7 +103,7 @@ for (const [i, w] of saved.workspaces.entries()) {
   });
 }
 await json('gateway.jsonc', {
-  name: 'domains-staging',
+  name: stage,
   account_id: resources.accountId,
   main: path.join(root, 'src/hosted/gateway-worker.ts'),
   compatibility_date: '2026-09-09',
@@ -123,14 +113,14 @@ await json('gateway.jsonc', {
   d1_databases: [
     {
       binding: 'CONTROL_DB',
-      database_name: 'domains-staging-control',
+      database_name: stage + '-control',
       database_id: resources.databases[0],
       migrations_dir: path.join(root, 'hosted/migrations'),
     },
   ],
   services: saved.workspaces.map((w, i) => ({
     binding: `WORKSPACE_${i}`,
-    service: `domains-staging-tenant-${i}`,
+    service: `${stage}-tenant-${i}`,
   })),
   vars: {
     CANONICAL_ORIGIN: origin,
@@ -142,8 +132,8 @@ await json('gateway.jsonc', {
       })),
     ),
   },
-  triggers: { crons: ['17 * * * *'] },
-  observability: { enabled: true, head_sampling_rate: 1 },
+  triggers: { crons: [] },
+  observability: { enabled: false },
 });
 await json('gateway-secrets.json', {
   AUTH_PEPPER: saved.pepper,
@@ -159,6 +149,7 @@ const sql = saved.workspaces
   )
   .join('\n');
 await fs.writeFile(path.join(dir, 'seed.sql'), sql, { mode: 0o600 });
+await json('plan.json', { digest: planDigest(dir) });
 console.log(
   'Staging configs and private secrets prepared. No resources deployed or invitations sent.',
 );
