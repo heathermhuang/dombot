@@ -43,6 +43,7 @@ export interface AuthorizationParams {
   state?: string;
   scopes: string[];
   redirectUri: string;
+  redirectDefaulted?: boolean;
   codeChallenge: string;
   resource?: string;
 }
@@ -56,6 +57,7 @@ interface StoredAuthCode {
   clientId: string;
   codeChallenge: string;
   redirectUri: string;
+  redirectDefaulted?: boolean;
   scopes: string[];
   expiresAt: number;
 }
@@ -259,6 +261,7 @@ export function resolvePending(id: string, approve: boolean): string | null {
       clientId: p.clientId,
       codeChallenge: p.params.codeChallenge,
       redirectUri: p.params.redirectUri,
+      redirectDefaulted: p.params.redirectDefaulted,
       scopes: p.params.scopes,
       resource: p.params.resource,
       expiresAt: Date.now() + CODE_TTL_MS,
@@ -310,7 +313,11 @@ export async function exchangeAuthorizationCode(
       'Invalid or expired authorization code',
     );
   }
-  if (redirectUri !== undefined && redirectUri !== rec.redirectUri) {
+  if (
+    redirectUri === undefined
+      ? !rec.redirectDefaulted
+      : redirectUri !== rec.redirectUri
+  ) {
     throw new OAuthGrantError('invalid_grant', 'redirect_uri mismatch');
   }
   if (!(await verifyPkce(codeVerifier, rec.codeChallenge))) {
