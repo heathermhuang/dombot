@@ -55,7 +55,7 @@ it('blocks parallel redemption of a one-time OAuth code', async () => {
   configureStore(new MemoryDocStore());
   await hydrateStores();
   const redirect = 'http://localhost:9876/callback';
-  const client = registerClient({
+  const client = await registerClient({
     redirect_uris: [redirect],
     token_endpoint_auth_method: 'none',
   });

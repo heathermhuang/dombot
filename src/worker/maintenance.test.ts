@@ -112,7 +112,7 @@ async function doc(ns: string, key: string, value: unknown) {
     .run(ns, key, JSON.stringify(sealed), Date.now());
 }
 it('allows an empty migrated account, settings and identity-only records to sleep', async () => {
-  await doc('meta', 'schemaVersion', 5);
+  await doc('meta', 'schemaVersion', 6);
   await doc('settings', 'theme', 'light');
   await doc('mcp', 'grant:one', { secret: 'test-grant' });
   await doc('folders', 'folders', [{ id: 'empty', name: 'Empty folder' }]);
@@ -187,7 +187,7 @@ it('sleeps after the last real work is removed and gives a stable empty revision
 });
 
 it('does not keep an otherwise empty account awake for historical journey counts', async () => {
-  await doc('meta', 'schemaVersion', 5);
+  await doc('meta', 'schemaVersion', 6);
   sqlite
     .prepare(
       'INSERT INTO sales_journey_daily(day,listing_id,event,count) VALUES(?,?,?,1)',

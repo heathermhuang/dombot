@@ -1,4 +1,4 @@
-import { sha256 } from '../../shared/sha256';
+import { sha256, sha256Hex } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 
@@ -57,5 +57,30 @@ export async function legacyTokenEntry(
       pairedAt: Number(info.extra?.pairedAt ?? 0),
       expiresAt: info.expiresAt ?? mcpTokenExpiry(),
     },
+  };
+}
+
+/** Older stores and imported backups can contain a reusable client secret.
+ * Keep existing finite deadlines. Allow one token lifetime to rotate legacy clients. */
+export async function upgradeClientRecord(key: string, raw: unknown) {
+  if (
+    !key.startsWith('client:') ||
+    !raw ||
+    typeof raw !== 'object' ||
+    !('client_secret' in raw) ||
+    typeof raw.client_secret !== 'string'
+  )
+    return;
+  const { client_secret, ...metadata } = raw as Record<string, unknown> & {
+    client_secret: string;
+  };
+  const deadline = metadata.client_secret_expires_at;
+  return {
+    ...metadata,
+    client_secret: { sha256: await sha256Hex(client_secret) },
+    client_secret_expires_at:
+      typeof deadline === 'number' && deadline > 0
+        ? deadline
+        : mcpTokenExpiry(),
   };
 }

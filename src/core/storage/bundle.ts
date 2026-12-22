@@ -18,6 +18,7 @@ import {
 import { restartAutoSync } from '../services/auto-sync';
 import { resetRegistrarClients } from '../services/registrars';
 import { getSettings, notifySettingsChanged } from '../services/settings';
+import { upgradeClientRecord } from '../mcp/storage-contract';
 import { exportNamespaces, importNamespaces } from './namespace';
 import { parseNamecheapProxy } from '../../shared/namecheap-proxy';
 import { PROXIES_NAMESPACE, parseProxy } from '../../shared/proxy';
@@ -40,6 +41,7 @@ import {
 } from '../services/domain-events';
 import {
   CREDENTIALS_NAMESPACE,
+  MCP_NAMESPACE,
   RENEWAL_DECISIONS_NAMESPACE,
   RENEWAL_PRICES_NAMESPACE,
 } from './names';
@@ -96,7 +98,9 @@ export const BUNDLE_FORMAT = 'dombot-data';
 // v19 retains private unlisted-domain inquiries without sale drafts.
 // v20 retains domain capitalization, including spelling from upstream v10.
 // v21 retains owner-confirmed renewal records. Inbox addresses and external consent never travel.
-export const BUNDLE_VERSION = 21;
+// v22 contains confidential OAuth client verifiers. A pre-verifier
+// reader must reject the export before replacing any current state.
+export const BUNDLE_VERSION = 22;
 
 export interface DataBundle {
   format: typeof BUNDLE_FORMAT;
@@ -121,6 +125,7 @@ export interface DataBundle {
     | 18
     | 19
     | 20
+    | 21
     | typeof BUNDLE_VERSION;
   exportedAt: string;
   /** Which DomBot wrote it (informational). */
@@ -197,6 +202,7 @@ export function parseBundle(
       18,
       19,
       20,
+      21,
       BUNDLE_VERSION,
     ].includes(head.version as number)
   ) {
@@ -418,6 +424,11 @@ export async function importBundle(
   const bundle = parseBundle(text);
   sanitizeBundleDiagnostics(bundle.namespaces);
   const prevSettings = getSettings();
+  const records = bundle.namespaces[MCP_NAMESPACE];
+  for (const [key, raw] of Object.entries(records ?? {})) {
+    const next = await upgradeClientRecord(key, raw);
+    if (next) records[key] = next;
+  }
   const result = importNamespaces(bundle.namespaces);
   await migrateLegacyProxies();
   // Everyone holding a derived view refreshes: the registrar clients built

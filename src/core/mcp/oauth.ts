@@ -1,3 +1,4 @@
+import { sha256Hex, timingSafeEqualStrings } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import { verifyPkce } from '../../shared/pkce';
 import { MCP_NAMESPACE } from '../storage/names';
@@ -48,8 +49,22 @@ export interface AuthorizationParams {
   resource?: string;
 }
 
-interface StoredClient extends OAuthClientInformationFull {
+// Schema 5 treats a missing client_secret as public and only accepts
+// exact string equality otherwise. Keep a non-string verifier here so an
+// older process fails closed during rollback. Never expose it to the client.
+interface StoredClient extends Omit<
+  OAuthClientInformationFull,
+  'client_secret'
+> {
   registeredAt: number;
+  client_secret?: { sha256: string };
+}
+
+function clientMetadata(client: StoredClient): OAuthClientInformationFull {
+  const { client_secret, registeredAt, ...info } = client;
+  void client_secret;
+  void registeredAt;
+  return info;
 }
 
 interface StoredAuthCode {
@@ -133,49 +148,55 @@ export function pruneStale(now = Date.now()): void {
 // ── clients (dynamic registration) ───────────────────────────────────────────
 
 export function getClient(id: string): OAuthClientInformationFull | undefined {
-  return store.get(CLIENT + id) as StoredClient | undefined;
+  const client = store.get(CLIENT + id) as StoredClient | undefined;
+  return client && clientMetadata(client);
 }
 
 /** Registers a client (RFC 7591). Public clients get no secret. */
-export function registerClient(
+export async function registerClient(
   metadata: Omit<OAuthClientInformationFull, 'client_id'>,
-): OAuthClientInformationFull {
+): Promise<OAuthClientInformationFull> {
+  const secret =
+    metadata.token_endpoint_auth_method === 'none' ? undefined : randomHex(32);
+  const secretHash = secret ? await sha256Hex(secret) : undefined;
   pruneStale();
-  const isPublic = metadata.token_endpoint_auth_method === 'none';
-  const issuedAt = nowSec();
-  const full: StoredClient = {
+  const info: OAuthClientInformationFull = {
     ...metadata,
     client_id: crypto.randomUUID(),
-    client_id_issued_at: issuedAt,
-    client_secret: isPublic ? undefined : randomHex(32),
-    client_secret_expires_at: isPublic ? undefined : 0,
+    client_id_issued_at: nowSec(),
+    client_secret_expires_at: secret ? mcpTokenExpiry() : undefined,
+  };
+  const stored: StoredClient = {
+    ...info,
     registeredAt: Date.now(),
+    client_secret: secretHash ? { sha256: secretHash } : undefined,
   };
-  void store.set(CLIENT + full.client_id, full);
-  const info: OAuthClientInformationFull & { registeredAt?: number } = {
-    ...full,
-  };
-  delete info.registeredAt;
-  return info;
+  await store.set(CLIENT + info.client_id, stored);
+  return { ...info, client_secret: secret };
 }
 
-/** Client authentication for /token and /revoke: secret required if issued. */
-export function authenticateClient(
+/** Only explicitly public clients may authenticate without a verifier. */
+export async function authenticateClient(
   clientId: string,
   clientSecret: string | undefined,
-): OAuthClientInformationFull | null {
-  const client = getClient(clientId);
+): Promise<OAuthClientInformationFull | null> {
+  const client = store.get(CLIENT + clientId) as StoredClient | undefined;
   if (!client) return null;
-  if (client.client_secret) {
-    if (!clientSecret || clientSecret !== client.client_secret) return null;
-    if (
-      client.client_secret_expires_at &&
-      client.client_secret_expires_at < nowSec()
-    ) {
-      return null;
-    }
-  }
-  return client;
+  if (client.token_endpoint_auth_method === 'none' && !client.client_secret)
+    return clientMetadata(client);
+  const hash = client.client_secret?.sha256;
+  if (
+    !clientSecret ||
+    typeof hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(hash) ||
+    !Number.isSafeInteger(client.client_secret_expires_at) ||
+    !client.client_secret_expires_at ||
+    client.client_secret_expires_at <= nowSec()
+  )
+    return null;
+  return (await timingSafeEqualStrings(hash, await sha256Hex(clientSecret)))
+    ? clientMetadata(client)
+    : null;
 }
 
 // ── approval flow ────────────────────────────────────────────────────────────

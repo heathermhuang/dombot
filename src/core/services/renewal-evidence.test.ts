@@ -147,8 +147,8 @@ it('keeps data scoped across accounts, deduplicates inputs, checks backups, and 
     manageEvidence({ action: 'add', key: 'other', record: receipt }, prices),
   ).rejects.toThrow();
   const b = buildBundle({ version: '1', platform: 'web' });
-  expect(parseBundle(JSON.stringify(b)).version).toBe(21);
-  expect(parseBundle(JSON.stringify({ ...b, version: 20 })).version).toBe(21);
+  expect(parseBundle(JSON.stringify(b)).version).toBe(22);
+  expect(parseBundle(JSON.stringify({ ...b, version: 20 })).version).toBe(22);
   const data = Object.values(
     b.namespaces['renewal-evidence'],
   )[0] as (typeof receipt)[];

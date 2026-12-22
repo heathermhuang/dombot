@@ -12,3 +12,15 @@ export async function sha256(
 export async function sha256Hex(value: string | BufferSource): Promise<string> {
   return encodeHex(await sha256(value));
 }
+
+/** Constant-time equality of two strings (compared as SHA-256 digests, so
+ *  length differences leak nothing either). */
+export async function timingSafeEqualStrings(
+  a: string,
+  b: string,
+): Promise<boolean> {
+  const [da, db] = await Promise.all([sha256(a), sha256(b)]);
+  let diff = 0;
+  for (let i = 0; i < da.length; i++) diff |= da[i] ^ db[i];
+  return diff === 0;
+}

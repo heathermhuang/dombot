@@ -57,7 +57,7 @@ function publicClient(name = 'Test Client') {
 
 describe('registration', () => {
   it('redeems one code only once when requests race during PKCE verification', async () => {
-    const client = publicClient();
+    const client = await publicClient();
     const verifier = 'concurrent-pkce-verifier-with-more-than-43-characters';
     const pending = createPendingApproval(client, {
       redirectUri: REDIRECT,
@@ -74,28 +74,30 @@ describe('registration', () => {
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
-  it('issues an id (and no secret) to a public client', () => {
-    const c = publicClient();
+  it('issues an id (and no secret) to a public client', async () => {
+    const c = await publicClient();
     expect(c.client_id).toMatch(/[0-9a-f-]{36}/);
     expect(c.client_secret).toBeUndefined();
     expect(getClient(c.client_id)?.client_name).toBe('Test Client');
-    expect(authenticateClient(c.client_id, undefined)?.client_id).toBe(
+    expect((await authenticateClient(c.client_id, undefined))?.client_id).toBe(
       c.client_id,
     );
   });
 
-  it('issues a secret to a confidential client and demands it back', () => {
-    const c = registerClient({ redirect_uris: [REDIRECT] });
+  it('issues a secret to a confidential client and demands it back', async () => {
+    const c = await registerClient({ redirect_uris: [REDIRECT] });
     expect(c.client_secret).toMatch(/^[0-9a-f]{64}$/);
-    expect(authenticateClient(c.client_id, undefined)).toBeNull();
-    expect(authenticateClient(c.client_id, 'nope')).toBeNull();
-    expect(authenticateClient(c.client_id, c.client_secret)).not.toBeNull();
-    expect(authenticateClient('missing', undefined)).toBeNull();
+    expect(await authenticateClient(c.client_id, undefined)).toBeNull();
+    expect(await authenticateClient(c.client_id, 'nope')).toBeNull();
+    expect(
+      await authenticateClient(c.client_id, c.client_secret),
+    ).not.toBeNull();
+    expect(await authenticateClient('missing', undefined)).toBeNull();
   });
 
   it('forgets registrations that never paired, keeps paired ones', async () => {
-    const stale = publicClient('stale');
-    const kept = publicClient('kept');
+    const stale = await publicClient('stale');
+    const kept = await publicClient('kept');
     // Pair `kept` so it survives.
     const p = createPendingApproval(kept, {
       scopes: [],
@@ -114,7 +116,7 @@ describe('approval → code → token', () => {
   it('walks the whole flow and persists the pairing by token hash', async () => {
     const changed = vi.fn();
     onCoreEvent('approvalsChanged', changed);
-    const client = publicClient();
+    const client = await publicClient();
     const verifier = 'a-long-enough-verifier-string-for-pkce';
     const p = createPendingApproval(client, {
       state: 'xyz',
@@ -152,7 +154,7 @@ describe('approval → code → token', () => {
     await expect(
       exchangeAuthorizationCode(client, code, 'wrong', REDIRECT),
     ).rejects.toThrow(/code_verifier/);
-    const other = publicClient('other');
+    const other = await publicClient('other');
     await expect(
       exchangeAuthorizationCode(other, code, verifier, REDIRECT),
     ).rejects.toThrow(/Invalid or expired/);
@@ -199,7 +201,7 @@ describe('approval → code → token', () => {
   });
 
   it('denial redirects with access_denied and mints no code', async () => {
-    const client = publicClient();
+    const client = await publicClient();
     const p = createPendingApproval(client, {
       scopes: [],
       redirectUri: REDIRECT,
@@ -212,7 +214,7 @@ describe('approval → code → token', () => {
   });
 
   it('expires codes and pending approvals', async () => {
-    const client = publicClient();
+    const client = await publicClient();
     const p = createPendingApproval(client, {
       scopes: [],
       redirectUri: REDIRECT,
@@ -234,7 +236,7 @@ describe('approval → code → token', () => {
   });
 
   it('revokeToken only honors the issuing client', async () => {
-    const client = publicClient();
+    const client = await publicClient();
     const p = createPendingApproval(client, {
       scopes: [],
       redirectUri: REDIRECT,
@@ -247,7 +249,7 @@ describe('approval → code → token', () => {
       'v',
       REDIRECT,
     );
-    await revokeToken(publicClient('other'), access_token);
+    await revokeToken(await publicClient('other'), access_token);
     expect(await verifyAccessToken(access_token)).not.toBeNull();
     await revokeToken(client, access_token);
     expect(await verifyAccessToken(access_token)).toBeNull();
@@ -261,18 +263,20 @@ describe('pending approvals are bounded', () => {
     codeChallenge: `c${n}`,
   });
 
-  it('keeps one per client — the newest', () => {
-    const client = publicClient();
+  it('keeps one per client — the newest', async () => {
+    const client = await publicClient();
     const first = createPendingApproval(client, params(1));
     const second = createPendingApproval(client, params(2));
     expect(listPendingApprovals().map((p) => p.id)).toEqual([second.id]);
     expect(getApprovalStatus(first.id)).toEqual({ status: 'unknown' });
   });
 
-  it('drops the oldest past the cap', () => {
+  it('drops the oldest past the cap', async () => {
     const ids: string[] = [];
     for (let i = 0; i < 12; i++) {
-      ids.push(createPendingApproval(publicClient(`c${i}`), params(i)).id);
+      ids.push(
+        createPendingApproval(await publicClient(`c${i}`), params(i)).id,
+      );
     }
     const open = listPendingApprovals().map((p) => p.id);
     expect(open).toHaveLength(10);
@@ -309,4 +313,62 @@ describe('helpers', () => {
     expect((await verifyAccessToken('legacy-token'))?.clientId).toBe('c1');
     expect(listMcpClients()[0]?.clientName).toBe('Old Client');
   });
+});
+
+it('returns a confidential secret once, persists only a verifier and enforces expiry', async () => {
+  const issued = await registerClient({ redirect_uris: [REDIRECT] });
+  await flushWrites();
+  const raw = await store.get(MCP_NAMESPACE, 'client:' + issued.client_id);
+  expect(JSON.stringify(raw).includes(issued.client_secret!)).toBe(false);
+  expect(issued.client_secret_expires_at! > Date.now() / 1000).toBe(true);
+  await hydrateStores();
+  expect(
+    Boolean(await authenticateClient(issued.client_id, issued.client_secret)),
+  ).toBe(true);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(issued.client_secret_expires_at! * 1000);
+    expect(
+      Boolean(await authenticateClient(issued.client_id, issued.client_secret)),
+    ).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('upgrades existing confidential records without invalidating the client', async () => {
+  const { runMigrations } = await import('../storage/migrations');
+  const client_id = crypto.randomUUID(),
+    client_secret = crypto.randomUUID();
+  await store.put('meta', 'schemaVersion', 5);
+  await store.put(MCP_NAMESPACE, 'client:' + client_id, {
+    client_id,
+    client_secret,
+    client_secret_expires_at: 0,
+    redirect_uris: [REDIRECT],
+    registeredAt: Date.now(),
+  });
+  await runMigrations(store, store);
+  await hydrateStores();
+  expect(
+    JSON.stringify(await store.list(MCP_NAMESPACE)).includes(client_secret),
+  ).toBe(false);
+  expect(Boolean(await authenticateClient(client_id, client_secret))).toBe(
+    true,
+  );
+  expect(Boolean(await authenticateClient(client_id, undefined))).toBe(false);
+});
+
+it('fails closed for a legacy client reader and keeps verifiers out of protocol metadata', async () => {
+  const issued = await registerClient({ redirect_uris: [REDIRECT] });
+  const raw = (await store.get(
+    MCP_NAMESPACE,
+    'client:' + issued.client_id,
+  )) as Record<string, unknown>;
+  // Schema 5 only checks authentication when the field is truthy and
+  // compares it directly with a submitted string. A verifier must not match.
+  expect(
+    Boolean(raw.client_secret) && typeof raw.client_secret !== 'string',
+  ).toBe(true);
+  expect(getClient(issued.client_id)).not.toHaveProperty('client_secret');
+  expect(getClient(issued.client_id)).not.toHaveProperty('secretHash');
 });
