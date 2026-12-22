@@ -133,7 +133,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
     if (!parsed.success) {
       return oauthError(c, 'invalid_client_metadata', parsed.error.message);
     }
-    return c.json(registerClient(parsed.data), 201);
+    return c.json(await registerClient(parsed.data), 201);
   });
 
   // ── authorization ────────────────────────────────────────────────────────
@@ -223,7 +223,10 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
   // ── token exchange ───────────────────────────────────────────────────────
   app.post('/token', async (c) => {
     const body = await formBody(c);
-    const client = authenticateClient(body.client_id ?? '', body.client_secret);
+    const client = await authenticateClient(
+      body.client_id ?? '',
+      body.client_secret,
+    );
     if (!client) return oauthError(c, 'invalid_client', 'Invalid client');
     if (body.grant_type !== 'authorization_code') {
       return oauthError(
@@ -257,7 +260,10 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
   // ── revocation (RFC 7009) ────────────────────────────────────────────────
   app.post('/revoke', async (c) => {
     const body = await formBody(c);
-    const client = authenticateClient(body.client_id ?? '', body.client_secret);
+    const client = await authenticateClient(
+      body.client_id ?? '',
+      body.client_secret,
+    );
     if (!client) return oauthError(c, 'invalid_client', 'Invalid client');
     if (!body.token) return oauthError(c, 'invalid_request', 'token required');
     await revokeToken(client, body.token);

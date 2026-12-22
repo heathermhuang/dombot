@@ -18,6 +18,7 @@ import {
 import { restartAutoSync } from '../services/auto-sync';
 import { resetRegistrarClients } from '../services/registrars';
 import { getSettings, notifySettingsChanged } from '../services/settings';
+import { upgradeClientRecord } from '../mcp/storage-contract';
 import { exportNamespaces, importNamespaces } from './namespace';
 import { parseNamecheapProxy } from '../../shared/namecheap-proxy';
 import { PROXIES_NAMESPACE, parseProxy } from '../../shared/proxy';
@@ -40,6 +41,7 @@ import {
 } from '../services/domain-events';
 import {
   CREDENTIALS_NAMESPACE,
+  MCP_NAMESPACE,
   RENEWAL_DECISIONS_NAMESPACE,
   RENEWAL_PRICES_NAMESPACE,
 } from './names';
@@ -418,6 +420,11 @@ export async function importBundle(
   const bundle = parseBundle(text);
   sanitizeBundleDiagnostics(bundle.namespaces);
   const prevSettings = getSettings();
+  const records = bundle.namespaces[MCP_NAMESPACE];
+  for (const [key, raw] of Object.entries(records ?? {})) {
+    const next = await upgradeClientRecord(key, raw);
+    if (next) records[key] = next;
+  }
   const result = importNamespaces(bundle.namespaces);
   await migrateLegacyProxies();
   // Everyone holding a derived view refreshes: the registrar clients built

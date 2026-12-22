@@ -1,3 +1,4 @@
+import { sha256Hex, timingSafeEqualStrings } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import { verifyPkce } from '../../shared/pkce';
 import { MCP_NAMESPACE } from '../storage/names';
@@ -50,6 +51,7 @@ export interface AuthorizationParams {
 
 interface StoredClient extends OAuthClientInformationFull {
   registeredAt: number;
+  secretHash?: string;
 }
 
 interface StoredAuthCode {
@@ -137,45 +139,55 @@ export function getClient(id: string): OAuthClientInformationFull | undefined {
 }
 
 /** Registers a client (RFC 7591). Public clients get no secret. */
-export function registerClient(
+export async function registerClient(
   metadata: Omit<OAuthClientInformationFull, 'client_id'>,
-): OAuthClientInformationFull {
+): Promise<OAuthClientInformationFull> {
+  const secret =
+    metadata.token_endpoint_auth_method === 'none' ? undefined : randomHex(32);
+  const secretHash = secret ? await sha256Hex(secret) : undefined;
   pruneStale();
-  const isPublic = metadata.token_endpoint_auth_method === 'none';
-  const issuedAt = nowSec();
-  const full: StoredClient = {
+  const info: OAuthClientInformationFull = {
     ...metadata,
     client_id: crypto.randomUUID(),
-    client_id_issued_at: issuedAt,
-    client_secret: isPublic ? undefined : randomHex(32),
-    client_secret_expires_at: isPublic ? undefined : 0,
+    client_id_issued_at: nowSec(),
+    client_secret_expires_at: secret ? mcpTokenExpiry() : undefined,
+  };
+  const stored: StoredClient = {
+    ...info,
     registeredAt: Date.now(),
+    secretHash,
   };
-  void store.set(CLIENT + full.client_id, full);
-  const info: OAuthClientInformationFull & { registeredAt?: number } = {
-    ...full,
-  };
-  delete info.registeredAt;
-  return info;
+  delete stored.client_secret;
+  await store.set(CLIENT + info.client_id, stored);
+  return { ...info, client_secret: secret };
 }
 
-/** Client authentication for /token and /revoke: secret required if issued. */
-export function authenticateClient(
+/** Only explicitly public clients may authenticate without a verifier. */
+export async function authenticateClient(
   clientId: string,
   clientSecret: string | undefined,
-): OAuthClientInformationFull | null {
-  const client = getClient(clientId);
+): Promise<OAuthClientInformationFull | null> {
+  const client = store.get(CLIENT + clientId) as StoredClient | undefined;
   if (!client) return null;
-  if (client.client_secret) {
-    if (!clientSecret || clientSecret !== client.client_secret) return null;
-    if (
-      client.client_secret_expires_at &&
-      client.client_secret_expires_at < nowSec()
-    ) {
-      return null;
-    }
-  }
-  return client;
+  if (
+    client.token_endpoint_auth_method === 'none' &&
+    !client.secretHash &&
+    !client.client_secret
+  )
+    return client;
+  if (
+    !clientSecret ||
+    !client.secretHash ||
+    !client.client_secret_expires_at ||
+    client.client_secret_expires_at <= nowSec()
+  )
+    return null;
+  return (await timingSafeEqualStrings(
+    client.secretHash,
+    await sha256Hex(clientSecret),
+  ))
+    ? client
+    : null;
 }
 
 // ── approval flow ────────────────────────────────────────────────────────────

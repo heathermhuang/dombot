@@ -100,7 +100,7 @@ describe('runMigrations', () => {
     ]) {
       expect(await raw.list(old)).toEqual({});
     }
-    expect(await store.get('meta', 'schemaVersion')).toBe(5);
+    expect(await store.get('meta', 'schemaVersion')).toBe(SCHEMA_VERSION);
 
     // A second run is a no-op.
     const before = await contents();
@@ -155,7 +155,7 @@ describe('runMigrations', () => {
       'a.com': { amount: '12.50', currency: 'USD' },
       'b.com': { amount: '9.00', currency: 'EUR' },
     });
-    expect(await store.get('meta', 'schemaVersion')).toBe(5);
+    expect(await store.get('meta', 'schemaVersion')).toBe(SCHEMA_VERSION);
   });
 
   it('v5 drops the built-in folders on a v1 store', async () => {
@@ -168,7 +168,7 @@ describe('runMigrations', () => {
     ]);
     await runMigrations(raw, store);
     expect(await store.list('domain-folders')).toEqual({ 'b.com': 'f1' });
-    expect(await store.get('meta', 'schemaVersion')).toBe(5);
+    expect(await store.get('meta', 'schemaVersion')).toBe(SCHEMA_VERSION);
   });
 
   it('v5 deletes dropped and archived events and keeps the rest', async () => {
@@ -194,7 +194,7 @@ describe('runMigrations', () => {
       'E1',
       'E4',
     ]);
-    expect(await store.get('meta', 'schemaVersion')).toBe(5);
+    expect(await store.get('meta', 'schemaVersion')).toBe(SCHEMA_VERSION);
   });
 
   it('v4 moves manual-domains to imported-domains', async () => {
@@ -205,7 +205,7 @@ describe('runMigrations', () => {
     await runMigrations(raw, store);
     expect(await store.list('imported-domains')).toEqual({ 'a.com': entry });
     expect(await raw.list('manual-domains')).toEqual({});
-    expect(await store.get('meta', 'schemaVersion')).toBe(5);
+    expect(await store.get('meta', 'schemaVersion')).toBe(SCHEMA_VERSION);
   });
 });
 
@@ -255,5 +255,5 @@ it('moves hosted schema-5 history without changing its encrypted bytes', async (
   expect(await sealed.get('hosted-legacy-folders', 'kept.example')).toBe(
     '__hidden__',
   );
-  expect(await sealed.get('meta', 'schemaVersion')).toBe(5);
+  expect(await sealed.get('meta', 'schemaVersion')).toBe(SCHEMA_VERSION);
 });
