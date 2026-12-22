@@ -190,6 +190,7 @@ import type {
 // the quote here means one cache for all domain data — refreshed and cleared with
 // the detail, never on a separate pricing schedule.
 type DetailRecord = Partial<Domain> & {
+  nameserversFetchedAt?: number;
   renewalQuote?: RenewalQuote;
   renewalQuoteFetchedAt?: number;
   previousRenewalQuote?: RenewalPricing['previousQuote'];
@@ -198,6 +199,7 @@ type DetailRecord = Partial<Domain> & {
 /** A detail record without its renewal quote — the domain-only view callers get. */
 function withoutQuote(record: DetailRecord): Partial<Domain> {
   const rest = { ...record };
+  delete rest.nameserversFetchedAt;
   delete rest.renewalQuote;
   delete rest.previousRenewalQuote;
   delete rest.renewalQuoteFetchedAt;
@@ -2491,8 +2493,10 @@ function preferInventory(
   view: Partial<Domain>,
   row: CachedDomain,
   registrar: RegistrarName,
+  syncAt: number,
+  dnsAt = 0,
 ) {
-  if (row.nameservers?.length)
+  if (row.nameservers?.length && syncAt > dnsAt)
     view.nameservers = normalizeNameservers(row.nameservers);
   if (registrar !== 'namesilo') {
     if (typeof row.autoRenew === 'boolean' && registrar !== 'namecheap')
@@ -2514,18 +2518,25 @@ function currentDetail(
   accountId: string,
   name: string,
   registrar: RegistrarName,
-  at: number,
+  entry: CacheEntry<DetailRecord>,
 ) {
   const slice = readEntry<RegistrarPortfolioEntry>(
     'portfolio',
     accountId,
   )?.data;
-  if (slice?.lastSyncedAt != null && slice.lastSyncedAt > at) {
+  if (slice?.lastSyncedAt != null && slice.lastSyncedAt > entry.fetchedAt) {
     const listed = slice.domains.find(
       (d) =>
         hasDomainName(d) && d.domainName.toLowerCase() === name.toLowerCase(),
     );
-    if (listed) preferInventory(view, listed, registrar);
+    if (listed)
+      preferInventory(
+        view,
+        listed,
+        registrar,
+        slice.lastSyncedAt,
+        entry.data.nameserversFetchedAt,
+      );
   }
   return view;
 }
@@ -2552,7 +2563,13 @@ export function getCachedDetail(): Record<string, Partial<Domain>> {
     for (const row of data.domains) {
       const key = detailKey(id, row.domainName);
       if (out[key] && data.lastSyncedAt > all[key].fetchedAt)
-        preferInventory(out[key], row, registrar);
+        preferInventory(
+          out[key],
+          row,
+          registrar,
+          data.lastSyncedAt,
+          all[key].data.nameserversFetchedAt,
+        );
     }
   }
   return out;
@@ -2577,7 +2594,7 @@ export function getCachedDomainDetail(
     accountId,
     domainName,
     registrar,
-    entry.fetchedAt,
+    entry,
   );
 }
 
@@ -3221,7 +3238,7 @@ export async function getDomainDetail(
         accountId,
         domainName,
         name,
-        cached.fetchedAt,
+        cached,
       );
       if (summary?.createdDateIssue || summary?.createdDateSource)
         qualified = mergeDomainDetail(
@@ -3343,20 +3360,30 @@ export async function getDomainDetail(
   }
   // A DNS answer can update delegation while keeping the last known registrar
   // detail and quote. An empty answer leaves that cache available for retry.
-  if (!nameservers.length) {
-    const prior = (await mergeDetail(observation, () => undefined))?.data;
-    const known = prior ? detailView(name, prior) : null;
-    return known ? reviveCachedDomain(known) : null;
-  }
   const saved = await mergeDetail(observation, (current) => {
+    if (!nameservers.length) return undefined;
     const prior = current?.data;
     const known = prior ? detailView(name, prior) : null;
+    const now = Date.now();
     return {
-      data: withQuote({ ...(known ?? {}), nameservers }, prior),
-      fetchedAt: Date.now(),
+      data: {
+        ...withQuote({ ...(known ?? {}), nameservers }, prior),
+        nameserversFetchedAt: now,
+      },
+      // Only delegation was observed. Do not refresh the age of flags
+      // or dates carried over from a previous registrar response.
+      fetchedAt: known && current ? current.fetchedAt : now,
     };
   });
-  return saved ? reviveCachedDomain(withoutQuote(saved.data)) : { nameservers };
+  const view = saved && detailView(name, saved.data);
+  if (!view || !saved) return nameservers.length ? { nameservers } : null;
+  return currentDetail(
+    qualifiedDomainDates(view, name),
+    accountId,
+    domainName,
+    name,
+    saved,
+  );
 }
 
 /**

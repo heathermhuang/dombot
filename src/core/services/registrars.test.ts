@@ -1742,6 +1742,7 @@ describe('Namecheap detail', () => {
       privacy: true,
     });
     expect(store.detail['namecheap:a.com'].data).toEqual({
+      nameserversFetchedAt: expect.any(Number),
       nameservers: ['ns1.afternic.com', 'ns2.afternic.com'],
       locked: true,
       privacy: true,
