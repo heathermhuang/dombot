@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, shell } from 'electron';
+import { win32 } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import {
@@ -17,6 +18,20 @@ import { downloadUpdate, getUpdaterState, installUpdate } from './updater';
 // `ApiTable` annotation makes tsc fail if any DombotApi method is missing.
 
 const none = z.tuple([]);
+
+// win32.basename also recognizes POSIX separators on non-Windows hosts.
+function exportName(input: string) {
+  const leaf = win32.basename(input).trim();
+  if (
+    !leaf ||
+    /[<>:"|?*]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(
+      leaf,
+    ) ||
+    Array.from(leaf).some((c) => c.charCodeAt(0) < 32)
+  )
+    return /\.csv$/i.test(input) ? 'export.csv' : 'export.json';
+  return leaf;
+}
 
 const electronMethods: Omit<ApiTable, CoreMethodName> = {
   ping: method(none, async () => 'pong'),
@@ -62,7 +77,7 @@ const electronMethods: Omit<ApiTable, CoreMethodName> = {
         undefined;
       const csv = /\.csv$/i.test(suggestedName);
       const options = {
-        defaultPath: suggestedName,
+        defaultPath: exportName(suggestedName),
         filters: [
           csv
             ? { name: 'CSV', extensions: ['csv'] }
