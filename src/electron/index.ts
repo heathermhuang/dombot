@@ -102,6 +102,7 @@ function hardenRenderer(): void {
   });
 }
 
+const renderers = new WeakSet<Electron.WebContents>();
 const rendererFile = path.join(
   __dirname,
   `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
@@ -142,6 +143,8 @@ const createWindow = (route?: string) => {
       sandbox: true,
     },
   });
+
+  renderers.add(mainWindow.webContents);
 
   // Fully remove the menu on Windows/Linux so Alt can't toggle it back into
   // view. No-op on macOS, which uses the application menu bar instead.
@@ -213,7 +216,7 @@ function runApp(): void {
     setBulkAutoDrive(true);
     await abandonInterruptedBulk();
     forwardCoreEventsToWindows();
-    registerIpcHandlers();
+    registerIpcHandlers(renderers, isAllowedNavigation);
     setAppMenu(createWindow);
     createWindow();
 

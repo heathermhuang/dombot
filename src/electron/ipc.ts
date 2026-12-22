@@ -12,11 +12,23 @@ import { electronApi } from './api';
  * rejects the invoke, which the renderer sees as a thrown error).
  * Call once, after the app is ready and storage is hydrated.
  */
-export function registerIpcHandlers(): void {
+export function registerIpcHandlers(
+  renderers: Pick<WeakSet<Electron.WebContents>, 'has'>,
+  allowed: (url: string) => boolean,
+): void {
   for (const name of Object.keys(electronApi) as ApiMethodName[]) {
-    ipcMain.handle(IpcRequests[name][0], (_event, ...args: unknown[]) =>
-      invoke(name, electronApi[name], args),
-    );
+    ipcMain.handle(IpcRequests[name][0], (event, ...args: unknown[]) => {
+      const { sender, senderFrame } = event;
+      if (
+        !senderFrame ||
+        !renderers.has(sender) ||
+        sender.isDestroyed() ||
+        senderFrame !== sender.mainFrame ||
+        !allowed(senderFrame.url)
+      )
+        throw new Error('Untrusted IPC sender');
+      return invoke(name, electronApi[name], args);
+    });
   }
 
   // When a new MCP connection needs approval, surface the app window and tell
