@@ -103,7 +103,7 @@ describe('registration', () => {
       codeChallenge: await challengeFor('v'),
     });
     const code = new URL(resolvePending(p.id, true)!).searchParams.get('code')!;
-    await exchangeAuthorizationCode(kept, code, 'v');
+    await exchangeAuthorizationCode(kept, code, 'v', REDIRECT);
     pruneStale(Date.now() + 2 * 60 * 60 * 1000);
     expect(getClient(stale.client_id)).toBeUndefined();
     expect(getClient(kept.client_id)).toBeDefined();
@@ -150,21 +150,26 @@ describe('approval → code → token', () => {
 
     // Wrong verifier / wrong client / reuse all fail.
     await expect(
-      exchangeAuthorizationCode(client, code, 'wrong'),
+      exchangeAuthorizationCode(client, code, 'wrong', REDIRECT),
     ).rejects.toThrow(/code_verifier/);
     const other = publicClient('other');
     await expect(
-      exchangeAuthorizationCode(other, code, verifier),
+      exchangeAuthorizationCode(other, code, verifier, REDIRECT),
     ).rejects.toThrow(/Invalid or expired/);
     await expect(
       exchangeAuthorizationCode(client, code, verifier, 'http://x/'),
     ).rejects.toThrow(/redirect_uri/);
 
-    const tokens = await exchangeAuthorizationCode(client, code, verifier);
+    const tokens = await exchangeAuthorizationCode(
+      client,
+      code,
+      verifier,
+      REDIRECT,
+    );
     expect(tokens.token_type).toBe('bearer');
     expect(tokens.scope).toBe('portfolio');
     await expect(
-      exchangeAuthorizationCode(client, code, verifier),
+      exchangeAuthorizationCode(client, code, verifier, REDIRECT),
     ).rejects.toThrow(/Invalid or expired/);
 
     const info = await verifyAccessToken(tokens.access_token);
@@ -218,7 +223,7 @@ describe('approval → code → token', () => {
     try {
       vi.setSystemTime(Date.now() + 6 * 60 * 1000);
       await expect(
-        exchangeAuthorizationCode(client, code, 'v'),
+        exchangeAuthorizationCode(client, code, 'v', REDIRECT),
       ).rejects.toThrow(/expired/);
       vi.setSystemTime(Date.now() + 5 * 60 * 1000);
       expect(getApprovalStatus(p.id).status).toBe('unknown');
@@ -236,7 +241,12 @@ describe('approval → code → token', () => {
       codeChallenge: await challengeFor('v'),
     });
     const code = new URL(resolvePending(p.id, true)!).searchParams.get('code')!;
-    const { access_token } = await exchangeAuthorizationCode(client, code, 'v');
+    const { access_token } = await exchangeAuthorizationCode(
+      client,
+      code,
+      'v',
+      REDIRECT,
+    );
     await revokeToken(publicClient('other'), access_token);
     expect(await verifyAccessToken(access_token)).not.toBeNull();
     await revokeToken(client, access_token);

@@ -197,6 +197,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
       state: parsed.data.state,
       scopes,
       redirectUri,
+      redirectDefaulted: q.redirect_uri === undefined,
       codeChallenge: parsed.data.code_challenge,
       resource: options.enforceScopes ? resource : parsed.data.resource,
     });

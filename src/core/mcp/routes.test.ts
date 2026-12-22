@@ -345,3 +345,36 @@ describe('redirectUriMatches', () => {
     expect(redirectUriMatches('x', 'x')).toBe(true);
   });
 });
+
+it.each([true, false])(
+  'binds token redemption to explicit redirect selection (%s)',
+  async (explicit) => {
+    const { client_id } = await register();
+    const verifier = crypto.randomUUID().repeat(2);
+    const q = new URLSearchParams({
+      client_id,
+      response_type: 'code',
+      code_challenge: await challengeFor(verifier),
+      code_challenge_method: 'S256',
+      ...(explicit ? { redirect_uri: REDIRECT } : {}),
+    });
+    expect((await req('/authorize?' + q)).status).toBe(200);
+    const [pending] = listPendingApprovals();
+    const code = new URL(resolvePending(pending.id, true)!).searchParams.get(
+      'code',
+    )!;
+    const redeem = (redirect?: string) =>
+      req(
+        '/token',
+        form({
+          client_id,
+          code,
+          code_verifier: verifier,
+          grant_type: 'authorization_code',
+          ...(redirect ? { redirect_uri: redirect } : {}),
+        }),
+      );
+    if (explicit) expect((await redeem()).status).toBe(400);
+    expect((await redeem(explicit ? REDIRECT : undefined)).status).toBe(200);
+  },
+);
