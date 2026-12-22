@@ -2000,3 +2000,73 @@ it('prefers newer inventory for reported fields in MCP and renderer cache reads'
     nameservers: ['older.example'],
   });
 });
+
+it.each([false, true])(
+  'preserves inventory fields across a partial detail refresh (DNS available %s)',
+  async (hasDns) => {
+    const domainName = 'mixed.example',
+      registrar = 'dynadot',
+      key = registrar + ':' + domainName;
+    const sync = Date.now() - 1000;
+    seedSlice(
+      registrar,
+      [
+        domain({
+          domainName,
+          registrar,
+          locked: true,
+          privacy: false,
+          nameservers: ['inventory.example'],
+        }),
+      ],
+      { lastSyncedAt: sync },
+    );
+    store.detail[key] = {
+      data: {
+        locked: false,
+        privacy: true,
+        nameservers: ['prior.example'],
+        renewalQuote: { renewal: 25, currency: 'USD' },
+        renewalQuoteFetchedAt: 5,
+      },
+      fetchedAt: 100,
+    };
+    clientMethods.getDomain.mockRejectedValueOnce(
+      new Error('detail unavailable'),
+    );
+    clientMethods.getNameservers.mockResolvedValueOnce([]);
+    resolveNs.mockResolvedValueOnce(hasDns ? ['current.example'] : []);
+    const expected = {
+      locked: true,
+      privacy: false,
+      nameservers: [hasDns ? 'current.example' : 'inventory.example'],
+    };
+    expect(await getDomainDetail(registrar, domainName, true)).toMatchObject(
+      expected,
+    );
+    expect(getCachedDetail()[key]).toMatchObject(expected);
+    expect(getMergedPortfolio().domains[0]).toMatchObject(expected);
+    expect(store.detail[key]).toMatchObject({
+      fetchedAt: 100,
+      data: { renewalQuoteFetchedAt: 5 },
+    });
+    seedSlice(
+      registrar,
+      [
+        domain({
+          domainName,
+          registrar,
+          locked: false,
+          privacy: true,
+          nameservers: ['next.example'],
+        }),
+      ],
+      { lastSyncedAt: Date.now() + 1 },
+    );
+    expect(getMergedPortfolio().domains[0]).toMatchObject({
+      locked: false,
+      privacy: true,
+      nameservers: ['next.example'],
+    });
+  },
+);
