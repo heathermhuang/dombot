@@ -273,3 +273,33 @@ it('seals unmatched old backup bytes without restoring a revoked pairing', async
     Buffer.from(await cipher.open(envelope.ct), 'base64').equals(raw),
   ).toBe(true);
 });
+
+it('resumes an interrupted pairing import without extending old lifetimes or dropping later rows', async () => {
+  const file = path.join(dir, 'mcp-tokens.json');
+  const list = ['first', 'second'].map((clientId) => ({
+    clientId,
+    token: crypto.randomUUID(),
+    scopes: ['portfolio:read'],
+  }));
+  fs.writeFileSync(file, JSON.stringify(list));
+  const store = new FsDocStore(dir);
+  const firstKey =
+    'token:' + createHash('sha256').update(list[0].token).digest('hex');
+  const expiry = Math.floor(Date.now() / 1000) + 90;
+  await store.put('mcp', firstKey, {
+    clientId: 'first',
+    clientName: 'first',
+    pairedAt: 0,
+    scopes: ['portfolio:read'],
+    expiresAt: expiry,
+  });
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(1);
+  expect(Object.keys(await store.list('mcp')).length).toBe(2);
+  expect(
+    ((await store.get('mcp', firstKey)) as { expiresAt: number }).expiresAt,
+  ).toBe(expiry);
+  expect(fs.existsSync(file)).toBe(false);
+  await store.delete('mcp', firstKey);
+  await migrateLegacyMcpTokens(dir, store);
+  expect(await store.get('mcp', firstKey)).toBeNull();
+});
