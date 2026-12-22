@@ -115,7 +115,11 @@ import { dynadotLimiter } from '../markets/dynadot';
 import { removeMarketAccountsOf } from './markets/accounts';
 
 import { consentIp } from './consent-ip';
-import { recordsPrivacyConsent } from '../../shared/domain-ops';
+import {
+  recordsPrivacyConsent,
+  reportsLock,
+  reportsPrivacy,
+} from '../../shared/domain-ops';
 import {
   accountProxyRoute,
   candidateRouteChanged,
@@ -186,6 +190,7 @@ import type {
 // the quote here means one cache for all domain data — refreshed and cleared with
 // the detail, never on a separate pricing schedule.
 type DetailRecord = Partial<Domain> & {
+  nameserversFetchedAt?: number;
   renewalQuote?: RenewalQuote;
   renewalQuoteFetchedAt?: number;
   previousRenewalQuote?: RenewalPricing['previousQuote'];
@@ -194,6 +199,7 @@ type DetailRecord = Partial<Domain> & {
 /** A detail record without its renewal quote — the domain-only view callers get. */
 function withoutQuote(record: DetailRecord): Partial<Domain> {
   const rest = { ...record };
+  delete rest.nameserversFetchedAt;
   delete rest.renewalQuote;
   delete rest.previousRenewalQuote;
   delete rest.renewalQuoteFetchedAt;
@@ -2480,6 +2486,61 @@ export function findRegistrarsForDomain(domainName: string): RegistrarName[] {
   return [...found];
 }
 
+// Only project fields that the newer successful list actually reports.
+// In particular, empty nameserver placeholders, NameSilo list defaults
+// and missing dates must not erase a detail reading. Never restamp a quote.
+function preferInventory(
+  view: Partial<Domain>,
+  row: CachedDomain,
+  registrar: RegistrarName,
+  syncAt: number,
+  dnsAt = 0,
+) {
+  if (row.nameservers?.length && syncAt > dnsAt)
+    view.nameservers = normalizeNameservers(row.nameservers);
+  if (registrar !== 'namesilo') {
+    if (typeof row.autoRenew === 'boolean' && registrar !== 'namecheap')
+      view.autoRenew = row.autoRenew;
+    if (reportsLock(registrar) && typeof row.locked === 'boolean')
+      view.locked = row.locked;
+    if (reportsPrivacy(registrar) && typeof row.privacy === 'boolean')
+      view.privacy = row.privacy;
+    if (registrar !== 'namecheap' && row.status) view.status = row.status;
+  }
+  if (row.expirationDate != null)
+    view.expirationDate = new Date(row.expirationDate);
+  const { renewalDate } = qualifyRenewalDate(row, registrar);
+  if (renewalDate != null) view.renewalDate = new Date(renewalDate);
+}
+
+function currentDetail(
+  view: Partial<Domain>,
+  accountId: string,
+  name: string,
+  registrar: RegistrarName,
+  entry: CacheEntry<DetailRecord>,
+) {
+  const slice = readEntry<RegistrarPortfolioEntry>(
+    'portfolio',
+    accountId,
+  )?.data;
+  if (slice?.lastSyncedAt != null && slice.lastSyncedAt > entry.fetchedAt) {
+    const listed = slice.domains.find(
+      (d) =>
+        hasDomainName(d) && d.domainName.toLowerCase() === name.toLowerCase(),
+    );
+    if (listed)
+      preferInventory(
+        view,
+        listed,
+        registrar,
+        slice.lastSyncedAt,
+        entry.data.nameserversFetchedAt,
+      );
+  }
+  return view;
+}
+
 /** All cached per-domain detail partials, keyed `registrar:domain` (revived).
  *  The stored renewal quote is dropped — it feeds pricing, not the detail
  *  overlay — and an entry holding only a quote isn't detail, so it's left out
@@ -2492,6 +2553,24 @@ export function getCachedDetail(): Record<string, Partial<Domain>> {
     const accountId = key.slice(0, key.indexOf(':'));
     const view = detailView(registrarOf.get(accountId), entry.data);
     if (view) out[key] = qualifiedDomainDates(view, registrarOf.get(accountId));
+  }
+  // Walk the lists once, rather than searching the account for every key.
+  for (const [id, { data }] of Object.entries(
+    readAll<RegistrarPortfolioEntry>('portfolio'),
+  )) {
+    const registrar = registrarOf.get(id);
+    if (!registrar || data.lastSyncedAt == null) continue;
+    for (const row of data.domains) {
+      const key = detailKey(id, row.domainName);
+      if (out[key] && data.lastSyncedAt > all[key].fetchedAt)
+        preferInventory(
+          out[key],
+          row,
+          registrar,
+          data.lastSyncedAt,
+          all[key].data.nameserversFetchedAt,
+        );
+    }
   }
   return out;
 }
@@ -2508,9 +2587,15 @@ export function getCachedDomainDetail(
   const view = entry
     ? detailView(registrarByAccount().get(accountId), entry.data)
     : null;
-  return view
-    ? qualifiedDomainDates(view, accountById(accountId).registrar)
-    : null;
+  if (!view || !entry) return null;
+  const registrar = accountById(accountId).registrar;
+  return currentDetail(
+    qualifiedDomainDates(view, registrar),
+    accountId,
+    domainName,
+    registrar,
+    entry,
+  );
 }
 
 /**
@@ -3142,13 +3227,19 @@ export async function getDomainDetail(
     // holding only Sync's renewal quote isn't a read, whatever its age.
     const view =
       cached && !isStale(cached) ? detailView(name, cached.data) : null;
-    if (view) {
+    if (view && cached) {
       const summary = getCachedPortfolio()?.domains.find(
         (d) =>
           d.accountId === accountId &&
           d.domainName.toLowerCase() === domainName.toLowerCase(),
       );
-      let qualified = qualifiedDomainDates(view, name);
+      let qualified = currentDetail(
+        qualifiedDomainDates(view, name),
+        accountId,
+        domainName,
+        name,
+        cached,
+      );
       if (summary?.createdDateIssue || summary?.createdDateSource)
         qualified = mergeDomainDetail(
           {
@@ -3269,20 +3360,30 @@ export async function getDomainDetail(
   }
   // A DNS answer can update delegation while keeping the last known registrar
   // detail and quote. An empty answer leaves that cache available for retry.
-  if (!nameservers.length) {
-    const prior = (await mergeDetail(observation, () => undefined))?.data;
-    const known = prior ? detailView(name, prior) : null;
-    return known ? reviveCachedDomain(known) : null;
-  }
   const saved = await mergeDetail(observation, (current) => {
+    if (!nameservers.length) return undefined;
     const prior = current?.data;
     const known = prior ? detailView(name, prior) : null;
+    const now = Date.now();
     return {
-      data: withQuote({ ...(known ?? {}), nameservers }, prior),
-      fetchedAt: Date.now(),
+      data: {
+        ...withQuote({ ...(known ?? {}), nameservers }, prior),
+        nameserversFetchedAt: now,
+      },
+      // Only delegation was observed. Do not refresh the age of flags
+      // or dates carried over from a previous registrar response.
+      fetchedAt: known && current ? current.fetchedAt : now,
     };
   });
-  return saved ? reviveCachedDomain(withoutQuote(saved.data)) : { nameservers };
+  const view = saved && detailView(name, saved.data);
+  if (!view || !saved) return nameservers.length ? { nameservers } : null;
+  return currentDetail(
+    qualifiedDomainDates(view, name),
+    accountId,
+    domainName,
+    name,
+    saved,
+  );
 }
 
 /**
