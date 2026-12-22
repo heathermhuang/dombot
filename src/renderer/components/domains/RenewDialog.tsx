@@ -70,6 +70,8 @@ export function RenewDialog({
       settings?.numberFormat ?? DEFAULT_NUMBER_FORMAT,
     );
   const [years, setYears] = useState(1);
+  // Repeated submissions in this confirmation share a single intent.
+  const [operationId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
 
   const fixedTerm = FIXED_TERM[domain.registrar];
@@ -80,7 +82,7 @@ export function RenewDialog({
   const submit = async () => {
     if (busy) return;
     setBusy(true);
-    const op = { kind: 'renew' as const, years };
+    const op = { kind: 'renew' as const, years, operationId };
     try {
       const result = await applyDomainOp(targetOf(domain), op);
       if (reportOpResult(op, result)) onClose();

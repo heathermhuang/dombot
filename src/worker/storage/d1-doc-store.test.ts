@@ -387,3 +387,75 @@ it.each([false, true])(
     );
   },
 );
+
+it('claims each single web renewal once across isolates and binds its inputs', async () => {
+  const { vi } = await import('vitest');
+  const { coreMethods, invoke } = await import('../../core/api');
+  const { webApi } = await import('../api');
+  const { configureStore } = await import('../../core/storage/namespace');
+  const root = crypto.getRandomValues(new Uint8Array(32));
+  const one = await openTenantDocuments(db, root),
+    two = await openTenantDocuments(db, root);
+  const target = {
+    domainName: 'fixture.example',
+    accountId: 'fixture',
+    registrar: 'dynadot' as const,
+  };
+  const result = { target, status: 'ok' as const, message: 'Done' };
+  const execute = vi
+    .spyOn(coreMethods.applyDomainOp, 'handler')
+    .mockResolvedValue(result);
+  const id = crypto.randomUUID();
+  const submit = (operationId: string | undefined, years = 1) =>
+    invoke('applyDomainOp', webApi.applyDomainOp, [
+      target,
+      { kind: 'renew', years, operationId },
+    ]);
+  try {
+    configureStore(one.store);
+    const first = submit(id);
+    configureStore(two.store);
+    const second = submit(id);
+    const results = await Promise.all([first, second]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(results.some((r) => r.status === 'ok')).toBe(true);
+    expect(await submit(id)).toEqual(result);
+    expect((await submit(id, 2)).status).toBe('failed');
+    expect((await submit(undefined)).status).toBe('failed');
+    expect(execute).toHaveBeenCalledTimes(1);
+    const other = crypto.randomUUID();
+    execute.mockRejectedValueOnce(new Error('interrupted'));
+    await expect(submit(other)).rejects.toThrow('interrupted');
+    expect((await submit(other)).status).toBe('unknown');
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(await submit(crypto.randomUUID())).toEqual(result);
+    expect(execute).toHaveBeenCalledTimes(3);
+    const interrupted = crypto.randomUUID();
+    const write = vi
+      .spyOn(two.store, 'put')
+      .mockRejectedValueOnce(new Error('receipt unavailable'));
+    try {
+      expect(await submit(interrupted)).toEqual(result);
+      expect(write).toHaveBeenCalledOnce();
+      expect((await submit(interrupted)).status).toBe('unknown');
+      expect(execute).toHaveBeenCalledTimes(4);
+    } finally {
+      write.mockRestore();
+    }
+  } finally {
+    execute.mockRestore();
+  }
+});
+
+it('hydrates portfolio documents without loading private single-renewal receipts', async () => {
+  const { store } = await openTenantDocuments(
+    db,
+    crypto.getRandomValues(new Uint8Array(32)),
+  );
+  await store.put('single-renewals', 'fixture', { status: 'pending' });
+  await store.put('settings', 'theme', 'dark');
+  expect(await store.loadAll!()).toEqual({ settings: { theme: 'dark' } });
+  expect(await store.get('single-renewals', 'fixture')).toEqual({
+    status: 'pending',
+  });
+});

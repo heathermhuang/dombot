@@ -81,6 +81,7 @@ it('keeps every non-work namespace out of the bounded read and empty revision', 
   const empty = await readMaintenanceState(env);
   expect(empty.state).toBe('empty');
   const ignored = [
+    'single-renewals',
     'settings',
     'folders',
     'mcp',

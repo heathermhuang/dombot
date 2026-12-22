@@ -613,10 +613,10 @@ export class D1DocStore implements DocStore {
     await this.db.prepare('DELETE FROM docs WHERE ns = ?1').bind(ns).run();
   }
 
-  /** Every namespace at once — one query for a full hydration. */
+  /** Replay receipts are read by ID only. Never hydrate the entire history. */
   async loadAll(): Promise<Record<string, Record<string, unknown>>> {
     const { results } = await this.db
-      .prepare('SELECT ns, key, value FROM docs')
+      .prepare("SELECT ns, key, value FROM docs WHERE ns <> 'single-renewals'")
       .all<Row>();
     const out: Record<string, Record<string, unknown>> = {};
     const snapshot = this.guardedScope ? new Map<string, string>() : undefined;

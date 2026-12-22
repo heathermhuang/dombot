@@ -648,7 +648,7 @@ export type DomainOp =
       skipIfExisting?: boolean;
     }
   | { kind: 'authCode' }
-  | { kind: 'renew'; years: number }
+  | { kind: 'renew'; years: number; operationId?: string }
   /** Release a pending transfer-out (see `DomainTransferOut`) now. */
   | { kind: 'approveTransfer' }
   /**

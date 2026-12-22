@@ -74,6 +74,7 @@ const infrastructure = new Set([
   'renewal_pricing_lease',
 ]);
 const noMaintenance: readonly string[] = [
+  'single-renewals',
   'renewal-evidence',
   'renewal-evidence-options',
   'renewal-comparisons',

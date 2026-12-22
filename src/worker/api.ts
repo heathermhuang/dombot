@@ -1,3 +1,5 @@
+import { getStore } from '../core/storage/namespace';
+import type { DomainOpResult } from '../shared/ipc';
 import { PRODUCT_NAME } from '../shared/product-brand';
 import { z } from 'zod';
 import {
@@ -68,4 +70,68 @@ const webMethods: Omit<ApiTable, CoreMethodName> = {
 };
 
 /** The complete table the web host serves. */
-export const webApi: ApiTable = { ...coreMethods, ...webMethods };
+export const webApi: ApiTable = {
+  ...coreMethods,
+  ...webMethods,
+  applyDomainOp: {
+    ...coreMethods.applyDomainOp,
+    handler: async (target, op) => {
+      if (op.kind !== 'renew')
+        return coreMethods.applyDomainOp.handler(target, op);
+      const id = op.operationId;
+      if (!id)
+        return {
+          target,
+          status: 'failed',
+          message: 'Reload the app before confirming this renewal.',
+        };
+      const store = getStore();
+      if (!store.update) throw new Error('Renewal storage unavailable');
+      const ns = 'single-renewals';
+      const intent = JSON.stringify([
+        target.registrar,
+        target.accountId ?? null,
+        target.domainName,
+        op.years,
+      ]);
+      const owner = crypto.randomUUID();
+      // D1 conditionally inserts an encrypted receipt. A competing isolate may
+      // win after the read, so only the committed owner may dispatch. Never
+      // expire a pending receipt: the provider may already have accepted it.
+      const saved = (await store.update(ns, id, (current) =>
+        Promise.resolve(current === null ? { intent, owner } : undefined),
+      )) as { intent: string; owner: string; result?: DomainOpResult } | null;
+      if (!saved)
+        return {
+          target,
+          status: 'unknown',
+          message:
+            'Cannot verify the renewal receipt. Check the registrar before trying again.',
+        };
+      if (saved.intent !== intent)
+        return {
+          target,
+          status: 'failed',
+          message: 'Renewal details changed. Reopen the confirmation.',
+        };
+      if (saved.owner !== owner)
+        return (
+          saved.result ?? {
+            target,
+            status: 'unknown',
+            message:
+              'This renewal was already submitted. Check the registrar before trying again.',
+          }
+        );
+      const result = await coreMethods.applyDomainOp.handler(target, op);
+      // The first durable claim still prevents replay if completion cannot
+      // be saved. Do not turn a confirmed charge into an apparent failure.
+      try {
+        await store.put(ns, id, { intent, owner, result });
+      } catch {
+        console.warn('[worker] renewal receipt completion unavailable');
+      }
+      return result;
+    },
+  },
+};
