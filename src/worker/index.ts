@@ -126,6 +126,32 @@ import {
 // isolate (src/worker/lock.ts), so that cycle can't interleave with another
 // request's.
 
+// A small set of known conflicts has actionable UI guidance. Never
+// interpolate a thrown message, provider value or account label.
+function publicApiFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('These credentials are already connected as '))
+    return 'These credentials are already connected. Edit the existing account instead.';
+  if (message.startsWith('Another account is already named '))
+    return 'Another account is already named that. Choose a different name.';
+  if (message.startsWith('Unknown account "'))
+    return 'Unknown account. Choose an account in Settings.';
+  if (message.endsWith(' market account already uses that registrar account.'))
+    return 'A market account already uses that registrar account.';
+  switch (message) {
+    case 'The registrar connection changed while reading. Refresh the portfolio.':
+    case 'The registrar account is disabled or its status could not be verified. No operation was sent.':
+    case 'The market account or registrar connection changed during validation. Try again.':
+    case 'The connection route changed during validation. Try again.':
+    case 'This account uses the fixed IP proxy, but no proxy is configured. Add one in Settings → Proxy.':
+    case 'Account changed while loading detail; refresh the portfolio.':
+    case 'The registrar connection changed. No operation was sent. Refresh the portfolio.':
+      return message;
+    default:
+      return 'The request could not be completed.';
+  }
+}
+
 interface Boot {
   auth: AuthConfig;
   raw: Awaited<ReturnType<typeof openTenantDocuments>>['raw'];
@@ -324,12 +350,9 @@ app.use('*', async (c, next) => {
       retainRequestWork(c, initialize);
       b = await initialize;
     }
-  } catch (err) {
-    // Misconfigured instance: say exactly what's missing, to the operator
-    // only (this page is reachable before any auth exists).
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[worker] boot failed:', message);
-    return c.text(`Domains.Domains isn't configured yet.\n\n${message}\n`, 503);
+  } catch {
+    console.error('[worker] boot failed');
+    return c.text("Domains.Domains isn't configured yet.", 503);
   }
   c.set('auth', b.auth);
   await next();
@@ -401,12 +424,11 @@ const stateful: MiddlewareHandler<{ Bindings: Env; Variables: Vars }> = (
             createVerifiedSaleObserver(c.env),
             changedSalesDomains(beforeSales, salesControlState(c.env)),
           );
-      } catch (err) {
+      } catch {
         // The handler already answered, but its data didn't land; the next
         // hydrate will show the pre-request state. Say so instead of 200.
-        const message = err instanceof Error ? err.message : String(err);
-        console.error('[worker] persist failed:', message);
-        c.res = c.json({ error: `Could not save changes: ${message}` }, 500);
+        console.error('[worker] persist failed');
+        c.res = c.json({ error: 'Could not save changes.' }, 500);
       }
     } finally {
       requestIp = null;
@@ -673,9 +695,10 @@ app.post(
       if (err instanceof ApiValidationError || err instanceof BundleError) {
         return c.json({ error: err.message }, 400);
       }
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[api] ${name} failed:`, message);
-      return c.json({ error: message }, 500);
+      // Only the method name has passed the fixed API table lookup.
+      // Exceptions may contain provider URLs or credential material.
+      console.error(`[api] ${name} failed`);
+      return c.json({ error: publicApiFailure(err) }, 500);
     }
   },
 );
@@ -745,11 +768,8 @@ export default {
             : app.fetch(request, env, ctx),
         request,
       );
-    })().catch((error: unknown) => {
-      console.error(
-        '[worker] root admission failed:',
-        error instanceof Error ? error.message : 'Unknown error',
-      );
+    })().catch(() => {
+      console.error('[worker] root admission failed');
       return Response.json(
         {
           error:
