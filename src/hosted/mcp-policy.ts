@@ -1,3 +1,4 @@
+import { toolScope } from '../shared/mcp-tool-scopes';
 import { z } from 'zod';
 
 const policySchema = z.record(
@@ -8,11 +9,6 @@ const policySchema = z.record(
     accountIds: z.array(z.string().min(1).max(120)).max(100).default([]),
   }),
 );
-const spending = new Set([
-  'domain_renew',
-  'registrar_register_domain',
-  'registrar_transfer_domain',
-]);
 /** Legacy connections remain unable to spend. Only persisted, freshly approved
  * shared-OAuth paid permission may enable upstream registrar purchase tools. */
 export function mcpPolicyDenial(
@@ -30,7 +26,9 @@ export function mcpPolicyDenial(
   if (rpc.method !== 'tools/call') return null;
   const name = rpc.params?.name;
   if (typeof name !== 'string') return 'Invalid tool request';
-  if (spending.has(name) && !grantedScopes?.includes('domains:spend'))
+  const scope = toolScope(name);
+  if (!scope) return 'Unknown tool. Update the hosted tool policy before use.';
+  if (scope === 'domains:spend' && !grantedScopes?.includes('domains:spend'))
     return 'Paid registrar operations require explicit paid permission on a newly approved shared connection. This connection’s spending budget is zero.';
   if (!raw) return null;
   let input: unknown;

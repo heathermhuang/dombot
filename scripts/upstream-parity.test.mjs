@@ -71,3 +71,22 @@ describe('pinned upstream feature parity', () => {
     expect(read).toContain('market_sales');
   });
 });
+
+it('classifies every registered engine tool before hosted use', async () => {
+  const { mcpPolicyDenial } = await import('../src/hosted/mcp-policy');
+  const paid = tools(['domains:spend']);
+  for (const name of tools()) {
+    const call = { method: 'tools/call', params: { name } };
+    expect(
+      mcpPolicyDenial(call, 'fixture', undefined, [
+        'portfolio:read',
+        'domains:write',
+        'domains:spend',
+      ]),
+      name,
+    ).toBeNull();
+    expect(Boolean(mcpPolicyDenial(call, 'fixture')), name).toBe(
+      paid.includes(name),
+    );
+  }
+});

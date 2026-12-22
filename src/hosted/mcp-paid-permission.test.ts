@@ -39,3 +39,12 @@ describe('explicit upstream paid MCP permission', () => {
     ).toMatch(/outside/);
   });
 });
+
+it.each(['unclassified_fixture', 'constructor', 'toString'])(
+  'rejects unknown tools even with paid consent (%s)',
+  (name) => {
+    expect(
+      mcpPolicyDenial(rpc(name), 'owner', undefined, ['domains:spend']),
+    ).toContain('Unknown tool');
+  },
+);
