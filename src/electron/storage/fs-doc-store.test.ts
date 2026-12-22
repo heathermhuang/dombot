@@ -303,3 +303,24 @@ it('resumes an interrupted pairing import without extending old lifetimes or dro
   await migrateLegacyMcpTokens(dir, store);
   expect(await store.get('mcp', firstKey)).toBeNull();
 });
+
+it('does not revive a revoked pairing after interruption between commit and retirement', async () => {
+  const file = path.join(dir, 'mcp-tokens.json');
+  const token = crypto.randomUUID();
+  fs.writeFileSync(file, JSON.stringify([{ token, clientId: 'fixture' }]));
+  const store = new FsDocStore(dir);
+  const put = store.putMany.bind(store);
+  store.putMany = async (ns, items) => {
+    await put(ns, items);
+    throw Error('simulated interruption');
+  };
+  await expect(migrateLegacyMcpTokens(dir, store)).rejects.toThrow(
+    'simulated interruption',
+  );
+  store.putMany = put;
+  const key = 'token:' + createHash('sha256').update(token).digest('hex');
+  expect(Boolean(await store.get('mcp', key))).toBe(true);
+  await store.delete('mcp', key);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
+  expect(await store.get('mcp', key)).toBeNull();
+});

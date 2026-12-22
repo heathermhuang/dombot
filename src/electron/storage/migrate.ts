@@ -75,7 +75,7 @@ async function preserve(
   input: NonNullable<ReturnType<typeof source>>,
   cipher?: Cipher,
 ) {
-  if (!input.backup || !cipher) return false;
+  if (!cipher) return false;
   const file = input.name + '.sealed';
   try {
     const bytes = input.raw.toString('base64');
@@ -103,23 +103,30 @@ export async function migrateLegacyCredentials(
   store: DocStore,
   reader: LegacyCredentialsReader,
   cipher?: Cipher,
+  raw?: DocStore,
 ): Promise<boolean> {
   const input = source(path.join(userData, LEGACY_CREDENTIALS_FILE));
   if (!input) return true;
   const legacy = parseLegacy(input.raw, reader);
-  if (!legacy) return preserve(input, cipher);
+  if (!legacy) return input.backup && preserve(input, cipher);
   const entries = Object.entries(legacy);
   if (entries.some(([, v]) => !v || typeof v !== 'object' || Array.isArray(v)))
     return preserve(input, cipher);
+  let verified = true;
   for (const [id, value] of entries) {
     if (!Object.keys(value).length) continue;
     const current = await store.get(CREDENTIALS_NAMESPACE, id);
-    if (!input.backup && current === null)
+    // An unavailable keyring can make an existing sealed value read as null.
+    if (
+      !input.backup &&
+      current === null &&
+      (!raw || (await raw.get(CREDENTIALS_NAMESPACE, id)) === null)
+    )
       await store.put(CREDENTIALS_NAMESPACE, id, value);
     if (!isDeepStrictEqual(await store.get(CREDENTIALS_NAMESPACE, id), value))
-      return preserve(input, cipher);
+      verified = false;
   }
-  return retire(input);
+  return verified ? retire(input) : preserve(input, cipher);
 }
 
 export const LEGACY_MCP_TOKENS_FILE = 'mcp-tokens.json';
@@ -152,20 +159,42 @@ export async function migrateLegacyMcpTokens(
     await preserve(input, cipher);
     return 0;
   }
-  let count = 0;
+  const expected = new Map<string, unknown>();
+  let conflict = false;
   for (const info of list) {
     const { key, value } = await legacyTokenEntry(info);
     const current = await store.get(MCP_NAMESPACE, key);
-    if (!input.backup && current === null) {
-      await store.put(MCP_NAMESPACE, key, value);
-      count++;
-    }
-    const stored = await store.get(MCP_NAMESPACE, key);
-    if (!isDeepStrictEqual(stored, value)) {
-      await preserve(input, cipher);
-      return count;
-    }
+    // Expiry was optional in the legacy file. Reuse a previously committed
+    // deadline, including expired pairings, rather than restarting the clock.
+    if (
+      info.expiresAt == null &&
+      current &&
+      typeof current === 'object' &&
+      'expiresAt' in current &&
+      typeof current.expiresAt === 'number'
+    )
+      value.expiresAt = current.expiresAt;
+    if (expected.has(key) && !isDeepStrictEqual(expected.get(key), value))
+      conflict = true;
+    expected.set(key, value);
   }
-  retire(input);
-  return count;
+  const marker = 'migration:legacy-pairings';
+  const committed = await store.get(MCP_NAMESPACE, marker);
+  const additions: [string, unknown][] = [];
+  if (!input.backup && !committed && !conflict) {
+    for (const [key, value] of expected) {
+      if ((await store.get(MCP_NAMESPACE, key)) === null)
+        additions.push([key, value]);
+    }
+    // FsDocStore commits the whole namespace in one rename. The marker
+    // prevents re-import if a pairing is revoked before source cleanup.
+    await store.putMany(MCP_NAMESPACE, [...additions, [marker, true]]);
+  }
+  for (const [key, value] of expected) {
+    if (!isDeepStrictEqual(await store.get(MCP_NAMESPACE, key), value))
+      conflict = true;
+  }
+  const retired = conflict ? await preserve(input, cipher) : retire(input);
+  if (retired && !input.backup) await store.delete(MCP_NAMESPACE, marker);
+  return additions.length;
 }

@@ -52,6 +52,9 @@ export async function initStorage(): Promise<void> {
   const files = new FsDocStore(app.getPath('userData'));
   const store = buildStore(files);
   configureStore(store);
+  // Finish namespace renames before verifying a legacy blob. Otherwise a
+  // credentials.json entry could replace a just-verified credential.
+  await runMigrations(files, store);
   await migrateLegacyCredentials(
     app.getPath('userData'),
     store,
@@ -66,15 +69,13 @@ export async function initStorage(): Promise<void> {
       },
     },
     safeStorageCipher,
+    files,
   );
   await migrateLegacyMcpTokens(
     app.getPath('userData'),
     store,
     safeStorageCipher,
   );
-  // Namespace renames and name-keyed folders/prices (docs/storage-model.md).
-  // Copies go through the raw files, so sealed credentials move still sealed.
-  await runMigrations(files, store);
   await sanitizeStoredDiagnostics(store);
   await hydrateStores();
   if (await migrateLegacyProxies()) await flushWrites();
