@@ -223,22 +223,53 @@ it('migrates a legacy pairing to its existing durable key once', async () => {
   expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
 });
 
-it('keeps a recovery source when readback fails and never restores stale backups',async()=>{
- const legacy=path.join(dir,'credentials.dat');
- const value={apiKey:crypto.randomUUID()};
- fs.writeFileSync(legacy,JSON.stringify({fixture:value}));
- const broken=new MemoryDocStore();
- broken.put=async()=>{};
- expect(await migrateLegacyCredentials(dir,broken,{decrypt:()=>null})).toBe(false);
- expect(fs.existsSync(legacy)).toBe(true);
- const backup=legacy+'.pre-v1.bak';
- fs.renameSync(legacy,backup);
- const store=new MemoryDocStore();
- const check=()=>migrateLegacyCredentials(dir,store,{decrypt:()=>null});
- await check();
- expect(fs.existsSync(backup)).toBe(true);
- expect(await store.get('registrar-credentials','fixture')).toBeNull();
- await store.put('registrar-credentials','fixture',value);
- await check();
- expect(fs.existsSync(backup)).toBe(false)
+it('keeps a recovery source when readback fails and never restores stale backups', async () => {
+  const legacy = path.join(dir, 'credentials.dat');
+  const value = { apiKey: crypto.randomUUID() };
+  fs.writeFileSync(legacy, JSON.stringify({ fixture: value }));
+  const broken = new MemoryDocStore();
+  broken.put = async () => {};
+  expect(
+    await migrateLegacyCredentials(dir, broken, { decrypt: () => null }),
+  ).toBe(false);
+  expect(fs.existsSync(legacy)).toBe(true);
+  const backup = legacy + '.pre-v1.bak';
+  fs.renameSync(legacy, backup);
+  const store = new MemoryDocStore();
+  const check = () =>
+    migrateLegacyCredentials(dir, store, { decrypt: () => null });
+  await check();
+  expect(fs.existsSync(backup)).toBe(true);
+  expect(await store.get('registrar-credentials', 'fixture')).toBeNull();
+  await store.put('registrar-credentials', 'fixture', value);
+  await check();
+  expect(fs.existsSync(backup)).toBe(false);
+});
+
+it('seals unmatched old backup bytes without restoring a revoked pairing', async () => {
+  const file = path.join(dir, 'mcp-tokens.json.pre-v1.bak');
+  const raw = Buffer.from(
+    JSON.stringify([{ token: crypto.randomUUID(), clientId: 'fixture' }]),
+  );
+  fs.writeFileSync(file, raw);
+  const store = new MemoryDocStore();
+  const vault = new Map<string, string>();
+  const cipher = {
+    alg: 'fixture',
+    async seal(value: string) {
+      const id = crypto.randomUUID();
+      vault.set(id, value);
+      return id;
+    },
+    async open(id: string) {
+      return vault.get(id)!;
+    },
+  };
+  await migrateLegacyMcpTokens(dir, store, cipher);
+  expect(fs.existsSync(file)).toBe(false);
+  expect(await store.list('mcp')).toEqual({});
+  const envelope = JSON.parse(fs.readFileSync(file + '.sealed', 'utf8'));
+  expect(
+    Buffer.from(await cipher.open(envelope.ct), 'base64').equals(raw),
+  ).toBe(true);
 });

@@ -52,17 +52,26 @@ export async function initStorage(): Promise<void> {
   const files = new FsDocStore(app.getPath('userData'));
   const store = buildStore(files);
   configureStore(store);
-  await migrateLegacyCredentials(app.getPath('userData'), store, {
-    decrypt: (blob) => {
-      if (!safeStorage.isEncryptionAvailable()) return null;
-      try {
-        return safeStorage.decryptString(blob);
-      } catch {
-        return null;
-      }
+  await migrateLegacyCredentials(
+    app.getPath('userData'),
+    store,
+    {
+      decrypt: (blob) => {
+        if (!safeStorage.isEncryptionAvailable()) return null;
+        try {
+          return safeStorage.decryptString(blob);
+        } catch {
+          return null;
+        }
+      },
     },
-  });
-  await migrateLegacyMcpTokens(app.getPath('userData'), store);
+    safeStorageCipher,
+  );
+  await migrateLegacyMcpTokens(
+    app.getPath('userData'),
+    store,
+    safeStorageCipher,
+  );
   // Namespace renames and name-keyed folders/prices (docs/storage-model.md).
   // Copies go through the raw files, so sealed credentials move still sealed.
   await runMigrations(files, store);
