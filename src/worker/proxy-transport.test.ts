@@ -1300,3 +1300,11 @@ describe('admission through a shared proxy lease', () => {
     },
   );
 });
+
+it.each(['https://unlisted.example/','http://api.namecheap.com/','https://api.namecheap.com:8080/','https://api.namecheap.com.example/'])('rejects unapproved destinations before opening a transport (%s)',async(url)=>{
+ for(const send of [workerProxyFetch,createWorkerProxyFetch({})]){
+ await expect(send(proxy,url,{})).rejects.toThrow(/destination/i);
+ }
+ expect(mock.options).toHaveLength(0)
+ expect(mock.fetch).not.toHaveBeenCalled()
+})
