@@ -430,7 +430,32 @@ it('claims each single web renewal once across isolates and binds its inputs', a
     expect(execute).toHaveBeenCalledTimes(2);
     expect(await submit(crypto.randomUUID())).toEqual(result);
     expect(execute).toHaveBeenCalledTimes(3);
+    const interrupted = crypto.randomUUID();
+    const write = vi
+      .spyOn(two.store, 'put')
+      .mockRejectedValueOnce(new Error('receipt unavailable'));
+    try {
+      expect(await submit(interrupted)).toEqual(result);
+      expect(write).toHaveBeenCalledOnce();
+      expect((await submit(interrupted)).status).toBe('unknown');
+      expect(execute).toHaveBeenCalledTimes(4);
+    } finally {
+      write.mockRestore();
+    }
   } finally {
     execute.mockRestore();
   }
+});
+
+it('hydrates portfolio documents without loading private single-renewal receipts', async () => {
+  const { store } = await openTenantDocuments(
+    db,
+    crypto.getRandomValues(new Uint8Array(32)),
+  );
+  await store.put('single-renewals', 'fixture', { status: 'pending' });
+  await store.put('settings', 'theme', 'dark');
+  expect(await store.loadAll!()).toEqual({ settings: { theme: 'dark' } });
+  expect(await store.get('single-renewals', 'fixture')).toEqual({
+    status: 'pending',
+  });
 });
