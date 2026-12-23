@@ -1,3 +1,8 @@
+import {
+  CREDENTIALS_NAMESPACE,
+  MARKET_CREDENTIALS_NAMESPACE,
+} from '../../core/storage/names';
+import { PROXIES_NAMESPACE } from '../../shared/proxy';
 import { EncryptedDocStore } from '../../core/storage/encrypted';
 import { sha256Hex } from '../../shared/sha256';
 import { tenantDataCipher, tenantLegacyFingerprint } from '../keys';
@@ -645,6 +650,11 @@ export async function openTenantDocuments(db: D1Database, root: Uint8Array) {
     cipher,
     undefined,
     fingerprintLegacy,
+    new Set([
+      CREDENTIALS_NAMESPACE,
+      MARKET_CREDENTIALS_NAMESPACE,
+      PROXIES_NAMESPACE,
+    ]),
   );
   return { raw, store };
 }
