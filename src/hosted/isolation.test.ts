@@ -102,6 +102,16 @@ beforeAll(async () => {
       SALES_CUSTOM_HOSTS_ENABLED: 'true',
       AUTH_PEPPER: 'test-only-authentication-pepper-'.repeat(3),
       SHARED_MCP_MANAGEMENT_ENABLED: 'true',
+      MCP_POLICIES: JSON.stringify({
+        [ids[0]]: {
+          allowedTools: [
+            'folder_create',
+            'folder_list',
+            'portfolio_query',
+            'domain_dns_set',
+          ],
+        },
+      }),
       WORKSPACES: JSON.stringify(
         ids.map((id, i) => ({
           id,
@@ -176,6 +186,7 @@ beforeAll(async () => {
   await control.exec(sql('hosted/migrations/0010_shared_mcp.sql'));
   await control.exec(sql('hosted/migrations/0011_passkey_names.sql'));
   await control.exec(sql('hosted/migrations/0021_shared_mcp_permissions.sql'));
+  await control.exec(sql('hosted/migrations/0043_mcp_consent.sql'));
   await control.exec(sql('hosted/migrations/0044_mcp_generation.sql'));
   await control.exec(sql('hosted/migrations/0015_portfolio_addresses.sql'));
   await control.exec(sql('hosted/migrations/0016_portfolio_domains.sql'));
@@ -1008,6 +1019,10 @@ describe('real gateway and isolated Worker instances', () => {
           : 'portfolio:read domains:write',
       });
       const authorization = await request('/authorize?' + params);
+      if (paid) {
+        expect(authorization.status).toBe(400);
+        return;
+      }
       expect(authorization.status).toBe(303);
       const consent = await request(
         authorization.headers.get('location')!,
@@ -1057,13 +1072,11 @@ describe('real gateway and isolated Worker instances', () => {
         result: { tools: { name: string }[] };
       };
       const names = listed.result.tools.map((t) => t.name);
-      expect(names).toContain('domain_listing_set');
-      expect(names).toContain('domain_transfer_out_approve');
-      if (paid) {
-        expect(names).toContain('domain_renew');
-        expect(names).toContain('registrar_register_domain');
-        expect(names).toContain('registrar_transfer_domain');
-      } else expect(names).not.toContain('domain_renew');
+      expect(names.sort()).toEqual([
+        'folder_create',
+        'folder_list',
+        'portfolio_query',
+      ]);
       const created = (await (
         await rpc('tools/call', {
           name: 'folder_create',
@@ -1290,7 +1303,7 @@ describe('real gateway and isolated Worker instances', () => {
     ).toMatchObject({
       resource: 'http://localhost/mcp',
       resource_name: 'Domains.Domains',
-      scopes_supported: ['portfolio:read', 'domains:write', 'domains:spend'],
+      scopes_supported: ['portfolio:read', 'domains:write'],
     });
     const invalidScope = new URLSearchParams(params);
     invalidScope.set('scope', 'unsupported:scope');
@@ -1433,7 +1446,7 @@ describe('real gateway and isolated Worker instances', () => {
           arguments: {},
         })
       ).text();
-      expect(denied).toMatch(/not found|Unknown tool/i);
+      expect(denied).toMatch(/separate permission|outside/i);
       expect(
         (
           await mcp(token, 'tools/call', {

@@ -411,3 +411,59 @@ it('isolates managed grants and in-flight approvals by the signed generation acr
     oauth.configureMcpGeneration(undefined);
   }
 });
+
+describe('tenant consent policy versions', () => {
+  async function makeLegacy(key: string) {
+    await flushWrites();
+    const original = (await store.get(MCP_NAMESPACE, key)) as Record<
+      string,
+      unknown
+    >;
+    const legacy = { ...original };
+    delete legacy.consentVersion;
+    await store.put(MCP_NAMESPACE, key, legacy);
+    await hydrateStores();
+  }
+  it.each(['domains:write', 'domains:spend'])(
+    'refuses legacy elevated %s tokens and codes',
+    async (permission) => {
+      const client = await publicClient();
+      const params = {
+        scopes: ['portfolio:read', permission],
+        redirectUri: REDIRECT,
+        resource: 'https://tenant.example/mcp',
+        codeChallenge: await challengeFor('v'),
+      };
+      const pending = createPendingApproval(client, params);
+      const code = new URL(resolvePending(pending.id, true)!).searchParams.get(
+        'code',
+      )!;
+      await makeLegacy('code:' + code);
+      await expect(
+        exchangeAuthorizationCode(client, code, 'v', REDIRECT),
+      ).rejects.toMatchObject({ code: 'invalid_grant' });
+      const key = await mcpTokenKey('old');
+      await store.put(MCP_NAMESPACE, key, {
+        clientId: client.client_id,
+        clientName: 'legacy',
+        scopes: params.scopes,
+        resource: params.resource,
+        pairedAt: Date.now(),
+        expiresAt: Math.floor(Date.now() / 1000) + 60,
+      });
+      await hydrateStores();
+      expect(await verifyAccessToken('old')).toBeNull();
+    },
+  );
+  it('requires a fresh authorization for old pending writes', async () => {
+    const client = await publicClient();
+    const pending = createPendingApproval(client, {
+      scopes: ['domains:write'],
+      resource: 'https://tenant.example/mcp',
+      redirectUri: REDIRECT,
+      codeChallenge: await challengeFor('v'),
+    });
+    await makeLegacy('pending:' + pending.id);
+    expect(resolvePending(pending.id, true)).toBeNull();
+  });
+});
