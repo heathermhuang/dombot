@@ -15,7 +15,11 @@ import { sanitizeStoredDiagnostics } from '../../core/storage/sanitize-diagnosti
 import { migrateLegacyProxies } from '../../core/services/proxies';
 import { PROXIES_NAMESPACE } from '../../shared/proxy';
 import { FsDocStore } from './fs-doc-store';
-import { migrateLegacyCredentials, migrateLegacyMcpTokens } from './migrate';
+import {
+  expireLegacyRecovery,
+  migrateLegacyCredentials,
+  migrateLegacyMcpTokens,
+} from './migrate';
 import {
   plaintextCredentialsAllowed,
   safeStorageCipher,
@@ -76,6 +80,7 @@ export async function initStorage(): Promise<void> {
     store,
     safeStorageCipher,
   );
+  await expireLegacyRecovery(app.getPath('userData'), safeStorageCipher);
   await sanitizeStoredDiagnostics(store);
   await hydrateStores();
   if (await migrateLegacyProxies()) await flushWrites();
