@@ -74,6 +74,10 @@ import {
   flushWrites,
   hydrateStores,
 } from '../core/storage/namespace';
+import {
+  registrarCredentialsMethod,
+  marketCredentialsMethod,
+} from '../core/api';
 import { APP_VERSION, webApi } from './api';
 import {
   buildAuthConfig,
@@ -694,6 +698,12 @@ app.post(
       }
     }
     try {
+      if (c.env.DOMBOT_AUTH === 'gateway') {
+        if (name === 'getRegistrarCredentials')
+          entry = registrarCredentialsMethod(true);
+        if (name === 'getMarketCredentials')
+          entry = marketCredentialsMethod(true);
+      }
       if (name === 'deleteDomains') {
         const sendReceipt =
           c.env.DOMBOT_AUTH === 'gateway' &&

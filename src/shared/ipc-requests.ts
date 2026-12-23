@@ -46,7 +46,7 @@ export const IpcRequests = {
   renameRegistrarAccount: ['registrar:renameAccount', 'provided'],
   removeRegistrarAccount: ['registrar:removeAccount', 'provided'],
   testRegistrarAccount: ['registrar:testAccount', 'provided'],
-  getRegistrarCredentials: ['registrar:getCredentials', 2],
+  getRegistrarCredentials: ['registrar:getCredentials', 'provided'],
   saveRegistrarCredentials: ['registrar:saveCredentials', 'provided'],
   // Desktop has always requested the full settings. The HTTP client can pass connectionOnly.
   getProxySettings: ['proxy:get', 0],
@@ -89,7 +89,7 @@ export const IpcRequests = {
   renameMarketAccount: ['markets:renameAccount', 'provided'],
   setMarketVerification: ['markets:setVerification', 'provided'],
   setMarketAccountEnabled: ['markets:setEnabled', 'provided'],
-  getMarketCredentials: ['markets:getCredentials', 1],
+  getMarketCredentials: ['markets:getCredentials', 'provided'],
   saveMarketCredentials: ['markets:saveCredentials', 'provided'],
   removeMarketAccount: ['markets:removeAccount', 1],
   syncMarketAccount: ['markets:syncAccount', 1],

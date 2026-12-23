@@ -1,3 +1,4 @@
+import { SavedCredentials } from '../../components/SavedCredentials';
 import { ParkioSources } from '../../components/ParkioSources';
 import {
   connectRegistrarWithActivationWait,
@@ -455,8 +456,11 @@ function AccountCard({
           id,
           proxyEnabled,
         );
-      setOriginal(clean);
-      setValues(clean);
+      const next = changed
+        ? await window.api.getRegistrarCredentials(provider.name, id)
+        : clean;
+      setOriginal(next);
+      setValues(next);
       if (changed) await syncRegistrar(provider.name, id);
       else {
         await loadRegistrars();
@@ -751,6 +755,18 @@ function AccountCard({
             }}
           >
             <RegistrarHelp provider={provider} />
+            {open && !busy && Object.keys(original).length > 0 && (
+              <SavedCredentials
+                key={id}
+                read={() =>
+                  window.api.getRegistrarCredentials(
+                    provider.name,
+                    id,
+                    'reveal',
+                  )
+                }
+              />
+            )}
             <FieldGroup className="gap-4">
               <CredentialFields
                 accountName={title}
@@ -1191,6 +1207,7 @@ function CredentialFields({
             ) : field.type === 'password' ? (
               <PasswordInput
                 id={id}
+                onFocus={(e) => e.currentTarget.select()}
                 revealLabel={`${accountName} ${field.label}`}
                 value={values[field.name] ?? ''}
                 disabled={disabled}
