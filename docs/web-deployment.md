@@ -190,13 +190,7 @@ modes; the MCP routes are handled separately (below).
   (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`). A request that reaches the
   Worker without a valid token is rejected. No login page, no session cookie;
   "Sign out" links to `/cdn-cgi/access/logout`. `DOMBOT_PASSWORD` is unused.
-- **`external`** — a platform gate the function can't verify from inside:
-  Vercel Password Protection / Deployment Protection, or any reverse proxy
-  with its own auth. The platform enforces the gate before the function runs,
-  so the app runs with no login of its own. This is an explicit opt-in
-  because a misconfigured gate leaves the app open; the deploy docs say so in
-  bold, and the status bar reads "Gated externally". A warning when no gate is
-  evident is [#154](https://github.com/aoxborrow/dombot/issues/154).
+- **`external`** is a compatibility name for the verified Cloudflare Access gate. Use password mode behind other reverse proxies.
 
 Modes layer: `password` behind Access or behind Vercel protection is fine for
 anyone who wants two doors. The mode only decides what DomBot itself checks.
@@ -392,7 +386,7 @@ Electron hosts exist; the Vercel column is what an adapter would use.
 | ---------- | ------------------------------------------------- | -------------------------------------------------------- | ----------------------------------- |
 | `DocStore` | D1                                                | Neon/Postgres or Upstash (same `docs` table)             | JSON files                          |
 | Secrets    | `DOMBOT_SECRET` + `DOMBOT_PASSWORD` bindings      | env vars                                                 | safeStorage (no root key, no login) |
-| Auth gate  | `password`, or `cloudflare-access` (JWT verified) | `password`, or `external` (Vercel protection)            | none (local user)                   |
+| Auth gate  | `password`, or `cloudflare-access` (JWT verified) | `password`, behind Vercel protection            | none (local user)                   |
 | HTTP       | Hono `fetch` handler + static assets              | Hono on Vercel Functions + static                        | `@hono/node-server` (MCP only)      |
 | Scheduler  | Cron Trigger → `syncAll()`                        | `vercel.json` cron → `/api/cron/sync` with `CRON_SECRET` | `setInterval`                       |
 | Bulk steps | client-driven                                     | client-driven                                            | self-driven loop                    |

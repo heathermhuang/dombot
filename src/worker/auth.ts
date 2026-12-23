@@ -12,9 +12,7 @@ import { deriveSessionKey, timingSafeEqualStrings } from './keys';
 //   cloudflare-access  Cloudflare Access fronts the Worker; every request's
 //                      Cf-Access-Jwt-Assertion is verified against the team's
 //                      JWKS and the app's audience tag
-//   external           a platform gate the function can't verify (Vercel
-//                      Password Protection, a reverse proxy) — explicit opt-in,
-//                      the app runs with no login of its own
+//   external           legacy name for verified Access JWT authentication
 //
 // Password-mode logout revocations and login-attempt backoff live in D1.
 
@@ -86,10 +84,16 @@ export async function buildAuthConfig(
       sessionKey: await deriveSessionKey(root, env.DOMBOT_PASSWORD),
     };
   }
-  if (mode === 'cloudflare-access') {
-    if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) {
+  if (mode === 'cloudflare-access' || mode === 'external') {
+    if (
+      !env.CF_ACCESS_TEAM_DOMAIN ||
+      !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\/?$/i.test(
+        env.CF_ACCESS_TEAM_DOMAIN,
+      ) ||
+      !env.CF_ACCESS_AUD?.trim()
+    ) {
       throw new Error(
-        'DOMBOT_AUTH=cloudflare-access needs CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.',
+        'Verified access needs CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.',
       );
     }
     return {
@@ -296,13 +300,12 @@ export async function isAuthenticated(
         .first();
       return !revoked;
     }
+    case 'external':
     case 'cloudflare-access':
       return verifyAccessJwt(
         config,
         request.headers.get('cf-access-jwt-assertion') ?? undefined,
       );
-    case 'external':
-      return true;
   }
 }
 
