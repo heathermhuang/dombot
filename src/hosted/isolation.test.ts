@@ -221,6 +221,21 @@ afterAll(async () => {
 });
 
 describe('owner site routing and isolation', () => {
+  it('delivers a sealed backup only to a freshly authenticated owner', async () => {
+    const { prepareExport, openBundle } =
+      await import('../shared/bundle-seal.mjs');
+    const pass = crypto.randomUUID();
+    expect((await api(0, 'exportData')).status).toBe(400);
+    const key = await prepareExport(pass);
+    expect((await api(0, 'exportData', [key], cookies[1])).status).toBe(403);
+    const r = await api(0, 'exportData', [key]);
+    expect(r.status).toBe(200);
+    const sealed = ((await r.json()) as { result: string }).result;
+    expect(Object.hasOwn(JSON.parse(sealed), 'namespaces')).toBe(false);
+    expect(JSON.parse(await openBundle(sealed, pass)).format).toBe(
+      'dombot-data',
+    );
+  });
   it('claims a short public address only for the signed-in account with a same-origin request', async () => {
     const path = `/w/${ids[0]}/site-address`;
     expect((await request(path)).status).toBe(401);

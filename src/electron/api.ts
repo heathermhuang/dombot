@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, shell } from 'electron';
+import { sealForExport } from '../shared/bundle-seal.mjs';
 import { win32 } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
@@ -101,4 +102,12 @@ const electronMethods: Omit<ApiTable, CoreMethodName> = {
 };
 
 /** The complete table the desktop host serves. */
-export const electronApi: ApiTable = { ...coreMethods, ...electronMethods };
+export const electronApi: ApiTable = {
+  ...coreMethods,
+  ...electronMethods,
+  exportData: method<'exportData'>(
+    z.tuple([z.object({ key: z.string(), salt: z.string() })]),
+    async (material) =>
+      sealForExport(await coreMethods.exportData.handler(), material),
+  ),
+};

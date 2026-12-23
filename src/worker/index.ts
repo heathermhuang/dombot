@@ -78,6 +78,7 @@ import {
   registrarCredentialsMethod,
   marketCredentialsMethod,
 } from '../core/api';
+import { sealForExport, validExportKey } from '../shared/bundle-seal.mjs';
 import { APP_VERSION, webApi } from './api';
 import {
   buildAuthConfig,
@@ -786,6 +787,14 @@ app.post(
           c.env.DOMBOT_AUTH === 'gateway',
         )[name];
       }
+      // The signed gateway service appends notification data and seals
+      // the final result itself. Standalone responses are sealed here.
+      if (name === 'exportData' && c.env.DOMBOT_AUTH !== 'gateway') {
+        if (args.length !== 1 || !validExportKey(args[0]))
+          return c.json({ error: 'Backup protection is required.' }, 400);
+        const plain = await invoke(name, entry as ApiMethod<'exportData'>, []);
+        return c.json({ result: await sealForExport(plain, args[0]) });
+      }
       const method = entry;
       const run = () => invoke(name, method, args);
       let result: unknown;
@@ -870,19 +879,29 @@ export default {
     ctx?: Parameters<typeof app.fetch>[2],
   ) {
     const work = (async () => {
-      if (new URL(request.url).pathname === '/auth/retire-root')
+      if (new URL(request.url).pathname === '/auth/retire-root') {
+        const body = await request
+          .clone()
+          .json<{ protection?: unknown }>()
+          .catch(() => null);
+        if (!validExportKey(body?.protection))
+          return Response.json(
+            { error: 'Backup protection is required.' },
+            { status: 400 },
+          );
         return retireRootRequest(request, env, async () => {
           const url = new URL('/api/exportData', request.url);
           return app.fetch(
             new Request(url, {
               method: 'POST',
               headers: request.headers,
-              body: JSON.stringify({ args: [] }),
+              body: JSON.stringify({ args: [body!.protection] }),
             }),
             env,
             ctx,
           );
         });
+      }
       return withRootLease(
         env,
         async () =>

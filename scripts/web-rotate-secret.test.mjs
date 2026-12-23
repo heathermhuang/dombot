@@ -27,6 +27,7 @@ function run(mode) {
     stub,
     `
 import cp from 'node:child_process';
+import {sealForExport} from ${JSON.stringify(new URL('../src/shared/bundle-seal.mjs', import.meta.url).href)};
 import {syncBuiltinESMExports} from 'node:module';
 import {writeFileSync} from 'node:fs';
 import {hkdfSync} from 'node:crypto';
@@ -48,11 +49,11 @@ globalThis.fetch=async(input,init={})=>{
  const result=(value,status=200,extra={})=>Response.json(value,{status,headers:{'X-DomBot-Root-Generation':generation,...extra}});
  if(path==='/auth/status')return result({mode:'password',rootRetirement:mode!=='incompatible'});
  if(path==='/auth/login')return result({ok:true},200,{'Set-Cookie':'dombot_session=synthetic; Path=/'});
- if(path==='/api/exportData')return result({result:initial});
+ if(path==='/api/exportData')return result({result:await sealForExport(initial,body.args[0])});
  if(path==='/auth/retire-root'){
   if(mode==='retire-rejected')return result({error:'Synthetic retirement rejection'},409);
   if(++retireCalls===1)return result({drained:false,active:1},202);
-  return result({drained:true,bundle:final});
+  return result({drained:true,bundle:await sealForExport(final,body.protection)});
  }
  if(path==='/api/importData'){
   if(!secretChanged||headers.get('X-DomBot-Root-Generation')!==next)throw Error('Unbound import');

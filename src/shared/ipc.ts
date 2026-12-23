@@ -915,7 +915,7 @@ export interface DombotApi {
    * src/core/storage/bundle.ts), in the clear. The caller seals it if the
    * user wants a passphrase (src/shared/bundle-seal.mjs).
    */
-  exportData: () => Promise<string>;
+  exportData: (protection?: { key: string; salt: string }) => Promise<string>;
   /** Replaces the store with an exported (plain) bundle. Returns what was
    *  written. A sealed file must be opened first. */
   importData: (
