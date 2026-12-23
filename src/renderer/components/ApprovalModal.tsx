@@ -84,15 +84,29 @@ export default function ApprovalModal() {
                   {req.scopes.map((scope) => (
                     <li key={scope}>
                       {scope === 'portfolio:read'
-                        ? 'Read and sync your portfolio'
-                        : scope === 'domains:write'
-                          ? 'Change domain settings and access transfer codes'
-                          : scope === 'domains:spend'
-                            ? 'Register, transfer, and renew domains using your registrar funds'
-                            : scope}
+                        ? 'Read saved portfolio records'
+                        : scope === 'portfolio:sync'
+                          ? 'Contact connected providers and refresh saved data'
+                          : scope === 'domains:write'
+                            ? req.resource?.includes('/w/')
+                              ? 'Manage permitted domain settings. Sensitive actions require individual owner approval.'
+                              : 'Change domain settings and access transfer codes'
+                            : scope === 'domains:spend'
+                              ? 'Register, transfer, and renew domains using your registrar funds'
+                              : scope}
                     </li>
                   ))}
                 </ul>
+                <p className="mt-2">
+                  Expires in{' '}
+                  {req.scopes.some(
+                    (scope) =>
+                      scope === 'domains:write' || scope === 'domains:spend',
+                  )
+                    ? 7
+                    : 30}{' '}
+                  days.
+                </p>
                 <p className="mt-2 break-all text-xs text-muted-foreground">
                   Portfolio: {req.resource}
                 </p>

@@ -12,6 +12,8 @@ const ownerOnly = new Set([
   'market_listings_set',
   'market_listings_relist',
   'market_job_get',
+  // A marketplace refresh can submit a pending Dynadot listing.
+  'market_sync',
   'domain_verification_apply',
   'market_sale_auth_code_set',
   'registrar_register_domain',
@@ -22,7 +24,10 @@ const ownerOnly = new Set([
   'domain_listing_verify',
 ]);
 
-export function requiresOwnerTransaction(name: string, args?: unknown): boolean {
+export function requiresOwnerTransaction(
+  name: string,
+  args?: unknown,
+): boolean {
   if (name === 'domain_set_lock')
     return !(
       typeof args === 'object' &&
