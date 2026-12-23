@@ -15,8 +15,7 @@ import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import {
   hasCurrentConsent,
   MCP_CONSENT_VERSION,
-} from '../shared/mcp-tool-scopes';
-import {
+  mcpGrantLifetimeSeconds,
   MANAGED_SCOPES as supportedScopes,
   toolScope,
 } from '../shared/mcp-tool-scopes';
@@ -78,7 +77,7 @@ function requestedScopes(value?: string): string[] | null {
     return null;
   return supportedScopes.filter((s) => requested.includes(s));
 }
-const accessLifetime = 30 * 86400_000;
+
 const registration = z.object({
   client_name: z.string().trim().min(1).max(160).default('MCP client'),
   redirect_uris: z
@@ -704,7 +703,7 @@ export function sharedMcpRoutes() {
     return c.html(
       workspacePage(
         'Connect your AI assistant',
-        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : 'Read your saved portfolio information.'}</p><p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
+        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : 'Read your saved portfolio information.'}</p><p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : row.scope.split(' ').includes('domains:write') ? '7 days' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
         user.workspace_id,
         'account',
       ),
@@ -878,7 +877,11 @@ export function sharedMcpRoutes() {
         'invalid_scope',
         'Management access is temporarily unavailable.',
       );
-    return issueSharedToken(c, row, accessLifetime);
+    return issueSharedToken(
+      c,
+      row,
+      mcpGrantLifetimeSeconds(row.scope.split(' ')) * 1000,
+    );
   });
   app.post('/revoke', async (c) => {
     const body = await form(c);

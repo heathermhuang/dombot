@@ -1,3 +1,11 @@
+export function mcpGrantLifetimeSeconds(scopes: readonly string[]) {
+  return (
+    (scopes.includes('domains:write') || scopes.includes('domains:spend')
+      ? 7
+      : 30) * 86400
+  );
+}
+
 export const MCP_CONSENT_VERSION = 1;
 
 // Legacy read grants can continue to read cached data. Elevated authority

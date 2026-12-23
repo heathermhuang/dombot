@@ -1,3 +1,4 @@
+import { mcpGrantLifetimeSeconds } from '../../shared/mcp-tool-scopes';
 import { sha256, sha256Hex } from '../../shared/sha256';
 import { encodeHex } from '../../shared/hex';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
@@ -9,7 +10,7 @@ export const MCP_TOKEN_PREFIX = 'token:';
 export function mcpGenerationPrefix(generation?: number) {
   return generation === undefined ? '' : 'g' + generation + ':';
 }
-export const TOKEN_TTL_SEC = 365 * 24 * 60 * 60;
+export const TOKEN_TTL_SEC = 30 * 24 * 60 * 60;
 
 /** Only an explicitly enabled setting admits MCP requests. */
 export function isMcpEnabled(value: unknown): boolean {
@@ -43,7 +44,10 @@ export function mcpTokenExpiry(): number {
 }
 
 export function isMcpTokenExpired(expiresAt: number): boolean {
-  return expiresAt < Math.floor(Date.now() / 1000);
+  return (
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= Math.floor(Date.now() / 1000)
+  );
 }
 
 /**
@@ -89,4 +93,20 @@ export async function upgradeClientRecord(key: string, raw: unknown) {
         ? deadline
         : mcpTokenExpiry(),
   };
+}
+
+/** Existing overlong reader tokens expire at the cap from first pairing. */
+export function effectiveMcpExpiry(
+  token: Pick<StoredToken, 'expiresAt' | 'pairedAt' | 'scopes'>,
+) {
+  if (
+    !Number.isSafeInteger(token.pairedAt) ||
+    token.pairedAt > Date.now() ||
+    !Number.isSafeInteger(token.expiresAt)
+  )
+    return 0;
+  return Math.min(
+    token.expiresAt,
+    Math.floor(token.pairedAt / 1000) + mcpGrantLifetimeSeconds(token.scopes),
+  );
 }
