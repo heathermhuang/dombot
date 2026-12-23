@@ -62,6 +62,27 @@ it('serves the real Worker publication path while its provider lock is held afte
     env,
   );
   expect(warm.status).toBe(200);
+  const enable = await worker.fetch(
+    new Request('https://worker.example/api/updateSettings', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://worker.example',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: [{ mcpEnabled: true }] }),
+    }),
+    env,
+  );
+  expect(enable.status).toBe(200);
+  const discovery = await worker.fetch(
+    new Request(
+      'https://worker.example/.well-known/oauth-authorization-server',
+    ),
+    env,
+  );
+  expect(await discovery.json()).toMatchObject({
+    scopes_supported: ['portfolio:read', 'portfolio:sync', 'domains:write'],
+  });
   let release!: () => void;
   let entered!: () => void;
   const started = new Promise<void>((resolve) => {

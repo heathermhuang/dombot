@@ -60,6 +60,7 @@ beforeAll(async () => {
     '0021_shared_mcp_permissions.sql',
     '0043_mcp_consent.sql',
     '0044_mcp_generation.sql',
+    '0045_mcp_sync.sql',
   ])
     await db.exec(
       readFileSync('hosted/migrations/' + file, 'utf8')
@@ -213,6 +214,8 @@ async function consent(i = 0, permissions?: string) {
   );
   expect(page.status).toBe(200);
   const html = await page.text();
+  if (permissions?.includes('portfolio:sync'))
+    expect(html).toContain('contact your connected providers');
   if (permissions?.includes('domains:write'))
     expect(html).toContain('granting management access');
   return {
@@ -750,4 +753,45 @@ it.each([
         .first()
     )?.ttl,
   ).toBe(days * 86400000);
+});
+
+it('requires separate consent for provider refresh and delegates only granted scopes', async () => {
+  env.MCP_POLICIES = JSON.stringify({
+    [ids[0]]: {
+      allowedTools: ['portfolio_query', 'portfolio_sync', 'folder_create'],
+    },
+  });
+  const read = await grant();
+  const call = (token: string) =>
+    gateway.fetch(
+      new Request(origin + '/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'portfolio_sync', arguments: {} },
+        }),
+      }),
+      env,
+    );
+  expect((await call(read)).status).toBe(403);
+  const form = await consent(0, 'portfolio:sync portfolio:read');
+  const approved = await post('/oauth/consent', form, sessions[0]);
+  const code = new URL(approved.headers.get('location')!).searchParams.get(
+    'code',
+  )!;
+  const response = await exchange(code);
+  const result = (await response.json()) as {
+    scope: string;
+    access_token: string;
+  };
+  expect(result.scope).toBe('portfolio:read portfolio:sync');
+  expect((await call(result.access_token)).status).toBe(200);
+  expect(delegatedScopes.at(-1)).toEqual(['portfolio:read', 'portfolio:sync']);
+  expect((await call(read)).status).toBe(403);
 });

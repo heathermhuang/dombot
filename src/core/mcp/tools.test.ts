@@ -237,6 +237,26 @@ describe('hosted tool scopes', () => {
     return names;
   }
 
+  it('keeps live reads and forced refresh out of read-only and write-only grants', () => {
+    for (const name of [
+      'portfolio_sync',
+      'registrar_sync',
+      'registrar_domains',
+      'domain_get',
+      'domain_nameservers_get',
+      'domain_dns_get',
+      'market_settings_get',
+      'domain_stats_get',
+      'registrar_pricing',
+    ]) {
+      expect(registered(['portfolio:read', 'domains:write'])).not.toContain(
+        name,
+      );
+      expect(registered(['portfolio:sync'])).toContain(name);
+    }
+    expect(registered(['portfolio:sync'])).not.toContain('market_sync');
+    expect(registered(['portfolio:sync'])).not.toContain('folder_create');
+  });
   it('exposes every upstream tool when all hosted scopes are granted', () => {
     expect(registered(HOSTED_SCOPES).sort()).toEqual([...tools.keys()].sort());
     expect(registered([])).toEqual([]);
@@ -262,6 +282,10 @@ describe('hosted tool scopes', () => {
 
   it('requires write scope for the new local mutations and separate consent for spending', () => {
     const writes = registered(['domains:write']);
+    expect(writes).not.toContain('registrar_set_enabled');
+    expect(registered(['domains:write', 'portfolio:sync'])).toContain(
+      'registrar_set_enabled',
+    );
     expect(writes).toEqual(
       expect.arrayContaining([
         'folder_create',
@@ -270,7 +294,6 @@ describe('hosted tool scopes', () => {
         'domain_nameservers_reset',
         'folder_delete',
         'portfolio_alert_dismiss',
-        'registrar_set_enabled',
         'domain_set_folder',
         'domain_note_set',
         'domain_asking_price_set',
