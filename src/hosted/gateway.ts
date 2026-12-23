@@ -1,3 +1,4 @@
+import { admitTransaction, transactionRoutes } from './owner-transactions';
 import { tianhuInternal } from './tianhu';
 import { checkPortfolioSignals } from './portfolio-signals';
 import { healthPage, readHealth } from './portfolio-health';
@@ -570,6 +571,7 @@ app.use('*', async (c, next) => {
       c.req.path.startsWith('/account') ||
       c.req.path.startsWith('/login') ||
       c.req.path === '/signup' ||
+      /^\/w\/[a-f0-9-]{36}\/sales\/lander\/dns-setup$/.test(c.req.path) ||
       c.req.path === agentConnectPath
         ? "; script-src 'self'; connect-src 'self'"
         : themeOnly
@@ -1007,6 +1009,7 @@ app.post('/internal/notifications/:workspace/wake', async (c) => {
   return c.json({ ok: true }, 202);
 });
 
+app.route('/', transactionRoutes());
 app.route('/', notificationPreferenceRoutes());
 
 app.get('/account/reauth', async (c) => {
@@ -2147,6 +2150,19 @@ app.all('/w/:workspace/*', async (c) => {
   )
     return c.json({ error: 'Bad origin' }, 403);
   const path = url.pathname.slice(base.length) || '/';
+  // Hono decodes route literals before matching. Do not sign a mutation as a
+  // different route from the one classified here. Method names under the
+  // canonical API prefix are already decoded and validated below.
+  const routedPath = c.req.path.slice(base.length);
+  if (
+    c.req.method === 'POST' &&
+    url.pathname !== c.req.path &&
+    (/^\/(sales|publishing|mcp)(?:\/|$)/.test(routedPath) ||
+      (routedPath.startsWith('/api/') &&
+        !url.pathname.startsWith(base + '/api/')))
+  )
+    return c.json({ error: 'Use the canonical action path.' }, 403);
+
   const publicRequest =
     mcpPath(path) ||
     /^\/p\/[a-z0-9-]+(?:\/c\/[a-z0-9-]+)?$/.test(path) ||
@@ -2221,6 +2237,21 @@ app.all('/w/:workspace/*', async (c) => {
     )
       return c.json({ error: 'Provider refresh limit reached' }, 429);
   }
+  let apiMethod = '';
+  if (path.startsWith('/api/')) {
+    try {
+      apiMethod = decodeURIComponent(path.slice(5));
+    } catch {
+      return c.json({ error: 'Invalid API path' }, 400);
+    }
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(apiMethod))
+      return c.json({ error: 'Invalid API path' }, 400);
+  }
+  const transaction =
+    !publicRequest && user && user.workspace_id === id
+      ? await admitTransaction(c.env, c.req.raw, user, path, apiMethod)
+      : null;
+  if (transaction instanceof Response) return transaction;
   if (path === '/site-domains' || path.startsWith('/site-domains/')) {
     if (!user || user.workspace_id !== id)
       return c.json({ error: 'Not signed in' }, 401);
@@ -2301,7 +2332,7 @@ app.all('/w/:workspace/*', async (c) => {
       return c.json({ error: 'Not signed in' }, 401);
     if (c.req.method !== 'GET') {
       if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
-      if (!(await new Passkeys(c.env).fresh(user))) {
+      if (!transaction && !(await new Passkeys(c.env).fresh(user))) {
         if (path === '/sales/lander/dns-setup')
           return c.redirect(
             '/account/reauth?next=' + encodeURIComponent(base + path),
@@ -2344,7 +2375,7 @@ app.all('/w/:workspace/*', async (c) => {
   if (saleDnsWrite) {
     if (!user || user.workspace_id !== id || !sameOrigin(c.req.raw))
       return c.json({ error: 'Domain setup admission required.' }, 403);
-    if (!(await new Passkeys(c.env).fresh(user)))
+    if (!transaction && !(await new Passkeys(c.env).fresh(user)))
       return c.json(
         {
           error: 'Confirm your identity before changing domain setup.',
@@ -2392,18 +2423,6 @@ app.all('/w/:workspace/*', async (c) => {
     'deleteDomains',
     'resolveApproval',
   ]);
-  let apiMethod = '';
-  try {
-    if (path.startsWith('/api/')) {
-      apiMethod = decodeURIComponent(path.slice(5));
-      // Decode once for the same method identity the tenant router uses.
-      // Reject alternate path separators instead of relying on router strictness.
-      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(apiMethod))
-        return c.json({ error: 'Invalid API path' }, 400);
-    }
-  } catch {
-    return c.json({ error: 'Invalid API path' }, 400);
-  }
   if (apiMethod === 'renewalEvidence') {
     if (!user || user.workspace_id !== id || !sameOrigin(c.req.raw))
       return c.json({ error: 'Owner session required.' }, 403);
@@ -2453,6 +2472,8 @@ app.all('/w/:workspace/*', async (c) => {
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
     if (
       !connecting &&
+      (!transaction ||
+        ['stepBulk', 'advanceMarketBulk', 'getBulkJob'].includes(apiMethod)) &&
       !publicProxyOptions &&
       !(await new Passkeys(c.env).fresh(user))
     )
@@ -2694,11 +2715,21 @@ app.all('/w/:workspace/*', async (c) => {
       DOMAIN_DELETION_RECEIPT_HEADER,
       DOMAIN_DELETION_RECEIPT_VERSION,
     );
-  url.pathname = path;
+  headers.delete('x-owner-transaction');
+  if (transaction?.wrapped) {
+    headers.delete('content-length');
+    headers.set('x-dombot-owner-transaction', '1');
+  }
+  url.pathname = transaction?.wrapped ? '/api/owner-transaction' : path;
   const request = new Request(url, {
     method: c.req.method,
     headers,
-    body: ['GET', 'HEAD'].includes(c.req.method) ? undefined : c.req.raw.body,
+    body: ['GET', 'HEAD'].includes(c.req.method)
+      ? undefined
+      : (transaction?.wrapped ?? c.req.raw.body),
+    ...(!transaction?.wrapped && c.req.raw.body
+      ? { duplex: 'half' as const }
+      : {}),
     redirect: 'manual',
   });
   request.headers.set(

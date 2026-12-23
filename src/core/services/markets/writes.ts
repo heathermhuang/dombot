@@ -32,6 +32,7 @@ import {
 import { errorSummary } from '../error-summary';
 import { marketInfo, type AnyMarketAdapter } from './registry';
 import {
+  requiresExplicitPublication,
   cachedListing,
   prepareMarketListingRemoval,
   holdPending,
@@ -835,6 +836,7 @@ export async function setMarketDiscount(
 export async function listVerifiedListings(
   names: readonly string[],
 ): Promise<void> {
+  if (requiresExplicitPublication()) return;
   const wanted = new Set(names.map((n) => toAscii(n)));
   for (const account of activeMarketAccounts()) {
     const rows = marketListings().filter(

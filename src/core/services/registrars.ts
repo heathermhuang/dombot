@@ -1,3 +1,4 @@
+import { cappedRenewalFetch } from './capped-renewal';
 import { withEvidence } from './renewal-evidence';
 import {
   registrarDetailKey as detailKey,
@@ -3760,12 +3761,23 @@ export async function renewDomainCached(
   opts?: RequestOptions,
   accountId?: string,
   connection?: DomainControlConnection,
+  maxPriceMinor?: number,
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
   const result = await sendRegistrarMutation(
     connection,
-    (client, options) => client.renewDomain(domainName, years, options),
+    (client, options) => {
+      if (maxPriceMinor === undefined)
+        return client.renewDomain(domainName, years, options);
+      if (name !== 'porkbun' || years !== 1 || !domainName.endsWith('.com'))
+        throw new Error('Unsupported capped renewal');
+      return client.renewDomain(domainName, years, {
+        ...options,
+        retries: 0,
+        fetch: cappedRenewalFetch(options?.fetch, domainName, maxPriceMinor),
+      });
+    },
     opts,
   );
   const patch: Partial<Domain> = {};

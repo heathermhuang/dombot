@@ -93,6 +93,9 @@ export const webApi: ApiTable = {
         target.accountId ?? null,
         target.domainName,
         op.years,
+        ...(op.maxPriceMinor === undefined
+          ? []
+          : [op.currency, op.maxPriceMinor]),
       ]);
       const owner = crypto.randomUUID();
       // D1 conditionally inserts an encrypted receipt. A competing isolate may

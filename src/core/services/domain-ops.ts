@@ -594,6 +594,9 @@ async function dispatch(
         request,
         accountId,
         connection,
+        ...(op.maxPriceMinor === undefined
+          ? []
+          : ([op.maxPriceMinor] as const)),
       );
       if (result.success) seen.charge = chargeOf(result);
       return fromResult(result, patch);

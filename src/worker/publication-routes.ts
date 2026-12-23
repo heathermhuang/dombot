@@ -371,6 +371,15 @@ export function createPublicationRoutes(
     }
     return c.json(m);
   });
+  // The approval page reads the same sealed review that commit revalidates.
+  // Return only the operation, revision identifiers and content digest.
+  app.get('/change-sets/:id/approval', async (c) => {
+    await authority(c);
+    const { id, request, afterHash, salesReviewId, expiresAt } = await (
+      await coordinator(c.env)
+    ).get(z.uuid().parse(c.req.param('id')));
+    return c.json({ id, request, afterHash, salesReviewId, expiresAt });
+  });
   app.post('/change-sets/:id/commit', async (c) => {
     const { requestKey } = z
       .object({ requestKey: z.string().uuid() })

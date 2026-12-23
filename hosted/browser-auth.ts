@@ -1,3 +1,4 @@
+import { approveTransaction } from './browser-transaction';
 import {
   startRegistration,
   startAuthentication,
@@ -160,6 +161,22 @@ if (/^\/w\/[a-f0-9-]{36}\//.test(location.pathname)) {
     ) {
       try {
         const data = await response.clone().json();
+        if (
+          data.transaction &&
+          args[1]?.method === 'POST' &&
+          typeof args[1].body === 'string'
+        ) {
+          const init = { ...args[1], headers: new Headers(args[1].headers) };
+          if (!(await approveTransaction(data.transaction, original)))
+            return Response.json(
+              { error: 'Action cancelled.' },
+              { status: 403 },
+            );
+          init.headers.set('X-Owner-Transaction', data.transaction.id);
+          // Only an explicit 428 proposal can reach here. Dispatch once with
+          // the identical URL and serialized body, never retry an exception.
+          return original(url.href, init);
+        }
         if (data.error === 'Confirm your identity before continuing.')
           location.assign(
             '/account/reauth?next=' +
@@ -173,6 +190,63 @@ if (/^\/w\/[a-f0-9-]{36}\//.test(location.pathname)) {
   };
 }
 
+// Native setup pages use the same one-shot fetch approval as the SPA. The
+// server also checks the fixed scope and the original checkbox on each POST.
+for (const form of document.querySelectorAll<HTMLFormElement>(
+  'form[data-owner-transaction]',
+)) {
+  const target = new URL(form.action);
+  if (
+    target.origin !== location.origin ||
+    target.pathname !== location.pathname ||
+    !/^\/w\/[a-f0-9-]{36}\/sales\/lander\/dns-setup$/.test(target.pathname)
+  )
+    continue;
+  const button = form.querySelector('button');
+  const status = form.querySelector<HTMLElement>('[role=status]');
+  if (!button || !status) continue;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled || !form.reportValidity()) return;
+    button.disabled = true;
+    const fields = new URLSearchParams();
+    for (const [name, value] of new FormData(form))
+      if (typeof value === 'string') fields.append(name, value);
+    status.textContent = 'Waiting for approval…';
+    try {
+      const response = await window.fetch(target.href, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: fields.toString(),
+      });
+      if (!response.headers.get('content-type')?.includes('text/html')) {
+        const error = await response.json();
+        status.textContent =
+          error.error ?? 'No change confirmed. Check the setup status.';
+        if (response.status === 403 || response.status === 428)
+          button.disabled = false;
+        return;
+      }
+      const result = new DOMParser().parseFromString(
+        await response.text(),
+        'text/html',
+      );
+      const section = result.querySelector('section.account');
+      if (!section) throw Error('No receipt');
+      // Copy only text, never script or markup from a returned document.
+      status.textContent = Array.from(
+        section.querySelectorAll('h1,p'),
+        (el) => el.textContent,
+      ).join(' ');
+    } catch {
+      status.textContent =
+        'Setup status unknown. Reload to check before trying again.';
+    }
+  });
+  status.textContent = '';
+  button.disabled = false;
+}
 for (const time of document.querySelectorAll<HTMLTimeElement>(
   'time[data-local-time]',
 )) {

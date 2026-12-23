@@ -1,3 +1,11 @@
+import { transactionPolicy } from '../shared/transaction-policy';
+import {
+  startBulk,
+  startMarketBulk,
+  approvedBulkContinuation,
+  isBulkRunning,
+  resetBulkMemory,
+} from '../core/services/bulk-jobs';
 import { tianhuLookup } from './tianhu';
 import {
   configureTianhu,
@@ -58,7 +66,6 @@ import {
   getCachedPortfolio,
   getRegistrarMetadata,
 } from '../core/services/registrars';
-import { isBulkRunning, resetBulkMemory } from '../core/services/bulk-jobs';
 import { getSettings } from '../core/services/settings';
 import { BundleError } from '../core/storage/bundle';
 import {
@@ -116,7 +123,10 @@ import {
 import { SalesInquiryStore } from './sales-inquiry-store';
 import { reconcileSalesOutcomes } from './sales-reconciliation';
 import { retireRootRequest, withRootLease } from './root-retirement';
-import { marketListings } from '../core/services/markets/sync';
+import {
+  marketListings,
+  configureExplicitPublication,
+} from '../core/services/markets/sync';
 import { toAscii } from '../shared/domain-name';
 import type { ListingTrafficHistory } from '../shared/markets';
 import {
@@ -255,6 +265,7 @@ async function bootOnce(env: Env): Promise<Boot> {
     configureTianhu(tianhuLookup(env));
     configureIncrementalRenewalPricing(true);
     configureSyncDiagnostics(env.DOMBOT_AUTH === 'gateway');
+    configureExplicitPublication(env.DOMBOT_AUTH === 'gateway');
     configureConsentIp(async () => {
       if (!requestIp) throw new Error('This request has no client IP address.');
       return requestIp;
@@ -639,16 +650,49 @@ app.post(
   },
   stateful,
   async (c) => {
-    const name = c.req.param('method') as ApiMethodName;
-    let entry = Object.prototype.hasOwnProperty.call(webApi, name)
-      ? webApi[name]
-      : undefined;
-    if (!entry) return c.json({ error: `Unknown method ${name}` }, 404);
-
+    const route = c.req.param('method');
+    const wrapped = route === 'owner-transaction';
     const body = (await c.req.json().catch(() => null)) as {
+      method?: unknown;
       args?: unknown;
     } | null;
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
+    const name = (wrapped ? body?.method : route) as ApiMethodName;
+    if (typeof name !== 'string' || !Object.hasOwn(webApi, name))
+      return c.json({ error: 'Unknown method' }, 404);
+    let entry = webApi[name];
+    if (
+      wrapped &&
+      (c.env.DOMBOT_AUTH !== 'gateway' ||
+        c.req.header('x-dombot-owner-transaction') !== '1' ||
+        new URL(c.req.url).pathname !== '/api/owner-transaction')
+    )
+      return c.json({ error: 'Trusted gateway required' }, 403);
+    if (c.env.DOMBOT_AUTH === 'gateway') {
+      // This path is excluded by the gateway's public method grammar. Only a
+      // signed owner request, rewritten after admission, can reach it.
+      const policy = transactionPolicy(name, args);
+      if (
+        policy === 'deny' ||
+        wrapped !== (policy !== 'routine') ||
+        (policy === 'continue' && !approvedBulkContinuation(name))
+      )
+        return c.json({ error: 'Review and approve this action again.' }, 403);
+      if (wrapped && name === 'startBulk') {
+        const checked: ApiMethod<'startBulk'> = {
+          ...webApi.startBulk,
+          handler: (targets, op) => startBulk(targets, op, true),
+        };
+        entry = checked;
+      }
+      if (wrapped && name === 'startMarketBulk') {
+        const checked: ApiMethod<'startMarketBulk'> = {
+          ...webApi.startMarketBulk,
+          handler: (targets, op) => startMarketBulk(targets, op, true),
+        };
+        entry = checked;
+      }
+    }
     try {
       if (name === 'deleteDomains') {
         const sendReceipt =

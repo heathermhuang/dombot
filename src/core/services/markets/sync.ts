@@ -50,6 +50,16 @@ import {
 // caches, so a 10,000-name portfolio is 10,000 small rows rather than one
 // huge one. Sales and stats are kept: they're history.
 
+// Managed hosts require a separate owner decision before pending listings
+// go live. Polling, scheduled sync and DNS jobs can never supply that decision.
+let explicitPublication = false;
+export function configureExplicitPublication(required: boolean): void {
+  explicitPublication = required;
+}
+export function requiresExplicitPublication(): boolean {
+  return explicitPublication;
+}
+
 const listings = new Namespace<MarketListing>(MARKET_LISTINGS_NAMESPACE, {
   cache: true,
 });
@@ -354,7 +364,10 @@ async function runMarketSync(accountId: string): Promise<void> {
             row.forSale,
         )
         .map(([, row]) => row);
-      if (waiting.length) {
+      if (explicitPublication) {
+        for (const row of waiting) fresh.set(prefix + row.name, row);
+        verifying += waiting.length;
+      } else if (waiting.length) {
         if (!(await observation.isCurrent())) return;
         const byName = new Map(waiting.map((row) => [row.name, row]));
         for (const r of await adapter.listVerified(waiting)) {
