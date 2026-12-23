@@ -459,3 +459,26 @@ it('hydrates portfolio documents without loading private single-renewal receipts
     status: 'pending',
   });
 });
+
+it.each(['registrar-credentials', 'market-credentials', 'registrar-proxies'])(
+  'quarantines unexpected clear values in %s without overwriting them',
+  async (ns) => {
+    const { raw, store } = await openTenantDocuments(
+      db,
+      crypto.getRandomValues(new Uint8Array(32)),
+    );
+    const row = { marker: crypto.randomUUID() };
+    await raw.put(ns, 'account', row);
+    expect((await store.get(ns, 'account')) === null).toBe(true);
+    expect(Object.keys(await store.list(ns))).toHaveLength(0);
+    expect((await store.loadAll!())[ns]).toEqual({});
+    expect(await store.update!(ns, 'account', async () => ({}))).toBeNull();
+    expect(
+      ((await raw.get(ns, 'account')) as typeof row).marker === row.marker,
+    ).toBe(true);
+    await store.put(ns, 'account', row);
+    expect(
+      ((await store.get(ns, 'account')) as typeof row).marker === row.marker,
+    ).toBe(true);
+  },
+);
