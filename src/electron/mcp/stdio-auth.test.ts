@@ -344,3 +344,57 @@ it('does not offer or redeem persistent desktop spending authority', async () =>
   ).toBe('invalid_scope');
   expect(listPendingApprovals()).toHaveLength(0);
 });
+
+it('pins desktop discovery and every OAuth and MCP route to this listener, without CORS', async () => {
+  const desktop = createDesktopMcpApp(config, 'test');
+  const { origin, host } = new URL(config.url);
+  const metadata = '/.well-known/oauth-authorization-server';
+  for (const path of [
+    metadata,
+    '/.well-known/oauth-protected-resource/mcp',
+    '/mcp',
+    '/token',
+    '/authorize',
+    '/register',
+    '/revoke',
+    '/oauth/status',
+  ]) {
+    for (const headers of [
+      { host: 'foreign.example:4123' },
+      { host: '127.0.0.1:4124' },
+      { host, origin: 'https://foreign.example' },
+      { host, origin: 'null' },
+      { host, origin: 'http://localhost:4123' },
+      { host, 'sec-fetch-site': 'cross-site' },
+    ] as Record<string, string>[]) {
+      const res = await desktop.fetch(new Request(origin + path, { headers }));
+      expect(res.status, path).toBe(403);
+      expect(res.headers.has('access-control-allow-origin')).toBe(false);
+    }
+    const options = await desktop.fetch(
+      new Request(origin + path, {
+        method: 'OPTIONS',
+        headers: { host, origin: 'https://foreign.example' },
+      }),
+    );
+    expect(options.status).toBe(403);
+    expect(options.headers.has('access-control-allow-origin')).toBe(false);
+  }
+  expect(
+    (
+      await desktop.fetch(
+        new Request('http://foreign.example:4123' + metadata, {
+          headers: { host },
+        }),
+      )
+    ).status,
+  ).toBe(403);
+  for (const headers of [{ host }, { host, origin }]) {
+    const local = await desktop.fetch(
+      new Request(origin + metadata, { headers }),
+    );
+    expect(local.status).toBe(200);
+    expect(local.headers.has('access-control-allow-origin')).toBe(false);
+    expect(await local.json()).toMatchObject({ issuer: origin + '/' });
+  }
+});
