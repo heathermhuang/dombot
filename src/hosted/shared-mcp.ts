@@ -249,7 +249,6 @@ async function claimFor(env: HostedEnv, token: string, audience: string) {
 }
 function claimDetails(c: Context, id: string, expiresAt: number) {
   return {
-    user_code: claimCode(c.env, id),
     verification_uri: origin(c) + '/oauth/consent?id=' + id,
     expires_in: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
     interval: claimInterval,
@@ -700,10 +699,14 @@ export function sharedMcpRoutes() {
     if (!client)
       return consentError(c, 'invalid_client', 'Client expired. Reconnect.');
     const metadata = JSON.parse(client.metadata) as Metadata;
+    c.header('Cache-Control', 'private, no-store');
+    const confirmation = agentClaim
+      ? `<p>Only approve a request you started. Keep this code private. <strong data-owner-code>${claimCode(c.env, id + ':' + csrf)}</strong></p><label>Enter the code above <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="off"></label>`
+      : '';
     return c.html(
       workspacePage(
         'Connect your AI assistant',
-        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : row.scope.split(' ').includes('portfolio:read') ? 'Read your saved portfolio information.' : 'Request fresh provider data.'}</p>${row.scope.split(' ').includes('portfolio:sync') ? '<p>This assistant can contact your connected providers and refresh saved data. Provider limits apply.</p>' : '<p>Live provider refresh is disabled.</p>'}<p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : row.scope.split(' ').includes('domains:write') ? '7 days' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
+        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : row.scope.split(' ').includes('portfolio:read') ? 'Read your saved portfolio information.' : 'Request fresh provider data.'}</p>${row.scope.split(' ').includes('portfolio:sync') ? '<p>This assistant can contact your connected providers and refresh saved data. Provider limits apply.</p>' : '<p>Live provider refresh is disabled.</p>'}<p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? confirmation : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : row.scope.split(' ').includes('domains:write') ? '7 days' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
         user.workspace_id,
         'account',
       ),
@@ -758,13 +761,13 @@ export function sharedMcpRoutes() {
           (!/^\d{6}$/.test(body.user_code ?? '') ||
             !timingSafeEqual(
               Buffer.from(body.user_code),
-              Buffer.from(claimCode(c.env, body.id)),
+              Buffer.from(claimCode(c.env, body.id + ':' + body.csrf)),
             ))))
     )
       return consentError(
         c,
         'access_denied',
-        'Use the matching account and code from your assistant.',
+        'Use the matching account and the code on the approval page.',
         403,
       );
     if (
