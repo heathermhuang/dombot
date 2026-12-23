@@ -69,9 +69,9 @@ sign out the current browser or all browser sessions without changing their
 password. All-browser sign-out derives the affected user from the current
 session, requires the service's own Origin, and deletes that user's stored
 sessions before clearing the cookie. Login throttling never blocks current-browser
-sign-out. Paired MCP grants remain separate; revoke them in MCP settings when a
-device or agent may be compromised. Password changes still revoke browser sessions
-and pending recovery links.
+sign-out. Signing out everywhere and changing the password invalidate
+both shared and workspace MCP access. Current-browser logout alone preserves it.
+Password changes also revoke pending recovery links.
 
 Sign-in errors preserve the validated local return path and email, never passwords.
 Recovery password-validation errors retain the existing link so a customer can
@@ -101,8 +101,7 @@ The new link replaces any previous link for the account and expires in 15 minute
 Only its hash is stored in D1. GET does not consume it. A successful POST consumes it
 once and atomically changes the password and revokes all browser sessions. Concurrent
 submissions cannot both succeed. Disabled workspaces cannot recover. The customer signs
-in normally afterward. Paired agents remain a separate credential and can be revoked in
-MCP settings after sign-in; escalate suspected agent-token compromise separately.
+in normally afterward. All paired agents must reconnect after recovery.
 
 Reconcile an uncertain issuance using its receipt rather than generating another link.
 Expired/used links return a recoverable error and a support contact. Test issuance,
@@ -170,18 +169,27 @@ auto-sync intervals must be disabled (`0`) or at least 60 minutes; existing sett
 preserved by deployment. These limits do not promise unlimited holdings, storage or provider
 quota, and are not a guarantee against every denial-of-service attack.
 
-Legacy workspace MCP connections remain unable to spend, including older grants
-that named `domains:spend`. Shared MCP defaults to read-only. After migration 0021
-and the compatible-reader rollout, owners may approve a new shared connection
-with `domains:write` and/or `domains:spend` through fresh authentication and explicit
-consent. The paid consent identifies registration, renewal and transfer charges
-at the owner's registrar, and lasts for the connection rather than requiring a
-second approval per operation. Existing grants remain read-only; request parameters
-and operator policy cannot add scopes. Browser actions retain explicit controls.
-Qualification must never perform paid provider operations as a side effect.
+Shared and workspace MCP clients require new consent for provider refresh
+(`portfolio:sync`) and permitted management actions (`domains:write`). Existing
+elevated grants are invalid. No connection can authorize standing registrar
+charges. Use synthetic providers for qualification.
 
-Optional protected `MCP_POLICIES` JSON maps immutable workspace IDs to `allowedTools` and
-`accountIds`. A selected account restriction requires explicit `accountId` for a tool that
+Protected `MCP_POLICIES` JSON maps immutable workspace IDs to `allowedTools` and
+optional `accountIds`. Missing or malformed policy permits only `folder_list`,
+`portfolio_query`, `domain_history`, `portfolio_alerts` and `registrar_list`.
+An explicit list replaces that default. For example, the following policy
+allows one workspace to query saved inventory and request a separate refresh.
+
+```json
+{
+  "11111111-1111-4111-8111-111111111111": {
+    "allowedTools": ["portfolio_query", "portfolio_sync"]
+  }
+}
+```
+
+Shared elevation also requires `SHARED_MCP_MANAGEMENT_ENABLED=true` and fresh
+owner consent. A selected account restriction requires explicit `accountId` for a tool that
 actually supports it, rejects portfolio-wide aggregation, and denies tools outside the
 allowlist. An empty account list leaves the selected tools workspace-wide. Configuration
 is operator-managed during early access, separate from revoking a paired client in Settings.

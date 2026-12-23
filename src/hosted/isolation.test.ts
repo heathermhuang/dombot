@@ -190,6 +190,7 @@ beforeAll(async () => {
   await control.exec(sql('hosted/migrations/0021_shared_mcp_permissions.sql'));
   await control.exec(sql('hosted/migrations/0043_mcp_consent.sql'));
   await control.exec(sql('hosted/migrations/0044_mcp_generation.sql'));
+  await control.exec(sql('hosted/migrations/0045_mcp_sync.sql'));
   await control.exec(sql('hosted/migrations/0046_owner_transactions.sql'));
   await control.exec(sql('hosted/migrations/0015_portfolio_addresses.sql'));
   await control.exec(sql('hosted/migrations/0016_portfolio_domains.sql'));
@@ -1340,7 +1341,7 @@ describe('real gateway and isolated Worker instances', () => {
     ).toMatchObject({
       resource: 'http://localhost/mcp',
       resource_name: 'Domains.Domains',
-      scopes_supported: ['portfolio:read', 'domains:write'],
+      scopes_supported: ['portfolio:read', 'portfolio:sync', 'domains:write'],
     });
     const invalidScope = new URLSearchParams(params);
     invalidScope.set('scope', 'unsupported:scope');

@@ -849,7 +849,7 @@ for (const path of MCP_PUBLIC_PATHS) {
           : undefined,
       version: APP_VERSION,
       basePath: c.env.DOMBOT_PUBLIC_BASE_PATH,
-      enforceScopes: c.env.DOMBOT_AUTH === 'gateway',
+      enforceScopes: true,
       verifyStaticToken: (_token, request) => delegatedMcpAuth(request, c.env),
     }).fetch(c.req.raw),
   );

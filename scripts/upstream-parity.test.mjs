@@ -36,9 +36,14 @@ describe('pinned upstream feature parity', () => {
       expect.arrayContaining(parity.coreApiMethods),
     );
     expect(tools()).toEqual(expect.arrayContaining(parity.mcpTools));
-    expect(tools(['portfolio:read', 'domains:write', 'domains:spend'])).toEqual(
-      expect.arrayContaining(parity.mcpTools),
-    );
+    expect(
+      tools([
+        'portfolio:read',
+        'portfolio:sync',
+        'domains:write',
+        'domains:spend',
+      ]),
+    ).toEqual(expect.arrayContaining(parity.mcpTools));
   });
   it('keeps upstream application routes and market settings as primary UI', () => {
     const app = fs.readFileSync('src/renderer/App.tsx', 'utf8'),
@@ -84,7 +89,12 @@ it('classifies every registered engine tool before hosted use', async () => {
           call,
           'fixture',
           JSON.stringify({ fixture: { allowedTools: [name] } }),
-          ['portfolio:read', 'domains:write', 'domains:spend'],
+          [
+            'portfolio:read',
+            'portfolio:sync',
+            'domains:write',
+            'domains:spend',
+          ],
         ),
       ),
       name,

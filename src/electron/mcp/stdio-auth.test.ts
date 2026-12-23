@@ -101,8 +101,8 @@ it('advertises canonical permissions and rejects unadvertised requests before co
   ).json()) as { scopes_supported: string[] };
   expect(metadata.scopes_supported).toEqual([
     'portfolio:read',
+    'portfolio:sync',
     'domains:write',
-    'domains:spend',
   ]);
   const attempted = await desktopAuthorization('administrator');
   expect(attempted.authorized.status).toBe(302);
@@ -332,4 +332,15 @@ it('rotates the listener key and replaces legacy broadly readable config files w
   } finally {
     rmSync(storage.directory, { recursive: true });
   }
+});
+
+it('does not offer or redeem persistent desktop spending authority', async () => {
+  const denied = await desktopAuthorization('domains:spend');
+  expect(denied.authorized.status).toBe(302);
+  expect(
+    new URL(denied.authorized.headers.get('location')!).searchParams.get(
+      'error',
+    ),
+  ).toBe('invalid_scope');
+  expect(listPendingApprovals()).toHaveLength(0);
 });

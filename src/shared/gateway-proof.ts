@@ -1,3 +1,4 @@
+import { MANAGED_SCOPES } from './mcp-tool-scopes';
 import { sha256 } from './sha256';
 import { encodeHex } from './hex';
 import { SignJWT, jwtVerify, decodeJwt } from 'jose';
@@ -12,7 +13,7 @@ const mcpSchema = z.object({
   generation: z.number().int().positive().safe().optional(),
   clientId: z.string().uuid(),
   scopes: z
-    .array(z.enum(['portfolio:read', 'domains:write', 'domains:spend']))
+    .array(z.enum(MANAGED_SCOPES))
     .min(1)
     .max(3)
     .refine((s) => new Set(s).size === s.length),

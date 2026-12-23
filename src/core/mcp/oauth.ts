@@ -147,6 +147,7 @@ function hasLocalConsent(
 function activeToken(record: StoredToken) {
   return (
     hasLocalConsent(record, record.consentVersion) &&
+    !record.scopes.includes('domains:spend') &&
     !isMcpTokenExpired(effectiveMcpExpiry(record))
   );
 }
@@ -373,6 +374,7 @@ export async function exchangeAuthorizationCode(
   if (
     !rec ||
     !hasLocalConsent(rec, rec.consentVersion) ||
+    rec.scopes.includes('domains:spend') ||
     rec.clientId !== client.client_id ||
     rec.expiresAt < Date.now()
   ) {

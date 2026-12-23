@@ -150,7 +150,7 @@ export default function McpClientsSettings() {
                   ? 'Enable this to let Claude or another MCP client manage your domains.'
                   : web
                     ? webAuthMode() === 'gateway'
-                      ? 'Connect your AI assistant and approve portfolio access. Shared connections can read and refresh your portfolio. Revoke each connection below.'
+                      ? 'Connect your AI assistant and approve portfolio access. Live provider refresh requires separate permission. Revoke each connection below.'
                       : 'Approved agents can read and change your domains. Only connections you approve here get access.'
                     : 'Approved agents can read and change your domains. The server only accepts connections from this computer.'}
             </p>
@@ -218,8 +218,12 @@ export default function McpClientsSettings() {
                         ? c.scopes.includes('domains:spend')
                           ? 'Paid registrar access'
                           : c.scopes.includes('domains:write')
-                            ? 'Management access'
-                            : 'Read only'
+                            ? c.scopes.includes('portfolio:sync')
+                              ? 'Management and provider refresh'
+                              : 'Management access'
+                            : c.scopes.includes('portfolio:sync')
+                              ? 'Provider refresh'
+                              : 'Read only'
                         : 'Legacy grant · review access before using'}
                       <span className="block">
                         Connection {c.clientId.slice(0, 8)}

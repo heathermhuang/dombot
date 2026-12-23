@@ -17,7 +17,7 @@ self-hosted, and existing `/w/<id>/mcp` connections remain supported.
    Revoke shared connections at the gateway without exposing tokens to the UI.
 5. Verify concurrent tenants, login continuation, consent CSRF/session binding,
    code replay, PKCE, resource binding, expiry, revocation, disabled/closed accounts,
-   forged delegation, write denial, and unchanged legacy connections.
+   forged delegation, write denial and required reconnection for old grants.
 6. Run project checks and CI, merge, migrate the control DB, roll out the pinned
    engine through pilots, deploy the gateway, and verify the live connection flow.
 
@@ -29,13 +29,15 @@ stored only as SHA-256 hashes. They are never forwarded into tenant Workers.
 The tenant accepts only an authenticated gateway delegation for its own immutable
 workspace and `/mcp`, limited to the scopes persisted after owner consent; it cannot authorize browser APIs.
 Every request checks account enablement, grant expiry and revocation. Existing
-MCP policy restrictions still apply; existing connections remain read-only.
+The gateway signs the workspace tool allowlist for the tenant. Both the gateway and
+the tenant restrict access to approved tools.
 
 Authorization requires S256 PKCE, a registered redirect URI, explicit consent,
 same-origin POST, and fresh account authentication. Consent is bound to the user
 and browser session that viewed it. Codes expire after five minutes and can be
-exchanged once. Access tokens expire after 30 days; this first release requires
-reconnecting after expiry and does not advertise refresh tokens. Unused client
+exchanged once. Read and refresh grants last at most 30 days. Grants that include
+management expire after seven days. Reconnect after expiry. OAuth refresh tokens
+are unavailable. Unused client
 registrations and authorization requests expire and are pruned under rate limits.
 
 Successful password recovery revokes all of that user's shared MCP grants and
@@ -44,31 +46,38 @@ transaction as the password update and browser-session deletion. A concurrent
 code exchange either commits first and its grant is revoked, or commits after
 recovery and fails because its authorization no longer exists. Reconnect through
 fresh sign-in and consent after recovery. Invalid, expired, disabled-account and
-replayed recovery attempts do not revoke connections. Ordinary password changes
-and browser logout retain the existing separate MCP revocation policy; revoke
-connections in MCP settings. Workspace-specific legacy pairings are stored in
-tenant databases and remain separately managed there.
+replayed recovery attempts do not revoke connections.
+Changing the password, deleting a passkey, signing out everywhere or replacing
+registrar credentials disconnects both shared and workspace agents. Signing out
+of only the current browser preserves agents. Re-pair after any disconnection.
+Self-hosted Workers enforce the same separate read, sync and write scopes.
 
-The shared resource defaults to `portfolio:read`. Full upstream integration adds
-explicit `domains:write` management consent and `domains:spend` paid registrar
-consent for new connections. The paid consent warns that the client may register,
-renew and transfer through the owner's connected registrar accounts without a
-second approval per operation. Existing grants do not gain permissions. Migration
-0021 stores the canonical scope string on authorizations and grants, defaulting
-all previous rows to read-only. Token request parameters cannot widen the grant.
-The paired-client screen reports management or paid access where granted.
+Apply control migrations 0043 through 0047 in numerical order. Keep generation
+and consent checks active through rollback. Older releases must stay isolated
+from user traffic until these readers and the approval gate are restored.
 
-`SHARED_MCP_MANAGEMENT_ENABLED` defaults off while compatible tenant proof readers
-roll out. The release enables it only after all serving coordinators are verified;
-turning it off denies elevated grants while existing read-only grants keep working.
-Legacy workspace connections retain their old zero-paid-operation policy.
+The shared resource defaults to `portfolio:read` for cached data. Request
+`portfolio:sync` separately to contact providers, including when a detail cache
+miss could cause a live request. Management requires `domains:write`. Neither
+permission can be added at token exchange. Managed MCP rejects standing
+`domains:spend` permission and direct requests for operations requiring an
+individual owner decision. This includes marketplace sync because a verified
+pending listing can be submitted as a side effect.
+
+Keep `SHARED_MCP_MANAGEMENT_ENABLED` off until all tenant readers understand the
+signed allowlist. Enabling the flag alone grants no access. Set `MCP_POLICIES`
+for each workspace requiring tools beyond the default cached read subset.
+Users with older elevated grants must reconnect and review permissions.
+Existing cached readers never acquire sync rights through migration.
 
 ## Migration and verification
 
-The migration is additive. Existing tenant OAuth stores and private databases
-are unchanged. Existing endpoints remain usable. The gateway updates hosted MCP
-settings responses to advertise the shared URL and merges shared connections
-with legacy paired clients. Revocation takes effect on the next gateway request.
+Apply control migrations in order. Migration 0043 records consent versions and
+0045 extends the canonical scope constraint while preserving old values. Keep
+a compatible engine and gateway together. Disable elevated access during
+rollback and do not restore a reader that accepts pre-policy elevated tokens.
+The gateway advertises the shared URL and merges shared connections with
+workspace-specific clients. Revocation takes effect on the next request.
 
 Release evidence must identify the source commit, engine artifact, pilot and
 fleet runtime versions, gateway deployment, and observed live OAuth/MCP results.

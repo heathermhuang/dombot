@@ -14,6 +14,7 @@ describe('hosted owner transactions', () => {
     'market_listings_set',
     'market_listings_relist',
     'market_job_get',
+    'market_sync',
     'domain_verification_apply',
     'market_sale_auth_code_set',
     'registrar_register_domain',

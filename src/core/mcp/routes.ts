@@ -79,7 +79,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
           scope === 'portfolio:read' ||
           managedTools.some((name) => toolScope(name) === scope),
       )
-    : HOSTED_SCOPES;
+    : MANAGED_SCOPES;
   const basePath = options.basePath ?? '';
   if (basePath && !/^\/w\/[a-f0-9-]{36}$/.test(basePath))
     throw new Error('Invalid workspace MCP path');
