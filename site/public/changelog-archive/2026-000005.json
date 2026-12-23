@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-5d6fd21fd692c9cda56a599a3ba0e0fa8e945332-112",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Hosted service update observed: Retire dormant OAuth authority before switching readers or restoring snapshots",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/5d6fd21fd692c9cda56a599a3ba0e0fa8e945332"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-354",
       "date": "2026-12-23",
       "layer": "saas",
