@@ -10,6 +10,8 @@ const ownerOnly = new Set([
   'domain_transfer_out_approve',
   'domain_listing_set',
   'market_listings_set',
+  'market_listings_delete',
+  'domain_listing_delete',
   'market_listings_relist',
   'market_job_get',
   // A marketplace refresh can submit a pending Dynadot listing.

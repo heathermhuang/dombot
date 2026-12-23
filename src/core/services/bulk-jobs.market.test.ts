@@ -104,6 +104,21 @@ beforeEach(async () => {
 });
 
 describe('market jobs', () => {
+  it('retires an unapproved hosted queue without sending, and preserves a newly approved job', async () => {
+    const jobs = await import('./bulk-jobs');
+    const rows = push('a1', 'fixture.example');
+    await startMarketBulk(rows, { kind: 'delete' });
+    await jobs.retireUnapprovedMarketJob();
+    expect(getMarketBulkJob()?.status).toBe('cancelled');
+    expect(getMarketBulkJob()?.counts.cancelled).toBe(1);
+    const next = await startMarketBulk(rows, { kind: 'delete' }, true);
+    await jobs.retireUnapprovedMarketJob();
+    expect(getMarketBulkJob()).toMatchObject({
+      id: next.id,
+      status: 'running',
+    });
+    expect(deleteMarketListings).not.toHaveBeenCalled();
+  });
   it('runs one name per account per step, in parallel across accounts', async () => {
     const job = await startMarketBulk(
       [...push('a1', 'one.com', 'two.com'), ...push('a2', 'three.com')],

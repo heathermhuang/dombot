@@ -254,7 +254,11 @@ describe('hosted tool scopes', () => {
       );
       expect(registered(['portfolio:sync'])).toContain(name);
     }
+    expect(registered(['domains:write'])).not.toContain('market_sync');
     expect(registered(['portfolio:sync'])).not.toContain('market_sync');
+    expect(registered(['domains:write', 'portfolio:sync'])).toContain(
+      'market_sync',
+    );
     expect(registered(['portfolio:sync'])).not.toContain('folder_create');
   });
   it('exposes every upstream tool when all hosted scopes are granted', () => {
