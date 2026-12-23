@@ -64,6 +64,8 @@ export const domainOp = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('renew'),
     operationId: z.uuid().optional(),
+    currency: z.literal('USD').optional(),
+    maxPriceMinor: z.number().int().positive().optional(),
     years: z.number().int().min(1).max(10),
   }),
   z.object({ kind: z.literal('approveTransfer') }),

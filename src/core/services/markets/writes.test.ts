@@ -487,6 +487,23 @@ describe('requestMarketVerification', () => {
     ]);
   });
 
+  it('does not treat hosted TXT approval as permission to publish a marketplace listing', async () => {
+    const { configureExplicitPublication } = await import('./sync');
+    configureExplicitPublication(true);
+    try {
+      fake.caps = { relist: false, verifyDns: true };
+      fake.listsVerified = true;
+      putMarketListings(ID, [listingOf('a.com', ID)]);
+      await writes.listVerifiedListings(['a.com']);
+      expect(fake.listedVerified).toEqual([]);
+      expect(marketListings()[0].status).toBe('pending');
+      await writes.requestMarketVerification(ID, ['a.com']);
+      expect(fake.listedVerified).toEqual(['a.com']);
+    } finally {
+      configureExplicitPublication(false);
+    }
+  });
+
   it('lists the pending names among an Ownership verification TXT job’s (Dynadot)', async () => {
     fake.listsVerified = true;
     putMarketListings(ID, [

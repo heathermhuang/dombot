@@ -129,6 +129,7 @@ interface StoredJob extends Omit<BulkJob, 'outstandingTargets'> {
   notBefore: Partial<Record<RegistrarName, number>>;
   /** The authorized credential version for each account. Older jobs lack this. */
   connections?: Record<string, string>;
+  ownerApproved?: true;
 }
 
 const sameTarget = (a: DomainTarget, b: DomainTarget): boolean =>
@@ -326,6 +327,7 @@ export function isBulkRunning(): boolean {
 export async function startBulk(
   targets: DomainTarget[],
   op: DomainOp,
+  ownerApproved = false,
 ): Promise<BulkJob> {
   if (registrarStarting || isBulkRunning())
     throw new Error('A bulk job is already running.');
@@ -339,6 +341,7 @@ export async function startBulk(
   try {
     const queued: StoredJob = {
       id: crypto.randomUUID(),
+      ...(ownerApproved ? { ownerApproved: true as const } : {}),
       op,
       status: 'running',
       total: targets.length,
@@ -699,6 +702,14 @@ export async function abandonInterruptedBulk(): Promise<void> {
     );
 }
 
+// A managed restore can change every provider account. Expire queued work
+// before restoring credentials, including jobs cached by the active isolate.
+// Private single-renewal receipts use independent storage and must survive.
+export async function retireBulkForRestore(): Promise<void> {
+  await store.clear();
+  resetBulkMemory();
+}
+
 /** Forgets the in-memory job so the next read comes from the store: tests,
  *  and the web host at the start of each request (another isolate may have
  *  advanced the job). */
@@ -741,6 +752,7 @@ interface StoredMarketJob extends MarketBulkJob {
   requeued: Record<string, number>;
   /** The authorized credential version for each account. Older jobs lack this. */
   connections?: Record<string, string>;
+  ownerApproved?: true;
 }
 
 const MARKET_JOB_KEY = 'market-job';
@@ -833,6 +845,7 @@ export function isMarketBulkRunning(): boolean {
 export async function startMarketBulk(
   targets: readonly MarketBulkTarget[],
   op: MarketBulkOp,
+  ownerApproved = false,
 ): Promise<MarketBulkJob> {
   if (marketStarting || isMarketBulkRunning()) {
     throw new Error('A market bulk job is already running.');
@@ -861,6 +874,7 @@ export async function startMarketBulk(
     );
     const queued: StoredMarketJob = {
       id: crypto.randomUUID(),
+      ...(ownerApproved ? { ownerApproved: true as const } : {}),
       op,
       status: 'running',
       total: unique.size,
@@ -1223,4 +1237,24 @@ function resumeInterruptedMarketBulk(): void {
   const j = loadMarketJob();
   if (!j || j.status !== 'running') return;
   if (autoDrive) void driveMarketBulk(j.id);
+}
+
+// A legacy or restored job has no approval receipt. Never let a browser poll
+// start its provider writes or recover previously displayed transfer codes.
+export function approvedBulkContinuation(method: string): boolean {
+  if (method === 'advanceMarketBulk') {
+    const market = loadMarketJob();
+    return (
+      !market || market.status !== 'running' || market.ownerApproved === true
+    );
+  }
+  const job = loadJob();
+  if (!job) return true;
+  if (job.op.kind === 'renew' || job.op.kind === 'authCode') return false;
+  return (
+    job.ownerApproved === true ||
+    job.op.kind === 'autoRenew' ||
+    job.op.kind === 'privacy' ||
+    (job.op.kind === 'lock' && job.op.locked === true)
+  );
 }

@@ -31,6 +31,7 @@ async function request(
   method = 'GET',
   body?: unknown,
   cookie?: string,
+  transaction?: string,
 ) {
   return gateway.fetch(
     new Request('http://localhost' + path, {
@@ -39,6 +40,7 @@ async function request(
         Origin: 'http://localhost',
         'Content-Type': 'application/json',
         ...(cookie ? { Cookie: cookie } : {}),
+        ...(transaction ? { 'X-Owner-Transaction': transaction } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'manual',
@@ -188,6 +190,7 @@ beforeAll(async () => {
   await control.exec(sql('hosted/migrations/0021_shared_mcp_permissions.sql'));
   await control.exec(sql('hosted/migrations/0043_mcp_consent.sql'));
   await control.exec(sql('hosted/migrations/0044_mcp_generation.sql'));
+  await control.exec(sql('hosted/migrations/0046_owner_transactions.sql'));
   await control.exec(sql('hosted/migrations/0015_portfolio_addresses.sql'));
   await control.exec(sql('hosted/migrations/0016_portfolio_domains.sql'));
   for (let i = 0; i < ids.length; i++) {
@@ -337,13 +340,32 @@ describe('owner site routing and isolation', () => {
     );
     expect(saved.status).toBe(200);
     const { revision } = (await saved.json()) as { revision: string };
+    const publishPath = `/w/${ids[0]}/publishing/publish`;
+    const proposal = await request(
+      publishPath,
+      'POST',
+      { revision },
+      cookies[0],
+    );
+    expect(proposal.status).toBe(428);
+    const { transaction } = (await proposal.json()) as {
+      transaction: { id: string };
+    };
+    const approval = await request(
+      '/account/transactions/' + transaction.id + '/approve',
+      'POST',
+      { method: 'password', password },
+      cookies[0],
+    );
+    expect(approval.status).toBe(200);
     expect(
       (
         await request(
-          `/w/${ids[0]}/publishing/publish`,
+          publishPath,
           'POST',
           { revision },
           cookies[0],
+          transaction.id,
         )
       ).status,
     ).toBe(200);
