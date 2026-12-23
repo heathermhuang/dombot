@@ -6,7 +6,7 @@ import type { Cipher } from '../../core/storage/encrypted';
 import type { DocStore } from '../../core/storage/doc-store';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { CREDENTIALS_NAMESPACE, MCP_NAMESPACE } from '../../core/storage/names';
-import { legacyTokenEntry } from '../../core/mcp/storage-contract';
+import { mcpTokenKey } from '../../core/mcp/storage-contract';
 
 // One-time migration from the pre-DocStore layout. Every JSON store kept its
 // file name and shape under FsDocStore, so nothing needs rewriting except
@@ -49,8 +49,8 @@ function parseLegacy(
 
 // Existing backups are recovery material only. Never replay one over a
 // newer account or re-enable an old pairing. Restrict even unreadable files.
-function source(file: string) {
-  for (const name of [file, file + '.pre-v1.bak']) {
+function source(file: string, fallback = true) {
+  for (const name of fallback ? [file, file + '.pre-v1.bak'] : [file]) {
     const stat = fs.lstatSync(name, { throwIfNoEntry: false });
     if (!stat) continue;
     if (!stat.isFile() || stat.nlink !== 1)
@@ -136,65 +136,67 @@ export async function migrateLegacyMcpTokens(
   store: DocStore,
   cipher?: Cipher,
 ): Promise<number> {
-  const input = source(path.join(userData, LEGACY_MCP_TOKENS_FILE));
-  if (!input) return 0;
-  let list: AuthInfo[];
-  try {
-    list = JSON.parse(input.raw.toString('utf8'));
-    if (
-      !Array.isArray(list) ||
-      list.some(
-        (info) =>
-          !info ||
-          typeof info.token !== 'string' ||
-          !info.token ||
-          typeof info.clientId !== 'string' ||
-          !info.clientId,
-      )
-    ) {
+  // Retire both primary and backup in one launch. Either file may refer
+  // to an already migrated bearer. A retry must never reactivate it.
+  let revoked = 0;
+  const file = path.join(userData, LEGACY_MCP_TOKENS_FILE);
+  for (const name of [file, file + '.pre-v1.bak']) {
+    const input = source(name, false);
+    if (!input) continue;
+    let list: AuthInfo[];
+    try {
+      list = JSON.parse(input.raw.toString('utf8'));
+      if (!Array.isArray(list)) throw Error('format');
+    } catch {
       await preserve(input, cipher);
-      return 0;
+      continue;
     }
-  } catch {
-    await preserve(input, cipher);
-    return 0;
-  }
-  const expected = new Map<string, unknown>();
-  let conflict = false;
-  for (const info of list) {
-    const { key, value } = await legacyTokenEntry(info);
-    const current = await store.get(MCP_NAMESPACE, key);
-    // Expiry was optional in the legacy file. Reuse a previously committed
-    // deadline, including expired pairings, rather than restarting the clock.
-    if (
-      info.expiresAt == null &&
-      current &&
-      typeof current === 'object' &&
-      'expiresAt' in current &&
-      typeof current.expiresAt === 'number'
-    )
-      value.expiresAt = current.expiresAt;
-    if (expected.has(key) && !isDeepStrictEqual(expected.get(key), value))
-      conflict = true;
-    expected.set(key, value);
-  }
-  const marker = 'migration:legacy-pairings';
-  const committed = await store.get(MCP_NAMESPACE, marker);
-  const additions: [string, unknown][] = [];
-  if (!input.backup && !committed && !conflict) {
-    for (const [key, value] of expected) {
-      if ((await store.get(MCP_NAMESPACE, key)) === null)
-        additions.push([key, value]);
+    let incomplete = false;
+    for (const row of list) {
+      if (!row || typeof row.token !== 'string' || !row.token) {
+        incomplete = true;
+        continue;
+      }
+      const key = await mcpTokenKey(row.token);
+      if ((await store.get(MCP_NAMESPACE, key)) !== null) {
+        await store.delete(MCP_NAMESPACE, key);
+        if ((await store.get(MCP_NAMESPACE, key)) !== null)
+          throw Error('Could not retire a legacy pairing');
+        revoked++;
+      }
     }
-    // FsDocStore commits the whole namespace in one rename. The marker
-    // prevents re-import if a pairing is revoked before source cleanup.
-    await store.putMany(MCP_NAMESPACE, [...additions, [marker, true]]);
+    if (incomplete || name !== file) await preserve(input, cipher);
+    else retire(input);
   }
-  for (const [key, value] of expected) {
-    if (!isDeepStrictEqual(await store.get(MCP_NAMESPACE, key), value))
-      conflict = true;
+  return revoked;
+}
+
+/** Best-effort expiry at launch. Never follow links or discard unreadable files. */
+export async function expireLegacyRecovery(
+  userData: string,
+  cipher: Cipher,
+  now = Date.now(),
+) {
+  for (const base of [LEGACY_CREDENTIALS_FILE, LEGACY_MCP_TOKENS_FILE]) {
+    for (const suffix of ['.sealed', '.pre-v1.bak.sealed']) {
+      const file = path.join(userData, base + suffix);
+      try {
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (
+          !stat?.isFile() ||
+          stat.nlink !== 1 ||
+          now - stat.mtimeMs < 7 * 86400000
+        )
+          continue;
+        const raw = fs.readFileSync(file);
+        const envelope = JSON.parse(raw.toString('utf8'));
+        if (envelope.alg !== cipher.alg || typeof envelope.ct !== 'string')
+          continue;
+        await cipher.open(envelope.ct);
+        retire({ name: file, raw, backup: true });
+      } catch {
+        console.warn('[storage] recovery expiration deferred');
+      }
+    }
   }
-  const retired = conflict ? await preserve(input, cipher) : retire(input);
-  if (retired && !input.backup) await store.delete(MCP_NAMESPACE, marker);
-  return additions.length;
 }
