@@ -18,6 +18,310 @@
       ]
     },
     {
+      "id": "auto-saas-pr-355",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Revoke shared and tenant authority on account security events",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #355 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #355",
+          "url": "https://github.com/heathermhuang/dombot/pull/355"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-356",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Default to cached reads and require current consent for managed tools",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #356 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #356",
+          "url": "https://github.com/heathermhuang/dombot/pull/356"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-357",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Bind high-risk actions to one-time owner approval and enforce exact renewal caps",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #357 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #357",
+          "url": "https://github.com/heathermhuang/dombot/pull/357"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-358",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Mask stored credentials and preserve explicit keep, replace and clear edits",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #358 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #358",
+          "url": "https://github.com/heathermhuang/dombot/pull/358"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-359",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Seal backups on the host before returning export data",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #359 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #359",
+          "url": "https://github.com/heathermhuang/dombot/pull/359"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-360",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Quarantine unsealed D1 secrets without automatically trusting or erasing them",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #360 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #360",
+          "url": "https://github.com/heathermhuang/dombot/pull/360"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-361",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Retire legacy desktop bearer tokens and bound sealed recovery retention",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #361 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #361",
+          "url": "https://github.com/heathermhuang/dombot/pull/361"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-362",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Cap grants from first authorization and reject obsolete desktop pairings",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #362 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #362",
+          "url": "https://github.com/heathermhuang/dombot/pull/362"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-363",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Separate provider refresh from cached reads and remove standing spending permission",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #363 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #363",
+          "url": "https://github.com/heathermhuang/dombot/pull/363"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-364",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Keep agent claim codes on the authenticated owner page",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #364 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #364",
+          "url": "https://github.com/heathermhuang/dombot/pull/364"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-365",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Require verified identity for externally protected Workers",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #365 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #365",
+          "url": "https://github.com/heathermhuang/dombot/pull/365"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-366",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Pin desktop loopback authority and reject cross-origin browser requests",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #366 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #366",
+          "url": "https://github.com/heathermhuang/dombot/pull/366"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-367",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Ignore unsafe overrides and scrub child environments in packaged builds",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #367 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #367",
+          "url": "https://github.com/heathermhuang/dombot/pull/367"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-368",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Protect returning clients with shared and tenant OAuth admission limits",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #368 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #368",
+          "url": "https://github.com/heathermhuang/dombot/pull/368"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-369",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Limit fan-out across public scans and catalog DNS lookups",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #369 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #369",
+          "url": "https://github.com/heathermhuang/dombot/pull/369"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-370",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Require trusted signed desktop updates and gate unsupported installers",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #370 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #370",
+          "url": "https://github.com/heathermhuang/dombot/pull/370"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-371",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Reject renewal redirects using the Worker-supported single-hop transport",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #371 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #371",
+          "url": "https://github.com/heathermhuang/dombot/pull/371"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-372",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Prevent unintended DNS work and enforce marketplace authorization on every host",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #372 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #372",
+          "url": "https://github.com/heathermhuang/dombot/pull/372"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-373",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Retire dormant OAuth authority before switching readers or restoring snapshots",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #373 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #373",
+          "url": "https://github.com/heathermhuang/dombot/pull/373"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-341",
       "date": "2026-12-22",
       "layer": "saas",
