@@ -157,10 +157,10 @@ version, a green notification appears in the bell; dismiss it and it stays
 quiet until the next release. Nothing about you or your portfolio is sent, and
 you can turn the check off, or check by hand, in **Settings → About**.
 
-On Developer ID signed macOS builds and installed Windows copies, **Update to …**
+On installed Developer ID signed macOS builds, **Update to …**
 in Settings → About downloads the new
 version and **Restart to update** switches to it. Nothing downloads until you
-click. Ad-hoc/unsigned macOS builds, Linux packages, and copies run from somewhere
+click. Windows copies, ad-hoc macOS builds, Linux packages and copies run from somewhere
 other than an installed location get a fork download link instead. Self-hosted
 instances link to
 [how to update your setup](docs/self-hosting.md).
