@@ -1,3 +1,4 @@
+import { credentialView, credentialEdits } from './credential-view';
 import { evidenceAction } from '../../shared/renewal-evidence';
 import { manageEvidence } from '../services/renewal-evidence';
 import { toAscii } from '../../shared/domain-name';
@@ -257,6 +258,30 @@ export type CoreMethodName = Exclude<
   | 'showLogFile'
 >;
 
+// Only a gateway with an authenticated, freshly verified owner may
+// expose a saved value. Desktop and standalone APIs expose masks only.
+export const registrarCredentialsMethod = (freshOwner = false) =>
+  method<'getRegistrarCredentials'>(
+    z.tuple([s.registrarName, s.accountId, z.literal('reveal').optional()]),
+    async (name, id, action) => {
+      if (action && !freshOwner)
+        throw new Error('Fresh authentication required');
+      const values = getRegistrarCredentialValues(name, id);
+      return action
+        ? (values as Record<string, string>)
+        : credentialView(values);
+    },
+  );
+export const marketCredentialsMethod = (freshOwner = false) =>
+  method<'getMarketCredentials'>(
+    z.tuple([s.marketAccountId, z.literal('reveal').optional()]),
+    async (id, action) => {
+      if (action && !freshOwner)
+        throw new Error('Fresh authentication required');
+      const values = getMarketCredentials(id);
+      return action ? values : credentialView(values);
+    },
+  );
 export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   // ── Cache ─────────────────────────────────────────────────────────────────
   // Launch hydration reads only the store — no registrar calls — so the UI can
@@ -393,10 +418,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     testRegistrarAccount,
   ),
   getRegistrarMetadata: method(none, async () => getRegistrarMetadata()),
-  getRegistrarCredentials: method(
-    z.tuple([s.registrarName, s.accountId]),
-    async (name, accountId) => getRegistrarCredentialValues(name, accountId),
-  ),
+  getRegistrarCredentials: registrarCredentialsMethod(),
   saveRegistrarCredentials: method(
     z.tuple([
       s.registrarName,
@@ -405,7 +427,12 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
       z.boolean().optional(),
     ]),
     async (name, creds, accountId, useProxy) => {
-      await saveRegistrarCredentials(name, creds, accountId, useProxy);
+      await saveRegistrarCredentials(
+        name,
+        credentialEdits(creds, getRegistrarCredentialValues(name, accountId)),
+        accountId,
+        useProxy,
+      );
     },
   ),
   getProxySettings: method(
@@ -580,13 +607,15 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
       return marketAccountViews();
     },
   ),
-  getMarketCredentials: method(z.tuple([s.marketAccountId]), async (id) =>
-    getMarketCredentials(id),
-  ),
+  getMarketCredentials: marketCredentialsMethod(),
   saveMarketCredentials: method(
     z.tuple([s.marketAccountId, s.marketCredentials, z.boolean().optional()]),
     async (id, credentials, useProxy) => {
-      await saveMarketCredentials(id, credentials, useProxy);
+      await saveMarketCredentials(
+        id,
+        credentialEdits(credentials, getMarketCredentials(id)),
+        useProxy,
+      );
       await syncMarketAccount(id);
       return marketAccountViews();
     },

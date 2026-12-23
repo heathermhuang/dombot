@@ -236,3 +236,38 @@ describe('contract', () => {
     }
   });
 });
+
+it('keeps stored registrar material out of routine renderer replies and round-trips masked saves', async () => {
+  const { setStoredCredentials, getStoredCredentials } =
+    await import('../services/credentials');
+  const value = crypto.randomUUID();
+  await setStoredCredentials('dynadot', { apiKey: value, apiSecret: 'tiny' });
+  const masked = await invoke(
+    'getRegistrarCredentials',
+    coreMethods.getRegistrarCredentials,
+    ['dynadot'],
+  );
+  expect(JSON.stringify(masked).includes(value)).toBe(false);
+  expect(masked.apiKey.endsWith(value.slice(-4))).toBe(true);
+  expect(JSON.stringify(masked).includes('tiny')).toBe(false);
+  await invoke(
+    'saveRegistrarCredentials',
+    coreMethods.saveRegistrarCredentials,
+    ['dynadot', { ...masked, apiSecret: 'replaced' }],
+  );
+  expect(getStoredCredentials('dynadot').apiKey === value).toBe(true);
+  expect(getStoredCredentials('dynadot').apiSecret === 'replaced').toBe(true);
+  await expect(
+    invoke('getRegistrarCredentials', coreMethods.getRegistrarCredentials, [
+      'dynadot',
+      undefined,
+      'reveal',
+    ]),
+  ).rejects.toThrow();
+  await expect(
+    invoke('saveRegistrarCredentials', coreMethods.saveRegistrarCredentials, [
+      'dynadot',
+      { apiKey: masked.apiKey + 'x' },
+    ]),
+  ).rejects.toThrow();
+});

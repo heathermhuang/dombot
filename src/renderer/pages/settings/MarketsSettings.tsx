@@ -1,3 +1,4 @@
+import { SavedCredentials } from '../../components/SavedCredentials';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
@@ -270,6 +271,8 @@ function CredentialFields({
         const id = `${idPrefix}-${field.name}`;
         const props = {
           id,
+          onFocus: (e: React.FocusEvent<HTMLInputElement>) =>
+            e.currentTarget.select(),
           value: values[field.name] ?? '',
           disabled,
           autoComplete: 'off',
@@ -753,7 +756,9 @@ function MarketCard({
               values,
               useProxy,
             );
-            setOriginal(values);
+            const next = await window.api.getMarketCredentials(account.id);
+            setValues(next);
+            setOriginal(next);
           } else {
             views = await window.api.linkMarketAccount(account.id, source);
             setValues({});
@@ -955,6 +960,14 @@ function MarketCard({
             ))}
             <div>
               <MarketHelp market={market} />
+              {open && ownKey && !busy && Object.keys(original).length > 0 && (
+                <SavedCredentials
+                  key={account.id}
+                  read={() =>
+                    window.api.getMarketCredentials(account.id, 'reveal')
+                  }
+                />
+              )}
               <FieldGroup className="gap-4">
                 {market.registrar && (
                   <KeySourceField

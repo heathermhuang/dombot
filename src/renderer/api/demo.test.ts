@@ -43,7 +43,7 @@ describe('createDemoApi', () => {
       demo.seed.accounts.length,
     );
     const creds = await api.getRegistrarCredentials('porkbun');
-    expect(creds.apiKey).toMatch(/^pk1_demo_/);
+    expect(creds.apiKey).toMatch(/^••••/);
     expect((await api.getMcpInfo()).running).toBe(false);
     expect((await api.getFolders()).folders.length).toBe(5);
   });

@@ -1039,6 +1039,7 @@ export interface DombotApi {
   getRegistrarCredentials: (
     name: RegistrarName,
     accountId?: string,
+    action?: 'reveal',
   ) => Promise<CredentialValues>;
   saveRegistrarCredentials: (
     name: RegistrarName,
@@ -1201,7 +1202,10 @@ export interface DombotApi {
     accountId: string,
     enabled: boolean,
   ) => Promise<MarketAccountView[]>;
-  getMarketCredentials: (accountId: string) => Promise<Record<string, string>>;
+  getMarketCredentials: (
+    accountId: string,
+    action?: 'reveal',
+  ) => Promise<Record<string, string>>;
   /** Tests the new credentials, saves them, then syncs. */
   saveMarketCredentials: (
     accountId: string,
