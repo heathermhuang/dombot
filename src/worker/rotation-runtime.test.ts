@@ -1,3 +1,4 @@
+import { openBundle, prepareExport } from '../shared/bundle-seal.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -92,17 +93,20 @@ it('rekeys a real shared D1 through separate old/new Worker isolates without adm
       )
     ).status,
   ).toBe(200);
+  const pass = crypto.randomUUID();
   const retired = await call(
     old,
     '/auth/retire-root',
-    { password, nextRoot },
+    { password, nextRoot, protection: await prepareExport(pass) },
     oldCookie,
     root,
   );
   expect(retired.status).toBe(200);
   const final = (await retired.json()) as { drained: boolean; bundle: string };
   expect(final.drained).toBe(true);
-  expect(final.bundle).toContain('Preserved synthetic folder');
+  expect(final.bundle).not.toContain('Preserved synthetic folder');
+  const plain = await openBundle(final.bundle, pass);
+  expect(plain).toContain('Preserved synthetic folder');
   expect((await call(old, '/auth/login', { password })).status).toBe(503);
   expect(
     (await call(old, '/api/getFolders', { args: [] }, oldCookie)).status,
@@ -111,15 +115,8 @@ it('rekeys a real shared D1 through separate old/new Worker isolates without adm
   // Each request is independently generation-bound, even if routing returns
   // to an old isolate after the new login succeeded.
   expect(
-    (
-      await call(
-        old,
-        '/api/importData',
-        { args: [final.bundle] },
-        oldCookie,
-        nextRoot,
-      )
-    ).status,
+    (await call(old, '/api/importData', { args: [plain] }, oldCookie, nextRoot))
+      .status,
   ).toBe(409);
   const newLogin = await call(
     next,
@@ -139,7 +136,7 @@ it('rekeys a real shared D1 through separate old/new Worker isolates without adm
       await call(
         next,
         '/api/importData',
-        { args: [final.bundle] },
+        { args: [plain] },
         newCookie,
         nextRoot,
       )
@@ -154,4 +151,24 @@ it('rekeys a real shared D1 through separate old/new Worker isolates without adm
   );
   expect(folders.status).toBe(200);
   expect(await folders.text()).toContain('Preserved synthetic folder');
+});
+
+it('rejects plaintext web exports before building the backup', async () => {
+  const instance = await mf.getWorker('new');
+  const post = (path: string, data: unknown, cookie = '') =>
+    instance.fetch('https://selfhost.example' + path, {
+      method: 'POST',
+      headers: {
+        Referer: 'https://selfhost.example/',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '192.0.2.2',
+        Cookie: cookie,
+      },
+      body: JSON.stringify(data),
+    });
+  const login = await post('/auth/login', { password });
+  const session = login.headers.get('set-cookie')!.split(';')[0];
+  expect((await post('/api/exportData', { args: [] }, session)).status).toBe(
+    400,
+  );
 });

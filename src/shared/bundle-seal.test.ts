@@ -91,3 +91,15 @@ describe('bundle sealing', () => {
     ).rejects.toThrow(/Unsupported/);
   });
 });
+
+it('seals at the host boundary without sending the passphrase to the host', async () => {
+  const { prepareExport, sealForExport } = await import('./bundle-seal.mjs');
+  const phrase = crypto.randomUUID();
+  const protection = await prepareExport(phrase);
+  expect(JSON.stringify(protection).includes(phrase)).toBe(false);
+  const result = await sealForExport(PLAIN, protection);
+  expect(isSealedBundle(result)).toBe(true);
+  expect((await openBundle(result, phrase)) === PLAIN).toBe(true);
+  await expect(sealForExport(PLAIN, undefined)).rejects.toThrow();
+  await expect(prepareExport('')).rejects.toThrow();
+});
