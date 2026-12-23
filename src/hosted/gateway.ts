@@ -189,6 +189,12 @@ import {
   withAuthScript,
 } from './auth-views';
 import { Accounts } from './accounts';
+import { tokenHash } from './crypto';
+import {
+  managesMcpAuthority,
+  replacesMcpAuthority,
+  MCP_GENERATION_RECEIPT,
+} from '../shared/mcp-lifecycle';
 import {
   brandFontBytes,
   brandFontHeaders,
@@ -2646,6 +2652,36 @@ app.all('/w/:workspace/*', async (c) => {
       throw error;
     }
   }
+  // Invalidate before crossing into the separate tenant database. While
+  // unresolved, no signed local authority or shared grant may be used.
+  if (user && apiMethod === 'importData')
+    await pausePortfolioMailForRestore(c.env, id);
+  const rotation =
+    owner && c.req.method === 'POST' && replacesMcpAuthority(apiMethod)
+      ? crypto.randomUUID()
+      : null;
+  let generation: number | null | undefined;
+  if (rotation) {
+    generation = await c.env.CONTROL_DB.prepare(
+      'UPDATE workspaces SET mcp_generation=mcp_generation+1,mcp_rotating=? WHERE id=? AND enabled=1 AND EXISTS(SELECT 1 FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?) RETURNING mcp_generation',
+    )
+      .bind(
+        rotation,
+        id,
+        owner,
+        await tokenHash(readSessionCookie(c.req.raw)!),
+        Date.now(),
+      )
+      .first<number>('mcp_generation');
+  } else if (mcpPath(path) || managesMcpAuthority(apiMethod)) {
+    generation = await c.env.CONTROL_DB.prepare(
+      'SELECT mcp_generation FROM workspaces WHERE id=? AND enabled=1 AND mcp_rotating IS NULL',
+    )
+      .bind(id)
+      .first<number>('mcp_generation');
+  }
+  if (generation === null)
+    return c.json({ error: 'Portfolio authorization unavailable' }, 403);
   const headers = new Headers(c.req.raw.headers);
   for (const key of [...headers.keys()])
     if (
@@ -2695,13 +2731,25 @@ app.all('/w/:workspace/*', async (c) => {
                 (await recipientStatus(c.env, id, user.email)).verified,
             }
           : undefined,
+      undefined,
+      generation,
     ),
   );
-  if (user && apiMethod === 'importData')
-    await pausePortfolioMailForRestore(c.env, id);
+
   const response = await workspaceService(c.env, configured.binding).fetch(
     request,
   );
+  if (
+    rotation &&
+    response.status < 500 &&
+    response.headers.get(MCP_GENERATION_RECEIPT) === String(generation)
+  ) {
+    await c.env.CONTROL_DB.prepare(
+      'UPDATE workspaces SET mcp_generation=mcp_generation+1,mcp_rotating=NULL WHERE id=? AND mcp_rotating=?',
+    )
+      .bind(id, rotation)
+      .run();
+  }
   if (
     response.ok &&
     owner &&
@@ -2843,6 +2891,7 @@ app.all('/w/:workspace/*', async (c) => {
     }
   }
   resultHeaders.delete('set-cookie');
+  resultHeaders.delete(MCP_GENERATION_RECEIPT);
   resultHeaders.delete(DOMAIN_DELETION_RECEIPT_HEADER);
   if (owner && path === '/auth/status' && c.req.method === 'GET' && response.ok)
     resultHeaders.set(

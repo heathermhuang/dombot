@@ -6,6 +6,7 @@ import {
   isMcpTokenExpired,
   mcpTokenExpiry,
   mcpTokenKey,
+  mcpGenerationPrefix,
   MCP_TOKEN_PREFIX,
   TOKEN_TTL_SEC,
   type StoredToken,
@@ -93,8 +94,15 @@ type Record_ = StoredClient | StoredAuthCode | StoredToken | PendingApproval;
 const store = new Namespace<Record_>(MCP_NAMESPACE);
 
 const CLIENT = 'client:';
-const CODE = 'code:';
-const PENDING = 'pending:';
+// Set and reset only inside the Worker's serialized request lock. The
+// desktop and self-hosted servers retain the unprefixed storage contract.
+let prefix = '';
+export function configureMcpGeneration(generation?: number) {
+  prefix = mcpGenerationPrefix(generation);
+}
+const codeKey = () => prefix + 'code:';
+const pendingKey = () => prefix + 'pending:';
+const tokenKey = () => prefix + MCP_TOKEN_PREFIX;
 
 function entries<T extends Record_>(prefix: string): [string, T][] {
   return Object.entries(store.all())
@@ -122,17 +130,18 @@ function nowSec(): number {
 
 /** Drops expired codes, stale approvals, and registrations that never paired. */
 export function pruneStale(now = Date.now()): void {
-  for (const [code, rec] of entries<StoredAuthCode>(CODE)) {
-    if (rec.expiresAt < now) void store.delete(CODE + code);
+  for (const [code, rec] of entries<StoredAuthCode>(codeKey())) {
+    if (rec.expiresAt < now) void store.delete(codeKey() + code);
   }
-  for (const [id, p] of entries<PendingApproval>(PENDING)) {
-    if (now - p.createdAt > PENDING_TTL_MS) void store.delete(PENDING + id);
+  for (const [id, p] of entries<PendingApproval>(pendingKey())) {
+    if (now - p.createdAt > PENDING_TTL_MS)
+      void store.delete(pendingKey() + id);
   }
   const paired = new Set(
-    entries<StoredToken>(MCP_TOKEN_PREFIX).map(([, t]) => t.clientId),
+    entries<StoredToken>(tokenKey()).map(([, t]) => t.clientId),
   );
   const pendingClients = new Set(
-    entries<PendingApproval>(PENDING).map(([, p]) => p.clientId),
+    entries<PendingApproval>(pendingKey()).map(([, p]) => p.clientId),
   );
   const unpaired = entries<StoredClient>(CLIENT)
     .filter(([id]) => !paired.has(id) && !pendingClients.has(id))
@@ -207,18 +216,19 @@ export function createPendingApproval(
   params: AuthorizationParams,
 ): PendingApproval {
   pruneStale();
-  const open = entries<PendingApproval>(PENDING).sort(
+  const open = entries<PendingApproval>(pendingKey()).sort(
     (a, b) => a[1].createdAt - b[1].createdAt,
   );
   for (const [id, existing] of open) {
-    if (existing.clientId === client.client_id) void store.delete(PENDING + id);
+    if (existing.clientId === client.client_id)
+      void store.delete(pendingKey() + id);
   }
   const remaining = open.filter(([, e]) => e.clientId !== client.client_id);
   for (const [id] of remaining.slice(
     0,
     Math.max(0, remaining.length + 1 - MAX_PENDING_APPROVALS),
   )) {
-    void store.delete(PENDING + id);
+    void store.delete(pendingKey() + id);
   }
   const p: PendingApproval = {
     id: crypto.randomUUID(),
@@ -229,7 +239,7 @@ export function createPendingApproval(
     status: 'pending',
     createdAt: Date.now(),
   };
-  void store.set(PENDING + p.id, p);
+  void store.set(pendingKey() + p.id, p);
   broadcastApprovalsChanged();
   return p;
 }
@@ -237,7 +247,7 @@ export function createPendingApproval(
 /** Pending approvals awaiting a decision, for display in the app. */
 export function listPendingApprovals(): McpPendingApproval[] {
   pruneStale();
-  return entries<PendingApproval>(PENDING)
+  return entries<PendingApproval>(pendingKey())
     .map(([, p]) => p)
     .filter((p) => p.status === 'pending')
     .sort((a, b) => a.createdAt - b.createdAt)
@@ -258,7 +268,7 @@ export function getApprovalStatus(id: string): {
   status: PendingApproval['status'] | 'unknown';
   redirect?: string;
 } {
-  const p = store.get(PENDING + id) as PendingApproval | undefined;
+  const p = store.get(pendingKey() + id) as PendingApproval | undefined;
   if (!p || Date.now() - p.createdAt > PENDING_TTL_MS)
     return { status: 'unknown' };
   return { status: p.status, redirect: p.redirect };
@@ -270,7 +280,7 @@ export function getApprovalStatus(id: string): {
  * The waiting page picks the redirect up via getApprovalStatus().
  */
 export function resolvePending(id: string, approve: boolean): string | null {
-  const p = store.get(PENDING + id) as PendingApproval | undefined;
+  const p = store.get(pendingKey() + id) as PendingApproval | undefined;
   if (!p) return null;
   if (p.status !== 'pending') return p.redirect ?? null;
 
@@ -287,7 +297,7 @@ export function resolvePending(id: string, approve: boolean): string | null {
       resource: p.params.resource,
       expiresAt: Date.now() + CODE_TTL_MS,
     };
-    void store.set(CODE + code, rec);
+    void store.set(codeKey() + code, rec);
     redirect.searchParams.set('code', code);
     next.status = 'approved';
   } else {
@@ -296,7 +306,7 @@ export function resolvePending(id: string, approve: boolean): string | null {
   }
   if (p.params.state) redirect.searchParams.set('state', p.params.state);
   next.redirect = redirect.toString();
-  void store.set(PENDING + id, next);
+  void store.set(pendingKey() + id, next);
   broadcastApprovalsChanged();
   return next.redirect;
 }
@@ -327,7 +337,7 @@ export async function exchangeAuthorizationCode(
   expires_in: number;
   scope?: string;
 }> {
-  const rec = store.get(CODE + code) as StoredAuthCode | undefined;
+  const rec = store.get(codeKey() + code) as StoredAuthCode | undefined;
   if (!rec || rec.clientId !== client.client_id || rec.expiresAt < Date.now()) {
     throw new OAuthGrantError(
       'invalid_grant',
@@ -348,7 +358,7 @@ export async function exchangeAuthorizationCode(
     );
   }
   // PKCE verification yields; consume in the backing store, not stale memory.
-  const consumed = (await store.take(CODE + code)) as
+  const consumed = (await store.take(codeKey() + code)) as
     StoredAuthCode | undefined;
   if (
     !consumed ||
@@ -371,7 +381,7 @@ export async function exchangeAuthorizationCode(
     pairedAt: Date.now(),
     expiresAt: mcpTokenExpiry(),
   };
-  void store.set(await mcpTokenKey(accessToken), token);
+  void store.set(prefix + (await mcpTokenKey(accessToken)), token);
   // Also covers "the paired-client list changed" so an open settings page
   // refreshes without a reload.
   broadcastApprovalsChanged();
@@ -388,7 +398,8 @@ export async function exchangeAuthorizationCode(
 export async function verifyAccessToken(
   token: string,
 ): Promise<AuthInfo | null> {
-  const rec = store.get(await mcpTokenKey(token)) as StoredToken | undefined;
+  const rec = store.get(prefix + (await mcpTokenKey(token))) as
+    StoredToken | undefined;
   if (!rec || isMcpTokenExpired(rec.expiresAt)) return null;
   return {
     token,
@@ -405,7 +416,7 @@ export async function revokeToken(
   client: OAuthClientInformationFull,
   token: string,
 ): Promise<void> {
-  const key = await mcpTokenKey(token);
+  const key = prefix + (await mcpTokenKey(token));
   const rec = store.get(key) as StoredToken | undefined;
   if (rec && rec.clientId === client.client_id) {
     await store.delete(key);
@@ -418,7 +429,7 @@ export async function revokeToken(
 /** Distinct paired clients (by client id), most recent first. */
 export function listMcpClients(): McpClient[] {
   const byClient = new Map<string, McpClient>();
-  for (const [, t] of entries<StoredToken>(MCP_TOKEN_PREFIX)) {
+  for (const [, t] of entries<StoredToken>(tokenKey())) {
     const existing = byClient.get(t.clientId);
     if (!existing || t.pairedAt > existing.pairedAt) {
       byClient.set(t.clientId, {
@@ -433,13 +444,13 @@ export function listMcpClients(): McpClient[] {
 
 /** Whether any client is paired (an upgrade hint for the MCP default). */
 export function hasPairedClients(): boolean {
-  return entries<StoredToken>(MCP_TOKEN_PREFIX).length > 0;
+  return entries<StoredToken>(tokenKey()).length > 0;
 }
 
 /** Revokes every token issued to a client, un-pairing it. */
 export async function revokeMcpClient(clientId: string): Promise<void> {
-  for (const [hash, t] of entries<StoredToken>(MCP_TOKEN_PREFIX)) {
-    if (t.clientId === clientId) await store.delete(MCP_TOKEN_PREFIX + hash);
+  for (const [hash, t] of entries<StoredToken>(tokenKey())) {
+    if (t.clientId === clientId) await store.delete(tokenKey() + hash);
   }
   await store.delete(CLIENT + clientId);
   broadcastApprovalsChanged();

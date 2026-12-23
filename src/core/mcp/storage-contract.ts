@@ -4,6 +4,11 @@ import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 
 export const MCP_ENABLED_KEY = 'mcpEnabled';
 export const MCP_TOKEN_PREFIX = 'token:';
+// The gateway signs the current workspace generation. Authority from older
+// pairings is unreachable, including a late exchange in an older request.
+export function mcpGenerationPrefix(generation?: number) {
+  return generation === undefined ? '' : 'g' + generation + ':';
+}
 export const TOKEN_TTL_SEC = 365 * 24 * 60 * 60;
 
 /** Only an explicitly enabled setting admits MCP requests. */

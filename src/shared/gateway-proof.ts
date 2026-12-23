@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 export const MCP_DELEGATION_TOKEN = 'gateway-mcp-delegation';
 const mcpSchema = z.object({
+  generation: z.number().int().positive().safe().optional(),
   clientId: z.string().uuid(),
   scopes: z
     .array(z.enum(['portfolio:read', 'domains:write', 'domains:spend']))
@@ -35,10 +36,17 @@ export async function signGatewayRequest(
   request: Request,
   sales?: SalesAdmission,
   mcp?: McpDelegation,
+  mcpGeneration?: number,
 ): Promise<string> {
   if (secret.length < 32) throw new Error('Gateway key is not configured');
   if (mcp && (owner !== null || sales)) throw Error('Invalid MCP delegation');
+  if (
+    mcpGeneration !== undefined &&
+    (sales || mcp || !Number.isSafeInteger(mcpGeneration) || mcpGeneration < 1)
+  )
+    throw Error('Invalid MCP generation');
   return new SignJWT({
+    ...(mcpGeneration !== undefined ? { version: 4, mcpGeneration } : {}),
     owner,
     request: await fingerprint(request),
     ...(sales ? { version: 2, sales: salesAdmissionSchema.parse(sales) } : {}),
@@ -61,6 +69,7 @@ export async function verifyGatewayRequest(
   owner: string | null;
   sales?: SalesAdmission;
   mcp?: McpDelegation;
+  mcpGeneration?: number;
 } | null> {
   if (!secret || secret.length < 32 || !workspace) return null;
   const token = request.headers.get(PROOF_HEADER);
@@ -79,6 +88,22 @@ export async function verifyGatewayRequest(
     if (payload.request !== (await fingerprint(request))) return null;
     if (payload.owner !== null && typeof payload.owner !== 'string')
       return null;
+    if (payload.version === 4) {
+      const generation = payload.mcpGeneration;
+      if (
+        typeof generation !== 'number' ||
+        !Number.isSafeInteger(generation) ||
+        generation < 1 ||
+        payload.mcp !== undefined ||
+        payload.sales !== undefined
+      )
+        return null;
+      return {
+        owner: payload.owner as string | null,
+        mcpGeneration: generation,
+      };
+    }
+    if (payload.mcpGeneration !== undefined) return null;
     if (payload.version === 3) {
       const mcp = mcpSchema.safeParse(payload.mcp);
       if (
