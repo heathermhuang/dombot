@@ -52,7 +52,7 @@ registrar credentials disconnects both shared and workspace agents. Signing out
 of only the current browser preserves agents. Re-pair after any disconnection.
 Self-hosted Workers enforce the same separate read, sync and write scopes.
 
-Apply control migrations 0043 through 0047 in numerical order. Keep generation
+Apply control migrations 0043 through 0048 in numerical order. Keep generation
 and consent checks active through rollback. Older releases must stay isolated
 from user traffic until these readers and the approval gate are restored.
 

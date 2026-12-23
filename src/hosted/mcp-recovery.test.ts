@@ -8,7 +8,7 @@ import {
   vi,
 } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { Passkeys } from './passkeys';
 import { Accounts } from './accounts';
 import { opaqueToken, passwordHash, tokenHash } from './crypto';
@@ -938,4 +938,53 @@ it('refuses to mint a write grant after the workspace policy is withdrawn', asyn
   expect(
     (await db.prepare('SELECT count(*) AS n FROM mcp_grants').first())?.n,
   ).toBe(0);
+});
+
+it('blocks legacy shared write grants and code exchange even in a rollback reader', async () => {
+  const reader = await grant(0);
+  for (const scope of ['domains:write', 'domains:spend']) {
+    await db
+      .prepare(
+        "INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) VALUES(?,?,?,'owner-0',?,?,?,?,?)",
+      )
+      .bind(
+        scope,
+        await tokenHash(opaqueToken()),
+        clientId,
+        ids[0],
+        origin + '/mcp',
+        Date.now(),
+        Date.now() + 3600000,
+        scope,
+      )
+      .run();
+  }
+  await db
+    .prepare(
+      "INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,challenge,expires_at,scope) VALUES('prior',?,'https://fixture.invalid/',?,'fixture',?,'domains:write')",
+    )
+    .bind(clientId, origin + '/mcp', Date.now() + 3600000)
+    .run();
+  for (const file of readdirSync('hosted/migrations').filter((x) =>
+    x.startsWith('0048_'),
+  )) {
+    const migration = readFileSync('hosted/migrations/' + file, 'utf8')
+      .replace(/^--.*$/gm, '')
+      .replace(/\n/g, ' ');
+    await db.exec(migration);
+    await db.exec(migration);
+  }
+  expect(
+    await db
+      .prepare(
+        "SELECT count(*) n FROM mcp_grants WHERE revoked_at IS NULL AND scope <> 'portfolio:read'",
+      )
+      .first('n'),
+  ).toBe(0);
+  expect(
+    await db
+      .prepare("SELECT count(*) n FROM mcp_authorizations WHERE id='prior'")
+      .first('n'),
+  ).toBe(0);
+  expect((await mcpAdmission(reader)).status).toBe(200);
 });

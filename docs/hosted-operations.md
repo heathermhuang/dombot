@@ -222,3 +222,24 @@ verification proofs, versioned legal acceptance and durable message budgets.
 Existing invitation and operator-recovery procedures remain available. The public
 form must advertise instant account creation only while all readiness gates are
 complete; the earlier bounded request queue is the fallback.
+
+### Authorization cutover and rollback
+
+Pause OAuth issuance and authenticated traffic before switching readers. Apply
+control migrations through 0048 and tenant migrations through 0020 to every
+database, including idle tenants. Apply scanner migration 0002 to its dedicated
+database. Check that no tenant MCP key starts with `token:`, `code:` or
+`pending:`, and that no version-zero shared authorization or unrevoked
+elevated grant remains. Keep the current consent version, generation and
+renewal receipts through restores. Re-run the retirement checks on any
+pre-cutover snapshot in isolation before reconnecting it.
+
+An older reader may inspect data only in isolation with external traffic and
+provider writes blocked. It cannot enforce the new consent rules. Keep public
+traffic closed until gateway and tenant versions match, revocations have been
+reconciled, and prior credentials and approvals fail closed. Do not re-enable
+management or resume a pending renewal automatically.
+
+Self-hosted operators must also pause OAuth and apply tenant migration 0020
+before the scoped release. Existing clients must reconnect. Applying this
+migration again after self-hosted pairing invalidates those new local tokens.
