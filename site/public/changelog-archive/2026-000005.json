@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-354",
+      "date": "2026-12-23",
+      "layer": "saas",
+      "title": "Isolate staging targets and reject mismatched Worker and D1 plans before writes",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #354 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #354",
+          "url": "https://github.com/heathermhuang/dombot/pull/354"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-341",
       "date": "2026-12-22",
       "layer": "saas",
