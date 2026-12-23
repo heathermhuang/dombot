@@ -1,28 +1,13 @@
 import { app, autoUpdater } from 'electron';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import type { UpdaterState } from '../shared/ipc';
 import { RELEASE_REPOSITORY } from '../shared/releases';
 
 declare const __DOMBOT_MACOS_UPDATE_SIGNED__: boolean;
 
-// Update-on-click for the desktop app, with Electron's built-in autoUpdater
-// (Squirrel.Mac / Squirrel.Windows) fed by update.electronjs.org, which serves
-// this public repository's GitHub releases. Nothing happens in the background:
-// the release feed (src/core/services/releases.ts) is what notices a newer
-// version, and only the user's "Update" click downloads it. Once downloaded,
-// "Restart to update" swaps it in.
-//
-// The release workflow attaches what the feed needs: the macOS .zip builds
-// (named DomBot-darwin-<arch>-<version>.zip) and Squirrel's RELEASES file and
-// .nupkg for Windows. Linux packages have no updater; they keep the plain
-// download link.
-
-// DOMBOT_UPDATE_FEED_URL points a packaged build at another feed (a local
-// server returning Squirrel's JSON), to rehearse an update before a release.
-const FEED =
-  process.env.DOMBOT_UPDATE_FEED_URL ||
-  `https://update.electronjs.org/${RELEASE_REPOSITORY}/${process.platform}-${process.arch}/${app.getVersion()}`;
+// Squirrel.Mac verifies the replacement against the installed application's
+// signing requirement. Only signed releases can opt in, and the launching
+// environment cannot redirect the updater to a different publisher or feed.
+const FEED = `https://update.electronjs.org/${RELEASE_REPOSITORY}/darwin-${process.arch}/${encodeURIComponent(app.getVersion())}`;
 
 let state: Omit<UpdaterState, 'supported' | 'unsupportedReason'> = {
   status: 'idle',
@@ -44,12 +29,8 @@ function unsupportedReason(): string | null {
       ? null
       : 'Move DomBot to your Applications folder to update it in place.';
   }
-  if (process.platform === 'win32') {
-    // Squirrel.Windows installs keep Update.exe one level above the app.
-    return existsSync(join(dirname(process.execPath), '..', 'Update.exe'))
-      ? null
-      : 'This copy wasn’t installed with the DomBot installer.';
-  }
+  if (process.platform === 'win32')
+    return 'Windows updates require a manual download until publisher verification is available.';
   return 'Linux packages update through a new download.';
 }
 
@@ -114,6 +95,7 @@ export function downloadUpdate(): Promise<UpdaterState> {
 
 /** Quits and relaunches into the downloaded version. */
 export function installUpdate(): void {
-  if (state.status !== 'ready') throw new Error('No update is ready yet.');
+  if (unsupportedReason() !== null || state.status !== 'ready')
+    throw new Error('No update is ready yet.');
   autoUpdater.quitAndInstall();
 }
