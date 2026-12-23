@@ -22,6 +22,7 @@ import {
 } from './migrate';
 import {
   plaintextCredentialsAllowed,
+  secureStorageAvailable,
   safeStorageCipher,
 } from './safe-storage-cipher';
 
@@ -33,7 +34,7 @@ import {
 // namespace into memory.
 
 function buildStore(files: FsDocStore): DocStore {
-  if (!safeStorage.isEncryptionAvailable() && plaintextCredentialsAllowed()) {
+  if (!secureStorageAvailable() && plaintextCredentialsAllowed()) {
     console.warn(
       '[storage] safeStorage unavailable and DOMBOT_ALLOW_PLAINTEXT_CREDENTIALS=1 ' +
         `— registrar credentials will be written UNENCRYPTED under ${files.fileFor(CREDENTIALS_NAMESPACE)}`,
@@ -64,7 +65,7 @@ export async function initStorage(): Promise<void> {
     store,
     {
       decrypt: (blob) => {
-        if (!safeStorage.isEncryptionAvailable()) return null;
+        if (!secureStorageAvailable()) return null;
         try {
           return safeStorage.decryptString(blob);
         } catch {

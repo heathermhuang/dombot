@@ -33,6 +33,9 @@ import {
   setBulkAutoDrive,
 } from '../core/services/bulk-jobs';
 
+// Do not let a launching client override the owner's scheduled sync interval.
+if (app.isPackaged) delete process.env.DOMBOT_SYNC_INTERVAL_MINUTES;
+
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
   app.quit();

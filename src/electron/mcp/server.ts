@@ -1,3 +1,4 @@
+import { developmentSetting } from '../packaged-environment';
 import type { Server } from 'node:http';
 import { app } from 'electron';
 import { randomBytes } from 'node:crypto';
@@ -38,7 +39,7 @@ async function verifyStaticToken(
   const expiresAt = Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC;
   const resource = new URL('/mcp', request.url);
   // Dev/testing escape hatch: a static token via env.
-  const staticToken = process.env.DOMBOT_MCP_TOKEN;
+  const staticToken = developmentSetting('DOMBOT_MCP_TOKEN');
   if (staticToken && token === staticToken) {
     return {
       token,
@@ -161,7 +162,7 @@ export function createDesktopMcpApp(
       cors: false,
       verifyStaticToken: (token, request) =>
         verifyStaticToken(token, request, verifyStdio),
-      autoApprove: process.env.DOMBOT_MCP_AUTOAPPROVE === '1',
+      autoApprove: developmentSetting('DOMBOT_MCP_AUTOAPPROVE') === '1',
     }),
   );
 
