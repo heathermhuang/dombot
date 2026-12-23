@@ -1,16 +1,45 @@
+import { requiresOwnerTransaction } from '../shared/owner-transaction';
 import { toolScope } from '../shared/mcp-tool-scopes';
 import { z } from 'zod';
 
 const policySchema = z.record(
   z.string(),
-  z.object({
-    // No policy grants OAuth scope. This is an additional restriction only.
-    allowedTools: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,79}$/)).max(80),
-    accountIds: z.array(z.string().min(1).max(120)).max(100).default([]),
-  }),
+  z
+    .object({
+      // No policy grants OAuth scope. This is an additional restriction only.
+      allowedTools: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,79}$/)).max(80),
+      accountIds: z.array(z.string().min(1).max(120)).max(100).default([]),
+    })
+    .strict(),
 );
-/** Legacy connections remain unable to spend. Only persisted, freshly approved
- * shared-OAuth paid permission may enable upstream registrar purchase tools. */
+const fallback = {
+  allowedTools: [
+    'folder_list',
+    'portfolio_query',
+    'domain_history',
+    'portfolio_alerts',
+    'registrar_list',
+  ],
+  accountIds: [],
+};
+export function workspaceMcpPolicy(workspace: string, raw?: string) {
+  if (!raw) return fallback;
+  try {
+    const parsed = policySchema.safeParse(JSON.parse(raw));
+    if (parsed.success && Object.hasOwn(parsed.data, workspace))
+      return parsed.data[workspace];
+  } catch {
+    // Invalid policy never unlocks tools outside the cached read subset.
+  }
+  return fallback;
+}
+
+export function workspaceMcpTools(workspace: string, raw?: string) {
+  return workspaceMcpPolicy(workspace, raw).allowedTools.filter(
+    (name) =>
+      toolScope(name) && !requiresOwnerTransaction(name, { locked: true }),
+  );
+}
 export function mcpPolicyDenial(
   body: unknown,
   workspace: string,
@@ -29,18 +58,10 @@ export function mcpPolicyDenial(
   const scope = toolScope(name);
   if (!scope) return 'Unknown tool. Update the hosted tool policy before use.';
   if (scope === 'domains:spend' && !grantedScopes?.includes('domains:spend'))
-    return 'Paid registrar operations require explicit paid permission on a newly approved shared connection. This connection’s spending budget is zero.';
-  if (!raw) return null;
-  let input: unknown;
-  try {
-    input = JSON.parse(raw);
-  } catch {
-    return 'Agent access policy is unavailable';
-  }
-  const parsed = policySchema.safeParse(input);
-  if (!parsed.success) return 'Agent access policy is unavailable';
-  const policy = parsed.data[workspace];
-  if (!policy) return null;
+    return 'Paid registrar operations require individual owner approval. This connection’s spending budget is zero.';
+  if (grantedScopes && !grantedScopes.includes(scope))
+    return 'This tool requires a separate permission. Reconnect to review access.';
+  const policy = workspaceMcpPolicy(workspace, raw);
   if (!policy.allowedTools.includes(name))
     return 'This tool is outside this workspace’s agent access policy';
   if (
@@ -88,5 +109,7 @@ export function mcpPolicyDenial(
     )
       return 'Choose an explicitly permitted registrar account for this tool';
   }
+  if (requiresOwnerTransaction(name, rpc.params?.arguments))
+    return 'This operation requires individual owner approval in the portfolio.';
   return null;
 }

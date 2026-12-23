@@ -12,7 +12,15 @@ import { Passkeys } from './passkeys';
 import { escapeHtml as e } from '../shared/html-escape';
 import { page, workspacePage } from './views';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
-import { mcpPolicyDenial } from './mcp-policy';
+import {
+  hasCurrentConsent,
+  MCP_CONSENT_VERSION,
+} from '../shared/mcp-tool-scopes';
+import {
+  MANAGED_SCOPES as supportedScopes,
+  toolScope,
+} from '../shared/mcp-tool-scopes';
+import { mcpPolicyDenial, workspaceMcpTools } from './mcp-policy';
 import {
   MCP_DELEGATION_TOKEN,
   PROOF_HEADER,
@@ -47,11 +55,17 @@ const claimCode = (env: HostedEnv, id: string) =>
   ).padStart(6, '0');
 const claimTokenPattern = /^clm_([a-f0-9]{64})\.([a-f0-9]{64})$/;
 
-const supportedScopes = [
-  'portfolio:read',
-  'domains:write',
-  'domains:spend',
-] as const;
+function permitsSharedScopes(env: HostedEnv, workspace: string, raw: string) {
+  const tools = workspaceMcpTools(workspace, env.MCP_POLICIES);
+  return (
+    requestedScopes(raw)?.every(
+      (permission) =>
+        permission === scope ||
+        (env.SHARED_MCP_MANAGEMENT_ENABLED === 'true' &&
+          tools.some((name) => toolScope(name) === permission)),
+    ) ?? false
+  );
+}
 function requestedScopes(value?: string): string[] | null {
   const requested = (value ?? scope).trim().split(/\s+/);
   if (
@@ -102,6 +116,7 @@ const registration = z.object({
 type Metadata = z.infer<typeof registration>;
 type Client = { id: string; metadata: string; secret_hash: string | null };
 type Authorization = {
+  consent_version: number;
   scope: string;
   id: string;
   client_id: string;
@@ -120,6 +135,7 @@ type Authorization = {
 };
 type Grant = {
   mcp_generation: number;
+  consent_version: number;
   scope: string;
   id: string;
   client_id: string;
@@ -245,6 +261,9 @@ async function issueSharedToken(
   row: Authorization,
   lifetime: number,
 ) {
+  const permissions = requestedScopes(row.scope);
+  if (!permissions || !hasCurrentConsent(permissions, row.consent_version))
+    return fail(c, 'invalid_grant', 'Reconnect to review your permissions.');
   const now = Date.now();
   const token = opaqueToken(),
     id = crypto.randomUUID(),
@@ -254,7 +273,7 @@ async function issueSharedToken(
       'UPDATE mcp_authorizations SET consumed_at=?,consumption_id=? WHERE id=? AND code_hash=? AND consumed_at IS NULL AND code_expires_at>? AND expires_at>? AND EXISTS(SELECT 1 FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE u.id=mcp_authorizations.user_id AND w.enabled=1) RETURNING id',
     ).bind(now, claim, row.id, row.code_hash, now, now),
     c.env.CONTROL_DB.prepare(
-      'INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) SELECT ?,?,a.client_id,u.id,u.workspace_id,a.resource,?,?,a.scope FROM mcp_authorizations a JOIN users u ON u.id=a.user_id JOIN workspaces w ON w.id=u.workspace_id WHERE a.id=? AND a.consumption_id=? AND w.enabled=1 RETURNING id',
+      'INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope,consent_version) SELECT ?,?,a.client_id,u.id,u.workspace_id,a.resource,?,?,a.scope,a.consent_version FROM mcp_authorizations a JOIN users u ON u.id=a.user_id JOIN workspaces w ON w.id=u.workspace_id WHERE a.id=? AND a.consumption_id=? AND w.enabled=1 RETURNING id',
     ).bind(id, await tokenHash(token), now, now + lifetime, row.id, claim),
   ]);
   if (results[0].results.length !== 1 || results[1].results.length !== 1)
@@ -591,12 +610,12 @@ export function sharedMcpRoutes() {
       return fail(
         c,
         'invalid_scope',
-        'Use portfolio:read, domains:write and domains:spend; write and paid permissions require explicit approval.',
+        'Request supported portfolio permissions. Paid operations require individual owner approval.',
       );
     const id = opaqueToken(),
       now = Date.now();
     const inserted = await c.env.CONTROL_DB.prepare(
-      'INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,state,challenge,expires_at,scope) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<5000 RETURNING id',
+      'INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,state,challenge,expires_at,scope,consent_version) SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<5000 RETURNING id',
     )
       .bind(
         id,
@@ -607,6 +626,7 @@ export function sharedMcpRoutes() {
         q.code_challenge,
         now + 600_000,
         permissions.join(' '),
+        MCP_CONSENT_VERSION,
         now,
       )
       .first();
@@ -635,6 +655,16 @@ export function sharedMcpRoutes() {
         c,
         'invalid_request',
         'This connection request expired or was already used.',
+      );
+    if (
+      !permitsSharedScopes(c.env, user.workspace_id, row.scope) ||
+      !hasCurrentConsent(row.scope.split(' '), row.consent_version)
+    )
+      return consentError(
+        c,
+        'access_denied',
+        'Reconnect to review your permissions.',
+        403,
       );
     const agentClaim = row.redirect_uri === claimRedirect;
     if (agentClaim && row.state !== hintHash(c.env, user.email))
@@ -674,7 +704,7 @@ export function sharedMcpRoutes() {
     return c.html(
       workspacePage(
         'Connect your AI assistant',
-        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access: this connection can change domain settings and DNS, create or change marketplace listings and prices, send marketplace sale messages and auth codes, and approve outgoing transfers using your connected accounts.' : row.scope.split(' ').includes('domains:spend') ? 'You are granting paid registrar access as described below. Other domain-setting and marketplace changes are not included unless separately requested.' : 'This connection can read your portfolio and refresh registrar information. It cannot change domain settings, transfer domains, renew domains, or make purchases.'}</p>${row.scope.split(' ').includes('domains:spend') ? '<p class="notice"><strong>Paid registrar permission:</strong> this client can register, renew and transfer domains using your connected registrar accounts. These operations can charge your registrar account. This permission lasts for the connection and does not ask for approval again on each operation. Approve only an application you trust.</p>' : '<p>Paid registrations, renewals and transfers are not permitted by this connection.</p>'}${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:spend') ? 'paid registrar' : row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
+        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : 'Read your saved portfolio information.'}</p><p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? '<label>Code from your assistant <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>' : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
         user.workspace_id,
         'account',
       ),
@@ -701,11 +731,20 @@ export function sharedMcpRoutes() {
     if (!/^[a-f0-9]{64}$/.test(body.id ?? ''))
       return consentError(c, 'invalid_request', 'Invalid connection request.');
     const pending = await c.env.CONTROL_DB.prepare(
-      'SELECT redirect_uri,state FROM mcp_authorizations WHERE id=? AND expires_at>? AND consumed_at IS NULL',
+      'SELECT redirect_uri,state,scope,consent_version FROM mcp_authorizations WHERE id=? AND expires_at>? AND consumed_at IS NULL',
     )
       .bind(body.id, Date.now())
-      .first<Pick<Authorization, 'redirect_uri' | 'state'>>();
-    if (!pending)
+      .first<
+        Pick<
+          Authorization,
+          'redirect_uri' | 'state' | 'scope' | 'consent_version'
+        >
+      >();
+    if (
+      !pending ||
+      !permitsSharedScopes(c.env, user.workspace_id, pending.scope) ||
+      !hasCurrentConsent(pending.scope.split(' '), pending.consent_version)
+    )
       return consentError(
         c,
         'access_denied',
@@ -887,7 +926,7 @@ export function sharedMcpRoutes() {
     );
     if (!match) return unauthorized();
     const grant = await c.env.CONTROL_DB.prepare(
-      'SELECT g.id,g.client_id,g.workspace_id,g.expires_at,g.scope,w.mcp_generation FROM mcp_grants g JOIN users u ON u.id=g.user_id AND u.workspace_id=g.workspace_id JOIN workspaces w ON w.id=g.workspace_id WHERE g.token_hash=? AND g.resource=? AND g.revoked_at IS NULL AND g.expires_at>? AND w.enabled=1 AND w.mcp_rotating IS NULL',
+      'SELECT g.id,g.client_id,g.workspace_id,g.expires_at,g.scope,g.consent_version,w.mcp_generation FROM mcp_grants g JOIN users u ON u.id=g.user_id AND u.workspace_id=g.workspace_id JOIN workspaces w ON w.id=g.workspace_id WHERE g.token_hash=? AND g.resource=? AND g.revoked_at IS NULL AND g.expires_at>? AND w.enabled=1 AND w.mcp_rotating IS NULL',
     )
       .bind(await tokenHash(match[1]), audience, Date.now())
       .first<Grant>();
@@ -895,6 +934,8 @@ export function sharedMcpRoutes() {
     const grantedScopes = requestedScopes(grant.scope);
     if (
       !grantedScopes ||
+      !hasCurrentConsent(grantedScopes, grant.consent_version) ||
+      !permitsSharedScopes(c.env, grant.workspace_id, grant.scope) ||
       (root && grantedScopes.some((permission) => permission !== scope))
     )
       return unauthorized();
@@ -960,6 +1001,8 @@ export function sharedMcpRoutes() {
           scopes: grantedScopes as (typeof supportedScopes)[number][],
           expiresAt: Math.floor(grant.expires_at / 1000),
         },
+        undefined,
+        workspaceMcpTools(grant.workspace_id, c.env.MCP_POLICIES),
       ),
     );
     const response = await workspaceService(c.env, configured.binding).fetch(
