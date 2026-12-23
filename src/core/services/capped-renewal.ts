@@ -12,7 +12,17 @@ export function cappedRenewalFetch(
     const url = String(input);
     if (!send || submitted || init?.method !== 'POST')
       throw new Error('Renewal transport unavailable');
-    if (url === base + '/pricing/get') return send(input, init);
+    // workerd supports manual redirects. Inspect the single response so
+    // neither the quote nor the charge can redirect the credential payload.
+    const singleHop = async () => {
+      const response = await send(input, { ...init, redirect: 'manual' });
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel();
+        throw new Error('Unexpected renewal redirect');
+      }
+      return response;
+    };
+    if (url === base + '/pricing/get') return singleHop();
     if (
       url !== base + '/domain/renew/' + domain ||
       typeof init.body !== 'string'
@@ -27,6 +37,6 @@ export function cappedRenewalFetch(
     )
       throw new Error('Renewal exceeds the approved USD maximum');
     submitted = true;
-    return send(input, { ...init, redirect: 'error' });
+    return singleHop();
   };
 }
