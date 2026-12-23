@@ -12,7 +12,9 @@ import { serve } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const storage = vi.hoisted(() => ({ directory: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => storage.directory } }));
+vi.mock('electron', () => ({
+  app: { isPackaged: true, getPath: () => storage.directory },
+}));
 import { createDesktopMcpApp } from './server';
 import { createStdioTransport } from './stdio';
 import { createStdioFetch, createStdioVerifier } from './stdio-auth';
@@ -389,7 +391,10 @@ it('pins desktop discovery and every OAuth and MCP route to this listener, witho
       )
     ).status,
   ).toBe(403);
-  for (const headers of [{ host }, { host, origin }]) {
+  for (const headers of [{ host }, { host, origin }] as Record<
+    string,
+    string
+  >[]) {
     const local = await desktop.fetch(
       new Request(origin + metadata, { headers }),
     );
@@ -397,4 +402,22 @@ it('pins desktop discovery and every OAuth and MCP route to this listener, witho
     expect(local.headers.has('access-control-allow-origin')).toBe(false);
     expect(await local.json()).toMatchObject({ issuer: origin + '/' });
   }
+});
+
+it('ignores static-token and automatic consent overrides in packaged builds', async () => {
+  vi.stubEnv('DOMBOT_MCP_AUTOAPPROVE', '1');
+  vi.stubEnv('DOMBOT_MCP_TOKEN', 'test-override');
+  const explicit = await desktopAuthorization();
+  expect(explicit.authorized.status).toBe(200);
+  expect(listPendingApprovals()).toHaveLength(1);
+  expect(
+    (
+      await explicit.app.fetch(
+        new Request(config.url, {
+          ...init,
+          headers: { ...init.headers, authorization: 'Bearer test-override' },
+        }),
+      )
+    ).status,
+  ).toBe(401);
 });
