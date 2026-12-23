@@ -119,6 +119,7 @@ type Authorization = {
   consumption_id: string | null;
 };
 type Grant = {
+  mcp_generation: number;
   scope: string;
   id: string;
   client_id: string;
@@ -289,6 +290,14 @@ async function tenantFetch(
   return workspaceService(env, configured.binding).fetch(request);
 }
 async function mcpEnabled(env: HostedEnv, user: SessionUser, base: string) {
+  if (
+    !(await env.CONTROL_DB.prepare(
+      'SELECT id FROM workspaces WHERE id=? AND enabled=1 AND mcp_rotating IS NULL',
+    )
+      .bind(user.workspace_id)
+      .first())
+  )
+    return false;
   const result = await tenantFetch(
     env,
     user,
@@ -878,7 +887,7 @@ export function sharedMcpRoutes() {
     );
     if (!match) return unauthorized();
     const grant = await c.env.CONTROL_DB.prepare(
-      'SELECT g.id,g.client_id,g.workspace_id,g.expires_at,g.scope FROM mcp_grants g JOIN users u ON u.id=g.user_id AND u.workspace_id=g.workspace_id JOIN workspaces w ON w.id=g.workspace_id WHERE g.token_hash=? AND g.resource=? AND g.revoked_at IS NULL AND g.expires_at>? AND w.enabled=1',
+      'SELECT g.id,g.client_id,g.workspace_id,g.expires_at,g.scope,w.mcp_generation FROM mcp_grants g JOIN users u ON u.id=g.user_id AND u.workspace_id=g.workspace_id JOIN workspaces w ON w.id=g.workspace_id WHERE g.token_hash=? AND g.resource=? AND g.revoked_at IS NULL AND g.expires_at>? AND w.enabled=1 AND w.mcp_rotating IS NULL',
     )
       .bind(await tokenHash(match[1]), audience, Date.now())
       .first<Grant>();
@@ -946,6 +955,7 @@ export function sharedMcpRoutes() {
         forwarded,
         undefined,
         {
+          generation: grant.mcp_generation,
           clientId: grant.client_id,
           scopes: grantedScopes as (typeof supportedScopes)[number][],
           expiresAt: Math.floor(grant.expires_at / 1000),

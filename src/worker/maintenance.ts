@@ -74,6 +74,7 @@ const infrastructure = new Set([
   'renewal_pricing_lease',
 ]);
 const noMaintenance: readonly string[] = [
+  'mcp-generation',
   'single-renewals',
   'renewal-evidence',
   'renewal-evidence-options',

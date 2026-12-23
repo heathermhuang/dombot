@@ -372,3 +372,42 @@ it('fails closed for a legacy client reader and keeps verifiers out of protocol 
   expect(getClient(issued.client_id)).not.toHaveProperty('client_secret');
   expect(getClient(issued.client_id)).not.toHaveProperty('secretHash');
 });
+
+it('isolates managed grants and in-flight approvals by the signed generation across hydration', async () => {
+  const oauth = await import('./oauth');
+  const verifier = 'synthetic-code-verifier-with-more-than-43-characters';
+  const params = {
+    redirectUri: REDIRECT,
+    scopes: ['portfolio:read'],
+    codeChallenge: await challengeFor(verifier),
+  };
+  const client = await publicClient();
+  const issue = () =>
+    new URL(
+      resolvePending(createPendingApproval(client, params).id, true)!,
+    ).searchParams.get('code')!;
+  const exchange = (code: string) =>
+    exchangeAuthorizationCode(client, code, verifier, REDIRECT);
+  const legacy = await exchange(issue());
+  try {
+    oauth.configureMcpGeneration(1);
+    expect(await verifyAccessToken(legacy.access_token)).toBeNull();
+    const token = await exchange(issue());
+    const code = issue();
+    const pending = createPendingApproval(client, params);
+    await flushWrites();
+    await hydrateStores();
+    expect(await verifyAccessToken(token.access_token)).not.toBeNull();
+    oauth.configureMcpGeneration(2);
+    expect(await verifyAccessToken(token.access_token)).toBeNull();
+    expect(listMcpClients()).toEqual([]);
+    expect(listPendingApprovals()).toEqual([]);
+    expect(resolvePending(pending.id, true)).toBeNull();
+    await expect(exchange(code)).rejects.toThrow(/authorization code/i);
+    expect(
+      await verifyAccessToken((await exchange(issue())).access_token),
+    ).not.toBeNull();
+  } finally {
+    oauth.configureMcpGeneration(undefined);
+  }
+});

@@ -191,3 +191,24 @@ describe('bundle import protects existing sales state before any writes', () => 
     expect((await sales.get(draft.id)).availability).toBe('paused');
   });
 });
+
+it('never restores MCP clients, pending approvals, codes or bearer authority from a managed backup', async () => {
+  const bundle = JSON.parse(incoming);
+  bundle.namespaces.mcp = Object.fromEntries(
+    ['client:a', 'pending:b', 'code:c', 'token:d', 'g2:token:e'].map((k) => [
+      k,
+      { clientId: 'imported' },
+    ]),
+  );
+  await publicationBackupMethods(
+    publication,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  ).importData.handler(JSON.stringify(bundle));
+  await flushWrites();
+  await hydrateStores();
+  expect(exportNamespaces().mcp ?? {}).toEqual({});
+});

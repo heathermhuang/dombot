@@ -4,6 +4,7 @@ import type { ParkioStore } from './parkio-store';
 import { z } from 'zod';
 import type { NotificationStore } from './notification-store';
 import { coreMethods, method } from '../core/api';
+import { MCP_NAMESPACE } from '../core/storage/names';
 import { BundleError, parseBundle } from '../core/storage/bundle';
 import {
   anyDraftSchema,
@@ -27,6 +28,7 @@ export function publicationBackupMethods(
   sales?: SalesStore,
   parkio?: ParkioStore,
   notifications?: NotificationStore,
+  managed = false,
 ) {
   return {
     exportData: method<'exportData'>(z.tuple([]), async () => {
@@ -125,6 +127,8 @@ export function publicationBackupMethods(
       await store.restore(draft);
       // Restored caches are data, never a fresh registrar-control observation.
       const namespaces = { ...bundle.namespaces };
+      // A backup is never an authorization source for a hosted portfolio.
+      if (managed) namespaces[MCP_NAMESPACE] = {};
       if (sales && namespaces['registrar-domains'])
         namespaces['registrar-domains'] = Object.fromEntries(
           Object.entries(namespaces['registrar-domains']).map(

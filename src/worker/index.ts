@@ -23,7 +23,16 @@ import {
   reserveLoginAttempt,
 } from './login-rate-limit';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
-import { delegatedMcpAuth } from '../shared/gateway-proof';
+import {
+  managesMcpAuthority,
+  replacesMcpAuthority,
+  MCP_GENERATION_RECEIPT,
+} from '../shared/mcp-lifecycle';
+import { configureMcpGeneration } from '../core/mcp/oauth';
+import {
+  delegatedMcpAuth,
+  verifyGatewayRequest,
+} from '../shared/gateway-proof';
 import {
   ApiValidationError,
   deleteDomainsMethod,
@@ -53,6 +62,7 @@ import { isBulkRunning, resetBulkMemory } from '../core/services/bulk-jobs';
 import { getSettings } from '../core/services/settings';
 import { BundleError } from '../core/storage/bundle';
 import {
+  Namespace,
   configureStore,
   flushWrites,
   hydrateStores,
@@ -281,12 +291,19 @@ async function runRenewalPricing<T>(env: Env, run: () => Promise<T>) {
   }
 }
 
+// This lower bound is local to the tenant and cannot travel in backups.
+// Persist before credential writes so a delayed, previously signed request
+// cannot use the replacement credentials even after coordinator restart.
+const mcpGeneration = new Namespace<number>('mcp-generation', { local: true });
+
 /** Fresh view of the store for this request. */
 async function hydrate(env: Env, oauthOnly = false): Promise<void> {
   // OAuth emits approval revisions in meta so existing browser tabs can
   // discover a new pairing request without reloading.
   await hydrateStores(
-    oauthOnly ? new Set(['settings', 'mcp', 'meta']) : undefined,
+    oauthOnly
+      ? new Set(['settings', 'mcp', 'meta', 'mcp-generation'])
+      : undefined,
   );
   configureParkioProjection([]);
   if (!oauthOnly && (await hasParkio(env.DB))) {
@@ -385,7 +402,42 @@ const stateful: MiddlewareHandler<{ Bindings: Env; Variables: Vars }> = (
             ? c.req.path.startsWith(path.slice(0, -1))
             : path === c.req.path,
         );
+      let generation: number | undefined;
+      const method = c.req.param('method') ?? '';
+      if (
+        c.env.DOMBOT_AUTH === 'gateway' &&
+        c.req.method !== 'OPTIONS' &&
+        (oauthOnly ||
+          c.req.path === '/mcp' ||
+          managesMcpAuthority(method) ||
+          replacesMcpAuthority(method))
+      ) {
+        const proof = await verifyGatewayRequest(
+          c.env.DOMBOT_GATEWAY_SECRET ?? '',
+          c.env.DOMBOT_WORKSPACE_ID ?? '',
+          c.req.raw,
+        );
+        generation = proof?.mcp?.generation ?? proof?.mcpGeneration;
+        if (!generation) {
+          c.res = c.json({ error: 'Missing current MCP authority' }, 401);
+          return;
+        }
+      }
       await hydrate(c.env, oauthOnly);
+      if (generation !== undefined) {
+        const current = mcpGeneration.get('minimum') ?? 0;
+        if (!Number.isSafeInteger(current) || generation < current) {
+          c.res = c.json({ error: 'Expired MCP authority' }, 401);
+          return;
+        }
+        if (generation > current) {
+          await mcpGeneration.set('minimum', generation);
+          await flushWrites();
+        }
+        if (replacesMcpAuthority(method))
+          c.header(MCP_GENERATION_RECEIPT, String(generation));
+        configureMcpGeneration(generation);
+      }
       const beforeNotificationSync =
         Reflect.get(c.env, 'DOMBOT_NOTIFICATION_V1') === 'true' && !oauthOnly
           ? JSON.stringify(
@@ -438,6 +490,7 @@ const stateful: MiddlewareHandler<{ Bindings: Env; Variables: Vars }> = (
         c.res = c.json({ error: 'Could not save changes.' }, 500);
       }
     } finally {
+      configureMcpGeneration(undefined);
       requestIp = null;
     }
   });
@@ -676,6 +729,7 @@ app.post(
           (await hasSales(c.env.DB)) ? await SalesStore.from(c.env) : undefined,
           (await hasParkio(c.env.DB)) ? await parkioStore(c.env) : undefined,
           await NotificationStore.from(c.env),
+          c.env.DOMBOT_AUTH === 'gateway',
         )[name];
       }
       const method = entry;
