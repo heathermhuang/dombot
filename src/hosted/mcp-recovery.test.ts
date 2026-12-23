@@ -9,6 +9,7 @@ import {
 } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync } from 'node:fs';
+import { Passkeys } from './passkeys';
 import { Accounts } from './accounts';
 import { opaqueToken, passwordHash, tokenHash } from './crypto';
 import gateway from './gateway';
@@ -57,6 +58,7 @@ beforeAll(async () => {
     '0010_shared_mcp.sql',
     '0011_passkey_names.sql',
     '0021_shared_mcp_permissions.sql',
+    '0044_mcp_generation.sql',
   ])
     await db.exec(
       readFileSync('hosted/migrations/' + file, 'utf8')
@@ -83,12 +85,19 @@ beforeEach(async () => {
         request,
       );
       if (admission?.mcp) delegatedScopes.push(admission.mcp.scopes);
-      return Response.json({
-        result:
-          new URL(request.url).pathname === '/api/getSettings'
-            ? { mcpEnabled: true }
-            : { tools: [] },
-      });
+      return Response.json(
+        {
+          result:
+            new URL(request.url).pathname === '/api/getSettings'
+              ? { mcpEnabled: true }
+              : { tools: [] },
+        },
+        {
+          headers: {
+            'X-DomBot-Mcp-Generation': String(admission?.mcpGeneration),
+          },
+        },
+      );
     },
   } as Fetcher;
   env = {
@@ -317,6 +326,7 @@ describe('password recovery revokes shared SaaS MCP authority atomically', () =>
       .bind(await tokenHash(token))
       .first<{ revoked_at: number }>();
     expect(revoked!.revoked_at).toBeGreaterThan(0);
+    expect(await generation()).toBe(2);
   });
 
   it('rejects an exchange validated before recovery but committed afterward', async () => {
@@ -466,7 +476,7 @@ describe('password recovery revokes shared SaaS MCP authority atomically', () =>
     expect((await mcpAdmission(token)).status).toBe(401);
   });
 
-  it('preserves the documented separate policy for an ordinary password change', async () => {
+  it('revokes shared and local MCP authority on ordinary password change', async () => {
     const token = await grant();
     const code = await authorize();
     const user = (await accounts.session(sessions[0]))!;
@@ -474,10 +484,96 @@ describe('password recovery revokes shared SaaS MCP authority atomically', () =>
       true,
     );
     expect(await accounts.session(sessions[0])).toBeNull();
+    expect((await mcpAdmission(token)).status).toBe(401);
+    expect((await exchange(code)).status).toBe(400);
+    expect(await generation()).toBe(2);
+    expect(await generation(1)).toBe(1);
+  });
+
+  it('preserves pairings on ordinary logout but disconnects all agents on logout everywhere', async () => {
+    const token = await grant();
+    const code = await authorize();
+    const loggedIn = (await accounts.login('owner-0@example.test', password))!;
+    const second = (await accounts.newSession(loggedIn))!;
+    await accounts.logout(sessions[0]);
     expect((await mcpAdmission(token)).status).toBe(200);
-    expect((await exchange(code)).status).toBe(200);
+    expect(await accounts.session(second)).not.toBeNull();
+    await accounts.logoutAll(loggedIn);
+    expect(await accounts.session(second)).toBeNull();
+    expect((await mcpAdmission(token)).status).toBe(401);
+    expect((await exchange(code)).status).toBe(400);
+    expect(await generation()).toBe(2);
+  });
+
+  it('only a successful passkey removal disconnects agents, keeping the current browser', async () => {
+    const token = await grant();
+    const code = await authorize();
+    const keys = new Passkeys(env);
+    await db.exec(
+      "INSERT INTO passkeys(id,user_id,public_key,counter,transports,created_at,revision) VALUES('key','owner-0','test',0,'[]',1,'1'); UPDATE sessions SET auth_method='passkey' WHERE user_id='owner-0'",
+    );
+    const user = (await accounts.session(sessions[0]))!;
+    expect(await keys.remove(user, 'missing', sessions[0])).toBe(false);
+    expect((await mcpAdmission(token)).status).toBe(200);
+    expect(await keys.remove(user, 'key', sessions[0])).toBe(true);
+    expect(await accounts.session(sessions[0])).not.toBeNull();
+    expect((await mcpAdmission(token)).status).toBe(401);
+    expect((await exchange(code)).status).toBe(400);
+    expect(await generation()).toBe(2);
   });
 });
+
+it('retires local and shared grants before forwarding a credential replacement and requires new consent', async () => {
+  const token = await grant();
+  const code = await authorize();
+  const other = await grant(1);
+  const endpoint = '/w/' + ids[0] + '/api/saveRegistrarCredentials';
+  expect((await post(endpoint, { args: [] }, sessions[1])).status).toBe(403);
+  expect((await mcpAdmission(token)).status).toBe(200);
+  let during = 0;
+  const tenant = env.WORKSPACE_0 as Fetcher;
+  const service = vi.spyOn(tenant, 'fetch').mockImplementationOnce(async () => {
+    during = (await generation()) ?? 0;
+    return Response.json(
+      { result: null },
+      { headers: { 'X-DomBot-Mcp-Generation': String(during) } },
+    );
+  });
+  const response = await post(endpoint, { args: ['gandi', {}] }, sessions[0]);
+  service.mockRestore();
+  expect(response.status).toBe(200);
+  expect(during).toBe(2);
+  expect(await generation()).toBe(3);
+  expect((await mcpAdmission(token)).status).toBe(401);
+  expect((await exchange(code)).status).toBe(400);
+  expect((await mcpAdmission(other)).status).toBe(200);
+  expect((await mcpAdmission(await grant())).status).toBe(200);
+});
+
+it('keeps MCP unavailable after an ambiguous credential write until another replacement is acknowledged', async () => {
+  const token = await grant();
+  const endpoint = '/w/' + ids[0] + '/api/saveRegistrarCredentials';
+  const tenant = env.WORKSPACE_0 as Fetcher;
+  const service = vi
+    .spyOn(tenant, 'fetch')
+    .mockRejectedValueOnce(new Error('synthetic transport failure'));
+  expect(
+    (await post(endpoint, { args: [] }, sessions[0])).status,
+  ).toBeGreaterThanOrEqual(500);
+  service.mockRestore();
+  expect((await mcpAdmission(token)).status).toBe(401);
+  expect((await post('/w/' + ids[0] + '/register', {})).status).toBe(403);
+  expect((await post(endpoint, { args: [] }, sessions[0])).status).toBe(200);
+  expect((await post('/w/' + ids[0] + '/register', {})).status).toBe(200);
+  expect((await mcpAdmission(token)).status).toBe(401);
+});
+
+async function generation(i = 0) {
+  return db
+    .prepare('SELECT mcp_generation FROM workspaces WHERE id=?')
+    .bind(ids[i])
+    .first<number>('mcp_generation');
+}
 
 it('persists explicit management consent and never upgrades a read-only grant from request parameters', async () => {
   const ro = await grant(0);

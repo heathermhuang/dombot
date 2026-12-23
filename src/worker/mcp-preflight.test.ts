@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { signGatewayRequest, PROOF_HEADER } from '../shared/gateway-proof';
 import { mcpPreflight } from './mcp-preflight';
 import { createHash } from 'node:crypto';
 import { MemoryDocStore } from '../core/storage/doc-store';
@@ -120,4 +121,40 @@ describe('hosted MCP admission before tenant queue', () => {
     ).toBe(204);
     expect(reads).toEqual([]);
   });
+});
+
+it('requires an authenticated current generation for managed tenant tokens', async () => {
+  const id = basePath.slice(3),
+    secret = 'synthetic-test-gateway-key-'.repeat(3);
+  const managed = {
+    ...env,
+    DOMBOT_AUTH: 'gateway',
+    DOMBOT_WORKSPACE_ID: id,
+    DOMBOT_GATEWAY_SECRET: secret,
+  } as Env;
+  const check = async (generation?: number) => {
+    const req = request('Bearer ' + token);
+    req.headers.set(
+      PROOF_HEADER,
+      await signGatewayRequest(
+        secret,
+        id,
+        null,
+        req,
+        undefined,
+        undefined,
+        generation,
+      ),
+    );
+    return mcpPreflight(req, managed);
+  };
+  expect((await check())?.status).toBe(401);
+  expect((await check(1))?.status).toBe(401);
+  await encrypted.put('mcp', 'g1:' + tokenKey, {
+    expiresAt: 9999999999,
+    scopes: ['portfolio:read'],
+    resource: 'https://workspace.example' + basePath + '/mcp',
+  });
+  expect(await check(1)).toBeNull();
+  expect((await check(2))?.status).toBe(401);
 });

@@ -176,6 +176,7 @@ beforeAll(async () => {
   await control.exec(sql('hosted/migrations/0010_shared_mcp.sql'));
   await control.exec(sql('hosted/migrations/0011_passkey_names.sql'));
   await control.exec(sql('hosted/migrations/0021_shared_mcp_permissions.sql'));
+  await control.exec(sql('hosted/migrations/0044_mcp_generation.sql'));
   await control.exec(sql('hosted/migrations/0015_portfolio_addresses.sql'));
   await control.exec(sql('hosted/migrations/0016_portfolio_domains.sql'));
   for (let i = 0; i < ids.length; i++) {
@@ -1598,6 +1599,47 @@ describe('real gateway and isolated Worker instances', () => {
       expect([401, 429]).toContain(unauthorized.status);
     }
     expect((await mcp(0, tokens[0], 'tools/list')).status).toBe(200);
+    const control = await mf.getD1Database('CONTROL_DB', 'gateway');
+    await control
+      .prepare(
+        'UPDATE workspaces SET mcp_generation=mcp_generation+1 WHERE id=?',
+      )
+      .bind(ids[0])
+      .run();
+    expect((await mcp(0, tokens[0], 'tools/list')).status).toBe(401);
+    // A previously signed request arriving late must not run after the
+    // tenant has observed the new generation under its serialization lock.
+    expect((await api(0, 'listMcpClients')).status).toBe(200);
+    const stale = new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + tokens[0],
+        Accept: 'application/json, text/event-stream',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    const previous = await control
+      .prepare(
+        'SELECT mcp_generation-1 AS generation FROM workspaces WHERE id=?',
+      )
+      .bind(ids[0])
+      .first<number>('generation');
+    stale.headers.set(
+      'x-dombot-gateway-proof',
+      await signGatewayRequest(
+        keys[0],
+        ids[0],
+        null,
+        stale,
+        undefined,
+        undefined,
+        previous!,
+      ),
+    );
+    expect((await (await mf.getWorker('tenant0')).fetch(stale)).status).toBe(
+      401,
+    );
     const beforeRevoke = await approvalRevision(1);
     expect(
       (
