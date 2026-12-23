@@ -34,7 +34,7 @@ Read [OAuth protected resource metadata](${origin}/.well-known/oauth-protected-r
 
 POST JSON to \`${origin}${identityPath}\` with \`{"type":"service_auth","login_hint":"<account email>"}\`. Older clients may use \`{"type":"identity_assertion","assertion_type":"verified_email","assertion":"<account email>"}\`. Both require owner approval. The response includes a private \`claim_token\` and a \`claim\` object.
 
-Give the owner \`claim.verification_uri\` and \`claim.user_code\`. The owner signs in to the matching account, enters the code and decides whether to grant \`${portfolioReadScope}\`. Keep the claim token private.
+Give the owner only \`claim.verification_uri\`. Never request the owner’s verification code. The owner signs in to the matching account, confirms the private code on the approval page and decides whether to grant \`${portfolioReadScope}\`. Keep the claim token private.
 
 ## Claim an access token
 

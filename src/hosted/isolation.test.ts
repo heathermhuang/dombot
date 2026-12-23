@@ -1199,8 +1199,15 @@ describe('real gateway and isolated Worker instances', () => {
     const registration = (await started.json()) as {
       claim_token: string;
       post_claim_scopes: string[];
-      claim: { verification_uri: string; user_code: string };
+      claim: { verification_uri: string };
     };
+    expect(Object.hasOwn(registration.claim, 'user_code')).toBe(false);
+    const details = await send('/agent/identity/claim', {
+      claim_token: registration.claim_token,
+    });
+    expect(JSON.stringify(await details.json()).includes('user_code')).toBe(
+      false,
+    );
     expect(registration.post_claim_scopes).toEqual(['portfolio:read']);
     const poll = () =>
       send('/token', {
@@ -1225,7 +1232,7 @@ describe('real gateway and isolated Worker instances', () => {
       (
         await send(
           '/oauth/consent',
-          { ...form, user_code: registration.claim.user_code },
+          { ...form, user_code: html.match(/data-owner-code>(\d{6})</)?.[1] },
           cookies[0],
         )
       ).status,
