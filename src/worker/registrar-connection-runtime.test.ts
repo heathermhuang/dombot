@@ -2729,6 +2729,17 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
           ],
           { kind: 'autoRenew', enabled: true },
         ]);
+        if (action === 'legacy credentials') {
+          expect(started.status).toBe(500);
+          expect(
+            await store.get('registrar-credentials', 'namecom'),
+          ).toBeNull();
+          expect(
+            await raw.get('registrar-credentials', 'namecom'),
+          ).not.toBeNull();
+          expect(writes).toBe(0);
+          return;
+        }
         expect(started.status).toBe(200);
         const { result: job } = await started.json<{
           result: { id: string };
@@ -2742,7 +2753,7 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
         if (action === 'legacy job') {
           delete saved.connections;
           await store.put('bulk-jobs', 'job', saved);
-        } else if (action !== 'legacy credentials') {
+        } else {
           const changed =
             action === 'rotate'
               ? await api('two', 'saveRegistrarCredentials', [
@@ -2760,8 +2771,7 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
         const stepped = await api('two', 'stepBulk', [job.id]);
         expect(stepped.status).toBe(200);
         const { result } = await stepped.json<{ result: { job: unknown } }>();
-        const shouldSend =
-          action === 'rename' || action === 'legacy credentials';
+        const shouldSend = action === 'rename';
         expect(writes).toBe(shouldSend ? 1 : 0);
         expect(result.job).not.toHaveProperty('connections');
         expect(result.job).toMatchObject({

@@ -60,6 +60,7 @@ export class EncryptedDocStore implements DocStore {
     private readonly cipher: Cipher,
     private readonly namespaces?: ReadonlySet<string>,
     private readonly fingerprintLegacy?: (identity: string) => Promise<string>,
+    private readonly requireEnvelope?: ReadonlySet<string>,
   ) {
     // Advertise loadAll only when the inner store can do it.
     if (inner.loadAll) this.loadAll = () => this.loadAllImpl();
@@ -207,6 +208,8 @@ export class EncryptedDocStore implements DocStore {
     };
   }
 
+  private readonly quarantined = new Set<string>();
+
   private sealed(ns: string): boolean {
     return this.namespaces ? this.namespaces.has(ns) : true;
   }
@@ -217,7 +220,16 @@ export class EncryptedDocStore implements DocStore {
     key: string,
     value: unknown,
   ): Promise<unknown> {
-    if (!isEnvelope(value)) return value;
+    if (!isEnvelope(value)) {
+      if (value !== null && this.requireEnvelope?.has(ns)) {
+        if (!this.quarantined.has(ns)) {
+          console.warn('[storage] unsealed credentials quarantined', ns);
+          this.quarantined.add(ns);
+        }
+        return undefined;
+      }
+      return value;
+    }
     try {
       return JSON.parse(await this.cipher.open(value.ct)) as unknown;
     } catch {
