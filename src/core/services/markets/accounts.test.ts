@@ -375,3 +375,28 @@ it('rejects a new standalone account when its proxy is removed during validation
     await Promise.allSettled([connect]);
   }
 });
+
+it('returns only field masks for saved market credentials without fresh authorization', async () => {
+  const { coreMethods, invoke } = await import('../../api');
+  const key = crypto.randomUUID();
+  await connectMarketAccount(
+    'spaceship',
+    { apiKey: key, apiSecret: key },
+    undefined,
+    'mkt',
+  );
+  const view = await invoke(
+    'getMarketCredentials',
+    coreMethods.getMarketCredentials,
+    ['mkt'],
+  );
+  expect(
+    view.apiKey.startsWith('••••') && !JSON.stringify(view).includes(key),
+  ).toBe(true);
+  await expect(
+    invoke('getMarketCredentials', coreMethods.getMarketCredentials, [
+      'mkt',
+      'reveal',
+    ]),
+  ).rejects.toThrow(/authentication/);
+});
