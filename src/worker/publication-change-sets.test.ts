@@ -53,6 +53,7 @@ beforeAll(async () => {
   for (const file of [
     '0001_docs.sql',
     '0002_publication.sql',
+    '0003_session_revocations.sql',
     '0004_sales.sql',
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
@@ -915,13 +916,17 @@ it('retains authenticated same-origin withdrawal when both new write flags are o
   const { revision } = await site();
   const env = {
     DB: db,
-    DOMBOT_AUTH: 'external',
+    DOMBOT_AUTH: 'password',
+    DOMBOT_PASSWORD: crypto.randomUUID(),
     DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
     DOMBOT_SALES_ORIGIN: 'https://public.example/w/fixture',
     DOMBOT_OWNER_SITE_V3: '',
     DOMBOT_COMPOSITE_PUBLISH: '',
   } as Env;
   const authConfig = await buildAuthConfig(env, root);
+  const { createSession, SESSION_COOKIE } = await import('./auth');
+  const cookie =
+    SESSION_COOKIE + '=' + (await createSession(authConfig.sessionKey!));
   const app = new Hono<{
     Bindings: Env;
     Variables: { auth: import('./auth').AuthConfig };
@@ -948,7 +953,11 @@ it('retains authenticated same-origin withdrawal when both new write flags are o
       'https://worker.example/publishing' + path,
       {
         method: 'POST',
-        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        headers: {
+          Cookie: cookie,
+          Origin: origin,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(body),
       },
       env,
@@ -1215,11 +1224,15 @@ it('serves owner preview reads with writes disabled without entering private hyd
   let privateEntries = 0;
   const env = {
     DB: db,
-    DOMBOT_AUTH: 'external',
+    DOMBOT_AUTH: 'password',
+    DOMBOT_PASSWORD: crypto.randomUUID(),
     DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
     DOMBOT_SALES_ORIGIN: 'https://public.example/w/fixture',
   } as Env;
   const authConfig = await buildAuthConfig(env, root);
+  const { createSession, SESSION_COOKIE } = await import('./auth');
+  const cookie =
+    SESSION_COOKIE + '=' + (await createSession(authConfig.sessionKey!));
   const app = new Hono<{
     Bindings: Env;
     Variables: { auth: import('./auth').AuthConfig };
@@ -1240,7 +1253,11 @@ it('serves owner preview reads with writes disabled without entering private hyd
       'https://worker.example/publishing/site/preview-links',
       {
         method: 'POST',
-        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        headers: {
+          Cookie: cookie,
+          Origin: origin,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(body),
       },
       env,

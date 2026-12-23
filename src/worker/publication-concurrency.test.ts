@@ -4,6 +4,10 @@ import { EncryptedDocStore } from '../core/storage/encrypted';
 import { tenantDataCipher } from './keys';
 import { emptyDraft } from '../shared/publication';
 
+vi.mock('./auth', async (original) => ({
+  ...(await original<typeof import('./auth')>()),
+  isAuthenticated: async () => true,
+}));
 vi.mock('./root-retirement', () => ({
   withRootLease: (_env: unknown, work: () => Promise<Response>) => work(),
 }));
@@ -47,7 +51,8 @@ it('serves the real Worker publication path while its provider lock is held afte
   const { default: worker } = await import('./index');
   const { withRequestLock } = await import('./lock');
   const env = {
-    DOMBOT_AUTH: 'external',
+    DOMBOT_AUTH: 'password',
+    DOMBOT_PASSWORD: crypto.randomUUID(),
     DOMBOT_SECRET: btoa('synthetic-test-root-key-32-bytes!!'),
   } as Env;
   const warm = await worker.fetch(
