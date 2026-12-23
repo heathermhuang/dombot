@@ -190,8 +190,9 @@ beforeAll(async () => {
   await control.exec(sql('hosted/migrations/0021_shared_mcp_permissions.sql'));
   await control.exec(sql('hosted/migrations/0043_mcp_consent.sql'));
   await control.exec(sql('hosted/migrations/0044_mcp_generation.sql'));
-  await control.exec(sql('hosted/migrations/0045_mcp_sync.sql'));
   await control.exec(sql('hosted/migrations/0046_owner_transactions.sql'));
+  await control.exec(sql('hosted/migrations/0045_mcp_sync.sql'));
+  await control.exec(sql('hosted/migrations/0047_mcp_capacity.sql'));
   await control.exec(sql('hosted/migrations/0015_portfolio_addresses.sql'));
   await control.exec(sql('hosted/migrations/0016_portfolio_domains.sql'));
   for (let i = 0; i < ids.length; i++) {
@@ -1946,4 +1947,33 @@ describe('real gateway and isolated Worker instances', () => {
     ).toBe(200);
     expect((await api(1, 'getFolders')).status).toBe(401);
   });
+});
+
+it('bounds anonymous workspace requests across networks before forwarding', async () => {
+  const db = await mf.getD1Database('CONTROL_DB', 'gateway');
+  for (const path of ['/register', '/authorize']) {
+    const key = await tokenHash('workspace-oauth:' + ids[0] + ':' + path);
+    const bucket = key + ':' + Math.floor(Date.now() / 600000);
+    await db
+      .prepare(
+        'INSERT OR REPLACE INTO rate_limits(key,count,expires_at) VALUES(?,1000,?)',
+      )
+      .bind(bucket, Date.now() + 600000)
+      .run();
+    try {
+      expect(
+        (
+          await request(
+            '/w/' + ids[0] + path,
+            path === '/register' ? 'POST' : 'GET',
+          )
+        ).status,
+      ).toBe(429);
+    } finally {
+      await db
+        .prepare('DELETE FROM rate_limits WHERE key=?')
+        .bind(bucket)
+        .run();
+    }
+  }
 });

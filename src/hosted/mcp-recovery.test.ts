@@ -61,6 +61,7 @@ beforeAll(async () => {
     '0043_mcp_consent.sql',
     '0044_mcp_generation.sql',
     '0045_mcp_sync.sql',
+    '0047_mcp_capacity.sql',
   ])
     await db.exec(
       readFileSync('hosted/migrations/' + file, 'utf8')
@@ -181,7 +182,11 @@ function post(path: string, body: unknown, session?: string, database = db) {
     { ...env, CONTROL_DB: database },
   );
 }
-async function beginConsent(permissions?: string) {
+async function beginConsent(
+  permissions?: string,
+  session?: string,
+  source?: string,
+) {
   const challenge = Buffer.from(
     await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
   ).toString('base64url');
@@ -198,6 +203,12 @@ async function beginConsent(permissions?: string) {
           resource: origin + '/mcp',
           ...(permissions ? { scope: permissions } : {}),
         }),
+      {
+        headers: {
+          ...(session ? { Cookie: '__Host-dd_session=' + session } : {}),
+          ...(source ? { 'cf-connecting-ip': source } : {}),
+        },
+      },
     ),
     env,
   );
@@ -715,25 +726,37 @@ it('supports upstream bulk-sized RPC bodies while keeping OAuth registration bou
   expect(registration.status).toBe(413);
 });
 
-it('rejects a legacy elevated token even after management is explicitly enabled', async () => {
-  const read = await grant(0);
-  const token = opaqueToken();
-  await db
-    .prepare(
-      "INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) VALUES('legacy',?,?,'owner-0',?,?,?,?, 'portfolio:read domains:write')",
-    )
-    .bind(
-      await tokenHash(token),
-      clientId,
-      ids[0],
-      origin + '/mcp',
-      Date.now(),
-      Date.now() + 3600000,
-    )
-    .run();
-  expect((await mcpAdmission(read)).status).toBe(200);
-  expect((await mcpAdmission(token)).status).toBe(401);
-});
+it.each([
+  'domains:write',
+  'domains:spend',
+  'portfolio:read domains:write',
+  'portfolio:read domains:spend',
+  'domains:write domains:spend',
+  'portfolio:read domains:write domains:spend',
+  'portfolio:sync',
+])(
+  'rejects a legacy elevated %s token even after management is explicitly enabled',
+  async (legacyScope) => {
+    const read = await grant(0);
+    const token = opaqueToken();
+    await db
+      .prepare(
+        "INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) VALUES('legacy',?,?,'owner-0',?,?,?,?,?)",
+      )
+      .bind(
+        await tokenHash(token),
+        clientId,
+        ids[0],
+        origin + '/mcp',
+        Date.now(),
+        Date.now() + 3600000,
+        legacyScope,
+      )
+      .run();
+    expect((await mcpAdmission(read)).status).toBe(200);
+    expect((await mcpAdmission(token)).status).toBe(401);
+  },
+);
 
 it.each([
   ['portfolio:read', 30],
@@ -794,4 +817,125 @@ it('requires separate consent for provider refresh and delegates only granted sc
   expect((await call(result.access_token)).status).toBe(200);
   expect(delegatedScopes.at(-1)).toEqual(['portfolio:read', 'portfolio:sync']);
   expect((await call(read)).status).toBe(403);
+});
+
+describe('shared OAuth capacity across sources', () => {
+  async function registration(path: string, source: string) {
+    return gateway.fetch(
+      new Request(origin + path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': source,
+        },
+        body: JSON.stringify(
+          path === '/register'
+            ? { redirect_uris: ['https://fixture.example/callback'] }
+            : {
+                type: 'service_auth',
+                login_hint: 'controlled-user@example.test',
+              },
+        ),
+      }),
+      env,
+    );
+  }
+  async function seedClients(count: number, age = 0) {
+    await db
+      .prepare(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO mcp_clients(id,metadata,created_at) SELECT 'client-'||i,'{}',? FROM n",
+      )
+      .bind(count, Date.now() - age)
+      .run();
+  }
+  it('atomically shares the last registration slot across agent and ordinary clients', async () => {
+    await seedClients(998);
+    const replies = await Promise.all([
+      registration('/agent/identity', '192.0.2.1'),
+      registration('/register', '192.0.2.2'),
+    ]);
+    expect(replies.filter((r) => r.ok)).toHaveLength(1);
+    expect(replies.filter((r) => r.status === 429)).toHaveLength(1);
+    expect((await registration('/agent/identity', '192.0.2.3')).status).toBe(
+      429,
+    );
+    expect(
+      (await db.prepare('SELECT count(*) AS n FROM mcp_clients').first())?.n,
+    ).toBe(1000);
+  });
+  it('does not let an agent exceed total client capacity or leak an orphan', async () => {
+    await seedClients(9999, 1200000);
+    expect((await registration('/agent/identity', '192.0.2.4')).status).toBe(
+      429,
+    );
+    expect(
+      (await db.prepare('SELECT count(*) AS n FROM mcp_authorizations').first())
+        ?.n,
+    ).toBe(0);
+  });
+  it('reserves authorization capacity for the returning owner even when public IDs are known', async () => {
+    const token = await grant();
+    await db
+      .prepare(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3999) INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,challenge,expires_at) SELECT 'a-'||i,?,'https://test.example','https://test.example/mcp','test',? FROM n",
+      )
+      .bind(clientId, Date.now() + 120000)
+      .run();
+    expect((await beginConsent(undefined, undefined, '192.0.2.5')).status).toBe(
+      429,
+    );
+    expect(
+      (await beginConsent(undefined, sessions[1], '192.0.2.6')).status,
+    ).toBe(429);
+    expect((await registration('/agent/identity', '192.0.2.7')).status).toBe(
+      429,
+    );
+    expect(
+      (await beginConsent(undefined, sessions[0], '192.0.2.8')).status,
+    ).toBe(303);
+    expect((await mcpAdmission(token)).status).toBe(200);
+  });
+  it('caps outstanding anonymous requests for one client independent of IP', async () => {
+    for (let i = 1; i <= 20; i++)
+      expect(
+        (await beginConsent(undefined, undefined, '192.0.2.' + i)).status,
+      ).toBe(303);
+    expect(
+      (await beginConsent(undefined, undefined, '192.0.2.21')).status,
+    ).toBe(429);
+  });
+});
+
+it('rejects elevated consent forms and codes created before the new policy', async () => {
+  const form = await consent(0, 'domains:write');
+  await db
+    .prepare('UPDATE mcp_authorizations SET consent_version=0 WHERE id=?')
+    .bind(form.id)
+    .run();
+  expect((await post('/oauth/consent', form, sessions[0])).status).toBe(403);
+  const current = await consent(0, 'domains:write');
+  const approved = await post('/oauth/consent', current, sessions[0]);
+  const code = new URL(approved.headers.get('location')!).searchParams.get(
+    'code',
+  )!;
+  await db
+    .prepare('UPDATE mcp_authorizations SET consent_version=0 WHERE id=?')
+    .bind(current.id)
+    .run();
+  expect((await exchange(code)).status).toBe(400);
+  expect(
+    (await db.prepare('SELECT count(*) AS n FROM mcp_grants').first())?.n,
+  ).toBe(0);
+});
+it('refuses to mint a write grant after the workspace policy is withdrawn', async () => {
+  const current = await consent(0, 'domains:write');
+  const approved = await post('/oauth/consent', current, sessions[0]);
+  const code = new URL(approved.headers.get('location')!).searchParams.get(
+    'code',
+  )!;
+  delete env.MCP_POLICIES;
+  expect((await exchange(code)).status).toBe(400);
+  expect(
+    (await db.prepare('SELECT count(*) AS n FROM mcp_grants').first())?.n,
+  ).toBe(0);
 });
