@@ -1,3 +1,4 @@
+import { availableBudget } from './test-fixtures/scan-budget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readSaleSignal, saleSignalDomain } from './sale-signal';
 import worker from './worker';
@@ -5,7 +6,10 @@ import worker from './worker';
 const origin = 'https://scan.domains.domains';
 const domain = 'test.example.com';
 const name = '_for-sale.' + domain;
-const env = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
+const env = {
+  MARKET_BROWSER_DB: availableBudget,
+  SCAN_LIMIT: { limit: async () => ({ success: true }) },
+};
 
 const result = (records: string[], extras = {}) =>
   Response.json({

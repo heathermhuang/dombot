@@ -1,3 +1,4 @@
+import { availableBudget } from './test-fixtures/scan-budget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import scanner from './worker';
 import { readSaleVisibility, saleVisibility } from './sale-visibility';
@@ -11,7 +12,10 @@ const records = [
   'https://www.atom.com/name/portfolio.example',
   'https://afternic.com.other.example/listing',
 ];
-const scannerEnv = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
+const scannerEnv = {
+  MARKET_BROWSER_DB: availableBudget,
+  SCAN_LIMIT: { limit: async () => ({ success: true }) },
+};
 
 function fixture(lookupFails = false, listed = false) {
   return vi.fn<typeof fetch>(async (input) => {

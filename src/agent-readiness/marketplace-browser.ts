@@ -158,6 +158,7 @@ function priceFromPage(
 export function marketplaceBrowser(
   browser: MarketplaceBrowserBinding | undefined,
   database: MarketplaceBudgetDatabase | undefined,
+  reserveBrowser?: (host: string) => Promise<boolean>,
 ): MarketplaceBrowser | undefined {
   if (!browser || !database) return undefined;
   return async (marketplace, domain) => {
@@ -176,6 +177,10 @@ export function marketplaceBrowser(
           price: { currency: cached.currency, amount: cached.amount },
           checkedAt: new Date(cached.checked_at).toISOString(),
         };
+      const { page, origins, heading, price, action } = providers[marketplace];
+      const url = page(domain);
+      if (reserveBrowser && !(await reserveBrowser(new URL(url).hostname)))
+        return null;
       // A shared atomic reservation caps usage across Worker locations,
       // including checks that time out or return an inaccessible page.
       const slot = await database
@@ -186,8 +191,6 @@ export function marketplaceBrowser(
         .first();
       if (!slot) return null;
 
-      const { page, origins, heading, price, action } = providers[marketplace];
-      const url = page(domain);
       const response = await browser.quickAction('scrape', {
         url,
         allowRequestPattern: origins,

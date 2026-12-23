@@ -32,6 +32,28 @@ An optional TXT record at `_mcp.<domain>` advertises the public MCP catalog. The
 
 The offer and broker-brief routes use the existing buyer challenge, email confirmation and Sales Inbox. On confirmation, the buyer opens the same private conversation the seller sees in the Sales Inbox. The link lasts seven days, survives listing withdrawal and seller replies, and can be revoked or renewed through the existing recovery flow. Retrying the confirmation returns the same active link. Older consumed confirmation emails retain their prior behavior. A broker brief includes the buyer’s budget and goes to the seller for review. A buy-now provider handoff opens the reviewed listing so a human can continue to the selected provider. Domains.Domains does not create a checkout session or collect payment through the catalog.
 
+## Public scan limits
+
+The public scanner keeps its four requests per IP per minute limit. All scanner
+locations also reserve capacity in the existing `MARKET_BROWSER_DB` database.
+In each UTC minute the service allows 600 units in total, six submitted names
+per registrable domain, and 120 outbound probes per registrable domain.
+Subdomains share a budget. Private public-suffix entries keep independent
+tenants separate. Each submitted name and each outbound attempt costs one
+unit, including every DNS query, redirect hop, linked page, hosted listing,
+marketplace request and browser action. DNS queries count against the name
+being resolved. Browser actions retain the provider allowlist and separate
+36-attempt daily cap. The browser provider manages its own subresources.
+The catalog's separate `domain_sale_signal` tool queries DNS once per request.
+Its control database limits this tool to 600 attempts in ten minutes and
+12 per registrable domain in that interval.
+
+A scan returns HTTP 429 when capacity is exhausted and HTTP 503 when the shared
+counter is unavailable. A rejected scan never reports missing website features
+based on a withheld probe. Static pages and local sitemap downloads still work.
+The scanner stores target hashes and counters only. The first reservation in a
+new minute retires counters older than the preceding minute.
+
 ## Seller DNS setup
 
 Domains → Public page actions, the listing editor, and the single-listing
@@ -52,7 +74,7 @@ retry a potentially outstanding change.
 ## Qualification and rollout
 
 1. Apply control migration `0027_agent_catalog.sql` using the normal hosted migration process. Deploy the compatible hosted tenant wrapper to managed tenants and the future template. Use the Summit engine pin, which adds the new confirmation grant and can read existing tokens. The change uses the existing tenant schema and backup shape. Previous readers can open the issued thread grant while it is active. They resume their original reply-link rotation if rolled back.
-2. Deploy the scanner from `hosted/wrangler.agent-readiness.jsonc`. Confirm the custom hostname, a submitted portfolio scan and the fix CTA. The scanner Worker only receives the rate-limit binding. Keep outbound fetch on the public Internet path.
+2. Apply `hosted/marketplace-verification-migrations/0002_scan_budget.sql` to the existing scanner database before deploying `hosted/wrangler.agent-readiness.jsonc`. Verify the actual D1 binding at deploy time. The checked-in database ID is a placeholder. Retain the additive table and triggers through rollback. Keep outbound fetch on the public Internet path and verify the custom hostname, a submitted portfolio scan and the fix CTA.
 3. In staging, turn on `AGENT_CATALOG_ENABLED` for the gateway. Turn it on for the managed lander edge where custom sale hostnames are supported, with its existing gateway service binding. Allow the bounded scheduled index to cover the intended published portfolio.
 4. With a reviewed fixture, exercise anonymous search, price and MCP reads, discovery through the public and managed lander, re-published price, withdrawal, expired terms, buyer verification, and seller dashboard readback. Use an owner-authorized domain for a live DNS check. Capture the original deployment versions and live bindings before staging changes. Qualify real verification delivery to a controlled buyer inbox and exact-once seller notification. Capture the fresh Claude and ChatGPT tool transcripts with the buyer links redacted. Verify tenant and capability configuration before production activation. If rollout must be stopped, disable the catalog gate first and restore the previous Worker versions with their captured bindings. Leave the additive control migration in place and retain the Summit tenant engine where preservation of the initial link across replies is required.
 
@@ -73,7 +95,6 @@ The pilot can run independently of checkout. Before enabling a real partner, tes
 Install `playwright-core` in a temporary tool directory and set `DOMBOT_UI_QA_TOOLS` to its absolute path. Use `DOMBOT_UI_QA_CHROME` if Chrome is installed outside the default macOS path. Run `npx vitest run src/hosted/public-domain-routes.test.ts` for Chrome desktop and mobile against disposable Miniflare data and captured verification mail.
 
 To run against isolated Summit staging, invoke `node scripts/referral-browser-qualification.mjs PRIVATE_FIXTURE_DRIVER EVIDENCE_JSON`. The private driver allocates one `referral-qa-<8 hex>.example` fixture, signs in the controlled seller, finds the verification email in the controlled buyer inbox, and checks the listing-wide case and referral counts. It must republish the planned price, withdraw through the scoped fixture, and independently confirm cleanup in `finally`, including if preparation fails. Set `DOMBOT_UI_QA_HEADFUL=1` to open the staging security check in a visible Chrome window. The driver and output stay private. Browser, feed, consent, replay and conversation checks are shared with the local run.
-
 
 ## Portfolio readiness rollout
 

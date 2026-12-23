@@ -1,3 +1,4 @@
+import { availableBudget } from './test-fixtures/scan-budget';
 import { describe, expect, it, vi } from 'vitest';
 import {
   listingPageProbe,
@@ -253,7 +254,7 @@ describe('public portfolio scanner', () => {
           method: 'POST',
           body: JSON.stringify({ domains: [website, 'second.example.com'] }),
         }),
-        { SCAN_LIMIT: limiter },
+        { MARKET_BROWSER_DB: availableBudget, SCAN_LIMIT: limiter },
       );
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
@@ -269,7 +270,7 @@ describe('public portfolio scanner', () => {
           headers: { Origin: origin },
           body: new URLSearchParams({ domains: website }),
         }),
-        { SCAN_LIMIT: limiter },
+        { MARKET_BROWSER_DB: availableBudget, SCAN_LIMIT: limiter },
       );
       const body = await html.text();
       expect(body).toContain('What buyers see');
