@@ -78,8 +78,16 @@ export async function startMcpServer(): Promise<McpInfo> {
 
   await new Promise<void>((resolve, reject) => {
     // Loopback only — never expose registrar control beyond this machine.
-    const server = serve({ fetch: hono.fetch, port, hostname: host }, () =>
-      resolve(),
+    const server = serve(
+      {
+        fetch: (request) =>
+          request.headers.has('host')
+            ? hono.fetch(request)
+            : new Response('Missing host', { status: 403 }),
+        port,
+        hostname: host,
+      },
+      () => resolve(),
     ) as Server;
     server.once('error', reject);
     httpServer = server;
@@ -111,6 +119,31 @@ export function createDesktopMcpApp(
   const verifyStdio = createStdioVerifier(config);
 
   const hono = new Hono();
+  const listener = new URL(config.url);
+  hono.use('*', async (c, next) => {
+    const { origin } = new URL(c.req.url);
+    const host = c.req.header('host'),
+      source = c.req.header('origin'),
+      site = c.req.header('sec-fetch-site');
+    // Native clients omit Origin. OAuth may start with a top-level browser
+    // navigation, but never authorize an embedded cross-site fetch.
+    const navigation =
+      c.req.method === 'GET' &&
+      c.req.path === '/authorize' &&
+      c.req.header('sec-fetch-mode') === 'navigate' &&
+      c.req.header('sec-fetch-dest') === 'document';
+    if (
+      origin !== listener.origin ||
+      (host !== undefined && host !== listener.host) ||
+      (source !== undefined && source !== origin) ||
+      (site !== undefined &&
+        site !== 'same-origin' &&
+        site !== 'none' &&
+        !navigation)
+    )
+      return c.json({ error: 'Local MCP origin required' }, 403);
+    await next();
+  });
   hono.use('/mcp', async (c, next) => {
     await next();
     const proof = (c.req.header('authorization') ?? '').replace(
@@ -125,6 +158,7 @@ export function createDesktopMcpApp(
     createMcpRoutes({
       version,
       enforceScopes: true,
+      cors: false,
       verifyStaticToken: (token, request) =>
         verifyStaticToken(token, request, verifyStdio),
       autoApprove: process.env.DOMBOT_MCP_AUTOAPPROVE === '1',

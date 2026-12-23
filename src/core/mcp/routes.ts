@@ -53,6 +53,8 @@ export interface McpRouteOptions {
   ) => AuthInfo | null | Promise<AuthInfo | null>;
   /** Dev/testing: skip the human step and redirect straight back. */
   autoApprove?: boolean;
+  /** Desktop listeners never grant cross-origin browser access. */
+  cors?: false;
 }
 
 const MCP_PATH = '/mcp';
@@ -88,11 +90,19 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
   // root, and nothing else on that origin should pick up CORS headers or the
   // disabled-404.
   const gate = [
-    cors({
-      origin: '*',
-      exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
-      allowHeaders: ['Authorization', 'Content-Type', 'Mcp-Protocol-Version'],
-    }),
+    ...(options.cors === false
+      ? []
+      : [
+          cors({
+            origin: '*',
+            exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
+            allowHeaders: [
+              'Authorization',
+              'Content-Type',
+              'Mcp-Protocol-Version',
+            ],
+          }),
+        ]),
     // The whole surface goes away when the setting is off (Settings → MCP).
     async (c: Context, next: () => Promise<void>) => {
       if (!getSettings().mcpEnabled) {
