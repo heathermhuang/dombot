@@ -42,3 +42,25 @@ it.each([
       expect(posted).toHaveBeenCalledWith(Math.round(Number(renewal) * 100));
   },
 );
+
+it.each(['pricing/get', 'domain/renew/fixture.com'])(
+  'stops a redirect from %s without following it',
+  async (path) => {
+    const send = vi.fn<typeof fetch>(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { Location: 'https://elsewhere.invalid/' },
+        }),
+    );
+    const guarded = cappedRenewalFetch(send, 'fixture.com', 1500);
+    await expect(
+      guarded('https://api.porkbun.com/api/json/v3/' + path, {
+        method: 'POST',
+        body: JSON.stringify({ cost: 1499 }),
+      }),
+    ).rejects.toThrow(/redirect/i);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]?.redirect).toBe('manual');
+  },
+);
