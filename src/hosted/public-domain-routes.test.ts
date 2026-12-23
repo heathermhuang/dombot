@@ -1875,6 +1875,14 @@ describe('public agent catalog', () => {
         ],
       });
       expect(dnsFetch).toHaveBeenCalledTimes(1);
+      for (let i = 1; i <= 12; i++) {
+        const check = await send('tools/call', {
+          name: 'domain_sale_signal',
+          arguments: { domain: i + '.example.com' },
+        });
+        if (i === 12) expect((await check.json()).result.isError).toBe(true);
+      }
+      expect(dnsFetch).toHaveBeenCalledTimes(12);
       expect(
         (await fetchGateway('/api/agent/listings/' + external)).status,
       ).toBe(404);

@@ -1,3 +1,4 @@
+import { availableBudget } from './test-fixtures/scan-budget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyMarketplaceListings } from './marketplace-listings';
 import scanner from './worker';
@@ -90,7 +91,10 @@ describe('active marketplace listings', () => {
     vi.stubGlobal('fetch', send);
     const response = await scanner.fetch(
       new Request('https://scan.domains.domains/?domain=' + domain),
-      { SCAN_LIMIT: { limit: async () => ({ success: true }) } },
+      {
+        MARKET_BROWSER_DB: availableBudget,
+        SCAN_LIMIT: { limit: async () => ({ success: true }) },
+      },
     );
     const html = await response.text();
     expect(html).toContain('3 active listings verified');
@@ -127,7 +131,10 @@ describe('active marketplace listings', () => {
     vi.stubGlobal('fetch', endpoints({ nameserversOnly: true }));
     const response = await scanner.fetch(
       new Request('https://scan.domains.domains/?domain=' + domain),
-      { SCAN_LIMIT: { limit: async () => ({ success: true }) } },
+      {
+        MARKET_BROWSER_DB: availableBudget,
+        SCAN_LIMIT: { limit: async () => ({ success: true }) },
+      },
     );
     const html = await response.text();
     expect(html).toContain('2 active listings verified');

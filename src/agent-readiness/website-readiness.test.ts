@@ -1,3 +1,4 @@
+import { availableBudget } from './test-fixtures/scan-budget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codingAgentPrompt, readinessPage } from './readiness-page';
 import { checkWebsiteReadiness } from './website-readiness';
@@ -264,6 +265,7 @@ describe('public website readiness', () => {
     const http = await scanner.fetch(
       new Request(scanOrigin + '/?domain=' + domain),
       {
+        MARKET_BROWSER_DB: availableBudget,
         SCAN_LIMIT: { limit: async () => ({ success: true }) },
       },
     );
@@ -426,6 +428,7 @@ describe('public website readiness', () => {
     const http = await scanner.fetch(
       new Request(scanOrigin + '/?domain=' + domain),
       {
+        MARKET_BROWSER_DB: availableBudget,
         SCAN_LIMIT: { limit: async () => ({ success: true }) },
       },
     );
@@ -485,7 +488,10 @@ describe('public website readiness', () => {
 
   it('accepts a pasted website URL and leaves unrelated URL credentials out of the report', async () => {
     vi.stubGlobal('fetch', site({ docs: true }));
-    const env = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
+    const env = {
+      MARKET_BROWSER_DB: availableBudget,
+      SCAN_LIMIT: { limit: async () => ({ success: true }) },
+    };
     const url = (value: string) =>
       scanOrigin + '/?domain=' + encodeURIComponent(value);
     const publicPage = await scanner.fetch(
@@ -514,7 +520,10 @@ describe('public website readiness', () => {
           '</main>',
       }),
     );
-    const env = { SCAN_LIMIT: { limit: async () => ({ success: true }) } };
+    const env = {
+      MARKET_BROWSER_DB: availableBudget,
+      SCAN_LIMIT: { limit: async () => ({ success: true }) },
+    };
     const response = await scanner.fetch(
       new Request(scanOrigin + '/?domain=' + domain),
       env,
