@@ -70,6 +70,18 @@ for each workspace requiring tools beyond the default cached read subset.
 Users with older elevated grants must reconnect and review permissions.
 Existing cached readers never acquire sync rights through migration.
 
+## Shared OAuth capacity
+
+Registration and agent identity share a rolling limit of 1,000 clients per ten
+minutes across sources and a total limit of 10,000 clients. Anonymous requests
+can use up to 4,000 unexpired authorization rows, including agent registrations.
+Each client can have up to 20 anonymous pending requests. The final 1,000 rows
+require a signed-in owner with an active grant matching the same client, workspace
+and resource. Signed-in owners can request authorization 20 times per ten-minute
+window. These limits supplement per-source limits. A full pool returns HTTP 429
+with `slow_down`. Existing token exchange, revocation and MCP calls do not need
+new authorization slots. Migration 0047 indexes admission and pruning queries.
+
 ## Migration and verification
 
 Apply control migrations in order. Migration 0043 records consent versions and
@@ -82,3 +94,9 @@ workspace-specific clients. Revocation takes effect on the next request.
 Release evidence must identify the source commit, engine artifact, pilot and
 fleet runtime versions, gateway deployment, and observed live OAuth/MCP results.
 Do not infer runtime adoption from an upload or an outer Worker version header.
+
+Workspace routes also cap anonymous registration at 50 and authorization at
+100 requests per workspace per ten-minute window, across source addresses.
+The workspace owner retains access under the existing per-source limit. Two
+of ten pending slots protect clients with active grants. All clients still
+require explicit owner approval to obtain a new grant.

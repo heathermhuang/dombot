@@ -2195,6 +2195,19 @@ app.all('/w/:workspace/*', async (c) => {
   )
     return c.json({ error: 'Too many authorization requests' }, 429);
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (
+    (path === '/register' || path === '/authorize') &&
+    user?.workspace_id !== id &&
+    !(await account(c.env).rateLimit(
+      'workspace-oauth:' + id + ':' + path,
+      path === '/register' ? 50 : 100,
+    ))
+  ) {
+    return c.json(
+      { error: 'Workspace pairing capacity reached. Try again later.' },
+      429,
+    );
+  }
   if (!publicRequest && (!user || user.workspace_id !== id)) {
     if (
       !user &&

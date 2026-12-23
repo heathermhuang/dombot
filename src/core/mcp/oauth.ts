@@ -253,7 +253,23 @@ export function createPendingApproval(
     if (existing.clientId === client.client_id)
       void store.delete(pendingKey() + id);
   }
+  // Protect two pending rows for clients with active grants. Priority never
+  // grants consent or replaces the owner's approval.
+  const trusted = new Set(
+    entries<StoredToken>(tokenKey())
+      .filter(([, token]) => activeToken(token))
+      .map(([, token]) => token.clientId),
+  );
   const remaining = open.filter(([, e]) => e.clientId !== client.client_id);
+  const reserved = new Set(
+    remaining
+      .filter(([, e]) => trusted.has(e.clientId))
+      .slice(-2)
+      .map(([id]) => id),
+  );
+  remaining.sort(
+    ([a], [b]) => Number(reserved.has(a)) - Number(reserved.has(b)),
+  );
   for (const [id] of remaining.slice(
     0,
     Math.max(0, remaining.length + 1 - MAX_PENDING_APPROVALS),
