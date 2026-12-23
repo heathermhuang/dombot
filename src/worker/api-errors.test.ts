@@ -8,6 +8,8 @@ it('keeps unexpected API error details out of responses and logs', async () => {
       stdin: {
         resolveDir: process.cwd(),
         contents: `
+ import {buildAuthConfig,createSession,SESSION_COOKIE} from './src/worker/auth.ts';
+ import {parseRootSecret} from './src/worker/keys.ts';
  import worker from './src/worker/index.ts';
  import {D1DocStore} from './src/worker/storage/d1-doc-store.ts';
  import {webApi} from './src/worker/api.ts';
@@ -21,6 +23,8 @@ it('keeps unexpected API error details out of responses and logs', async () => {
  if(new URL(req.url).searchParams.has('hydrate')){
  D1DocStore.prototype.loadAll=async()=>{throw new Error(sentinel)};
  }
+ const cfg=await buildAuthConfig(env,parseRootSecret(env.DOMBOT_SECRET));
+ req=new Request(req); req.headers.set('cookie',SESSION_COOKIE+'='+await createSession(cfg.sessionKey));
  const response=await worker.fetch(req,env,ctx);
  const body=await response.text();
  return Response.json({status:response.status,log:copied,body:body.includes(sentinel)});
@@ -41,7 +45,8 @@ it('keeps unexpected API error details out of responses and logs', async () => {
       script,
       d1Databases: ['DB'],
       bindings: {
-        DOMBOT_AUTH: 'external',
+        DOMBOT_AUTH: 'password',
+        DOMBOT_PASSWORD: crypto.randomUUID(),
         DOMBOT_SECRET: Buffer.from(
           crypto.getRandomValues(new Uint8Array(32)),
         ).toString('base64'),

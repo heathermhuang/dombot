@@ -297,10 +297,7 @@ so everything else stays behind Access. The paths aren't left open: they
 answer only to DomBot's own MCP sign-in, and stay off until you turn MCP on.
 Approving a pairing happens inside DomBot, behind Access as usual.
 
-**Another gate.** Set `DOMBOT_AUTH` to `external` if you've put your own gate
-in front (a reverse proxy, a platform's password protection). The app then
-runs with **no login of its own**, so only choose this if the gate is really
-there. Most such gates can't exempt the MCP paths.
+**Another gate.** Keep password mode behind a reverse proxy. The legacy external mode now requires the same verified Access token, team domain and audience as Cloudflare Access.
 
 Version preview URLs are disabled by default (`preview_urls: false`) so a gate
 configured for the production hostname cannot be bypassed through a preview

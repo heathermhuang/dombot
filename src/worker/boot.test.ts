@@ -47,7 +47,8 @@ describe('Worker initialization recovery', () => {
     env.DOMBOT_MANAGED_PROXY_IP = '1.0.0.1';
     expect((await request()).status).toBe(200);
     expect(managedProxyFor('namecheap')?.ip).toBe('1.0.0.1');
-    env.DOMBOT_AUTH = 'external';
+    env.DOMBOT_AUTH = 'password';
+    env.DOMBOT_PASSWORD = crypto.randomUUID();
     expect((await request()).status).toBe(200);
     expect(managedProxyFor('namecheap')).toBeNull();
   });
@@ -62,7 +63,8 @@ describe('Worker initialization recovery', () => {
     const { default: worker } = await import('./index');
     const env = {
       DOMBOT_SECRET: btoa('synthetic-test-root-key-32-bytes!!'),
-      DOMBOT_AUTH: 'external',
+      DOMBOT_AUTH: 'password',
+      DOMBOT_PASSWORD: crypto.randomUUID(),
     } as Env;
     const kept: Promise<unknown>[] = [];
     const context = {
@@ -83,8 +85,8 @@ describe('Worker initialization recovery', () => {
     const responses = await Promise.all([first, queued]);
     expect(responses.map((response) => response.status)).toEqual([503, 200]);
     expect(await responses[1].json()).toMatchObject({
-      mode: 'external',
-      authenticated: true,
+      mode: 'password',
+      authenticated: false,
     });
     expect((await status()).status).toBe(200);
     expect(migration.calls).toBe(2);
