@@ -424,7 +424,7 @@ describe('tenant consent policy versions', () => {
     await store.put(MCP_NAMESPACE, key, legacy);
     await hydrateStores();
   }
-  it.each(['domains:write', 'domains:spend'])(
+  it.each(['domains:write', 'domains:spend', 'portfolio:sync'])(
     'refuses legacy elevated %s tokens and codes',
     async (permission) => {
       const client = await publicClient();
@@ -521,4 +521,22 @@ it('refuses a recent unversioned desktop read pairing', async () => {
   await hydrateStores();
   expect(await verifyAccessToken('legacy-desktop')).toBeNull();
   expect(hasPairedClients()).toBe(false);
+});
+
+it('reserves workspace pairing capacity for a client with an active grant', async () => {
+  const client = await publicClient('returning');
+  const params = {
+    redirectUri: REDIRECT,
+    scopes: ['portfolio:read'],
+    codeChallenge: await challengeFor('v'),
+  };
+  const code = new URL(
+    resolvePending(createPendingApproval(client, params).id, true)!,
+  ).searchParams.get('code')!;
+  await exchangeAuthorizationCode(client, code, 'v', REDIRECT);
+  const returning = createPendingApproval(client, params);
+  for (let i = 0; i < 15; i++)
+    createPendingApproval(await publicClient('new-' + i), params);
+  expect(listPendingApprovals().map((p) => p.id)).toContain(returning.id);
+  expect(listPendingApprovals().length).toBeLessThanOrEqual(10);
 });

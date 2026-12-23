@@ -226,6 +226,11 @@ async function authenticate(env: HostedEnv, body: Record<string, string>) {
     return null;
   return client;
 }
+// These predicates run in the INSERT, so sources racing for the final slot
+// share a single budget. Agent claims also allocate a client and a pending row.
+const clientCapacity = `(SELECT count(*) FROM mcp_clients)<10000
+  AND (SELECT count(*) FROM mcp_clients WHERE created_at>?)<1000`;
+const anonymousCapacity = `(SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<4000`;
 function pruneMcpRows(db: D1Database, now: number) {
   return [
     db.prepare('DELETE FROM mcp_authorizations WHERE expires_at<?').bind(now),
@@ -480,7 +485,7 @@ export function sharedMcpRoutes() {
     const results = await c.env.CONTROL_DB.batch([
       ...pruneMcpRows(c.env.CONTROL_DB, now),
       c.env.CONTROL_DB.prepare(
-        'INSERT INTO mcp_clients(id,metadata,created_at) SELECT ?,?,? WHERE (SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<5000 RETURNING id',
+        `INSERT INTO mcp_clients(id,metadata,created_at) SELECT ?,?,? WHERE ${clientCapacity} AND ${anonymousCapacity} RETURNING id`,
       ).bind(
         client,
         JSON.stringify({
@@ -489,6 +494,7 @@ export function sharedMcpRoutes() {
           agent_claim: true,
         }),
         now,
+        now - 600_000,
         now,
       ),
       c.env.CONTROL_DB.prepare(
@@ -548,13 +554,14 @@ export function sharedMcpRoutes() {
           ? null
           : opaqueToken();
     const result = await c.env.CONTROL_DB.prepare(
-      'INSERT INTO mcp_clients(id,metadata,secret_hash,created_at) SELECT ?,?,?,? WHERE (SELECT count(*) FROM mcp_clients)<10000 RETURNING id',
+      `INSERT INTO mcp_clients(id,metadata,secret_hash,created_at) SELECT ?,?,?,? WHERE ${clientCapacity} RETURNING id`,
     )
       .bind(
         id,
         JSON.stringify(parsed.data),
         secret ? await tokenHash(secret) : null,
         now,
+        now - 600_000,
       )
       .first();
     if (!result)
@@ -612,8 +619,23 @@ export function sharedMcpRoutes() {
       );
     const id = opaqueToken(),
       now = Date.now();
+    // A client_id is public. Only a signed-in owner with an active grant
+    // for that same client can draw on the final 1,000 slots.
+    const accounts = new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER);
+    const owner = await accounts.session(readSessionCookie(c.req.raw));
+    if (
+      owner &&
+      !(await accounts.rateLimit('shared-reauthorize:' + owner.id, 20))
+    )
+      return fail(c, 'slow_down', 'Authorization capacity reached.', 429);
     const inserted = await c.env.CONTROL_DB.prepare(
-      'INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,state,challenge,expires_at,scope,consent_version) SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<5000 RETURNING id',
+      `INSERT INTO mcp_authorizations(id,client_id,redirect_uri,resource,state,challenge,expires_at,scope,consent_version)
+       SELECT ?,?,?,?,?,?,?,?,? WHERE
+       (${anonymousCapacity} AND
+        (SELECT count(*) FROM mcp_authorizations WHERE client_id=? AND user_id IS NULL AND expires_at>?)<20)
+       OR ((SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<5000
+         AND EXISTS(SELECT 1 FROM mcp_grants WHERE client_id=? AND user_id=? AND workspace_id=?
+           AND resource=? AND revoked_at IS NULL AND expires_at>?)) RETURNING id`,
     )
       .bind(
         id,
@@ -625,6 +647,14 @@ export function sharedMcpRoutes() {
         now + 600_000,
         permissions.join(' '),
         MCP_CONSENT_VERSION,
+        now,
+        client.id,
+        now,
+        now,
+        client.id,
+        owner?.id ?? null,
+        owner?.workspace_id ?? null,
+        q.resource,
         now,
       )
       .first();
@@ -854,10 +884,10 @@ export function sharedMcpRoutes() {
     const now = Date.now(),
       hash = await tokenHash(body.code ?? '');
     const row = await c.env.CONTROL_DB.prepare(
-      'SELECT * FROM mcp_authorizations WHERE code_hash=? AND client_id=? AND consumed_at IS NULL AND code_expires_at>? AND expires_at>?',
+      'SELECT a.*,u.workspace_id AS consent_workspace FROM mcp_authorizations a JOIN users u ON u.id=a.user_id WHERE a.code_hash=? AND a.client_id=? AND a.consumed_at IS NULL AND a.code_expires_at>? AND a.expires_at>?',
     )
       .bind(hash, client.id, now, now)
-      .first<Authorization>();
+      .first<Authorization & { consent_workspace: string }>();
     if (
       !row ||
       row.redirect_uri === claimRedirect ||
@@ -871,10 +901,7 @@ export function sharedMcpRoutes() {
         'invalid_grant',
         'Invalid or expired code, redirect, resource, or PKCE verifier.',
       );
-    if (
-      row.scope.split(' ').some((s) => s !== 'portfolio:read') &&
-      c.env.SHARED_MCP_MANAGEMENT_ENABLED !== 'true'
-    )
+    if (!permitsSharedScopes(c.env, row.consent_workspace, row.scope))
       return fail(
         c,
         'invalid_scope',
@@ -945,16 +972,6 @@ export function sharedMcpRoutes() {
       (root && grantedScopes.some((permission) => permission !== scope))
     )
       return unauthorized();
-    if (
-      grantedScopes.some((s) => s !== 'portfolio:read') &&
-      c.env.SHARED_MCP_MANAGEMENT_ENABLED !== 'true'
-    )
-      return fail(
-        c,
-        'access_denied',
-        'Management access is temporarily unavailable.',
-        403,
-      );
     const configured = await workspaceFor(c.env, grant.workspace_id);
     if (!configured) return unauthorized();
     if (
