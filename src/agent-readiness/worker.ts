@@ -1,3 +1,4 @@
+import { meteredScan } from './scan-budget';
 import { salesHeaders } from '../shared/render-sales-lander';
 import { brandFontPath, brandFontResponse } from '../shared/brand-font';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
@@ -14,6 +15,8 @@ import {
 import {
   downloadSitemap,
   readSitemapForm,
+  sitemapOrigin,
+  sitemapPages,
   sitemapPath,
   sitemapVerifyApiPath,
   verifySitemap,
@@ -33,6 +36,11 @@ const headers = {
   'Referrer-Policy': 'same-origin',
 };
 const rateMessage = 'Scan limit reached. Try again in a minute.';
+
+const unavailable = (status: 429 | 503) =>
+  status === 429 ? rateMessage : 'Scan service unavailable. Try again later.';
+const apiDenied = (status: 429 | 503) =>
+  json({ error: unavailable(status) }, status);
 
 function html(screen: Parameters<typeof salePage>[0], status = 200) {
   const responseHeaders = new Headers(headers);
@@ -85,10 +93,17 @@ async function legacyApi(request: Request, env: ScanEnv) {
   } catch {
     return json({ error: 'Enter valid public domain names.' }, 400);
   }
-  const results = await Promise.all(
-    domains.map((domain) => scanReadiness(domain)),
+  return meteredScan(
+    env,
+    domains,
+    async (send) => {
+      const results = await Promise.all(
+        domains.map((domain) => scanReadiness(domain, send)),
+      );
+      return json({ results, fixUrl: 'https://domains.domains/' });
+    },
+    apiDenied,
   );
-  return json({ results, fixUrl: 'https://domains.domains/' });
 }
 
 async function sitemapApi(request: Request, env: ScanEnv) {
@@ -97,7 +112,13 @@ async function sitemapApi(request: Request, env: ScanEnv) {
   if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
   try {
     const { site, urls } = await readSitemapForm(request);
-    return json(await verifySitemap(site, urls));
+    sitemapPages(site, urls);
+    return meteredScan(
+      env,
+      [new URL(sitemapOrigin(site)).hostname],
+      async (send) => json(await verifySitemap(site, urls, send)),
+      apiDenied,
+    );
   } catch {
     return json(
       { error: 'Enter the HTTPS site and its public page URLs.' },
@@ -118,8 +139,15 @@ async function saleApi(request: Request, url: URL, env: ScanEnv) {
     return json({ error: 'Enter a public domain name, such as 015.io.' }, 400);
   }
   if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
-  const result = await readSaleSignal(domain);
-  return json(result, result.status === 'unavailable' ? 503 : 200);
+  return meteredScan(
+    env,
+    [domain],
+    async (send) => {
+      const result = await readSaleSignal(domain, send);
+      return json(result, result.status === 'unavailable' ? 503 : 200);
+    },
+    apiDenied,
+  );
 }
 
 async function reportPage(request: Request, url: URL, env: ScanEnv) {
@@ -172,12 +200,18 @@ async function reportPage(request: Request, url: URL, env: ScanEnv) {
   }
   if (!(await admitted(request, env)))
     return html({ domain: name, error: rateMessage }, 429);
-  return html({
-    domain: name,
-    report: await readDomainReport(name),
-    expected,
-    owner,
-  });
+  return meteredScan(
+    env,
+    [name],
+    async (send) =>
+      html({
+        domain: name,
+        report: await readDomainReport(name, send),
+        expected,
+        owner,
+      }),
+    (status) => html({ domain: name, error: unavailable(status) }, status),
+  );
 }
 
 async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
@@ -225,28 +259,39 @@ async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
   }
   if (!(await admitted(request, env)))
     return response({ domain, error: rateMessage }, 429);
-  const [result, sale, marketplaces] = await Promise.all([
-    checkWebsiteReadiness(domain),
-    readSaleVisibility(domain),
-    verifyMarketplaceListings(
-      domain,
-      fetch,
-      marketplaceBrowser(env.MARKET_BROWSER, env.MARKET_BROWSER_DB),
-    ),
-  ]);
-  const listings = result.spaceshipListing
-    ? [...marketplaces, result.spaceshipListing]
-    : marketplaces;
-  return response({
-    domain,
-    result,
-    sale: saleVisibility(
-      sale,
-      result.homepageRedirect,
-      result.nameservers,
-      listings,
-    ),
-  });
+  return meteredScan(
+    env,
+    [domain],
+    async (send, reserveBrowser) => {
+      const [result, sale, marketplaces] = await Promise.all([
+        checkWebsiteReadiness(domain, send),
+        readSaleVisibility(domain, send),
+        verifyMarketplaceListings(
+          domain,
+          send,
+          marketplaceBrowser(
+            env.MARKET_BROWSER,
+            env.MARKET_BROWSER_DB,
+            reserveBrowser,
+          ),
+        ),
+      ]);
+      const listings = result.spaceshipListing
+        ? [...marketplaces, result.spaceshipListing]
+        : marketplaces;
+      return response({
+        domain,
+        result,
+        sale: saleVisibility(
+          sale,
+          result.homepageRedirect,
+          result.nameservers,
+          listings,
+        ),
+      });
+    },
+    (status) => response({ domain, error: unavailable(status) }, status),
+  );
 }
 
 export default {

@@ -1,3 +1,5 @@
+import { scanTarget } from '../agent-readiness/scan-budget';
+import { Accounts } from './accounts';
 import { landingCountPath } from './landing-counts';
 import { agentListingSummary } from '../shared/agent-listing';
 import {
@@ -482,6 +484,24 @@ agentRoutes.post(catalogMcpPath, bodyLimit({ maxSize: 16384 }), async (c) => {
       } catch {
         return {
           ...jsonToolResult({ error: 'Enter a public domain name.' }, 0),
+          isError: true,
+        };
+      }
+      // The public catalog has its own control database and performs one
+      // DNS request per call. Bound new keys before reserving the target.
+      const limits = new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER);
+      if (
+        !(await limits.rateLimit('agent-catalog:dns:global', 600)) ||
+        !(await limits.rateLimit(
+          'agent-catalog:dns:target:' + scanTarget(canonical),
+          12,
+        ))
+      ) {
+        return {
+          ...jsonToolResult(
+            { error: 'DNS lookup limit reached. Try again later.' },
+            0,
+          ),
           isError: true,
         };
       }

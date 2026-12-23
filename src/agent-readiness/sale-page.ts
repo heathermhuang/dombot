@@ -75,9 +75,12 @@ export async function hostedListing(
   }
 }
 
-export async function readDomainReport(domain: string) {
-  const inspect = listingPageProbe();
-  const saleSignal = readSaleSignal(domain);
+export async function readDomainReport(
+  domain: string,
+  send: ProbeFetch = fetch,
+) {
+  const inspect = listingPageProbe(send);
+  const saleSignal = readSaleSignal(domain, send);
   const advertised = saleSignal.then((dns) => {
     const link = dns.contacts.find((contact) =>
       contact.uri.startsWith('https://'),
@@ -86,7 +89,7 @@ export async function readDomainReport(domain: string) {
   });
   const [dns, hosted, home, hostedPage, advertisedPage] = await Promise.all([
     saleSignal,
-    hostedListing(domain),
+    hostedListing(domain, send),
     inspect('https://' + domain),
     inspect(hostedOrigin + '/' + domain),
     advertised,
