@@ -212,3 +212,73 @@ it('never restores MCP clients, pending approvals, codes or bearer authority fro
   await hydrateStores();
   expect(exportNamespaces().mcp ?? {}).toEqual({});
 });
+
+it('retires restored and cached bulk approvals without replacing local renewal receipts', async () => {
+  const { getStore } = await import('../core/storage/namespace');
+  const {
+    resetBulkMemory,
+    getBulkJob,
+    getMarketBulkJob,
+    stepBulk,
+    advanceMarketBulk,
+  } = await import('../core/services/bulk-jobs');
+  const store = getStore();
+  const registrar = {
+    id: 'old-job',
+    op: { kind: 'nameservers', nameservers: ['ns.example'] },
+    status: 'running',
+    ownerApproved: true,
+    connections: { account: 'old' },
+    pending: [
+      {
+        domainName: 'fixture.example',
+        accountId: 'account',
+        registrar: 'porkbun',
+      },
+    ],
+    inFlight: [],
+    results: [],
+    counts: {},
+  };
+  const marketplace = {
+    ...registrar,
+    id: 'old-market',
+    op: { kind: 'write' },
+    pending: [{ accountId: 'market', name: 'fixture.example' }],
+  };
+  const receipt = {
+    intent: 'previously-approved',
+    owner: 'original',
+    result: { status: 'ok' },
+  };
+  await store.put('single-renewals', 'receipt', receipt);
+  await store.put('bulk-jobs', 'job', registrar);
+  await store.put('bulk-jobs', 'market-job', marketplace);
+  await hydrateStores();
+  resetBulkMemory();
+  expect(getBulkJob()?.id).toBe('old-job');
+  expect(getMarketBulkJob()?.id).toBe('old-market');
+  const methods = publicationBackupMethods(
+    publication,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  const bundle = JSON.parse(incoming);
+  bundle.namespaces['bulk-jobs'] = {
+    job: { ...registrar, id: 'restored-job' },
+    'market-job': { ...marketplace, id: 'restored-market' },
+  };
+  bundle.namespaces['single-renewals'] = { receipt: { intent: 'injected' } };
+  await methods.importData.handler(JSON.stringify(bundle));
+  expect(getBulkJob()).toBeNull();
+  expect(getMarketBulkJob()).toBeNull();
+  expect(await store.list('bulk-jobs')).toEqual({});
+  expect(await store.get('single-renewals', 'receipt')).toEqual(receipt);
+  await hydrateStores();
+  resetBulkMemory();
+  expect(() => stepBulk('restored-job')).toThrow('No such bulk job');
+  expect(await advanceMarketBulk(1)).toBeNull();
+});

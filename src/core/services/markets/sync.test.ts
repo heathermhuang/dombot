@@ -930,6 +930,24 @@ describe('listings a market is still checking', () => {
     expect(marketListings()[0].status).toBe('active');
   });
 
+  it('keeps verified names pending when a hosted sync has no publication approval', async () => {
+    const { configureExplicitPublication } = await import('./sync');
+    configureExplicitPublication(true);
+    try {
+      fake.asyncInsert = true;
+      fake.verifiedNames = new Set(['ready.com']);
+      await connect();
+      putMarketListings(ACCOUNT, [pending('ready.com', 9)]);
+      await syncMarketAccount(ACCOUNT);
+      expect(fake.listedVerified).toEqual([]);
+      expect(marketListings()).toMatchObject([
+        { name: 'ready.com', status: 'pending' },
+      ]);
+    } finally {
+      configureExplicitPublication(false);
+    }
+  });
+
   it('lists pending names once the market has verified them, and holds the rest', async () => {
     fake.asyncInsert = true;
     fake.verifiedNames = new Set(['ready.com']);

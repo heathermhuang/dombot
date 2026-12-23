@@ -28,7 +28,7 @@ beforeAll(async () => {
           builder.onLoad({ filter: /src\/worker\/index\.ts$/ }, ({ path }) => {
             const source = readFileSync(path, 'utf8');
             const entry =
-              "const name = c.req.param('method') as ApiMethodName;";
+              'const name = (wrapped ? body?.method : route) as ApiMethodName;';
             const proxy = 'createWorkerProxyFetch(scheduler),';
             if (!source.includes(entry) || !source.includes(proxy))
               throw new Error(

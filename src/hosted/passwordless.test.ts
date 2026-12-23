@@ -1515,7 +1515,12 @@ describe('passkeys and fresh authentication', () => {
             Origin: 'https://domains.domains',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ args: [] }),
+          body: JSON.stringify({
+            args:
+              name === 'applyDomainOp' || name === 'startBulk'
+                ? [name === 'startBulk' ? [] : {}, { kind: 'privacy' }]
+                : [],
+          }),
         }),
         env,
       );
@@ -1867,4 +1872,405 @@ it('records a real verified signup and claim, and wakes the queue from each requ
     clock.mockRestore();
     await db.exec('DELETE FROM ops_telegram_settings');
   }
+});
+
+describe('transaction-bound owner approval', () => {
+  const target = {
+    registrar: 'porkbun',
+    accountId: 'primary',
+    domainName: 'fixture.com',
+  };
+  const renewal = {
+    kind: 'renew',
+    years: 1,
+    currency: 'USD',
+    maxPriceMinor: 1500,
+    operationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  };
+  const api = '/w/' + ids[0] + '/api/';
+  const outgoing = vi.fn<(request: Request) => Promise<Response>>(async () =>
+    Response.json({ result: 'mocked' }),
+  );
+  beforeEach(() => {
+    outgoing.mockClear();
+    Object.assign(env, {
+      GATEWAY_KEYS: JSON.stringify({ [ids[0]]: 'local-only'.repeat(5) }),
+      WORKSPACE_0: { fetch: outgoing },
+    });
+  });
+  const request = (token: string, path: string, body: unknown, id?: string) =>
+    gateway.fetch(
+      new Request(env.CANONICAL_ORIGIN + path, {
+        method: 'POST',
+        headers: {
+          Origin: env.CANONICAL_ORIGIN,
+          Cookie: cookie(token),
+          'Content-Type': 'application/json',
+          ...(id ? { 'X-Owner-Transaction': id } : {}),
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+    );
+  const renew = (token: string, id?: string, op = renewal, account = target) =>
+    request(token, api + 'applyDomainOp', { args: [account, op] }, id);
+  const propose = async (token: string) => {
+    const result = await renew(token);
+    expect(result.status).toBe(428);
+    const { transaction } = (await result.json()) as {
+      transaction: {
+        id: string;
+        summary: string;
+        passkey: boolean;
+        password: boolean;
+      };
+    };
+    expect(transaction.summary).toContain('fixture.com');
+    expect(transaction.summary).toContain('USD 15.00');
+    return transaction;
+  };
+  it('requires a separate password even with a fresh session and atomically spends approval once', async () => {
+    const { token } = await owner();
+    const { id } = await propose(token);
+    expect((await renew(token, id)).status).toBe(403);
+    const path = '/account/transactions/' + id + '/approve';
+    expect(
+      (await request(token, path, { method: 'password', password: 'wrong' }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await request(token, path, { method: 'password', password })).status,
+    ).toBe(200);
+    for (const op of [
+      { ...renewal, maxPriceMinor: 1501 },
+      { ...renewal, operationId: crypto.randomUUID() },
+    ])
+      expect((await renew(token, id, op)).status).toBe(403);
+    for (const account of [
+      { ...target, domainName: 'other.com' },
+      { ...target, accountId: 'other' },
+    ])
+      expect((await renew(token, id, renewal, account)).status).toBe(403);
+    expect(outgoing).not.toHaveBeenCalled();
+    const raced = await Promise.all([renew(token, id), renew(token, id)]);
+    expect(raced.map((r) => r.status).sort()).toEqual([200, 403]);
+    expect(outgoing).toHaveBeenCalledTimes(1);
+    expect(new URL(outgoing.mock.calls[0][0].url).pathname).toBe(
+      '/api/owner-transaction',
+    );
+    expect(outgoing.mock.calls[0][0].headers.has('x-owner-transaction')).toBe(
+      false,
+    );
+  });
+  it('rejects unsupported spend and direct synthetic dispatch, challenges DNS, unlock, transfer, code and publication', async () => {
+    const { token } = await owner();
+    for (const op of [
+      { ...renewal, years: 2 },
+      { ...renewal, currency: 'EUR' },
+      { ...renewal, maxPriceMinor: 0 },
+    ])
+      expect((await renew(token, undefined, op)).status).toBe(403);
+    expect(
+      (await request(token, api + 'startBulk', { args: [[target], renewal] }))
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await request(token, api + 'ownerTransaction', {
+          args: [target, renewal],
+        })
+      ).status,
+    ).toBe(403);
+    for (const kind of [
+      'nameservers',
+      'txtRecords',
+      'authCode',
+      'approveTransfer',
+      'lock',
+    ])
+      expect(
+        (
+          await request(token, api + 'applyDomainOp', {
+            args: [target, { kind, locked: false }],
+          })
+        ).status,
+      ).toBe(428);
+    expect(
+      (
+        await request(token, api + 'writeMarketListings', {
+          args: ['market', [{ name: 'fixture.com' }]],
+        })
+      ).status,
+    ).toBe(428);
+    expect(outgoing).not.toHaveBeenCalled();
+    expect(
+      (
+        await request(token, api + 'applyDomainOp', {
+          args: [target, { kind: 'privacy', enabled: true }],
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  async function approve(token: string, response: Response) {
+    expect(response.status).toBe(428);
+    const { transaction } = (await response.json()) as {
+      transaction: { id: string; summary: string };
+    };
+    expect(
+      (
+        await request(
+          token,
+          '/account/transactions/' + transaction.id + '/approve',
+          { method: 'password', password },
+        )
+      ).status,
+    ).toBe(200);
+    return transaction;
+  }
+  it('requires a one-time confirmation of the exact native Dynadot setup scope before forwarding', async () => {
+    const { token } = await owner();
+    const scope = {
+      workspace: ids[0],
+      accountId: 'dns-account',
+      domain: 'fixture.example',
+      requestId: crypto.randomUUID(),
+      expiresAt: Date.now() + 3600_000,
+    };
+    const path = '/w/' + ids[0] + '/sales/lander/dns-setup';
+    env.DYNDNS_SETUP_FIXTURE = JSON.stringify(scope);
+    outgoing.mockResolvedValueOnce(
+      Response.json({
+        domain: scope.domain,
+        scope,
+        requestId: scope.requestId,
+        reconciliation: false,
+      }),
+    );
+    const page = await gateway.fetch(
+      new Request(env.CANONICAL_ORIGIN + path, {
+        headers: { Cookie: cookie(token) },
+      }),
+      env,
+    );
+    const html = await page.text();
+    expect(html).toContain('data-owner-transaction');
+    expect(html).toContain('/auth/browser.js');
+    expect(page.headers.get('content-security-policy')).toContain(
+      "script-src 'self'; connect-src 'self'",
+    );
+    outgoing.mockClear();
+    const submit = (id?: string, unused = 'on') =>
+      gateway.fetch(
+        new Request(env.CANONICAL_ORIGIN + path, {
+          method: 'POST',
+          headers: {
+            Origin: env.CANONICAL_ORIGIN,
+            Cookie: cookie(token),
+            ...(id ? { 'X-Owner-Transaction': id } : {}),
+          },
+          body: new URLSearchParams({ requestId: scope.requestId, unused }),
+        }),
+        env,
+      );
+    const proposal = await approve(token, await submit());
+    expect(proposal.summary).toContain(scope.domain);
+    expect(proposal.summary).toContain(scope.accountId);
+    expect((await submit(proposal.id, 'off')).status).toBe(403);
+    env.DYNDNS_SETUP_FIXTURE = JSON.stringify({
+      ...scope,
+      domain: 'substituted.example',
+    });
+    expect((await submit(proposal.id)).status).toBe(403);
+    expect(outgoing).not.toHaveBeenCalled();
+    env.DYNDNS_SETUP_FIXTURE = JSON.stringify(scope);
+    outgoing.mockResolvedValueOnce(
+      Response.json({
+        domain: scope.domain,
+        state: 'configured',
+        receipt: 'dns-setup:' + scope.requestId,
+      }),
+    );
+    const result = await submit(proposal.id);
+    expect(result.status).toBe(200);
+    expect(await result.text()).toContain('Dynadot DNS configured');
+    expect((await submit(proposal.id)).status).toBe(403);
+    expect(outgoing).toHaveBeenCalledOnce();
+    expect(await outgoing.mock.calls[0][0].json()).toEqual({
+      requestId: scope.requestId,
+      unused: true,
+      expectedScope: scope,
+    });
+  });
+  it('binds combined publication to the trusted review and rejects a changed manifest or request key', async () => {
+    const { token } = await owner();
+    const id = crypto.randomUUID(),
+      requestKey = crypto.randomUUID();
+    const path = '/w/' + ids[0] + '/publishing/change-sets/' + id + '/commit';
+    const manifest = {
+      id,
+      request: {
+        requestKey,
+        draftRevision: crypto.randomUUID(),
+        operation: {
+          kind: 'publish',
+          domains: ['publish.example'],
+          sales: [],
+          collectionIds: [],
+          catalogue: true,
+          shopListingIds: [],
+        },
+      },
+      afterHash: 'a'.repeat(64),
+      salesReviewId: null,
+      expiresAt: Date.now() + 600_000,
+    };
+    const writes: string[] = [];
+    outgoing.mockImplementation(async (r) => {
+      if (
+        r.method === 'GET' &&
+        new URL(r.url).pathname.endsWith('/' + id + '/approval')
+      )
+        return Response.json(manifest);
+      writes.push(r.method);
+      return Response.json({ id, requestKey });
+    });
+    try {
+      const proposal = await approve(
+        token,
+        await request(token, path, { requestKey }),
+      );
+      expect(proposal.summary).toContain('publish.example');
+      expect(
+        (
+          await request(
+            token,
+            path,
+            { requestKey: crypto.randomUUID() },
+            proposal.id,
+          )
+        ).status,
+      ).toBe(403);
+      manifest.afterHash = 'b'.repeat(64);
+      expect(
+        (await request(token, path, { requestKey }, proposal.id)).status,
+      ).toBe(403);
+      expect(writes).toEqual([]);
+      manifest.afterHash = 'a'.repeat(64);
+      expect(
+        (await request(token, path, { requestKey }, proposal.id)).status,
+      ).toBe(200);
+      expect(
+        (await request(token, path, { requestKey }, proposal.id)).status,
+      ).toBe(403);
+      expect(writes).toEqual(['POST']);
+    } finally {
+      outgoing.mockReset();
+    }
+  });
+  it('rejects encoded mutation route literals before owner admission', async () => {
+    const { token } = await owner();
+    for (const path of [
+      '/publishing/%70ublish',
+      '/%70ublishing/publish',
+      '/sales/%70ublications',
+      '/sales/jobs/' + ids[0] + '/%61pprove',
+      '/%61pi/applyDomainOp',
+    ]) {
+      expect(
+        (
+          await request(token, '/w/' + ids[0] + path, {
+            revision: crypto.randomUUID(),
+          })
+        ).status,
+        path,
+      ).toBe(403);
+    }
+    expect(outgoing).not.toHaveBeenCalled();
+  });
+  it('requires revision-bound approval for the legacy publishing route', async () => {
+    const { token } = await owner();
+    const path = '/w/' + ids[0] + '/publishing/publish',
+      revision = crypto.randomUUID();
+    const { id } = await approve(
+      token,
+      await request(token, path, { revision }),
+    );
+    expect(
+      (await request(token, path, { revision: crypto.randomUUID() }, id))
+        .status,
+    ).toBe(403);
+    expect((await request(token, path, { revision }, id)).status).toBe(200);
+    expect((await request(token, path, { revision }, id)).status).toBe(403);
+    expect(outgoing).toHaveBeenCalledOnce();
+  });
+  it('binds one-time email proof to the original operation and rotated session', async () => {
+    const { token } = await owner();
+    const { id } = await propose(token);
+    const path = '/account/transactions/' + id;
+    expect(
+      (await request(token, path + '/challenge', { method: 'email' })).status,
+    ).toBe(200);
+    const proof = delivered();
+    const result = await request(token, path + '/approve', {
+      method: 'email',
+      id: proof.id,
+      code: proof.code,
+    });
+    expect(result.status).toBe(200);
+    const rotated = result.headers
+      .get('set-cookie')!
+      .split(';')[0]
+      .split('=')[1];
+    expect((await renew(token, id)).status).toBe(401);
+    expect((await renew(rotated, id)).status).toBe(200);
+  });
+  it('requires a transaction-specific passkey assertion after enrollment', async () => {
+    const { token, user } = await owner();
+    const keys = new Passkeys(env),
+      device = authenticator();
+    const setup = await keys.options('register', user, token);
+    const session = (await keys.verify(
+      setup.id,
+      device.register(setup.options.challenge),
+      user,
+      token,
+    ))!;
+    const { id, passkey } = await propose(session);
+    expect(passkey).toBe(true);
+    const path = '/account/transactions/' + id;
+    expect(
+      (
+        await request(session, path + '/approve', {
+          method: 'password',
+          password,
+        })
+      ).status,
+    ).toBe(403);
+    const challenge = (await (
+      await request(session, path + '/challenge', { method: 'passkey' })
+    ).json()) as { id: string; options: { challenge: string } };
+    const other = await propose(session);
+    const proof = {
+      method: 'passkey',
+      id: challenge.id,
+      response: device.assert(challenge.options.challenge, 1),
+    };
+    expect(
+      (
+        await request(
+          session,
+          '/account/transactions/' + other.id + '/approve',
+          proof,
+        )
+      ).status,
+    ).toBe(403);
+    const result = await request(session, path + '/approve', proof);
+    expect(result.status).toBe(200);
+    const rotated = result.headers
+      .get('set-cookie')!
+      .split(';')[0]
+      .split('=')[1];
+    expect((await renew(rotated, id)).status).toBe(200);
+  });
 });

@@ -83,6 +83,7 @@ beforeAll(async () => {
 afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   await import('../core/services/registrars');
+  await import('./publication-routes');
   const { configureStore, hydrateStores } =
     await import('../core/storage/namespace');
   const { MemoryDocStore } = await import('../core/storage/doc-store');
@@ -768,6 +769,7 @@ it('pages 1,000 and 20,000 inventory names with a fixed read count and no public
 async function registrarInput(domain: string) {
   const { getCachedPortfolio, getRegistrarMetadata } =
     await import('../core/services/registrars');
+  await import('./publication-routes');
   const { configureStore, hydrateStores } =
     await import('../core/storage/namespace');
   const { MemoryDocStore } = await import('../core/storage/doc-store');
@@ -1044,6 +1046,35 @@ it('keeps signed gateway publication admission through JSON body consumption', a
   );
   const result = await app.fetch(request, env);
   expect(result.status, await result.clone().text()).toBe(200);
+  const review = (await result.json()) as {
+    id: string;
+    request: unknown;
+    afterHash: string;
+    expiresAt: number;
+  };
+  const path =
+    'https://worker.example/publishing/change-sets/' + review.id + '/approval';
+  const details = new Request(path);
+  expect((await app.fetch(new Request(path), env)).status).toBe(401);
+  details.headers.set(
+    'x-dombot-gateway-proof',
+    await signGatewayRequest(
+      env.DOMBOT_GATEWAY_SECRET!,
+      env.DOMBOT_WORKSPACE_ID!,
+      'synthetic-owner',
+      details,
+      { purpose: 'sales-owner', recipientVerified: false },
+    ),
+  );
+  const approved = await app.fetch(details, env);
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toEqual({
+    id: review.id,
+    request: review.request,
+    afterHash: review.afterHash,
+    expiresAt: review.expiresAt,
+    salesReviewId: null,
+  });
 });
 
 it('qualifies the 100-name composite ceiling and rejects 101 before public mutation', async () => {

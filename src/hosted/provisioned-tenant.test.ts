@@ -77,6 +77,8 @@ async function call(
     headers: { 'Content-Type': 'application/json', Origin: 'http://localhost' },
     body,
   });
+  if (path === '/api/owner-transaction')
+    request.headers.set('x-dombot-owner-transaction', '1');
   request.headers.set(
     PROOF_HEADER,
     await signGatewayRequest(key, workspace, owner, request),
@@ -168,8 +170,8 @@ describe('new tenant schema bootstrap', () => {
       .bind('bulk-jobs', 'job', stored, 1000)
       .run();
     const response = await call(
-      '/api/getBulkJob',
-      JSON.stringify({ args: [] }),
+      '/api/owner-transaction',
+      JSON.stringify({ method: 'getBulkJob', args: [] }),
       'qualification',
     );
     expect(response.status, await response.clone().text()).toBe(200);

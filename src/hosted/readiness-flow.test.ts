@@ -13,7 +13,7 @@ import {
   trackDnsResponse,
 } from './readiness-store';
 import type { Observation } from './readiness-observation';
-import { tokenHash } from './crypto';
+import { passwordHash, tokenHash } from './crypto';
 import { recipientEmailHash } from './verified-recipient';
 import type { SalesListing } from '../shared/sales-api';
 
@@ -23,7 +23,8 @@ const origin = 'https://catalog.example.com',
   base = '/w/' + workspace;
 const secret = 'controlled-readiness-fixture-key-1234567890',
   pepper = 'synthetic-pepper'.repeat(4),
-  token = 'd'.repeat(64);
+  token = 'd'.repeat(64),
+  password = 'local-only-readiness-fixture';
 const records = new Map<string, string[]>();
 let holdMarket: (() => Promise<void>) | undefined;
 let marketStatus = 200,
@@ -121,6 +122,27 @@ const json = (path: string, body: unknown, method = 'POST') =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+async function approved(path: string, body: unknown) {
+  const proposal = await json(path, body);
+  expect(proposal.status).toBe(428);
+  const { transaction } = (await proposal.json()) as {
+    transaction: { id: string };
+  };
+  await ok(
+    json('/account/transactions/' + transaction.id + '/approve', {
+      method: 'password',
+      password,
+    }),
+  );
+  return call(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Owner-Transaction': transaction.id,
+    },
+    body: JSON.stringify(body),
+  });
+}
 const form = (
   goal: string,
   action: string,
@@ -273,9 +295,9 @@ beforeAll(async () => {
       .bind(workspace, 'Fixture'),
     control
       .prepare(
-        "INSERT INTO users(id,email,workspace_id,password_hash,created_at) VALUES('owner',?,?, 'fixture',?)",
+        "INSERT INTO users(id,email,workspace_id,password_hash,created_at) VALUES('owner',?,?,?,?)",
       )
-      .bind(email, workspace, now),
+      .bind(email, workspace, await passwordHash(password, pepper), now),
     control
       .prepare(
         "INSERT INTO sessions(token_hash,user_id,expires_at,authenticated_at,auth_method) VALUES(?,'owner',?,?,'password')",
@@ -390,7 +412,8 @@ it('takes an imported private domain through review, public buyer handoff, resol
     .bind(Date.now())
     .run();
   expect(
-    (await json(editor + '/for-sale-dns', { token: 'a'.repeat(43) })).status,
+    (await approved(editor + '/for-sale-dns', { token: 'a'.repeat(43) }))
+      .status,
   ).toBe(200);
   expect((await call('/api/agent/listings/' + domain, {}, false)).status).toBe(
     404,
@@ -407,7 +430,7 @@ it('takes an imported private domain through review, public buyer handoff, resol
       items: [{ id: draft.draft.id, revision: draft.revision }],
     }),
   );
-  await ok(json(base + '/sales/publications', { reviewId: review.id }));
+  await ok(approved(base + '/sales/publications', { reviewId: review.id }));
   const preview = await (await call(path + '?goal=sale&preview=1')).text();
   expect(preview).toContain('Price on request');
   expect(preview).toContain(
