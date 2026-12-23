@@ -335,8 +335,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   ),
 
   // ── Data bundle (backup / move / secret rotation) ──────────────────────────
-  // Plain text both ways; the client seals/opens with the passphrase
-  // (src/shared/bundle-seal.mjs) so the key stretching stays off the Worker.
+  // Internal snapshot. Public hosts seal the completed export before sending.
   exportData: method(none, async () => exportBundle(getAppIdentity())),
   importData: method(z.tuple([z.string()]), async (text) => {
     const result = await importBundle(text);

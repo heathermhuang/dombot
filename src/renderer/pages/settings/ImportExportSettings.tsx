@@ -17,7 +17,7 @@ import {
   MAX_BUNDLE_BYTES,
   isSealedBundle,
   openBundle,
-  sealBundle,
+  prepareExport,
 } from '../../../shared/bundle-seal.mjs';
 import { domainsCsvTemplate } from '../../../shared/domain-csv';
 import { isDemo, supportsNotifications } from '../../lib/platform';
@@ -124,7 +124,7 @@ function BackupCard() {
 }
 
 /**
- * The whole store as one JSON file. Optionally sealed with a passphrase,
+ * The whole store as one JSON file, sealed with a passphrase,
  * since the file holds registrar and market API keys.
  */
 function ExportSection() {
@@ -132,10 +132,15 @@ function ExportSection() {
   const [exporting, setExporting] = useState(false);
 
   const onExport = async () => {
+    if (!exportPass.trim()) return;
     setExporting(true);
     try {
-      let text = await window.api.exportData();
-      if (exportPass) text = await sealBundle(text, exportPass);
+      const text = await window.api.exportData(await prepareExport(exportPass));
+      if (!isSealedBundle(text))
+        throw new Error(
+          'Your host must support encrypted exports. Update it and try again.',
+        );
+      setExportPass('');
       const stamp = new Date().toISOString().slice(0, 10);
       const result = await window.api.saveTextFile(
         text,
@@ -155,17 +160,13 @@ function ExportSection() {
     <section className="flex flex-col gap-3">
       <h3 className="text-sm font-medium">Export</h3>
       <p className="text-sm text-muted-foreground">
-        Export everything — registrar and market keys, portfolio, imported
-        domains, folders, prices, BIN prices, history, settings, and MCP
-        pairings — as one JSON file. Use it as a backup or to move to another
-        compatible installation. Leave the passphrase blank and anyone who opens
-        the file can read your API keys. Type one and the file is locked:
-        Restore asks for that same passphrase, and Domains.Domains does not keep
-        a copy. If you forget it, the backup cannot be opened.
+        Back up your portfolio, settings and saved keys in one encrypted file.
+        Keep the passphrase somewhere safe. You’ll need it to restore the
+        backup, and we can’t recover it.
       </p>
       <div className="flex flex-wrap items-end gap-3">
         <SettingsField
-          label="Passphrase (optional)"
+          label="Backup passphrase"
           htmlFor="export-pass"
           className="w-56"
         >
@@ -177,7 +178,10 @@ function ExportSection() {
             onChange={(e) => setExportPass(e.target.value)}
           />
         </SettingsField>
-        <Button onClick={() => void onExport()} disabled={exporting}>
+        <Button
+          onClick={() => void onExport()}
+          disabled={exporting || !exportPass.trim()}
+        >
           {exporting ? 'Exporting…' : 'Export data'}
         </Button>
       </div>

@@ -221,6 +221,7 @@ import {
   issueRecovery,
 } from './registration';
 import { signupFinish, recoveryStart, checkEmail } from './registration-views';
+import { sealForExport, validExportKey } from '../shared/bundle-seal.mjs';
 import { mcpPolicyDenial, workspaceMcpTools } from './mcp-policy';
 import {
   sharedMcpRoutes,
@@ -2710,6 +2711,19 @@ app.all('/w/:workspace/*', async (c) => {
       key.toLowerCase() === 'cookie'
     )
       headers.delete(key);
+  let protection: unknown;
+  if (apiMethod === 'exportData') {
+    if (!user || !owner || c.req.method !== 'POST')
+      return c.json({ error: 'Owner session required.' }, 403);
+    const data = await c.req.raw
+      .clone()
+      .json<{ args?: unknown[] }>()
+      .catch(() => null);
+    protection = data?.args?.[0];
+    if (!validExportKey(protection))
+      return c.json({ error: 'Backup protection is required.' }, 400);
+    headers.delete('content-length');
+  }
   if (deletionBindings)
     headers.set(
       DOMAIN_DELETION_RECEIPT_HEADER,
@@ -2726,8 +2740,10 @@ app.all('/w/:workspace/*', async (c) => {
     headers,
     body: ['GET', 'HEAD'].includes(c.req.method)
       ? undefined
-      : (transaction?.wrapped ?? c.req.raw.body),
-    ...(!transaction?.wrapped && c.req.raw.body
+      : apiMethod === 'exportData'
+        ? JSON.stringify({ args: [] })
+        : (transaction?.wrapped ?? c.req.raw.body),
+    ...(apiMethod !== 'exportData' && !transaction?.wrapped && c.req.raw.body
       ? { duplex: 'half' as const }
       : {}),
     redirect: 'manual',
@@ -2865,6 +2881,12 @@ app.all('/w/:workspace/*', async (c) => {
         ...(json.result as unknown[]),
         ...(await sharedMcpClients(c.env, user)),
       ];
+    if (apiMethod === 'exportData') {
+      if (typeof json.result !== 'string')
+        return c.json({ error: 'Backup unavailable.' }, 500);
+      json.result = await sealForExport(json.result, protection);
+      c.header('Cache-Control', 'no-store');
+    }
     return c.json(json);
   }
   if (

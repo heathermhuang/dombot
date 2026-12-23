@@ -37,7 +37,7 @@ export const IpcRequests = {
   getExchangeRates: ['rates:get', 0],
   openExternal: ['app:openExternal', 1],
   saveTextFile: ['app:saveTextFile', 2],
-  exportData: ['data:export', 0],
+  exportData: ['data:export', 'provided'],
   importData: ['data:import', 1],
   getRegistrarMetadata: ['registrar:getMetadata', 0],
   createRegistrarAccount: ['registrar:createAccount', 'provided'],

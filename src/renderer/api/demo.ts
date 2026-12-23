@@ -1,3 +1,4 @@
+import { sealForExport } from '../../shared/bundle-seal.mjs';
 import { PRODUCT_NAME } from '../../shared/product-brand';
 import { z } from 'zod';
 import type {
@@ -571,6 +572,15 @@ export async function createDemoApi(
   const table: ApiTable = {
     ...coreMethods,
     ...demoMethods,
+    exportData: {
+      args: z.tuple([
+        z.object({ key: z.string(), salt: z.string() }).optional(),
+      ]),
+      handler: async (material) => {
+        const raw = await coreMethods.exportData.handler();
+        return material ? sealForExport(raw, material) : raw;
+      },
+    },
     // Archive must not send the demo's sample names to public RDAP servers.
     // Keep the seeded Deleted example; all other sample names are registered.
     lookupRegistrations: {
