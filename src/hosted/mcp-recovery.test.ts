@@ -58,6 +58,7 @@ beforeAll(async () => {
     '0010_shared_mcp.sql',
     '0011_passkey_names.sql',
     '0021_shared_mcp_permissions.sql',
+    '0043_mcp_consent.sql',
     '0044_mcp_generation.sql',
   ])
     await db.exec(
@@ -103,6 +104,11 @@ beforeEach(async () => {
   env = {
     CONTROL_DB: db,
     SHARED_MCP_MANAGEMENT_ENABLED: 'true',
+    MCP_POLICIES: JSON.stringify({
+      [ids[0]]: {
+        allowedTools: ['folder_create', 'folder_list', 'portfolio_query'],
+      },
+    }),
     AUTH_PEPPER: 'controlled-mcp-recovery-pepper-'.repeat(3),
     GATEWAY_KEYS: JSON.stringify(
       Object.fromEntries(
@@ -174,7 +180,7 @@ function post(path: string, body: unknown, session?: string, database = db) {
     { ...env, CONTROL_DB: database },
   );
 }
-async function consent(i = 0, permissions?: string) {
+async function beginConsent(permissions?: string) {
   const challenge = Buffer.from(
     await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
   ).toString('base64url');
@@ -194,6 +200,10 @@ async function consent(i = 0, permissions?: string) {
     ),
     env,
   );
+  return response;
+}
+async function consent(i = 0, permissions?: string) {
+  const response = await beginConsent(permissions);
   expect(response.status).toBe(303);
   const page = await gateway.fetch(
     new Request(origin + response.headers.get('location'), {
@@ -642,36 +652,24 @@ it('keeps existing read grants usable while the management rollout gate is off',
   expect((await gateway.fetch(request, env)).status).toBe(400);
 });
 
-it('issues paid registrar permission only after an explicit fresh consent with its charge warning', async () => {
-  const permissions = 'portfolio:read domains:write domains:spend';
-  const form = await consent(0, permissions);
+it('never grants ongoing paid authority', async () => {
+  const response = await beginConsent(
+    'portfolio:read domains:write domains:spend',
+  );
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+});
+
+it('refuses elevated consent without explicit workspace policy', async () => {
+  delete env.MCP_POLICIES;
+  const response = await beginConsent('domains:write');
   const page = await gateway.fetch(
-    new Request(origin + '/oauth/consent?id=' + form.id, {
+    new Request(origin + response.headers.get('location'), {
       headers: { Cookie: '__Host-dd_session=' + sessions[0] },
     }),
     env,
   );
-  const html = await page.text();
-  expect(html).toContain('can charge your registrar account');
-  const refreshed = {
-    ...form,
-    csrf: html.match(/name="csrf" value="([a-f0-9]+)"/)![1],
-  };
-  const approved = await post('/oauth/consent', refreshed, sessions[0]);
-  expect(approved.status).toBe(303);
-  const code = new URL(approved.headers.get('location')!).searchParams.get(
-    'code',
-  )!;
-  const result = await exchange(code);
-  expect(result.status).toBe(200);
-  const grant = (await result.json()) as {
-    access_token: string;
-    scope: string;
-  };
-  expect(grant.scope).toBe(permissions);
-  expect((await mcpAdmission(grant.access_token)).status).toBe(200);
-  expect(delegatedScopes.at(-1)).toEqual(permissions.split(' '));
-  // Admission/discovery only: this fixture never calls a paid registrar operation.
+  expect(page.status).toBe(403);
 });
 
 it('supports upstream bulk-sized RPC bodies while keeping OAuth registration bounded', async () => {
@@ -712,4 +710,24 @@ it('supports upstream bulk-sized RPC bodies while keeping OAuth registration bou
     extra: 'x'.repeat(20000),
   });
   expect(registration.status).toBe(413);
+});
+
+it('rejects a legacy elevated token even after management is explicitly enabled', async () => {
+  const read = await grant(0);
+  const token = opaqueToken();
+  await db
+    .prepare(
+      "INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope) VALUES('legacy',?,?,'owner-0',?,?,?,?, 'portfolio:read domains:write')",
+    )
+    .bind(
+      await tokenHash(token),
+      clientId,
+      ids[0],
+      origin + '/mcp',
+      Date.now(),
+      Date.now() + 3600000,
+    )
+    .run();
+  expect((await mcpAdmission(read)).status).toBe(200);
+  expect((await mcpAdmission(token)).status).toBe(401);
 });

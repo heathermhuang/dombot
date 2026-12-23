@@ -828,9 +828,11 @@ const resolvesParam = z
 export function registerTools(
   server: McpServer,
   scopes?: readonly string[],
+  managedTools?: readonly string[],
 ): void {
   const allow = (name: string) =>
-    scopes === undefined || permitsTool(name, scopes);
+    (!managedTools || managedTools.includes(name)) &&
+    (scopes === undefined || permitsTool(name, scopes));
   // ── Portfolio / account (no scope params) ──────────────────────────────────
 
   if (allow('registrar_list'))
@@ -2169,7 +2171,13 @@ export function registerTools(
           accountId,
           registrar: optionalRegistrar,
           domain,
-          locked: z.boolean().describe('true to lock, false to unlock'),
+          locked: managedTools
+            ? z
+                .literal(true)
+                .describe(
+                  'Lock only. Unlocking requires individual owner approval.',
+                )
+            : z.boolean().describe('true to lock, false to unlock'),
         },
         annotations: { readOnlyHint: false, idempotentHint: true },
       },
@@ -2402,5 +2410,5 @@ export function registerTools(
     );
 
   // ── Markets (docs/markets.md) ──────────────────────────────────────────────
-  registerMarketTools(server, scopes);
+  registerMarketTools(server, scopes, managedTools);
 }

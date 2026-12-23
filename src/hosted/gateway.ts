@@ -220,7 +220,7 @@ import {
   issueRecovery,
 } from './registration';
 import { signupFinish, recoveryStart, checkEmail } from './registration-views';
-import { mcpPolicyDenial } from './mcp-policy';
+import { mcpPolicyDenial, workspaceMcpTools } from './mcp-policy';
 import {
   sharedMcpRoutes,
   sharedMcpNext,
@@ -2733,6 +2733,7 @@ app.all('/w/:workspace/*', async (c) => {
           : undefined,
       undefined,
       generation,
+      mcpPath(path) ? workspaceMcpTools(id, c.env.MCP_POLICIES) : undefined,
     ),
   );
 

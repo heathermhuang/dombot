@@ -74,19 +74,20 @@ describe('pinned upstream feature parity', () => {
 
 it('classifies every registered engine tool before hosted use', async () => {
   const { mcpPolicyDenial } = await import('../src/hosted/mcp-policy');
-  const paid = tools(['domains:spend']);
+  const { requiresOwnerTransaction } =
+    await import('../src/shared/owner-transaction');
   for (const name of tools()) {
     const call = { method: 'tools/call', params: { name } };
     expect(
-      mcpPolicyDenial(call, 'fixture', undefined, [
-        'portfolio:read',
-        'domains:write',
-        'domains:spend',
-      ]),
+      Boolean(
+        mcpPolicyDenial(
+          call,
+          'fixture',
+          JSON.stringify({ fixture: { allowedTools: [name] } }),
+          ['portfolio:read', 'domains:write', 'domains:spend'],
+        ),
+      ),
       name,
-    ).toBeNull();
-    expect(Boolean(mcpPolicyDenial(call, 'fixture')), name).toBe(
-      paid.includes(name),
-    );
+    ).toBe(requiresOwnerTransaction(name));
   }
 });

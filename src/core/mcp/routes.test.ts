@@ -378,3 +378,43 @@ it.each([true, false])(
     expect((await redeem(explicit ? REDIRECT : undefined)).status).toBe(200);
   },
 );
+
+it('restricts managed discovery and registration to approved non-transaction tools', async () => {
+  app = createMcpRoutes({
+    version: 'controlled',
+    enforceScopes: true,
+    managedTools: [
+      'folder_list',
+      'folder_create',
+      'domain_dns_set',
+      'market_sale_auth_code_set',
+      'domain_renew',
+    ],
+    verifyStaticToken: (token) => ({
+      token,
+      clientId: 'test',
+      scopes: ['portfolio:read', 'domains:write'],
+      resource: new URL(ORIGIN + '/mcp'),
+    }),
+  });
+  const metadata = await req('/.well-known/oauth-authorization-server');
+  expect(await metadata.json()).toMatchObject({
+    scopes_supported: ['portfolio:read', 'domains:write'],
+  });
+  const result = await req('/mcp', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test',
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  const body = (await result.json()) as {
+    result: { tools: { name: string }[] };
+  };
+  expect(body.result.tools.map((t) => t.name).sort()).toEqual([
+    'folder_create',
+    'folder_list',
+  ]);
+});

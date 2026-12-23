@@ -1,3 +1,4 @@
+import { hasCurrentConsent } from '../shared/mcp-tool-scopes';
 import { z } from 'zod';
 import {
   isMcpEnabled,
@@ -77,12 +78,18 @@ export async function mcpPreflight(
     prefix = mcpGenerationPrefix(proof.mcpGeneration);
   }
   const token = z
-    .object({ expiresAt: z.number(), resource: z.string() })
+    .object({
+      expiresAt: z.number(),
+      resource: z.string(),
+      scopes: z.array(z.string()),
+      consentVersion: z.number().optional(),
+    })
     .safeParse(
       await store.get(MCP_NAMESPACE, prefix + (await mcpTokenKey(match![1]))),
     );
   if (
     !token.success ||
+    !hasCurrentConsent(token.data.scopes, token.data.consentVersion) ||
     isMcpTokenExpired(token.data.expiresAt) ||
     token.data.resource !== resource
   )

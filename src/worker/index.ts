@@ -772,8 +772,18 @@ app.all('/api/*', (c) => c.json({ error: 'Method not allowed' }, 405));
 // the user turns it on in Settings → MCP. Behind Cloudflare Access these
 // paths must be excluded from the Access policy (docs/self-hosting.md).
 for (const path of MCP_PUBLIC_PATHS) {
-  app.all(path, (c) =>
+  app.all(path, async (c) =>
     createMcpRoutes({
+      managedTools:
+        c.env.DOMBOT_AUTH === 'gateway'
+          ? ((
+              await verifyGatewayRequest(
+                c.env.DOMBOT_GATEWAY_SECRET ?? '',
+                c.env.DOMBOT_WORKSPACE_ID ?? '',
+                c.req.raw,
+              )
+            )?.mcpTools ?? [])
+          : undefined,
       version: APP_VERSION,
       basePath: c.env.DOMBOT_PUBLIC_BASE_PATH,
       enforceScopes: c.env.DOMBOT_AUTH === 'gateway',

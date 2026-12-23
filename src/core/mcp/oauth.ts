@@ -1,4 +1,8 @@
 import { sha256Hex, timingSafeEqualStrings } from '../../shared/sha256';
+import {
+  hasCurrentConsent,
+  MCP_CONSENT_VERSION,
+} from '../../shared/mcp-tool-scopes';
 import { encodeHex } from '../../shared/hex';
 import { verifyPkce } from '../../shared/pkce';
 import { MCP_NAMESPACE } from '../storage/names';
@@ -69,6 +73,7 @@ function clientMetadata(client: StoredClient): OAuthClientInformationFull {
 }
 
 interface StoredAuthCode {
+  consentVersion?: number;
   resource?: string;
   clientId: string;
   codeChallenge: string;
@@ -79,6 +84,7 @@ interface StoredAuthCode {
 }
 
 export interface PendingApproval {
+  consentVersion?: number;
   id: string;
   clientId: string;
   clientName: string;
@@ -232,6 +238,7 @@ export function createPendingApproval(
   }
   const p: PendingApproval = {
     id: crypto.randomUUID(),
+    consentVersion: MCP_CONSENT_VERSION,
     clientId: client.client_id,
     clientName: client.client_name ?? client.client_id,
     displayCode: displayCode(),
@@ -281,7 +288,8 @@ export function getApprovalStatus(id: string): {
  */
 export function resolvePending(id: string, approve: boolean): string | null {
   const p = store.get(pendingKey() + id) as PendingApproval | undefined;
-  if (!p) return null;
+  if (!p || (approve && !hasCurrentConsent(p.params.scopes, p.consentVersion)))
+    return null;
   if (p.status !== 'pending') return p.redirect ?? null;
 
   const redirect = new URL(p.params.redirectUri);
@@ -289,6 +297,7 @@ export function resolvePending(id: string, approve: boolean): string | null {
   if (approve) {
     const code = randomHex(24);
     const rec: StoredAuthCode = {
+      consentVersion: p.consentVersion,
       clientId: p.clientId,
       codeChallenge: p.params.codeChallenge,
       redirectUri: p.params.redirectUri,
@@ -338,7 +347,12 @@ export async function exchangeAuthorizationCode(
   scope?: string;
 }> {
   const rec = store.get(codeKey() + code) as StoredAuthCode | undefined;
-  if (!rec || rec.clientId !== client.client_id || rec.expiresAt < Date.now()) {
+  if (
+    !rec ||
+    !hasCurrentConsent(rec.scopes, rec.consentVersion) ||
+    rec.clientId !== client.client_id ||
+    rec.expiresAt < Date.now()
+  ) {
     throw new OAuthGrantError(
       'invalid_grant',
       'Invalid or expired authorization code',
@@ -363,6 +377,8 @@ export async function exchangeAuthorizationCode(
   if (
     !consumed ||
     consumed.clientId !== rec.clientId ||
+    consumed.consentVersion !== rec.consentVersion ||
+    JSON.stringify(consumed.scopes) !== JSON.stringify(rec.scopes) ||
     consumed.codeChallenge !== rec.codeChallenge ||
     consumed.expiresAt < Date.now()
   ) {
@@ -374,6 +390,7 @@ export async function exchangeAuthorizationCode(
 
   const accessToken = randomHex(32);
   const token: StoredToken = {
+    consentVersion: rec.consentVersion,
     clientId: client.client_id,
     clientName: client.client_name ?? client.client_id,
     scopes: rec.scopes,
@@ -400,7 +417,12 @@ export async function verifyAccessToken(
 ): Promise<AuthInfo | null> {
   const rec = store.get(prefix + (await mcpTokenKey(token))) as
     StoredToken | undefined;
-  if (!rec || isMcpTokenExpired(rec.expiresAt)) return null;
+  if (
+    !rec ||
+    !hasCurrentConsent(rec.scopes, rec.consentVersion) ||
+    isMcpTokenExpired(rec.expiresAt)
+  )
+    return null;
   return {
     token,
     clientId: rec.clientId,

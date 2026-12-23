@@ -1,8 +1,17 @@
-export const HOSTED_SCOPES = [
-  'portfolio:read',
-  'domains:write',
-  'domains:spend',
-] as const;
+export const MCP_CONSENT_VERSION = 1;
+
+// Legacy read grants can continue to read cached data. Elevated authority
+// must originate in a grant created under the current consent policy.
+export function hasCurrentConsent(scopes: readonly string[], version?: number) {
+  return (
+    Array.isArray(scopes) &&
+    (scopes.every((s) => s === 'portfolio:read' || s === 'portfolio') ||
+      version === MCP_CONSENT_VERSION)
+  );
+}
+
+export const MANAGED_SCOPES = ['portfolio:read', 'domains:write'] as const;
+export const HOSTED_SCOPES = [...MANAGED_SCOPES, 'domains:spend'] as const;
 const tools: Record<string, (typeof HOSTED_SCOPES)[number]> = {
   domain_sale_transferred_set: 'domains:write',
   domain_transfer_out_get: 'portfolio:read',

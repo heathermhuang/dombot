@@ -18,6 +18,7 @@ export function isMcpEnabled(value: unknown): boolean {
 
 /** A token record — keyed by the token's hash, never the token itself. */
 export interface StoredToken {
+  consentVersion?: number;
   resource?: string;
   clientId: string;
   clientName: string;
