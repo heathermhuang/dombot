@@ -389,7 +389,10 @@ it('pins desktop discovery and every OAuth and MCP route to this listener, witho
       )
     ).status,
   ).toBe(403);
-  for (const headers of [{ host }, { host, origin }]) {
+  for (const headers of [{ host }, { host, origin }] as Record<
+    string,
+    string
+  >[]) {
     const local = await desktop.fetch(
       new Request(origin + metadata, { headers }),
     );
