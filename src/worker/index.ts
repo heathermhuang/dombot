@@ -3,6 +3,7 @@ import {
   startBulk,
   startMarketBulk,
   approvedBulkContinuation,
+  retireUnapprovedMarketJob,
   isBulkRunning,
   resetBulkMemory,
 } from '../core/services/bulk-jobs';
@@ -677,6 +678,12 @@ app.post(
       // This path is excluded by the gateway's public method grammar. Only a
       // signed owner request, rewritten after admission, can reach it.
       const policy = transactionPolicy(name, args);
+      if (
+        (wrapped &&
+          (name === 'startMarketBulk' || name === 'advanceMarketBulk')) ||
+        name === 'cancelMarketBulk'
+      )
+        await retireUnapprovedMarketJob();
       if (
         policy === 'deny' ||
         wrapped !== (policy !== 'routine') ||

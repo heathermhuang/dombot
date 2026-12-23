@@ -905,6 +905,28 @@ export async function startMarketBulk(
   }
 }
 
+// Managed readers cannot dispatch pre-approval queues. Retire pending rows
+// under the same conditional checkpoint as a normal step. Never take a live
+// claim away from another worker, or requeue an ambiguous result.
+export async function retireUnapprovedMarketJob() {
+  const job = loadMarketJob();
+  if (!job || job.status !== 'running' || job.ownerApproved) return;
+  await updateMarketJob(job.id, (draft) => {
+    const now = Date.now();
+    if (
+      draft.status !== 'running' ||
+      draft.ownerApproved ||
+      hasLiveClaim(draft, now)
+    )
+      return false;
+    draft.cancelRequested = true;
+    recoverMarketClaim(draft);
+    cancelPendingMarket(draft);
+    finishMarket(draft, now);
+    return true;
+  });
+}
+
 /** Requests cancellation; names not yet sent are recorded as cancelled. */
 export async function cancelMarketBulk(jobId?: string): Promise<void> {
   const j = loadMarketJob();
