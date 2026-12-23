@@ -290,7 +290,7 @@ describe('helpers', () => {
     expect(await verifyPkce('abd', await challengeFor('abc'))).toBe(false);
   });
 
-  it('builds a legacy token entry the store recognizes', async () => {
+  it('rejects legacy desktop pairings even after a backup import', async () => {
     const { key, value } = await legacyTokenEntry({
       token: 'legacy-token',
       clientId: 'c1',
@@ -310,8 +310,8 @@ describe('helpers', () => {
     });
     await store.put(MCP_NAMESPACE, key, value);
     await hydrateStores();
-    expect((await verifyAccessToken('legacy-token'))?.clientId).toBe('c1');
-    expect(listMcpClients()[0]?.clientName).toBe('Old Client');
+    expect(await verifyAccessToken('legacy-token')).toBeNull();
+    expect(listMcpClients()).toEqual([]);
   });
 });
 
@@ -466,4 +466,59 @@ describe('tenant consent policy versions', () => {
     await makeLegacy('pending:' + pending.id);
     expect(resolvePending(pending.id, true)).toBeNull();
   });
+});
+
+it.each([
+  ['portfolio:read', 30],
+  ['domains:write', 7],
+] as const)(
+  'caps %s grants and rejects them at the exact deadline',
+  async (permission, days) => {
+    const client = await publicClient();
+    const pending = createPendingApproval(client, {
+      scopes: [permission],
+      redirectUri: REDIRECT,
+      resource: 'https://tenant.example/mcp',
+      codeChallenge: await challengeFor('v'),
+    });
+    const code = new URL(resolvePending(pending.id, true)!).searchParams.get(
+      'code',
+    )!;
+    const grant = await exchangeAuthorizationCode(client, code, 'v', REDIRECT);
+    expect(grant.expires_in).toBe(days * 86400);
+    const auth = await verifyAccessToken(grant.access_token);
+    expect(auth).not.toBeNull();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(auth!.expiresAt! * 1000);
+      expect(await verifyAccessToken(grant.access_token)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('caps pre-policy portfolio tokens at 30 days from original pairing', async () => {
+  const key = await mcpTokenKey('old-read');
+  await store.put(MCP_NAMESPACE, key, {
+    scopes: ['portfolio:read'],
+    pairedAt: Date.now() - 31 * 86400000,
+    resource: 'https://tenant.example/mcp',
+    expiresAt: Math.floor(Date.now() / 1000) + 864000,
+  });
+  await hydrateStores();
+  expect(await verifyAccessToken('old-read')).toBeNull();
+});
+
+it('refuses a recent unversioned desktop read pairing', async () => {
+  await store.put(MCP_NAMESPACE, await mcpTokenKey('legacy-desktop'), {
+    resource: 'http://localhost:4123/mcp',
+    clientId: 'test',
+    scopes: ['portfolio:read'],
+    pairedAt: Date.now(),
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+  });
+  await hydrateStores();
+  expect(await verifyAccessToken('legacy-desktop')).toBeNull();
+  expect(hasPairedClients()).toBe(false);
 });
