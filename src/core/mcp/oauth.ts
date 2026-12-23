@@ -1,6 +1,7 @@
 import { sha256Hex, timingSafeEqualStrings } from '../../shared/sha256';
 import {
   hasCurrentConsent,
+  mcpGrantLifetimeSeconds,
   MCP_CONSENT_VERSION,
 } from '../../shared/mcp-tool-scopes';
 import { encodeHex } from '../../shared/hex';
@@ -12,7 +13,7 @@ import {
   mcpTokenKey,
   mcpGenerationPrefix,
   MCP_TOKEN_PREFIX,
-  TOKEN_TTL_SEC,
+  effectiveMcpExpiry,
   type StoredToken,
 } from './storage-contract';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
@@ -27,8 +28,7 @@ import { Namespace } from '../storage/namespace';
 // authorize request, the in-app approval, and the token exchange may each land
 // on a different isolate) run the same code. Clients self-register (dynamic
 // registration); the human approves each new connection in the DomBot UI; the
-// issued access token stays valid until revoked, so a paired client survives
-// restarts.
+// issued access token survives restarts until expiry or revocation.
 //
 // Access tokens are stored by SHA-256 hash: the store never holds a usable
 // bearer token, only enough to recognize one. WebCrypto only — no node:crypto —
@@ -126,6 +126,29 @@ function randomHex(bytes: number): string {
 function displayCode(): string {
   const raw = randomHex(4).toUpperCase();
   return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+function hasLocalConsent(
+  record: Pick<StoredToken, 'resource' | 'scopes'>,
+  version?: number,
+) {
+  if (!hasCurrentConsent(record.scopes, version)) return false;
+  if (version === MCP_CONSENT_VERSION) return true;
+  // Only managed workspace resources can carry a pre-policy reader forward.
+  return (
+    version === undefined &&
+    !!record.resource &&
+    /^https?:\/\/[^/]+\/w\/[a-f0-9-]{36}\/mcp$/.test(record.resource) &&
+    record.scopes.length === 1 &&
+    record.scopes[0] === 'portfolio:read'
+  );
+}
+
+function activeToken(record: StoredToken) {
+  return (
+    hasLocalConsent(record, record.consentVersion) &&
+    !isMcpTokenExpired(effectiveMcpExpiry(record))
+  );
 }
 
 function nowSec(): number {
@@ -288,7 +311,7 @@ export function getApprovalStatus(id: string): {
  */
 export function resolvePending(id: string, approve: boolean): string | null {
   const p = store.get(pendingKey() + id) as PendingApproval | undefined;
-  if (!p || (approve && !hasCurrentConsent(p.params.scopes, p.consentVersion)))
+  if (!p || (approve && !hasLocalConsent(p.params, p.consentVersion)))
     return null;
   if (p.status !== 'pending') return p.redirect ?? null;
 
@@ -349,7 +372,7 @@ export async function exchangeAuthorizationCode(
   const rec = store.get(codeKey() + code) as StoredAuthCode | undefined;
   if (
     !rec ||
-    !hasCurrentConsent(rec.scopes, rec.consentVersion) ||
+    !hasLocalConsent(rec, rec.consentVersion) ||
     rec.clientId !== client.client_id ||
     rec.expiresAt < Date.now()
   ) {
@@ -389,6 +412,7 @@ export async function exchangeAuthorizationCode(
   }
 
   const accessToken = randomHex(32);
+  const lifetime = mcpGrantLifetimeSeconds(rec.scopes);
   const token: StoredToken = {
     consentVersion: rec.consentVersion,
     clientId: client.client_id,
@@ -396,7 +420,7 @@ export async function exchangeAuthorizationCode(
     scopes: rec.scopes,
     resource: rec.resource,
     pairedAt: Date.now(),
-    expiresAt: mcpTokenExpiry(),
+    expiresAt: nowSec() + lifetime,
   };
   void store.set(prefix + (await mcpTokenKey(accessToken)), token);
   // Also covers "the paired-client list changed" so an open settings page
@@ -406,7 +430,7 @@ export async function exchangeAuthorizationCode(
   return {
     access_token: accessToken,
     token_type: 'bearer',
-    expires_in: TOKEN_TTL_SEC,
+    expires_in: lifetime,
     scope: rec.scopes.join(' ') || undefined,
   };
 }
@@ -417,17 +441,12 @@ export async function verifyAccessToken(
 ): Promise<AuthInfo | null> {
   const rec = store.get(prefix + (await mcpTokenKey(token))) as
     StoredToken | undefined;
-  if (
-    !rec ||
-    !hasCurrentConsent(rec.scopes, rec.consentVersion) ||
-    isMcpTokenExpired(rec.expiresAt)
-  )
-    return null;
+  if (!rec || !activeToken(rec)) return null;
   return {
     token,
     clientId: rec.clientId,
     scopes: rec.scopes,
-    expiresAt: rec.expiresAt,
+    expiresAt: effectiveMcpExpiry(rec),
     extra: { clientName: rec.clientName, pairedAt: rec.pairedAt },
     ...(rec.resource ? { resource: new URL(rec.resource) } : {}),
   };
@@ -452,6 +471,7 @@ export async function revokeToken(
 export function listMcpClients(): McpClient[] {
   const byClient = new Map<string, McpClient>();
   for (const [, t] of entries<StoredToken>(tokenKey())) {
+    if (!activeToken(t)) continue;
     const existing = byClient.get(t.clientId);
     if (!existing || t.pairedAt > existing.pairedAt) {
       byClient.set(t.clientId, {
@@ -466,7 +486,9 @@ export function listMcpClients(): McpClient[] {
 
 /** Whether any client is paired (an upgrade hint for the MCP default). */
 export function hasPairedClients(): boolean {
-  return entries<StoredToken>(tokenKey()).length > 0;
+  return entries<StoredToken>(tokenKey()).some(([, token]) =>
+    activeToken(token),
+  );
 }
 
 /** Revokes every token issued to a client, un-pairing it. */

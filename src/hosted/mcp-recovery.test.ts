@@ -731,3 +731,23 @@ it('rejects a legacy elevated token even after management is explicitly enabled'
   expect((await mcpAdmission(read)).status).toBe(200);
   expect((await mcpAdmission(token)).status).toBe(401);
 });
+
+it.each([
+  ['portfolio:read', 30],
+  ['domains:write', 7],
+] as const)('limits shared %s grants to %i days', async (permission, days) => {
+  const form = await consent(0, permission);
+  const approved = await post('/oauth/consent', form, sessions[0]);
+  const code = new URL(approved.headers.get('location')!).searchParams.get(
+    'code',
+  )!;
+  const result = await exchange(code);
+  expect(await result.json()).toMatchObject({ expires_in: days * 86400 });
+  expect(
+    (
+      await db
+        .prepare('SELECT expires_at-created_at AS ttl FROM mcp_grants')
+        .first()
+    )?.ttl,
+  ).toBe(days * 86400000);
+});

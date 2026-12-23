@@ -49,6 +49,7 @@ beforeEach(async () => {
   await encrypted.put('settings', 'mcpEnabled', true);
   await encrypted.put('mcp', tokenKey, {
     scopes: ['portfolio:read'],
+    pairedAt: Date.now(),
     expiresAt: Math.floor(Date.now() / 1000) + 60,
     resource: 'https://workspace.example' + basePath + '/mcp',
   });
@@ -87,6 +88,7 @@ describe('hosted MCP admission before tenant queue', () => {
     await encrypted.put('settings', 'mcpEnabled', true);
     await encrypted.put('mcp', tokenKey, {
       scopes: ['portfolio:read'],
+      pairedAt: Date.now(),
       expiresAt: 1,
       resource: 'https://workspace.example' + basePath + '/mcp',
     });
@@ -111,6 +113,7 @@ describe('hosted MCP admission before tenant queue', () => {
   it('refuses a token minted for another workspace resource', async () => {
     await encrypted.put('mcp', tokenKey, {
       scopes: ['portfolio:read'],
+      pairedAt: Date.now(),
       expiresAt: 9999999999,
       resource: 'https://other.example/mcp',
     });
@@ -154,6 +157,7 @@ it('requires an authenticated current generation for managed tenant tokens', asy
   expect((await check())?.status).toBe(401);
   expect((await check(1))?.status).toBe(401);
   await encrypted.put('mcp', 'g1:' + tokenKey, {
+    pairedAt: Date.now(),
     expiresAt: 9999999999,
     scopes: ['portfolio:read'],
     resource: 'https://workspace.example' + basePath + '/mcp',

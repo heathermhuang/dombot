@@ -2,6 +2,7 @@ import { hasCurrentConsent } from '../shared/mcp-tool-scopes';
 import { z } from 'zod';
 import {
   isMcpEnabled,
+  effectiveMcpExpiry,
   isMcpTokenExpired,
   mcpTokenKey,
   mcpGenerationPrefix,
@@ -80,6 +81,7 @@ export async function mcpPreflight(
   const token = z
     .object({
       expiresAt: z.number(),
+      pairedAt: z.number(),
       resource: z.string(),
       scopes: z.array(z.string()),
       consentVersion: z.number().optional(),
@@ -90,7 +92,7 @@ export async function mcpPreflight(
   if (
     !token.success ||
     !hasCurrentConsent(token.data.scopes, token.data.consentVersion) ||
-    isMcpTokenExpired(token.data.expiresAt) ||
+    isMcpTokenExpired(effectiveMcpExpiry(token.data)) ||
     token.data.resource !== resource
   )
     return fail();
