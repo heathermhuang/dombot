@@ -1,3 +1,4 @@
+import { childLaunchEnvironment } from '../packaged-environment';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -200,12 +201,17 @@ function launchApp(): void {
   if (process.platform === 'darwin') {
     // `open` launches the bundle the way the Finder would: proper activation,
     // and no inherited stdio from the MCP client.
-    spawn('open', [macAppBundle() ?? process.execPath], {
+    spawn('/usr/bin/open', [macAppBundle() ?? process.execPath], {
+      env: childLaunchEnvironment(),
       detached: true,
       stdio: 'ignore',
     }).unref();
   } else {
-    spawn(process.execPath, [], { detached: true, stdio: 'ignore' }).unref();
+    spawn(process.execPath, [], {
+      env: childLaunchEnvironment(),
+      detached: true,
+      stdio: 'ignore',
+    }).unref();
   }
 }
 

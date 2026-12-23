@@ -263,7 +263,8 @@ third _adapter_ over the same `services/` core the UI uses — see
   restarts. Env knobs: `DOMBOT_MCP_PORT` (default `4123`),
   `DOMBOT_MCP_ENABLED=0` to disable, `DOMBOT_MCP_AUTOAPPROVE=1` to skip the
   approval prompt (dev/testing), `DOMBOT_MCP_TOKEN` for a static bearer token
-  escape hatch (dev/testing). See
+  escape hatch (dev/testing). Packaged copies ignore both test overrides and
+  always require OS credential encryption. See
   [`src/core/mcp/oauth.ts`](src/core/mcp/oauth.ts).
 - **Permissions:** stdio and development static-token connections can read and
   sync the portfolio. OAuth connections use the explicitly approved
