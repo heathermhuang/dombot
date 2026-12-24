@@ -4,6 +4,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import * as observations from './workspace-observation';
 import { consumeOps, dispatchOps, wakeOps } from './ops-telegram';
 import { signupAlert, signupCountry } from './ops-telegram-signup';
+import { receiveRelayCertificate } from './relay-certificate';
 
 let mf: Miniflare, db: D1Database;
 const sendBatch = vi.fn();
@@ -214,5 +215,99 @@ it('sends one first-domain follow-up only after confirmed inventory', async () =
     ).toBeNull();
   } finally {
     observer.mockRestore();
+  }
+});
+
+it('updates relay expiry warnings on renewal and keeps past delivery evidence', async () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  const token = 'a'.repeat(64);
+  const certificateEnv = { ...env, OPS_RELAY_CERTIFICATE_REPORT_TOKEN: token };
+  const prefix = 'proxy-expiry:1e7b59dc:managed-relay:';
+  const request = (value: unknown, credential = token) =>
+    new Request('https://fixture.invalid/internal/ops/relay-certificate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${credential}` },
+      body: JSON.stringify(value),
+    });
+  const read = async () =>
+    (
+      await db
+        .prepare(
+          'SELECT id,at,due,delivered FROM ops_telegram_events WHERE id LIKE ? ORDER BY at',
+        )
+        .bind(`${prefix}%`)
+        .all()
+    ).results;
+  const original = now + 25 * day;
+  const renewed = now + 88 * day;
+  try {
+    expect(
+      (
+        await receiveRelayCertificate(
+          request({ expiresAt: original }, 'b'.repeat(64)),
+          certificateEnv,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await receiveRelayCertificate(
+          request({ expiresAt: now }),
+          certificateEnv,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await receiveRelayCertificate(
+          request({ expiresAt: original, domain: 'other' }),
+          certificateEnv,
+        )
+      ).status,
+    ).toBe(400);
+    expect(await read()).toEqual([]);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await receiveRelayCertificate(
+        request({ expiresAt: original }),
+        certificateEnv,
+      );
+      expect(await response.json()).toEqual({ ok: true, expiresAt: original });
+    }
+    expect(await read()).toEqual(
+      [7, 1].map((lead) => ({
+        id: `${prefix}${original}:${lead}d`,
+        at: original - lead * day,
+        due: original - lead * day,
+        delivered: null,
+      })),
+    );
+    await db
+      .prepare('UPDATE ops_telegram_events SET delivered=? WHERE id=?')
+      .bind(now, `${prefix}${original}:7d`)
+      .run();
+    await receiveRelayCertificate(
+      request({ expiresAt: renewed }),
+      certificateEnv,
+    );
+    expect(await read()).toEqual([
+      {
+        id: `${prefix}${original}:7d`,
+        at: original - 7 * day,
+        due: original - 7 * day,
+        delivered: now,
+      },
+      ...[7, 1].map((lead) => ({
+        id: `${prefix}${renewed}:${lead}d`,
+        at: renewed - lead * day,
+        due: renewed - lead * day,
+        delivered: null,
+      })),
+    ]);
+  } finally {
+    await db
+      .prepare('DELETE FROM ops_telegram_events WHERE id LIKE ?')
+      .bind(`${prefix}%`)
+      .run();
   }
 });

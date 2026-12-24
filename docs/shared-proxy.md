@@ -75,3 +75,23 @@ Private `POST /status` on the scheduler binding returns only queue counts,
 mode, concurrency, and timing. It never returns workspace IDs or lease tokens.
 Monitor backlog and queue time before raising concurrency further. One successful
 request or a synthetic burst does not qualify sustained multi-user operation.
+
+## Certificate renewal and expiry warnings
+
+Keep `certbot.timer` enabled on the relay host. The lineage-specific deploy hook
+copies the renewed certificate and key into the relay's protected directory and
+reloads the running service. Verify the Certbot lineage and served certificate
+fingerprints agree. `certbot renew --dry-run --cert-name dombot-proxy-relay`
+checks the renewal challenge against staging.
+
+Install `report-certificate.py` under `/opt/dombot-relay-certificate-report`
+and install the matching systemd service and timer. Set `RELAY_SERVER_NAME` in
+`/etc/dombot-relay-certificate-report/relay.env` to the hostname on the relay
+certificate. Store a dedicated 64-hex-character reporting token in the root-only
+`/etc/dombot-relay-certificate-report/token` and the gateway's
+`OPS_RELAY_CERTIFICATE_REPORT_TOKEN` secret. The timer reads the certificate
+served on the host with normal TLS verification. It reports only expiry to the
+gateway, which refreshes the seven-day and one-day warnings in the private
+Domains Ops Telegram outbox. Previously queued warnings survive a missed report
+and are replaced when the live certificate renews. The reporter runs hourly on
+the relay host and requires no access to proxy credentials or registrar APIs.

@@ -143,6 +143,7 @@ import {
 import { consumeOps, repairOps, wakeOps } from './ops-telegram';
 import { signupCountry } from './ops-telegram-signup';
 import { monitorDynadotSync } from './sync-monitor';
+import { receiveRelayCertificate } from './relay-certificate';
 import { continueRenewalPricing, reservePricingStep } from './renewal-pricing';
 import { canonicalDomain } from '../shared/publication';
 import { adminRoutes, isAdmin } from './admin';
@@ -991,6 +992,9 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   c.header('Set-Cookie', sessionCookie(c.req.url, result.token));
   return c.redirect(safeNext(result.next), 303);
 });
+app.post('/internal/ops/relay-certificate', bodyLimit({ maxSize: 1024 }), (c) =>
+  receiveRelayCertificate(c.req.raw, c.env),
+);
 app.post('/internal/notifications/:workspace/wake', async (c) => {
   if (c.env.NOTIFICATION_POLICY_ENABLED !== 'true')
     return c.json({ ok: false }, 404);
