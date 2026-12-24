@@ -492,10 +492,52 @@ it('warns at 26h, escalates at 36h, flags stale imminent expiries and clears onc
     )
     .all<{ detail: string }>();
   expect(rows.results).toHaveLength(3);
-  expect(rows.results[0].detail).toContain('Warning 1');
-  expect(rows.results[1].detail).toContain('critical 1');
+  expect(rows.results[0].detail).toContain(
+    'Sync behind schedule on 1 registrar account',
+  );
+  expect(rows.results[1].detail).toContain(
+    'Critical sync delay on 1 registrar account',
+  );
   expect(rows.results[2].detail).toContain('cleared');
   expect(wake).toHaveBeenCalled();
+});
+it('keeps the cached-expiry alert quiet when only the ordinary delay warning changes', async () => {
+  const base = {
+    enabled: 2,
+    overdue: 1,
+    warning: 0,
+    critical: 0,
+    expiring: 1,
+    failing: 0,
+    oldest: Date.now() - 86400000,
+  };
+  const wake = vi.fn();
+  Object.assign(env, { OPS_TELEGRAM_QUEUE: { sendBatch: wake } });
+  const before = await db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM ops_telegram_events WHERE kind='inventory'",
+    )
+    .first<number>('n');
+  for (const inventory of [base, { ...base, warning: 1 }]) {
+    fetch.mockResolvedValueOnce(
+      Response.json({ diagnostics: null, inventory }),
+    );
+    await monitorDynadotSync(env);
+  }
+  const rows = await db
+    .prepare(
+      "SELECT detail FROM ops_telegram_events WHERE kind='inventory' ORDER BY at DESC",
+    )
+    .all<{ detail: string }>();
+  expect(rows.results).toHaveLength((before ?? 0) + 1);
+  expect(rows.results[0].detail).toContain(
+    '1 registrar account overdue for sync with cached domain expiry',
+  );
+  const stored = await db
+    .prepare('SELECT probe_json FROM sync_monitor_checks WHERE workspace_id=?')
+    .bind(workspace)
+    .first<string>('probe_json');
+  expect(JSON.parse(stored ?? '{}').inventory.warning).toBe(1);
 });
 it('uses a separate scheduled producer when the collector stops and deduplicates recovery', async () => {
   const now = Date.now(),

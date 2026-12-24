@@ -124,8 +124,24 @@ async function render(env: HostedEnv, event: EventRow) {
     return 'Domains Ops production delivery test\n' + time;
   if (event.kind === 'inventory' || event.kind === 'watchdog')
     return 'Domains.Domains inventory\n' + event.detail + '\n' + time;
-  if (event.kind === 'ops')
+  if (event.kind === 'ops') {
+    if (event.detail === 'unavailable' || event.detail === 'available') {
+      const portfolio =
+        /^ops:([a-f0-9]{8})-[a-f0-9-]{27}:(?:unavailable|available):\d+$/.exec(
+          event.id,
+        )?.[1];
+      const status =
+        event.detail === 'unavailable' ? 'unavailable' : 'restored';
+      return [
+        `Domains.Domains registrar monitoring ${status}`,
+        portfolio ? `Portfolio ${portfolio}` : null,
+        time,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
     return 'Domains.Domains registrar sync: ' + event.detail + '\n' + time;
+  }
   if (event.kind === 'health')
     return (
       'Domains.Domains scheduled maintenance: ' + event.detail + '\n' + time

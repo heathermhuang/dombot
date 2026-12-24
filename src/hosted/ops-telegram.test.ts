@@ -111,6 +111,42 @@ it('persists only committed signup, claim and incident events, retries a failed 
   ).toEqual({ receipt: 72, attempts: 2 });
 });
 
+it('labels a portfolio probe outage and recovery as monitoring notices', async () => {
+  const workspace = '11111111-1111-4111-8111-111111111111';
+  const send = vi.fn(async (_url, init) =>
+    mf.dispatchFetch('https://fixture.invalid/send', {
+      headers: { mode: init.redirect },
+    }),
+  );
+  vi.stubGlobal('fetch', send);
+  try {
+    for (const detail of ['unavailable', 'available']) {
+      const id = `ops:${workspace}:${detail}:3000`;
+      await db
+        .prepare(
+          "INSERT INTO ops_telegram_events(id,kind,detail,at) VALUES(?,'ops',?,?)",
+        )
+        .bind(id, detail, 4000)
+        .run();
+      await consumeOps(
+        {
+          messages: [{ body: { id }, ack: vi.fn(), retry: vi.fn() }],
+        } as unknown as MessageBatch<unknown>,
+        env,
+      );
+    }
+    const texts = send.mock.calls.map(([, init]) => JSON.parse(init.body).text);
+    expect(texts[0]).toContain(
+      'registrar monitoring unavailable\nPortfolio 11111111',
+    );
+    expect(texts[1]).toContain(
+      'registrar monitoring restored\nPortfolio 11111111',
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('sends one first-domain follow-up only after confirmed inventory', async () => {
   await db.exec(
     "INSERT INTO workspaces(id,label) VALUES('portfolio','Fixture'); INSERT INTO users VALUES('domain-user','domain@example.test','portfolio','dummy',5000); INSERT INTO ops_telegram_domain_watch(user_id) VALUES('domain-user')",

@@ -172,6 +172,66 @@ it('does not visit unobserved empty, disabled, pending, or feature-disabled port
   await continueRenewalPricing(env);
   expect(fetch).not.toHaveBeenCalled();
 });
+it('restricts both new and existing pricing checkpoints to the configured portfolios', async () => {
+  const excluded = '22222222-2222-4222-8222-222222222222';
+  const unenrolled = '33333333-3333-4333-8333-333333333333';
+  for (const other of [excluded, unenrolled]) {
+    await db.batch([
+      db
+        .prepare('INSERT INTO workspaces(id,label) VALUES(?,?)')
+        .bind(other, 'Excluded'),
+      db
+        .prepare(
+          'INSERT INTO users(id,email,workspace_id,password_hash,created_at) VALUES(?,?,?,?,?)',
+        )
+        .bind(other, `${other}@example.test`, other, 'unused', Date.now()),
+      db
+        .prepare(
+          'INSERT INTO sync_monitor_accounts(workspace_id,account_id,seq) VALUES(?,?,?)',
+        )
+        .bind(other, 'dynadot', 1),
+    ]);
+  }
+  try {
+    await db
+      .prepare('INSERT INTO renewal_pricing_checks(workspace_id) VALUES(?)')
+      .bind(excluded)
+      .run();
+    env.RENEWAL_PRICING_WORKSPACES = '[]';
+    await continueRenewalPricing(env);
+    expect(fetch).not.toHaveBeenCalled();
+    env.RENEWAL_PRICING_WORKSPACES = JSON.stringify([id]);
+    pending = 1;
+    await continueRenewalPricing(env);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await db
+          .prepare(
+            'SELECT workspace_id,outcome FROM renewal_pricing_checks ORDER BY workspace_id',
+          )
+          .all()
+      ).results,
+    ).toEqual([
+      { workspace_id: id, outcome: 'complete' },
+      { workspace_id: excluded, outcome: 'pending' },
+    ]);
+  } finally {
+    for (const table of [
+      'sync_monitor_accounts',
+      'renewal_pricing_checks',
+      'users',
+      'workspaces',
+    ]) {
+      const key =
+        table === 'workspaces' || table === 'users' ? 'id' : 'workspace_id';
+      await db
+        .prepare(`DELETE FROM ${table} WHERE ${key} IN (?,?)`)
+        .bind(excluded, unenrolled)
+        .run();
+    }
+  }
+});
 it('notices a new successful inventory before a completed checkpoint is due', async () => {
   pending = 0;
   await continueRenewalPricing(env);
