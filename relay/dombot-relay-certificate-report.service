@@ -1,0 +1,17 @@
+[Unit]
+Description=Report the live registrar relay certificate to Domains Ops
+Wants=network-online.target
+After=network-online.target dombot-proxy-relay.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=report-token:/etc/dombot-relay-certificate-report/token
+EnvironmentFile=/etc/dombot-relay-certificate-report/relay.env
+ExecStart=/usr/bin/python3 /opt/dombot-relay-certificate-report/report-certificate.py
+TimeoutStartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

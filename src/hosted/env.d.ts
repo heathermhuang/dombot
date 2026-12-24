@@ -3,6 +3,7 @@ interface HostedEnv {
   OPS_TELEGRAM_QUEUE?: Queue<{ id: string }>;
   OPS_TELEGRAM_TOKEN?: string;
   OPS_TELEGRAM_CHAT?: string;
+  OPS_RELAY_CERTIFICATE_REPORT_TOKEN?: string;
   OFF_MARKET_STAGING_REVIEWER?: string;
   OFF_MARKET_PRODUCTION_REVIEWER?: string;
   OFF_MARKET_STAGING_BUYER_EMAIL?: string;
