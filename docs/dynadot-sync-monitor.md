@@ -37,3 +37,10 @@ For a daily schedule the private operations queue reports warnings after 26 hour
 An unsupported renewal API quote remains recorded with its cause. It is counted separately from failed reads. The saved price keeps its original observation date, and portal observations still need a signed-in operator session.
 
 During a partial restart after a maintenance hold, set `RENEWAL_PRICING_WORKSPACES` to a JSON array of the workspace UUIDs approved for scheduled renewal pricing. The existing `RENEWAL_PRICING_ENABLED` switch must also be on. An empty array keeps the runner idle. Omitting the allowlist restores fleet-wide selection under the normal eligibility rules. The scope applies to enrollment and existing continuation checkpoints.
+
+For a custom fixed-IP proxy, track the subscription expiry separately from domain
+expiry and review renewal notices before the lease ends. Verify a replacement with
+the existing proxy test and confirm its outgoing IP is allowed by the registrar
+before changing the shared profile. Keep the prior cached inventory until each
+normal scheduled sync succeeds. An HTTP 407 from the custom proxy requires a valid
+proxy connection, and the gateway's schedule watch cannot repair that connection.

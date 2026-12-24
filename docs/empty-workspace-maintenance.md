@@ -50,3 +50,27 @@ grant state and database contents throughout rollback.
 The qualified reserve pool and one runtime/database per workspace remain. This
 release does not implement account-only signup, on-demand fleet provisioning,
 automatic account deletion or resource reclamation.
+
+## Close out a production maintenance hold
+
+Before changing a schedule, capture the exact portfolio IDs, coordinator pause states,
+cron expressions and pricing scope. Record which schedules are expected to return,
+who owns the restoration and when the hold will be reviewed. Use the existing scoped
+pricing controls for partial restarts. Keep intentional holds in the receipt until
+the operator releases them.
+
+A public health check verifies gateway access only. Before closing the maintenance
+handoff for a portfolio cleared to resume, verify its signed `/platform-internal/health`
+shows the approved pause state and an alarm when it has work. Read back any captured
+cron change and the pricing scope. Use a later signed snapshot or the admin monitoring
+view to confirm a successful scheduled operation and fresh last-success times for all
+registrar accounts due during the hold. Confirm the first due pricing checkpoint and
+its outcome. Keep provider errors and approved pauses open as separate handoff items.
+
+`REGISTRAR_SCHEDULE_WATCH_WORKSPACES` accepts up to 25 workspace UUIDs expected to
+keep scheduled registrar work active. Domains Ops reports an explicit pause on the
+first successful observation and reports a missing alarm or unknown state after two
+spaced observations. It sends one notice per confirmed change. The admin sync monitor
+retains these observations with the latest inventory probe. The watch uses signed
+reads and never resumes a paused coordinator or starts a registrar call. Only add an
+ID after its schedule is authorized to run.
