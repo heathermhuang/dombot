@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-374",
+      "date": "2026-12-24",
+      "layer": "saas",
+      "title": "Clarify Domains Ops alerts and scope scheduled pricing",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #374 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #374",
+          "url": "https://github.com/heathermhuang/dombot/pull/374"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-5d6fd21fd692c9cda56a599a3ba0e0fa8e945332-112",
       "date": "2026-12-23",
       "layer": "saas",
