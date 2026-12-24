@@ -122,6 +122,8 @@ async function render(env: HostedEnv, event: EventRow) {
     return 'Domains.Domains import recovery\n' + event.detail + '\n' + time;
   if (event.kind === 'canary')
     return 'Domains Ops production delivery test\n' + time;
+  if (event.kind === 'registrar-schedule')
+    return 'Domains.Domains registrar schedule\n' + event.detail + '\n' + time;
   if (event.kind === 'inventory' || event.kind === 'watchdog')
     return 'Domains.Domains inventory\n' + event.detail + '\n' + time;
   if (event.kind === 'ops') {

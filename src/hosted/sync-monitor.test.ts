@@ -566,3 +566,137 @@ it('uses a separate scheduled producer when the collector stops and deduplicates
       .first('n'),
   ).toBe(2);
 });
+
+it('reports a confirmed scheduler pause before inventory becomes overdue and reports recovery once', async () => {
+  const clock = vi.spyOn(Date, 'now');
+  let now = new Date().getTime();
+  let paused = true;
+  let healthReads = 0;
+  clock.mockImplementation(() => now);
+  const inventory = summarizeInventory(
+    [{ lastSyncedAt: now, expiry: null, failures: 0 }],
+    86400000,
+    now,
+  );
+  Object.assign(env, {
+    REGISTRAR_SCHEDULE_WATCH_WORKSPACES: JSON.stringify([workspace]),
+    OPS_TELEGRAM_QUEUE: { sendBatch: vi.fn() },
+  });
+  fetch.mockImplementation(async (request: Request) => {
+    if (new URL(request.url).pathname.endsWith('/health')) {
+      healthReads++;
+      expect(request.method).toBe('GET');
+      return Response.json({
+        workspace,
+        alarmAt: paused ? null : now + 300000,
+        maintenance: { paused, inspection: { state: 'work' } },
+      });
+    }
+    return Response.json({ diagnostics: null, inventory });
+  });
+  const alerts = async () =>
+    (
+      await db
+        .prepare(
+          "SELECT detail FROM ops_telegram_events WHERE kind='registrar-schedule' ORDER BY at",
+        )
+        .all<{ detail: string }>()
+    ).results.map((row) => row.detail);
+  try {
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs are paused',
+    ]);
+    now += 120000;
+    await monitorDynadotSync(env);
+    expect(healthReads).toBe(1);
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toHaveLength(1);
+    paused = false;
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs are paused',
+      'Portfolio 11111111 · Scheduled registrar jobs can run again',
+    ]);
+    now += 600000;
+    env.REGISTRAR_SCHEDULE_WATCH_WORKSPACES = '[]';
+    await monitorDynadotSync(env);
+    expect(healthReads).toBe(3);
+    expect(await alerts()).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+    await db
+      .prepare(
+        "DELETE FROM ops_telegram_events WHERE kind='registrar-schedule'",
+      )
+      .run();
+  }
+});
+
+it('confirms a missing alarm on a later pass and never reports a failed read as healthy', async () => {
+  const clock = vi.spyOn(Date, 'now');
+  let now = new Date().getTime();
+  clock.mockImplementation(() => now);
+  const inventory = summarizeInventory(
+    [{ lastSyncedAt: now, expiry: null, failures: 0 }],
+    86400000,
+    now,
+  );
+  let unavailable = false;
+  Object.assign(env, {
+    REGISTRAR_SCHEDULE_WATCH_WORKSPACES: JSON.stringify([workspace]),
+    OPS_TELEGRAM_QUEUE: { sendBatch: vi.fn() },
+  });
+  fetch.mockImplementation(async (request: Request) => {
+    if (!new URL(request.url).pathname.endsWith('/health'))
+      return Response.json({ diagnostics: null, inventory });
+    return unavailable
+      ? new Response(null, { status: 503 })
+      : Response.json({
+          workspace,
+          alarmAt: null,
+          maintenance: { paused: false, inspection: { state: 'work' } },
+        });
+  });
+  const alerts = async () =>
+    (
+      await db
+        .prepare(
+          "SELECT detail FROM ops_telegram_events WHERE kind='registrar-schedule' ORDER BY at",
+        )
+        .all<{ detail: string }>()
+    ).results.map((row) => row.detail);
+  try {
+    await monitorDynadotSync(env);
+    expect(await alerts()).toHaveLength(0);
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs have no current alarm',
+    ]);
+    unavailable = true;
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toHaveLength(1);
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs have no current alarm',
+      'Portfolio 11111111 · Scheduled registrar jobs could not be verified',
+    ]);
+    const report = await db
+      .prepare('SELECT errors,probe_json FROM sync_monitor_checks')
+      .first<{ errors: number; probe_json: string }>();
+    expect(report?.errors).toBe(0);
+    expect(JSON.parse(report!.probe_json).inventory.overdue).toBe(0);
+  } finally {
+    clock.mockRestore();
+    await db
+      .prepare(
+        "DELETE FROM ops_telegram_events WHERE kind='registrar-schedule'",
+      )
+      .run();
+  }
+});

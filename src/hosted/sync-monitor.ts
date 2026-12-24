@@ -1,5 +1,9 @@
 import { dispatchOpsSafely } from './ops-telegram';
 import { renderEmail } from '../shared/email-layout';
+import {
+  observeRegistrarSchedule,
+  registrarScheduleScope,
+} from './registrar-schedule-watch';
 import { onDemandSchemaReady } from './on-demand';
 import {
   readWorkspace,
@@ -150,12 +154,15 @@ function inventoryIncident(health: InventoryHealth) {
   return details.length ? details.join('. ') : null;
 }
 
-async function observe(env: HostedEnv, row: Check): Promise<void> {
+async function observe(
+  env: HostedEnv,
+  row: Check,
+  watchSchedule: boolean,
+): Promise<void> {
   const now = Date.now();
   let probe: ProbeReport | undefined;
-  const previous = inventoryHealth.safeParse(
-    row.probe_json ? JSON.parse(row.probe_json)?.inventory : null,
-  ).data;
+  const stored = row.probe_json ? JSON.parse(row.probe_json) : null;
+  const previous = inventoryHealth.safeParse(stored?.inventory).data;
   try {
     const observed = await readWorkspace(
       env,
@@ -191,6 +198,16 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
       revision = seq === snapshot.seq ? snapshot.revision : null;
     } else if ('diagnostics' in result && !result.diagnostics && seq > 0)
       throw Error('Diagnostics missing');
+    const inventory = result.inventory ?? previous;
+    const schedule =
+      watchSchedule && inventory?.enabled
+        ? await observeRegistrarSchedule(
+            env,
+            row.workspace_id,
+            stored?.schedule,
+            now,
+          )
+        : undefined;
     const updates = [
       env.CONTROL_DB.prepare(
         'INSERT INTO sync_monitor_checks(workspace_id,revision,seq,checked_at,probe_json,last_failure_json) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET revision=excluded.revision,seq=excluded.seq,checked_at=excluded.checked_at,errors=0,error_since=NULL,error_alerted=0,probe_json=excluded.probe_json,last_failure_json=COALESCE(excluded.last_failure_json,sync_monitor_checks.last_failure_json)',
@@ -199,7 +216,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         revision,
         seq,
         Date.now(),
-        JSON.stringify({ ...probe, inventory: result.inventory ?? previous }),
+        JSON.stringify({ ...probe, inventory, schedule: schedule?.snapshot }),
         probe.failure ? JSON.stringify(probe.failure) : null,
       ),
     ];
@@ -222,6 +239,16 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     }
+    if (schedule?.detail)
+      updates.push(
+        env.CONTROL_DB.prepare(
+          "INSERT OR IGNORE INTO ops_telegram_events(id,kind,detail,at) VALUES(?,'registrar-schedule',?,?)",
+        ).bind(
+          `registrar-schedule:${row.workspace_id}:${now}`,
+          schedule.detail,
+          now,
+        ),
+      );
     if (row.error_alerted)
       updates.push(
         insertAlert(
@@ -234,7 +261,8 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     await env.CONTROL_DB.batch(updates);
-    if (row.error_alerted || changed) await dispatchOpsSafely(env);
+    if (row.error_alerted || changed || schedule?.detail)
+      await dispatchOpsSafely(env);
   } catch (error) {
     const errors = row.errors + 1,
       since = row.error_since ?? now;
@@ -266,7 +294,11 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         errors,
         since,
         errors >= 2 ? 1 : 0,
-        JSON.stringify({ ...failedProbe, inventory: previous }),
+        JSON.stringify({
+          ...failedProbe,
+          inventory: previous,
+          schedule: stored?.schedule,
+        }),
         JSON.stringify(failedProbe.failure),
       ),
     ];
@@ -452,10 +484,24 @@ export async function monitorDynadotSync(env: HostedEnv): Promise<void> {
         .bind(MAX_USERS)
         .all<Check>()
     ).results;
+    const scheduleScope = registrarScheduleScope(
+      env.REGISTRAR_SCHEDULE_WATCH_WORKSPACES,
+    );
     // Stop starting work before the next cron; leave older checkpoints first
     // in line next time. A slow fleet cannot create overlapping collectors.
     for (let i = 0; i < rows.length && Date.now() - now < 90_000; i += 4)
-      await Promise.all(rows.slice(i, i + 4).map((row) => observe(env, row)));
+      await Promise.all(
+        rows
+          .slice(i, i + 4)
+          .map((row) =>
+            observe(
+              env,
+              row,
+              Boolean(env.OPS_TELEGRAM_QUEUE) &&
+                scheduleScope.has(row.workspace_id),
+            ),
+          ),
+      );
     await deliverSyncAlerts(env);
     await env.CONTROL_DB.batch([
       env.CONTROL_DB.prepare(

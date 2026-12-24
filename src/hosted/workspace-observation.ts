@@ -55,6 +55,7 @@ export async function readWorkspace<T>(
   workspace: string,
   endpoint:
     | 'sync-monitor'
+    | 'health'
     | 'admin-inventory'
     | 'admin-snapshot'
     | 'managed-domain-membership',
