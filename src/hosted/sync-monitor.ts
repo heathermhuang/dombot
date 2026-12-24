@@ -6,7 +6,10 @@ import {
   ObservationFailure,
   type ProbeReport,
 } from './workspace-observation';
-import { inventoryHealth, inventoryIncident } from '../shared/inventory-health';
+import {
+  inventoryHealth,
+  type InventoryHealth,
+} from '../shared/inventory-health';
 import { z } from 'zod';
 import {
   syncDiagnosticsSchema,
@@ -129,6 +132,22 @@ export async function ingestSyncEvent(
     );
   await env.CONTROL_DB.batch(statements);
   if (failure || recovery) await dispatchOpsSafely(env);
+}
+
+function inventoryIncident(health: InventoryHealth) {
+  const { warning, critical, expiring, failing } = health;
+  const details: string[] = [];
+  const accounts = (n: number) => `${n} registrar account${n === 1 ? '' : 's'}`;
+  if (critical) details.push(`Critical sync delay on ${accounts(critical)}`);
+  if (expiring)
+    details.push(
+      `${accounts(expiring)} overdue for sync with cached domain expiry within 7 days or already past`,
+    );
+  if (failing) details.push(`Repeated sync failures on ${accounts(failing)}`);
+  // Leave ordinary delays in the dashboard while a higher-priority alert is open.
+  if (!details.length && warning)
+    details.push(`Sync behind schedule on ${accounts(warning)}`);
+  return details.length ? details.join('. ') : null;
 }
 
 async function observe(env: HostedEnv, row: Check): Promise<void> {

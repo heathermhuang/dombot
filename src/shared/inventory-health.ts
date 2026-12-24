@@ -48,16 +48,14 @@ export function summarizeInventory(
 
 export function inventoryIncident(health: InventoryHealth) {
   const { warning, critical, expiring, failing } = health;
-  const details: string[] = [];
-  const accounts = (n: number) => `${n} registrar account${n === 1 ? '' : 's'}`;
-  if (critical) details.push(`Critical sync delay on ${accounts(critical)}`);
-  if (expiring)
-    details.push(
-      `${accounts(expiring)} overdue for sync with cached domain expiry within 7 days or already past`,
-    );
-  if (failing) details.push(`Repeated sync failures on ${accounts(failing)}`);
-  // Leave ordinary delays in the dashboard while a higher-priority alert is open.
-  if (!details.length && warning)
-    details.push(`Sync behind schedule on ${accounts(warning)}`);
-  return details.length ? details.join('. ') : null;
+  return warning || critical || expiring || failing
+    ? 'Warning ' +
+        warning +
+        ', critical ' +
+        critical +
+        ', expiring within 7 days or past due ' +
+        expiring +
+        ', repeated failures ' +
+        failing
+    : null;
 }
