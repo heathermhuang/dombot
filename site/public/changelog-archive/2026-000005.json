@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-8df49d116d2f0a6fa6e3185ecdce07f9bb18fe86-114",
+      "date": "2026-12-24",
+      "layer": "saas",
+      "title": "Hosted service update observed: Watch approved registrar schedules for silent pauses",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/8df49d116d2f0a6fa6e3185ecdce07f9bb18fe86"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-374",
       "date": "2026-12-24",
       "layer": "saas",
@@ -30,6 +46,22 @@
         {
           "label": "Change #374",
           "url": "https://github.com/heathermhuang/dombot/pull/374"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-375",
+      "date": "2026-12-24",
+      "layer": "saas",
+      "title": "Detect paused registrar schedules before inventory goes stale",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #375 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #375",
+          "url": "https://github.com/heathermhuang/dombot/pull/375"
         }
       ]
     },
