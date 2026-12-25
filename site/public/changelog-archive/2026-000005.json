@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-4578032ab851f7ea8da0df13440b75eeb6008e8c-116",
+      "date": "2026-12-25",
+      "layer": "saas",
+      "title": "Hosted service update observed: Backport upstream dependency fixes and Terser update",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/4578032ab851f7ea8da0df13440b75eeb6008e8c"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-377",
       "date": "2026-12-25",
       "layer": "saas",
