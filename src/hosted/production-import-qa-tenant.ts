@@ -26,6 +26,7 @@ const allowedNamespaces = new Set([
   'domain-events',
   'domain-notes',
   'domain-prices',
+  'mcp-generation',
 ]);
 
 function matchingDocuments(documents: readonly Row[], namespace: string) {
@@ -168,6 +169,9 @@ export async function inspectQaTenant(
       : [];
     for (const document of documents) {
       hold(allowedNamespaces.has(String(document.ns)));
+      // Ordinary renderer reads can initialize the tenant-local MCP minimum.
+      // The guard still checks every authorization table and other namespace.
+      if (document.ns === 'mcp-generation') hold(document.key === 'minimum');
       if (document.ns === 'renewal-evidence')
         hold(document.key === JSON.stringify([null, '', run.domain]));
       if (document.ns === 'renewal-evidence-options')
