@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-377",
+      "date": "2026-12-25",
+      "layer": "saas",
+      "title": "Backport upstream dependency fixes and Terser update",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #377 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #377",
+          "url": "https://github.com/heathermhuang/dombot/pull/377"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-045df8b0a57779744dc69f040f13751ef80e07f7-113",
       "date": "2026-12-24",
       "layer": "saas",
