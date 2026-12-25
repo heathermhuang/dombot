@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-378",
+      "date": "2026-12-25",
+      "layer": "saas",
+      "title": "Recognize the renderer MCP minimum during QA cleanup",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #378 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #378",
+          "url": "https://github.com/heathermhuang/dombot/pull/378"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-045df8b0a57779744dc69f040f13751ef80e07f7-113",
       "date": "2026-12-24",
       "layer": "saas",
