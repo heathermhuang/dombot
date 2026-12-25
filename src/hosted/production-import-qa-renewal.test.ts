@@ -59,3 +59,18 @@ it('accepts only the run-specific synthetic payment after inbox revocation', asy
   ])
     await expect(inspect(record, options)).rejects.toThrow();
 });
+
+it('recognizes the renderer’s tenant-local MCP minimum during QA cleanup', async () => {
+  async function inspectGeneration(name: string, key: string) {
+    await inspectQaTenant(run, true, async (sql) =>
+      sql.includes('sqlite_schema') ? [{ name: 'docs' }] : [{ ns: name, key }],
+    );
+  }
+  await expect(
+    inspectGeneration('mcp-generation', 'minimum'),
+  ).resolves.toBeUndefined();
+  await expect(
+    inspectGeneration('mcp-generation', 'unexpected'),
+  ).rejects.toThrow();
+  await expect(inspectGeneration('mcp', 'minimum')).rejects.toThrow();
+});
