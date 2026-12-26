@@ -49,7 +49,6 @@ import {
   type Holding,
   type Inquiry,
   type Portfolio,
-  type Preferences,
   type Reminder,
   attention,
   dateOf,
@@ -68,7 +67,7 @@ import {
   logout,
   origin,
   request,
-  saveAlerts,
+  syncAlerts,
   remoteAvailable,
   signIn,
   zone,
@@ -76,6 +75,7 @@ import {
 import { InboxList, Conversation, type Draft } from '../src/Inbox';
 import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
 import { Brand } from '../src/Brand';
+import { defaultsFor, type AlertStatus } from '../src/alert-preferences';
 import { scheduleLocal } from '../src/local-alerts';
 import { Setup } from '../src/Setup';
 import type { SetupPage } from '../src/setup-input';
@@ -100,12 +100,7 @@ type Tab = (typeof tabs)[number][0];
 const time = (n?: number | null) =>
   n ? new Date(n).toLocaleString() : 'No successful check';
 const web = (path: string) => Linking.openURL(origin + path);
-const defaultPrefs = (): Preferences => ({
-  buyers: false,
-  renewals: false,
-  quiet: true,
-  zone: zone(),
-});
+const defaultPrefs = () => defaultsFor(zone());
 function message(e: unknown) {
   return e instanceof Error ? e.message : 'Please try again.';
 }
@@ -135,6 +130,7 @@ export default function Domains() {
   const [biometric, setBiometric] = useState(false);
   const [covered, setCovered] = useState(false);
   const [localCount, setLocalCount] = useState<number | null>(null);
+  const [alertStatus, setAlertStatus] = useState<AlertStatus>('pending');
   const [prefs, setPrefs] = useState(defaultPrefs);
   const current = useRef('');
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -209,6 +205,7 @@ export default function Domains() {
     setFilter('All');
     setLocalCount(null);
     void scheduleLocal().catch(() => undefined);
+    setAlertStatus('pending');
     setPrefs(defaultPrefs());
     navigate('Home');
   }
@@ -231,7 +228,47 @@ export default function Domains() {
       setBusy(false);
     }
   }
-  async function load(session: string) {
+  async function applyAlerts(
+    session: string,
+    result: Portfolio,
+    run: Parameters<typeof syncAlerts>[3] = {},
+  ) {
+    const live = () => current.current === session;
+    let updated = result;
+    try {
+      const { status, preferences } = await syncAlerts(
+        session,
+        result,
+        live,
+        run,
+      );
+      if (!live()) return;
+      setAlertStatus(status);
+      setPrefs(preferences);
+      if (status === 'blocked') {
+        if (run.manual)
+          setNotice(
+            'Allow notifications in phone settings before saving alerts.',
+          );
+      } else if (status !== 'pending') {
+        updated = { ...result, preferences, pushEnrolled: status === 'push' };
+        setProfile(updated);
+        if (run.manual)
+          setNotice(
+            status === 'off' ? 'Alerts turned off.' : 'Alert settings saved.',
+          );
+      }
+    } catch (e) {
+      if (!live()) return;
+      if (e instanceof ApiError && e.status === 401) throw e;
+      setAlertStatus('pending');
+      if (run.manual) throw e;
+      // A provider failure must not prevent a portfolio from opening.
+    }
+    const count = await scheduleLocal(updated).catch(() => null);
+    if (live()) setLocalCount(count);
+  }
+  async function load(session: string, refreshToken = false) {
     if (!session || session === 'sample') return;
     const result = await request<Portfolio>(session, {
       action: 'portfolio',
@@ -240,8 +277,7 @@ export default function Domains() {
     if (current.current !== session) return;
     setProfile(result);
     setPrefs(result.preferences ?? defaultPrefs());
-    const count = await scheduleLocal(result).catch(() => null);
-    if (current.current === session) setLocalCount(count);
+    await applyAlerts(session, result, { refreshToken });
     return result;
   }
   function refresh() {
@@ -253,7 +289,7 @@ export default function Domains() {
     current.current = session;
     setToken(session);
     setConnected(!!(await getGrant()));
-    await load(session);
+    await load(session, true);
   }
   async function unlock() {
     const result = await LocalAuth.authenticateAsync({
@@ -311,6 +347,32 @@ export default function Domains() {
     });
     return () => subscription.remove();
   }, [biometric, activeAccount]);
+  useEffect(() => {
+    if (
+      !activeAccount ||
+      !profile?.pushEnrolled ||
+      locked ||
+      Platform.OS === 'web'
+    )
+      return;
+    const listener = Notifications.addPushTokenListener((device) => {
+      if (
+        device.type !== Platform.OS ||
+        !device.data ||
+        current.current !== activeAccount
+      )
+        return;
+      const replacement =
+        (device.type === 'ios' ? 'apns:' : 'fcm:') + device.data;
+      void action(() =>
+        applyAlerts(activeAccount, profile, {
+          replacement,
+          refreshToken: true,
+        }),
+      );
+    });
+    return () => listener.remove();
+  }, [activeAccount, profile, locked]);
   const remote = remoteAvailable(profile?.pushPlatforms);
   const row = profile?.rows.find((r) => r.key === selected);
   const reminder = profile?.reminders.find((r) => r.domain === row?.name);
@@ -588,16 +650,33 @@ export default function Domains() {
               <Label weight={600} size={18}>
                 Notifications
               </Label>
-              {remote && (
-                <Label
-                  color={profile.pushEnrolled ? c.accent : c.muted}
-                  size={15}
-                >
-                  {profile.pushEnrolled
-                    ? 'Push alerts are registered on this phone.'
-                    : 'Choose your alerts, then save to register this phone for push.'}
+              {alertStatus === 'blocked' ? (
+                <>
+                  <Label color={c.warn} size={15}>
+                    Notifications are off in your phone settings. Allow them to
+                    receive alerts.
+                  </Label>
+                  <Button
+                    title="Open notification settings"
+                    subtle
+                    onPress={() => void Linking.openSettings()}
+                  />
+                </>
+              ) : alertStatus === 'pending' ? (
+                <Label color={c.muted} size={15}>
+                  {busy
+                    ? 'Setting up notifications…'
+                    : 'Could not confirm registration. Tap Save alerts to retry.'}
                 </Label>
-              )}
+              ) : alertStatus === 'off' ? (
+                <Label color={c.muted} size={15}>
+                  Alerts are off on this phone.
+                </Label>
+              ) : remote ? (
+                <Label color={c.accent} size={15}>
+                  Push alerts are registered on this phone.
+                </Label>
+              ) : null}
               {!remote && (
                 <Label color={c.muted} size={15}>
                   Renewal reminders run on this phone at 9 am. Open Domains to
@@ -605,7 +684,7 @@ export default function Domains() {
                   being set up.
                 </Label>
               )}
-              {profile.preferences?.renewals && !profile.pushEnrolled && (
+              {alertStatus === 'local' && profile.preferences?.renewals && (
                 <Label
                   color={localCount === null ? c.warn : c.accent}
                   size={14}
@@ -631,7 +710,7 @@ export default function Domains() {
                     </Label>
                     <Switch
                       accessibilityLabel={k}
-                      disabled={k === 'buyers' && !remote}
+                      disabled={busy || (k === 'buyers' && !remote)}
                       value={k === 'buyers' && !remote ? false : prefs[k]}
                       onValueChange={(v) => setPrefs({ ...prefs, [k]: v })}
                     />
@@ -647,25 +726,17 @@ export default function Domains() {
                 busy={busy}
                 onPress={() =>
                   action(async () => {
-                    await saveAlerts(
-                      token,
-                      {
+                    await applyAlerts(token, profile, {
+                      manual: {
                         ...prefs,
                         buyers: remote && prefs.buyers,
                         zone: zone(),
                       },
-                      remote,
-                    );
-                    await load(token);
-                    setNotice(
-                      remote
-                        ? 'Alert settings saved.'
-                        : 'On-device preferences saved.',
-                    );
+                    });
                   })
                 }
               />
-              {remote && profile.pushEnrolled && (
+              {remote && alertStatus === 'push' && profile.pushEnrolled && (
                 <Button
                   title="Send test notification"
                   subtle

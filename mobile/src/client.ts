@@ -5,7 +5,14 @@ import * as Crypto from 'expo-crypto';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import type { Preferences, Answer, Criteria } from './portfolio';
+import {
+  choicesForPhone,
+  permissionState,
+  preferenceKey,
+  enrollAlerts,
+  type AlertStatus,
+} from './alert-preferences';
+import type { Preferences, Portfolio, Answer, Criteria } from './portfolio';
 
 export const origin = 'https://domains.domains';
 const callback = 'domains.domains.mobile://complete';
@@ -201,32 +208,104 @@ export function remoteAvailable(ready?: { ios: boolean; android: boolean }) {
         Constants.expoConfig?.extra?.androidPushConfigured === true))
   );
 }
-export async function saveAlerts(
-  session: string,
-  preferences: Preferences,
-  remote: boolean,
-) {
-  let token = null;
-  if (preferences.buyers || preferences.renewals) {
-    if (Platform.OS === 'android')
-      await Notifications.setNotificationChannelAsync('domains', {
-        name: 'Portfolio alerts',
-        importance: Notifications.AndroidImportance.HIGH,
-      });
-    const permission = await Notifications.requestPermissionsAsync();
-    if (!permission.granted)
-      throw Error('Allow notifications in system settings to enable alerts.');
-    if (remote) {
-      const device = await Notifications.getDevicePushTokenAsync();
-      if (!device.data || device.type !== Platform.OS)
-        throw Error('Unable to register this phone. Try again later.');
-      token = (device.type === 'ios' ? 'apns:' : 'fcm:') + device.data;
-    }
+const permissionKey = 'domains-notifications-asked';
+let prompted = false;
+async function nativeToken() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const device = await Promise.race([
+      Notifications.getDevicePushTokenAsync(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(Error('Notification registration timed out.')),
+          12000,
+        );
+      }),
+    ]);
+    if (!device.data || device.type !== Platform.OS)
+      throw Error('Unable to register this phone. Try again later.');
+    return (device.type === 'ios' ? 'apns:' : 'fcm:') + device.data;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  await request(session, {
-    action: 'push',
+}
+
+// The device grant disappears on logout. Keep only choices on this phone,
+// scoped to the same workspace. Never persist the native push token here.
+export async function syncAlerts(
+  session: string,
+  profile: Portfolio,
+  current: () => boolean,
+  optionsForRun: {
+    manual?: Preferences;
+    refreshToken?: boolean;
+    replacement?: string;
+  } = {},
+): Promise<{ status: AlertStatus; preferences: Preferences }> {
+  const remote = remoteAvailable(profile.pushPlatforms);
+  const key = preferenceKey(profile.workspace);
+  const manual = optionsForRun.manual;
+  const previous =
+    manual || profile.preferences
+      ? null
+      : await Store.getItemAsync(key, options);
+  const preferences = choicesForPhone(
+    manual ?? profile.preferences,
+    previous,
+    zone(),
+  );
+  const remember = async (p: Preferences) => {
+    const { renewals, buyers, quiet } = p;
+    await Store.setItemAsync(
+      key,
+      JSON.stringify({ renewals, buyers, quiet }),
+      options,
+    );
+  };
+  if (profile.preferences && !manual && current())
+    await remember(profile.preferences);
+  const status = await enrollAlerts({
     preferences,
-    token,
-    ...(!remote ? { localOnly: true } : {}),
+    remote,
+    enrolled: !!profile.pushEnrolled,
+    saved: profile.preferences,
+    current,
+    manual: !!manual,
+    refreshToken: !!optionsForRun.refreshToken,
+    async permission() {
+      if (Platform.OS === 'android') {
+        await Notifications.setNotificationChannelAsync('domains', {
+          name: 'Portfolio alerts',
+          importance: Notifications.AndroidImportance.HIGH,
+        });
+      }
+      const result = await Notifications.getPermissionsAsync();
+      const android = Platform.OS === 'android';
+      if (result.granted) return 'granted';
+      const asked =
+        prompted ||
+        !!profile.pushEnrolled ||
+        (android &&
+          (await Store.getItemAsync(permissionKey, options)) === 'yes');
+      return permissionState(result, android, asked, !!manual);
+    },
+    async prompt() {
+      const permission = await Notifications.requestPermissionsAsync();
+      prompted = true;
+      if (Platform.OS === 'android')
+        await Store.setItemAsync(permissionKey, 'yes', options);
+      return permission.granted;
+    },
+    deviceToken: async () => optionsForRun.replacement ?? nativeToken(),
+    async save(p, token) {
+      await request(session, {
+        action: 'push',
+        preferences: p,
+        token,
+        ...(!remote ? { localOnly: true } : {}),
+      });
+      if (current()) await remember(p);
+    },
   });
+  return { status, preferences };
 }
