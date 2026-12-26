@@ -18,7 +18,12 @@ import { portfolioReadinessRoutes } from './readiness-routes';
 import { parseAgentReadySetup } from '../agent-readiness/setup-link';
 import { mobileNext, mobileRoutes } from './mobile';
 import { drainMobilePush, wakeMobileBuyers } from './mobile-push';
-import { readSessionCookie, sessionCookie } from './account-session';
+import {
+  finishReauthentication,
+  readSessionCookie,
+  sessionCookie,
+  newSessionExpiresAt,
+} from './account-session';
 import { offMarketIntake } from './off-market-intake';
 import {
   bindReferralOffer,
@@ -173,6 +178,7 @@ import {
   authRetrySeconds,
   AuthEmailUnavailable,
 } from './auth-policy';
+import { askConfirmation, askCode, pendingAsk } from './mobile-ask-views';
 import { Passkeys, passkeyNameSchema } from './passkeys';
 import { PARKIO_SETTINGS_PATH } from '../shared/parkio-status';
 import {
@@ -194,7 +200,7 @@ import {
   withAuthScript,
 } from './auth-views';
 import { Accounts } from './accounts';
-import { tokenHash } from './crypto';
+import { opaqueToken, tokenHash } from './crypto';
 import {
   managesMcpAuthority,
   replacesMcpAuthority,
@@ -856,6 +862,11 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
     form.intent === 'reauth'
       ? await accounts.session(readSessionCookie(c.req.raw))
       : null;
+  if (form.intent === 'reauth' && !sessionUser)
+    return c.redirect(
+      '/login?next=' + encodeURIComponent(safeNext(form.next)),
+      303,
+    );
   const email = z
     .string()
     .trim()
@@ -864,11 +875,8 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
     .transform((x) => x.toLowerCase())
     .safeParse(sessionUser?.email ?? form.email);
   if (!email.success) return c.text('Enter a valid email address.', 400);
-  const user =
-    form.intent === 'reauth'
-      ? await accounts.session(readSessionCookie(c.req.raw))
-      : undefined;
-  if (form.intent === 'reauth' && !user) return c.redirect('/login', 303);
+  const user = sessionUser ?? undefined;
+
   if (user && (await new Passkeys(c.env).list(user)).length)
     return c.redirect(
       '/account/reauth?next=' + encodeURIComponent(safeNext(form.next)),
@@ -911,7 +919,9 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
       readSessionCookie(c.req.raw),
       waitUntil,
     );
-    return c.html(emailCode(id, '', safeNext(form.next)), 202);
+    const next = safeNext(form.next);
+    const ask = await pendingAsk(c.env, next);
+    return c.html(ask ? askCode(id, next, ask) : emailCode(id, '', next), 202);
   } catch (error) {
     if (!(error instanceof AuthEmailUnavailable)) throw error;
     if (error.retryAfter > 0) c.header('Retry-After', String(error.retryAfter));
@@ -987,6 +997,20 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
       200,
     );
   }
+  if (!result && !link) {
+    const next = safeNext(form.next);
+    const ask = await pendingAsk(c.env, next);
+    if (ask)
+      return c.html(
+        askCode(
+          id,
+          next,
+          ask,
+          'Check the code and try again, or request a new one.',
+        ),
+        400,
+      );
+  }
   if (!result)
     return c.html(
       link
@@ -1040,6 +1064,16 @@ app.get('/account/reauth', async (c) => {
   )
     .bind(user.id)
     .first<{ password_hash: string }>();
+  const next = safeNext(c.req.query('next'));
+  const ask = await pendingAsk(c.env, next);
+  if (ask)
+    return c.html(
+      askConfirmation(next, ask, {
+        email: user.email,
+        passkey: (await new Passkeys(c.env).list(user)).length > 0,
+        password: !!credential?.password_hash.startsWith('scrypt-v1:'),
+      }),
+    );
   return c.html(
     reauthPage(
       safeNext(c.req.query('next')),
@@ -1056,26 +1090,53 @@ app.post('/auth/password/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   const accounts = account(c.env),
     old = readSessionCookie(c.req.raw),
     user = await accounts.session(old);
-  if (!user) return c.redirect('/login', 303);
+  const form = await c.req.parseBody();
+  const resume = '/login?next=' + encodeURIComponent(safeNext(form.next));
+  if (!user || !old) return c.redirect(resume, 303);
   if ((await new Passkeys(c.env).list(user)).length)
     return c.text('Confirm with an existing passkey.', 403);
   if (!(await accounts.rateLimit('stepup:' + user.id, 6)))
     return c.text('Too many attempts.', 429);
-  const form = await c.req.parseBody();
   const verified =
     typeof form.password === 'string' && form.password.length <= 256
       ? await accounts.login(user.email, form.password)
       : null;
+  if (!verified && (await pendingAsk(c.env, safeNext(form.next))))
+    return c.html(
+      page(
+        'Confirm Ask',
+        '<section class="account phone-approval"><h1>Check your password</h1><p>Your phone is still connected.</p><a class="button" href="/account/reauth?next=' +
+          encodeURIComponent(safeNext(form.next)) +
+          '">Try again</a></section>',
+      ),
+      401,
+    );
   if (!verified)
     return c.text(
       'Password not recognized. Try again or use a confirmation email.',
       401,
     );
-  // Mint only while the original session is still active, then revoke it.
-  if (!(await accounts.session(old))) return c.redirect('/login', 303);
-  const token = await accounts.newSession(verified);
-  if (!token) return c.redirect('/login', 303);
-  await accounts.logout(old);
+  const token = opaqueToken(),
+    previous = await tokenHash(old),
+    replacement = await tokenHash(token),
+    now = Date.now();
+  const [issued] = await c.env.CONTROL_DB.batch([
+    c.env.CONTROL_DB.prepare(
+      `INSERT INTO sessions(token_hash,user_id,expires_at,authenticated_at,auth_method)
+      SELECT ?1,u.id,?2,?3,'password' FROM sessions s JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
+      WHERE s.token_hash=?4 AND s.expires_at>?3 AND w.enabled=1 AND u.id=?5 AND u.password_hash=?6 AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id)
+      RETURNING user_id`,
+    ).bind(
+      replacement,
+      newSessionExpiresAt(now),
+      now,
+      previous,
+      verified.id,
+      verified.credentialHash,
+    ),
+    ...finishReauthentication(c.env, previous, replacement, now),
+  ]);
+  if (issued.results.length !== 1) return c.redirect(resume, 303);
   c.header('Set-Cookie', sessionCookie(c.req.url, token));
   return c.redirect(safeNext(form.next), 303);
 });
@@ -1561,6 +1622,9 @@ app.route(
 app.get('/login', async (c) => {
   if (await account(c.env).session(readSessionCookie(c.req.raw)))
     return c.redirect(safeNext(c.req.query('next')), 303);
+  const next = safeNext(c.req.query('next'));
+  const ask = await pendingAsk(c.env, next);
+  if (ask) return c.html(askConfirmation(next, ask));
   return c.html(
     emailStart(
       safeNext(c.req.query('next')),

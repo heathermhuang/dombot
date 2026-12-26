@@ -148,7 +148,10 @@ export function mobileRoutes() {
     return c.redirect(callback + '?code=' + code + '&state=' + state, 303);
   });
   app.get('/mcp-return', (c) => {
-    const { code, state } = c.req.query();
+    const { code, state, error } = c.req.query();
+    if (error === 'access_denied' && !code && codePattern.test(state))
+      return c.redirect(callback + '?cancel=1&state=' + state, 302);
+    if (error) return c.text('Connection cancelled. Return to Domains.', 400);
     if (!codePattern.test(state) || !codePattern.test(code))
       return c.text('Connection cancelled. Return to Domains.', 400);
     return c.redirect(callback + '?code=' + code + '&state=' + state, 302);

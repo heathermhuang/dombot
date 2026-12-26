@@ -1,4 +1,4 @@
-import { newSessionExpiresAt } from './account-session';
+import { finishReauthentication, newSessionExpiresAt } from './account-session';
 import {
   generateRegistrationOptions,
   verifyRegistrationResponse,
@@ -351,17 +351,28 @@ export class Passkeys {
             consumption,
           ),
       );
-      if (challenge.session_hash)
-        statements.push(
-          db
-            .prepare(
-              'DELETE FROM sessions WHERE token_hash=?1 AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?2)',
-            )
-            .bind(challenge.session_hash, hash),
-        );
+      const sessionResult = statements.length - 1;
+      if (challenge.session_hash) {
+        if (challenge.kind === 'reauth')
+          statements.push(
+            ...finishReauthentication(
+              this.env,
+              challenge.session_hash,
+              hash,
+              now,
+            ),
+          );
+        else
+          statements.push(
+            db
+              .prepare(
+                'DELETE FROM sessions WHERE token_hash=?1 AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?2)',
+              )
+              .bind(challenge.session_hash, hash),
+          );
+      }
       const result = await db.batch(statements);
-      return result[0].results.length &&
-        result[result.length - (challenge.session_hash ? 2 : 1)].results.length
+      return result[0].results.length && result[sessionResult].results.length
         ? token
         : null;
     } catch {

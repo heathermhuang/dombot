@@ -1,3 +1,4 @@
+import { askConsent, askDisabled, mobileAskState } from './mobile-ask-views';
 import { verifyPkce } from '../shared/pkce';
 import { readSessionCookie } from './account-session';
 import { PRODUCT_NAME } from '../shared/product-brand';
@@ -847,13 +848,16 @@ export function sharedMcpRoutes() {
         '/account/reauth?next=' + encodeURIComponent(next),
         303,
       );
-    if (!(await mcpEnabled(c.env, user, origin(c))))
+    const ask = mobileAskState(c.env, row);
+    if (!(await mcpEnabled(c.env, user, origin(c)))) {
+      if (ask) return c.html(askDisabled(ask, next));
       return c.html(
         page(
           'Enable MCP',
           `<section class="account"><h1>Enable AI access first.</h1><p>Open your private portfolio settings in a new tab and turn on MCP. Then return here to review this assistant’s permissions.</p><p><a class="button" href="/account/mcp" target="_blank" rel="noopener">Open MCP settings in a new tab</a></p><p><a href="${e(next)}">Review connection →</a></p></section>`,
         ),
       );
+    }
     const csrf = opaqueToken();
     await c.env.CONTROL_DB.prepare(
       'UPDATE mcp_authorizations SET user_id=?,session_hash=?,csrf_hash=? WHERE id=? AND code_hash IS NULL AND consumed_at IS NULL',
@@ -870,6 +874,8 @@ export function sharedMcpRoutes() {
       return consentError(c, 'invalid_client', 'Client expired. Reconnect.');
     const metadata = JSON.parse(client.metadata) as Metadata;
     c.header('Cache-Control', 'private, no-store');
+    if (ask && !canRefresh(c, row, metadata))
+      return c.html(askConsent(user.email, id, csrf));
     const expiryNote = canRefresh(c, row, metadata)
       ? 'This assistant can renew its read-only access automatically while active. Access expires after 30 days of inactivity.'
       : `Expires after ${agentClaim ? 'one hour' : row.scope.split(' ').includes('domains:write') ? '7 days' : '30 days'}.`;
