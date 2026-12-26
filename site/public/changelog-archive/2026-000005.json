@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-c77ebbf3dae6f49af8cdcaf81e32a4961b5ab43c-125",
+      "date": "2026-12-26",
+      "layer": "saas",
+      "title": "Hosted service update observed: Keep phone access and the Ask return path through identity confirmation",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/c77ebbf3dae6f49af8cdcaf81e32a4961b5ab43c"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-ccafad2f6a201a1d5386ffb059cee0f4e06d74a0-120",
       "date": "2026-12-26",
       "layer": "saas",
