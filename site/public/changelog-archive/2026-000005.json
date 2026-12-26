@@ -226,6 +226,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-386",
+      "date": "2026-12-26",
+      "layer": "saas",
+      "title": "Add a domain by name and review live registry details on mobile",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #386 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #386",
+          "url": "https://github.com/heathermhuang/dombot/pull/386"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-4578032ab851f7ea8da0df13440b75eeb6008e8c-116",
       "date": "2026-12-25",
       "layer": "saas",
