@@ -310,6 +310,11 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
   const run = vi
     .fn()
     .mockResolvedValueOnce({ response: '{"days":30,"tld":"net"}' })
+    .mockResolvedValueOnce({ response: { tld: 'net', sort: 'domainName' } })
+    .mockResolvedValueOnce({
+      choices: [{ message: { content: '{"tld":"net"}' } }],
+    })
+    .mockResolvedValueOnce({ response: { tool: 'change_dns' } })
     .mockResolvedValueOnce({ response: '{"tool":"change_dns"}' });
   const modelEnv = {
     ...env,
@@ -344,6 +349,15 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
   });
   for (const value of [name, grant, token, session])
     expect(JSON.stringify(payload)).not.toContain(value);
+  expect(await (await freeForm()).json()).toMatchObject({
+    criteria: { tld: 'net', sort: 'domainName' },
+    total: 1,
+  });
+  expect(await (await freeForm()).json()).toMatchObject({
+    criteria: { tld: 'net' },
+    total: 1,
+  });
+  expect((await freeForm()).status).toBe(422);
   expect((await freeForm()).status).toBe(422);
   const setup = origin + '/account/setup/registrar';
   expect(
