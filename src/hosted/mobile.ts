@@ -224,6 +224,7 @@ export function mobileRoutes() {
       push: 15,
       testPush: 3,
       setupCatalog: 30,
+      lookupDomain: 20,
       addDomains: 20,
       connectRegistrar: 6,
     }[action.action];
@@ -238,6 +239,7 @@ export function mobileRoutes() {
         429,
       );
     if (
+      action.action === 'lookupDomain' ||
       action.action === 'setupCatalog' ||
       action.action === 'addDomains' ||
       action.action === 'connectRegistrar'

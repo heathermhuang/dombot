@@ -17,6 +17,7 @@ export type Provider = {
 };
 export type DomainInput = {
   domain: string;
+  createdDate?: string;
   expirationDate?: string;
   registrarLabel?: string;
   amount?: string;

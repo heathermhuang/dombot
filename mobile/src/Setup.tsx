@@ -24,6 +24,7 @@ import {
 import * as Picker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
+import { formatDate } from './portfolio';
 import { ApiError, request } from './client';
 import {
   checkRows,
@@ -35,6 +36,10 @@ import {
 } from './setup-input';
 import { Label, Panel, Line, Button, styles, useColors } from './ui';
 
+type Lookup = {
+  status: 'found' | 'notFound' | 'unavailable' | 'unsupported' | 'sample';
+  row: DomainInput;
+};
 type Page = SetupPage | 'menu' | 'review' | 'success';
 const titles = {
   menu: 'Add to portfolio',
@@ -114,12 +119,13 @@ export function Setup({
     sample = token === 'sample';
   const [page, setPage] = useState<Page>(start);
   const [source, setSource] = useState<SetupPage>('add-domain');
-  const [input, setInput] = useState<DomainInput>({ domain: '' });
+  const [name, setName] = useState('');
   const [list, setList] = useState('');
   const [draft, setDraft] = useState<{
     rows: DomainInput[];
     importId: string;
     counts: Counts;
+    lookup?: Lookup['status'];
   } | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -229,7 +235,18 @@ export function Setup({
     }
   }
   async function preview() {
-    const rows = page === 'import' ? parseList(list) : checkRows([input]);
+    let lookup: Lookup | undefined;
+    let rows: DomainInput[];
+    if (page === 'import') rows = parseList(list);
+    else {
+      const [{ domain }] = checkRows([
+        { domain: name.trim().replace(/\.$/, '') },
+      ]);
+      lookup = sample
+        ? { status: 'sample', row: { domain } }
+        : await request<Lookup>(token, { action: 'lookupDomain', domain });
+      rows = [lookup.row];
+    }
     const importId = randomUUID();
     const { counts } = sample
       ? { counts: { new: rows.length, update: 0, unchanged: 0, history: 0 } }
@@ -239,7 +256,7 @@ export function Setup({
           importId,
           preview: true,
         });
-    setDraft({ rows, importId, counts });
+    setDraft({ rows, importId, counts, lookup: lookup?.status });
     setSource(page === 'import' ? 'import' : 'add-domain');
     go('review');
   }
@@ -316,7 +333,10 @@ export function Setup({
               size={21}
               style={{ flex: 1, letterSpacing: -0.6 }}
             >
-              {provider?.name ?? titles[page]}
+              {provider?.name ??
+                (page === 'review' && draft?.lookup
+                  ? 'Review domain'
+                  : titles[page])}
             </Label>
             {typing ? (
               <Pressable
@@ -383,100 +403,30 @@ export function Setup({
                   placeholder="example.com"
                   keyboardType="url"
                   maxLength={253}
-                  value={input.domain}
-                  onChangeText={(domain) => setInput({ ...input, domain })}
+                  editable={!busy}
+                  value={name}
+                  onChangeText={setName}
+                  returnKeyType="search"
+                  onSubmitEditing={() => {
+                    if (name.trim()) void perform(preview);
+                  }}
                 />
-                <Label size={17} weight={600}>
-                  Renewal details · Optional
-                </Label>
-                <Field
-                  label="Expiry date"
-                  placeholder="YYYY-MM-DD"
-                  maxLength={10}
-                  value={input.expirationDate ?? ''}
-                  onChangeText={(v) =>
-                    setInput({ ...input, expirationDate: v || undefined })
-                  }
-                />
-                <Field
-                  label="Registrar"
-                  placeholder="e.g. Dynadot"
-                  maxLength={100}
-                  value={input.registrarLabel ?? ''}
-                  onChangeText={(registrarLabel) =>
-                    setInput({ ...input, registrarLabel })
-                  }
-                />
-                <View style={styles.row}>
-                  <View style={{ flex: 2 }}>
-                    <Field
-                      label="Renewal cost"
-                      placeholder="0.00"
-                      keyboardType="decimal-pad"
-                      maxLength={19}
-                      value={input.amount ?? ''}
-                      onChangeText={(amount) =>
-                        setInput({
-                          ...input,
-                          amount: amount.replace(',', '.'),
-                          currency: amount
-                            ? (input.currency ?? 'USD')
-                            : undefined,
-                        })
-                      }
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Field
-                      label="Currency"
-                      placeholder="USD"
-                      autoCapitalize="characters"
-                      maxLength={3}
-                      value={input.currency ?? ''}
-                      onChangeText={(currency) =>
-                        setInput({ ...input, currency: currency.toUpperCase() })
-                      }
-                    />
-                  </View>
-                </View>
-                <Label weight={600} size={15}>
-                  Auto-renew at registrar
-                </Label>
-                <View style={styles.row}>
-                  {(['Unknown', 'On', 'Off'] as const).map((v, i) => {
-                    const autoRenew = [undefined, true, false][i],
-                      active = input.autoRenew === autoRenew;
-                    return (
-                      <Pressable
-                        key={v}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: active }}
-                        onPress={() => setInput({ ...input, autoRenew })}
-                        style={{
-                          flex: 1,
-                          alignItems: 'center',
-                          paddingVertical: 13,
-                          borderRadius: 15,
-                          backgroundColor: active ? c.accent : c.card,
-                        }}
-                      >
-                        <Label
-                          size={14}
-                          weight={600}
-                          color={active ? c.bg : c.ink}
-                        >
-                          {v}
-                        </Label>
-                      </Pressable>
-                    );
-                  })}
-                </View>
                 <Button
-                  title="Review domain"
-                  disabled={!input.domain.trim()}
+                  title="Look up domain"
+                  disabled={!name.trim()}
                   onPress={() => perform(preview)}
                   busy={busy}
                 />
+                <View style={[styles.row, { alignItems: 'flex-start' }]}>
+                  <Globe2 size={19} color={c.muted} />
+                  <Label color={c.muted} size={15} style={{ flex: 1 }}>
+                    {busy
+                      ? 'Checking the registry…'
+                      : sample
+                        ? 'Preview how to add a name without contacting a registry.'
+                        : 'We’ll check the public registry for the registrar and dates. You can review the details before adding.'}
+                  </Label>
+                </View>
               </>
             )}
             {page === 'import' && (
@@ -514,43 +464,70 @@ export function Setup({
             )}
             {page === 'review' && draft && (
               <>
-                <Label weight={700} size={24}>
-                  {draft.counts.new} new · {draft.counts.unchanged} unchanged
-                </Label>
-                <Label color={c.muted}>
-                  Existing holdings won’t be overwritten.
-                </Label>
-                <Panel>
-                  {draft.rows.map((r) => (
-                    <Line
-                      key={r.domain}
-                      title={r.domain}
-                      detail={[
-                        r.registrarLabel,
-                        r.expirationDate && 'Expires ' + r.expirationDate,
-                        r.amount && r.currency + ' ' + r.amount,
-                        r.autoRenew === undefined
-                          ? ''
-                          : 'Auto-renew ' + (r.autoRenew ? 'on' : 'off'),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    />
-                  ))}
-                </Panel>
+                {draft.lookup ? (
+                  <RegistrationReview
+                    row={draft.rows[0]}
+                    status={draft.lookup}
+                    existing={draft.counts.new === 0}
+                  />
+                ) : (
+                  <>
+                    {' '}
+                    <Label weight={700} size={24}>
+                      {draft.counts.new} new · {draft.counts.unchanged}{' '}
+                      unchanged
+                    </Label>
+                    <Label color={c.muted}>
+                      Existing holdings won’t be overwritten.
+                    </Label>
+                    <Panel>
+                      {draft.rows.map((r) => (
+                        <Line
+                          key={r.domain}
+                          title={r.domain}
+                          detail={[
+                            r.registrarLabel,
+                            r.expirationDate && 'Expires ' + r.expirationDate,
+                            r.amount && r.currency + ' ' + r.amount,
+                            r.autoRenew === undefined
+                              ? ''
+                              : 'Auto-renew ' + (r.autoRenew ? 'on' : 'off'),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        />
+                      ))}
+                    </Panel>
+                  </>
+                )}
                 <Button
                   title={
                     sample
                       ? 'Finish preview'
-                      : draft.rows.length === 1
-                        ? 'Add domain'
-                        : 'Add domains'
+                      : draft.lookup && draft.lookup !== 'found'
+                        ? 'Track name only'
+                        : draft.rows.length === 1
+                          ? 'Add domain'
+                          : 'Add domains'
                   }
                   disabled={!draft.counts.new}
                   busy={busy}
                   onPress={() => perform(save)}
                 />
-                <Button title="Edit" subtle disabled={busy} onPress={back} />
+                {draft.lookup === 'unavailable' && (
+                  <Button
+                    title="Retry lookup"
+                    disabled={busy}
+                    subtle
+                    onPress={() => perform(preview)}
+                  />
+                )}
+                <Button
+                  title={draft.lookup ? 'Edit name' : 'Edit'}
+                  subtle
+                  disabled={busy}
+                  onPress={back}
+                />
               </>
             )}
             {page === 'registrar' && !provider && (
@@ -672,5 +649,72 @@ export function Setup({
         </KeyboardAvoidingView>
       </SafeAreaView>
     </Modal>
+  );
+}
+
+function RegistrationReview({
+  row,
+  status,
+  existing,
+}: {
+  row: DomainInput;
+  status: Lookup['status'];
+  existing: boolean;
+}) {
+  const c = useColors();
+  return (
+    <>
+      <Label size={26} weight={700} style={{ letterSpacing: -0.7 }}>
+        {row.domain}
+      </Label>
+      {existing ? (
+        <Label color={c.muted}>This domain is already in your portfolio.</Label>
+      ) : status === 'found' ? (
+        <>
+          <Label size={14} weight={600} color={c.accent}>
+            Public registry · RDAP
+          </Label>
+          <Panel>
+            <Line
+              title="Registrar"
+              detail={row.registrarLabel ?? 'Not published'}
+            />
+            <Line
+              title="Registered"
+              detail={
+                row.createdDate ? formatDate(row.createdDate) : 'Not published'
+              }
+            />
+            <Line
+              title="Registry expiry"
+              detail={
+                row.expirationDate
+                  ? formatDate(row.expirationDate)
+                  : 'Not published'
+              }
+            />
+          </Panel>
+          <Label color={c.muted} size={14}>
+            Your registrar may renew or bill earlier. Connect it for account
+            details such as auto-renew and pricing.
+          </Label>
+        </>
+      ) : (
+        <Label color={c.muted}>
+          {
+            {
+              sample:
+                'This preview stays offline. A signed-in lookup checks the public registration record.',
+              notFound:
+                'The registry returned no matching record. Check the spelling or track only the name.',
+              unsupported:
+                'This extension has no public RDAP service listed. You can still track the name.',
+              unavailable:
+                'The registry didn’t return a usable record. Retry or track the name without dates.',
+            }[status]
+          }
+        </Label>
+      )}
+    </>
   );
 }

@@ -304,6 +304,7 @@ export function projectHoldings(
         'Imported',
       account: source?.accountLabel || d.accountLabel || '',
       imported: d.source === 'imported',
+      created: day(d.createdDate),
       expires: day(d.expirationDate),
       renewal: day(d.renewalDate),
       auto: d.autoRenewUnknown ? null : d.autoRenew,

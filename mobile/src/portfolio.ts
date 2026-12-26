@@ -6,6 +6,7 @@ export type Holding = {
   label: string;
   account: string;
   imported: boolean;
+  created?: string | null;
   expires: string | null;
   renewal: string | null;
   auto: boolean | null;

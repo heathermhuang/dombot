@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { registrars, type RegistrarName } from '@aoxborrow/registrar-client';
 import { REGISTRAR_HELP } from '../shared/registrar-help';
 import { readDomain } from '../shared/import-values';
+import { lookupDomain } from './mobile-registration';
 import { validFirstImport } from './first-import';
 import { validFirstConnection } from './on-demand-views';
 import { activateWorkspace, pendingWorkspace } from './on-demand';
@@ -11,6 +12,7 @@ import { portfolioReader } from './mobile-portfolio';
 const row = z
   .object({
     domain: z.string().trim().min(1).max(253),
+    createdDate: z.string().max(10).optional(),
     expirationDate: z.string().max(10).optional(),
     registrarLabel: z.string().trim().max(100).optional(),
     autoRenew: z.boolean().optional(),
@@ -19,6 +21,12 @@ const row = z
   })
   .strict();
 export const setupActions = [
+  z
+    .object({
+      action: z.literal('lookupDomain'),
+      domain: z.string().trim().min(1).max(253),
+    })
+    .strict(),
   z.object({ action: z.literal('setupCatalog') }).strict(),
   z
     .object({
@@ -82,12 +90,22 @@ function normalize(input: Extract<Setup, { action: 'addDomains' }>) {
     )
       throw Error();
     seen.add(domain);
-    const { registrarLabel, expirationDate, autoRenew } = r;
+    const { registrarLabel, createdDate, expirationDate, autoRenew } = r;
     return {
       domain,
       line: i + 1,
-      ...(registrarLabel || expirationDate || autoRenew !== undefined
-        ? { registration: { registrarLabel, expirationDate, autoRenew } }
+      ...(registrarLabel ||
+      createdDate ||
+      expirationDate ||
+      autoRenew !== undefined
+        ? {
+            registration: {
+              registrarLabel,
+              createdDate,
+              expirationDate,
+              autoRenew,
+            },
+          }
         : {}),
       ...(r.amount
         ? { renewal: { amount: r.amount, currency: r.currency } }
@@ -103,6 +121,7 @@ export async function setupPortfolio(
   user: SessionUser,
   input: Setup,
 ) {
+  if (input.action === 'lookupDomain') return lookupDomain(input.domain);
   if (input.action === 'setupCatalog')
     return Response.json({ providers: catalog(env) });
   const accounts = new Accounts(env.CONTROL_DB, env.AUTH_PEPPER);

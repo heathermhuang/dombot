@@ -551,11 +551,43 @@ it('requires approval for setup, previews and applies imports, and never returns
   };
   const legacy = await phone('0'),
     call = await phone('1');
+  const lookup = { action: 'lookupDomain', domain: 'setup-example.net' };
+  expect((await legacy(lookup)).status).toBe(403);
+  expect((await call({ ...lookup, domain: 'not a name' })).status).toBe(400);
+  const registry = vi.fn(async (url: string) =>
+    Response.json(
+      url === 'https://data.iana.org/rdap/dns.json'
+        ? { services: [[['net'], ['https://rdap.registry.example/']]] }
+        : {
+            ldhName: lookup.domain,
+            events: [
+              {
+                eventAction: 'registration',
+                eventDate: '2022-03-14T00:00:00Z',
+              },
+              { eventAction: 'expiration', eventDate: '2027-12-31T00:00:00Z' },
+            ],
+          },
+    ),
+  );
+  vi.stubGlobal('fetch', registry);
+  const found = (await (await call(lookup)).json()) as {
+    status: string;
+    row: { domain: string; createdDate: string; expirationDate: string };
+  };
+  expect(found).toEqual({
+    status: 'found',
+    row: {
+      domain: lookup.domain,
+      createdDate: '2022-03-14',
+      expirationDate: '2027-12-31',
+    },
+  });
+  expect(getImportedDomains()[lookup.domain]).toBeUndefined();
   const domain = 'setup-example.net',
     rows = [
       {
-        domain,
-        expirationDate: '2027-12-31',
+        ...found.row,
         amount: '12.50',
         currency: 'USD',
         autoRenew: false,
@@ -594,6 +626,7 @@ it('requires approval for setup, previews and applies imports, and never returns
     counts: { new: 1 },
   });
   expect(getImportedDomains()[domain]).toMatchObject({
+    createdDate: '2022-03-14',
     expirationDate: '2027-12-31',
   });
   expect(await (await call({ ...add, preview: false })).json()).toMatchObject({
