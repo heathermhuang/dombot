@@ -56,6 +56,7 @@ beforeAll(async () => {
     '0002_password_recovery.sql',
     '0005_passwordless_passkeys.sql',
     '0010_shared_mcp.sql',
+    '0050_mcp_refresh_tokens.sql',
     '0011_passkey_names.sql',
     '0021_shared_mcp_permissions.sql',
     '0043_mcp_consent.sql',
@@ -214,7 +215,7 @@ async function beginConsent(
   );
   return response;
 }
-async function consent(i = 0, permissions?: string) {
+async function consent(i = 0, permissions?: string, refreshes = false) {
   const response = await beginConsent(permissions);
   expect(response.status).toBe(303);
   const page = await gateway.fetch(
@@ -225,6 +226,8 @@ async function consent(i = 0, permissions?: string) {
   );
   expect(page.status).toBe(200);
   const html = await page.text();
+  if (refreshes)
+    expect(html).toContain('renew its read-only access automatically');
   if (permissions?.includes('portfolio:sync'))
     expect(html).toContain('contact your connected providers');
   if (permissions?.includes('domains:write'))
@@ -235,8 +238,8 @@ async function consent(i = 0, permissions?: string) {
     decision: 'approve',
   };
 }
-async function authorize(i = 0) {
-  const form = await consent(i);
+async function authorize(i = 0, refreshes = false) {
+  const form = await consent(i, undefined, refreshes);
   const approved = await post('/oauth/consent', form, sessions[i]);
   expect(approved.status).toBe(303);
   return new URL(approved.headers.get('location')!).searchParams.get('code')!;
@@ -272,6 +275,125 @@ function mcpAdmission(token: string) {
     env,
   );
 }
+async function connectRefreshableClient() {
+  const registration = await post('/register', {
+    client_name: 'Read-only refresh assistant',
+    redirect_uris: ['http://127.0.0.1:4567/callback'],
+    grant_types: ['authorization_code', 'refresh_token'],
+  });
+  expect(registration.status).toBe(201);
+  clientId = ((await registration.json()) as { client_id: string }).client_id;
+  const response = await exchange(await authorize(0, true));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  const tokens = (await response.json()) as {
+    access_token: string;
+    refresh_token: string;
+    expires_in: number;
+    scope: string;
+  };
+  expect(tokens).toMatchObject({ expires_in: 3600, scope: 'portfolio:read' });
+  expect(tokens.refresh_token).toMatch(/^[a-f0-9]{64}$/);
+  return tokens;
+}
+
+function refresh(
+  refreshToken: string,
+  parameters: Record<string, string> = {},
+) {
+  return post('/token', {
+    grant_type: 'refresh_token',
+    client_id: clientId,
+    refresh_token: refreshToken,
+    ...parameters,
+  });
+}
+
+it('refreshes a read-only connection after access expiry and rejects token reuse', async () => {
+  const original = await connectRefreshableClient();
+  expect((await mcpAdmission(original.access_token)).status).toBe(200);
+  expect((await mcpAdmission(original.refresh_token)).status).toBe(401);
+  expect(
+    (await refresh(original.refresh_token, { scope: 'portfolio:sync' })).status,
+  ).toBe(400);
+  expect(
+    (await refresh(original.refresh_token, { resource: origin })).status,
+  ).toBe(400);
+
+  const other = await post('/register', {
+    client_name: 'Other assistant',
+    redirect_uris: ['http://127.0.0.1:4567/callback'],
+    grant_types: ['authorization_code', 'refresh_token'],
+  });
+  const otherId = ((await other.json()) as { client_id: string }).client_id;
+  expect(
+    (await refresh(original.refresh_token, { client_id: otherId })).status,
+  ).toBe(400);
+
+  await db.prepare('UPDATE mcp_grants SET expires_at=1').run();
+  expect((await mcpAdmission(original.access_token)).status).toBe(401);
+  await post('/register', {
+    client_name: 'Trigger expiry cleanup',
+    redirect_uris: ['http://127.0.0.1:4567/callback'],
+  });
+
+  const response = await refresh(original.refresh_token, {
+    resource: origin + '/mcp',
+  });
+  expect(response.status).toBe(200);
+  const renewed = (await response.json()) as typeof original;
+  expect(renewed.scope).toBe('portfolio:read');
+  expect(renewed.refresh_token).not.toBe(original.refresh_token);
+  expect((await mcpAdmission(renewed.access_token)).status).toBe(200);
+  expect(delegatedScopes.at(-1)).toEqual(['portfolio:read']);
+  expect((await refresh(original.refresh_token)).status).toBe(400);
+  expect((await mcpAdmission(renewed.access_token)).status).toBe(401);
+  expect((await refresh(renewed.refresh_token)).status).toBe(400);
+});
+
+it('honors revocation, account disablement, and refresh inactivity expiry', async () => {
+  const original = await connectRefreshableClient();
+  await db
+    .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+    .bind(ids[0])
+    .run();
+  expect((await refresh(original.refresh_token)).status).toBe(400);
+  await db
+    .prepare('UPDATE workspaces SET enabled=1 WHERE id=?')
+    .bind(ids[0])
+    .run();
+  expect(
+    (
+      await post('/revoke', {
+        client_id: clientId,
+        token: original.refresh_token,
+      })
+    ).status,
+  ).toBe(200);
+  expect((await mcpAdmission(original.access_token)).status).toBe(401);
+  expect((await refresh(original.refresh_token)).status).toBe(400);
+
+  const another = await connectRefreshableClient();
+  await db.prepare('UPDATE mcp_refresh_tokens SET expires_at=1').run();
+  expect((await refresh(another.refresh_token)).status).toBe(400);
+});
+
+it('consumes a refresh token atomically across racing requests', async () => {
+  const original = await connectRefreshableClient();
+  const responses = await Promise.all([
+    refresh(original.refresh_token),
+    refresh(original.refresh_token),
+  ]);
+  expect(responses.map((response) => response.status).sort()).toEqual([
+    200, 400,
+  ]);
+  const winner = (await responses
+    .find((response) => response.ok)!
+    .json()) as typeof original;
+  expect((await mcpAdmission(winner.access_token)).status).toBe(401);
+  expect((await refresh(winner.refresh_token)).status).toBe(400);
+});
+
 async function recoveryCode() {
   const code = opaqueToken();
   await db

@@ -39,6 +39,8 @@ import {
 const claimRedirect = 'urn:domains-domains:agent-claim';
 const claimLifetime = 600_000;
 const claimTokenLifetime = 3600_000;
+const refreshAccessLifetime = 3600_000;
+const refreshIdleLifetime = 30 * 86400_000;
 const claimInterval = 5;
 const loginHint = z.string().trim().email().max(254);
 const hintHash = (env: HostedEnv, email: string) =>
@@ -107,9 +109,7 @@ const registration = z.object({
     .array(z.enum(['authorization_code', 'refresh_token']))
     .default(['authorization_code'])
     .refine((types) => types.includes('authorization_code'))
-    // Some clients request refresh tokens at registration even when discovery
-    // offers only authorization_code. Return the grant type actually supported.
-    .transform(() => ['authorization_code'] as const),
+    .transform((types) => [...new Set(types)]),
   response_types: z.array(z.literal('code')).default(['code']),
 });
 type Metadata = z.infer<typeof registration>;
@@ -231,10 +231,21 @@ async function authenticate(env: HostedEnv, body: Record<string, string>) {
 const clientCapacity = `(SELECT count(*) FROM mcp_clients)<10000
   AND (SELECT count(*) FROM mcp_clients WHERE created_at>?)<1000`;
 const anonymousCapacity = `(SELECT count(*) FROM mcp_authorizations WHERE expires_at>?)<4000`;
+const activeRefresh = `EXISTS(
+  SELECT 1 FROM mcp_refresh_tokens r
+  WHERE r.grant_id=g.id AND r.consumed_by IS NULL AND r.expires_at>?
+)`;
+
 function pruneMcpRows(db: D1Database, now: number) {
   return [
     db.prepare('DELETE FROM mcp_authorizations WHERE expires_at<?').bind(now),
-    db.prepare('DELETE FROM mcp_grants WHERE expires_at<?').bind(now),
+    db.prepare('DELETE FROM mcp_refresh_tokens WHERE expires_at<=?').bind(now),
+    db
+      .prepare(
+        `DELETE FROM mcp_grants AS g WHERE expires_at<? AND
+        (revoked_at IS NOT NULL OR NOT ${activeRefresh})`,
+      )
+      .bind(now, now),
     db
       .prepare(
         'DELETE FROM mcp_clients WHERE created_at<? AND NOT EXISTS(SELECT 1 FROM mcp_grants WHERE client_id=mcp_clients.id) AND NOT EXISTS(SELECT 1 FROM mcp_authorizations WHERE client_id=mcp_clients.id)',
@@ -259,10 +270,38 @@ function claimDetails(c: Context, id: string, expiresAt: number) {
     interval: claimInterval,
   };
 }
+function canRefresh(c: Context, row: Authorization, metadata: Metadata) {
+  return (
+    rootResourceEnabled(c) &&
+    row.resource === resource(c) &&
+    row.scope === scope &&
+    row.consent_version === MCP_CONSENT_VERSION &&
+    row.redirect_uri !== claimRedirect &&
+    metadata.grant_types?.includes('refresh_token') === true
+  );
+}
+
+function sharedTokenResponse(
+  c: Context,
+  accessToken: string,
+  lifetime: number,
+  permissions: string,
+  refreshToken?: string,
+) {
+  return c.json({
+    access_token: accessToken,
+    token_type: 'Bearer',
+    expires_in: lifetime / 1000,
+    scope: permissions,
+    ...(refreshToken ? { refresh_token: refreshToken } : {}),
+  });
+}
+
 async function issueSharedToken(
   c: Context,
   row: Authorization,
   lifetime: number,
+  refreshable = false,
 ) {
   const permissions = requestedScopes(row.scope);
   if (!permissions || !hasCurrentConsent(permissions, row.consent_version))
@@ -271,27 +310,126 @@ async function issueSharedToken(
   const token = opaqueToken(),
     id = crypto.randomUUID(),
     claim = crypto.randomUUID();
-  const results = await c.env.CONTROL_DB.batch([
-    c.env.CONTROL_DB.prepare(
-      'UPDATE mcp_authorizations SET consumed_at=?,consumption_id=? WHERE id=? AND code_hash=? AND consumed_at IS NULL AND code_expires_at>? AND expires_at>? AND EXISTS(SELECT 1 FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE u.id=mcp_authorizations.user_id AND w.enabled=1) RETURNING id',
-    ).bind(now, claim, row.id, row.code_hash, now, now),
-    c.env.CONTROL_DB.prepare(
-      'INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope,consent_version) SELECT ?,?,a.client_id,u.id,u.workspace_id,a.resource,?,?,a.scope,a.consent_version FROM mcp_authorizations a JOIN users u ON u.id=a.user_id JOIN workspaces w ON w.id=u.workspace_id WHERE a.id=? AND a.consumption_id=? AND w.enabled=1 RETURNING id',
-    ).bind(id, await tokenHash(token), now, now + lifetime, row.id, claim),
-  ]);
+  const db = c.env.CONTROL_DB;
+  const refreshToken = refreshable ? opaqueToken() : undefined;
+  const statements = [
+    db
+      .prepare(
+        'UPDATE mcp_authorizations SET consumed_at=?,consumption_id=? WHERE id=? AND code_hash=? AND consumed_at IS NULL AND code_expires_at>? AND expires_at>? AND EXISTS(SELECT 1 FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE u.id=mcp_authorizations.user_id AND w.enabled=1) RETURNING id',
+      )
+      .bind(now, claim, row.id, row.code_hash, now, now),
+    db
+      .prepare(
+        'INSERT INTO mcp_grants(id,token_hash,client_id,user_id,workspace_id,resource,created_at,expires_at,scope,consent_version) SELECT ?,?,a.client_id,u.id,u.workspace_id,a.resource,?,?,a.scope,a.consent_version FROM mcp_authorizations a JOIN users u ON u.id=a.user_id JOIN workspaces w ON w.id=u.workspace_id WHERE a.id=? AND a.consumption_id=? AND w.enabled=1 RETURNING id',
+      )
+      .bind(id, await tokenHash(token), now, now + lifetime, row.id, claim),
+  ];
+  if (refreshToken) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO mcp_refresh_tokens(token_hash,grant_id,expires_at)
+        SELECT ?,id,? FROM mcp_grants WHERE id=?`,
+        )
+        .bind(await tokenHash(refreshToken), now + refreshIdleLifetime, id),
+    );
+  }
+  const results = await db.batch(statements);
   if (results[0].results.length !== 1 || results[1].results.length !== 1)
     return fail(
       c,
       'invalid_grant',
       'Code already used or account unavailable.',
     );
-  return c.json({
-    access_token: token,
-    token_type: 'Bearer',
-    expires_in: lifetime / 1000,
-    scope: row.scope,
-  });
+  return sharedTokenResponse(c, token, lifetime, row.scope, refreshToken);
 }
+
+async function rotateSharedToken(
+  c: Context,
+  client: Client,
+  body: Record<string, string>,
+) {
+  const invalid = () =>
+    fail(c, 'invalid_grant', 'Reconnect to authorize portfolio access.');
+  if (
+    !rootResourceEnabled(c) ||
+    !/^[a-f0-9]{64}$/.test(body.refresh_token ?? '') ||
+    (body.resource !== undefined && body.resource !== resource(c))
+  )
+    return invalid();
+  if (body.scope !== undefined && body.scope !== scope)
+    return fail(
+      c,
+      'invalid_scope',
+      'The connection only allows portfolio reads.',
+    );
+
+  const db = c.env.CONTROL_DB;
+  const now = Date.now();
+  const accessToken = opaqueToken();
+  const nextRefresh = opaqueToken();
+  const rotation = crypto.randomUUID();
+  const [previousHash, accessHash, nextHash] = await Promise.all([
+    tokenHash(body.refresh_token),
+    tokenHash(accessToken),
+    tokenHash(nextRefresh),
+  ]);
+
+  // D1 applies this batch atomically. A concurrent reuse of a consumed refresh
+  // token revokes the shared grant, including the winner's newly issued token.
+  const [, , access] = await db.batch([
+    db
+      .prepare(
+        `UPDATE mcp_grants SET revoked_at=?
+      WHERE client_id=? AND resource=? AND revoked_at IS NULL
+        AND id IN (SELECT grant_id FROM mcp_refresh_tokens
+          WHERE token_hash=? AND consumed_by IS NOT NULL AND expires_at>?)`,
+      )
+      .bind(now, client.id, resource(c), previousHash, now),
+    db
+      .prepare(
+        `UPDATE mcp_refresh_tokens SET consumed_by=?
+      WHERE token_hash=? AND consumed_by IS NULL AND expires_at>? AND EXISTS(
+        SELECT 1 FROM mcp_grants g
+        JOIN users u ON u.id=g.user_id AND u.workspace_id=g.workspace_id
+        JOIN workspaces w ON w.id=g.workspace_id
+        WHERE g.id=mcp_refresh_tokens.grant_id AND g.client_id=? AND g.resource=?
+          AND g.scope=? AND g.consent_version=? AND g.revoked_at IS NULL
+          AND w.enabled=1 AND w.mcp_rotating IS NULL)`,
+      )
+      .bind(
+        rotation,
+        previousHash,
+        now,
+        client.id,
+        resource(c),
+        scope,
+        MCP_CONSENT_VERSION,
+      ),
+    db
+      .prepare(
+        `UPDATE mcp_grants SET token_hash=?,expires_at=?
+      WHERE id=(SELECT grant_id FROM mcp_refresh_tokens WHERE token_hash=? AND consumed_by=?)
+      RETURNING id`,
+      )
+      .bind(accessHash, now + refreshAccessLifetime, previousHash, rotation),
+    db
+      .prepare(
+        `INSERT INTO mcp_refresh_tokens(token_hash,grant_id,expires_at)
+      SELECT ?,grant_id,? FROM mcp_refresh_tokens WHERE token_hash=? AND consumed_by=?`,
+      )
+      .bind(nextHash, now + refreshIdleLifetime, previousHash, rotation),
+  ]);
+  if (access.results.length !== 1) return invalid();
+  return sharedTokenResponse(
+    c,
+    accessToken,
+    refreshAccessLifetime,
+    scope,
+    nextRefresh,
+  );
+}
+
 async function tenantFetch(
   env: HostedEnv,
   user: SessionUser,
@@ -335,9 +473,11 @@ async function mcpEnabled(env: HostedEnv, user: SessionUser, base: string) {
 }
 export async function sharedMcpClients(env: HostedEnv, user: SessionUser) {
   const rows = await env.CONTROL_DB.prepare(
-    'SELECT g.id,g.created_at,g.scope,c.metadata FROM mcp_grants g JOIN mcp_clients c ON c.id=g.client_id WHERE g.user_id=? AND g.workspace_id=? AND g.revoked_at IS NULL AND g.expires_at>? ORDER BY g.created_at',
+    `SELECT g.id,g.created_at,g.scope,c.metadata FROM mcp_grants g JOIN mcp_clients c ON c.id=g.client_id
+     WHERE g.user_id=? AND g.workspace_id=? AND g.revoked_at IS NULL AND (g.expires_at>? OR ${activeRefresh})
+     ORDER BY g.created_at`,
   )
-    .bind(user.id, user.workspace_id, Date.now())
+    .bind(user.id, user.workspace_id, Date.now(), Date.now())
     .all<{ id: string; created_at: number; metadata: string; scope: string }>();
   return rows.results.map((row) => ({
     clientId: 'shared:' + row.id,
@@ -414,7 +554,7 @@ export function sharedMcpRoutes() {
         revocation_endpoint: origin(c) + '/revoke',
         response_types_supported: ['code'],
         grant_types_supported: rootResourceEnabled(c)
-          ? ['authorization_code', claimGrant]
+          ? ['authorization_code', 'refresh_token', claimGrant]
           : ['authorization_code'],
         ...(rootResourceEnabled(c)
           ? { agent_auth: agentAuthMetadata(origin(c)) }
@@ -730,13 +870,16 @@ export function sharedMcpRoutes() {
       return consentError(c, 'invalid_client', 'Client expired. Reconnect.');
     const metadata = JSON.parse(client.metadata) as Metadata;
     c.header('Cache-Control', 'private, no-store');
+    const expiryNote = canRefresh(c, row, metadata)
+      ? 'This assistant can renew its read-only access automatically while active. Access expires after 30 days of inactivity.'
+      : `Expires after ${agentClaim ? 'one hour' : row.scope.split(' ').includes('domains:write') ? '7 days' : '30 days'}.`;
     const confirmation = agentClaim
       ? `<p>Only approve a request you started. Keep this code private. <strong data-owner-code>${claimCode(c.env, id + ':' + csrf)}</strong></p><label>Enter the code above <input name="user_code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="off"></label>`
       : '';
     return c.html(
       workspacePage(
         'Connect your AI assistant',
-        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : row.scope.split(' ').includes('portfolio:read') ? 'Read your saved portfolio information.' : 'Request fresh provider data.'}</p>${row.scope.split(' ').includes('portfolio:sync') ? '<p>This assistant can contact your connected providers and refresh saved data. Provider limits apply.</p>' : '<p>Live provider refresh is disabled.</p>'}<p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? confirmation : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">Expires after ${agentClaim ? 'one hour' : row.scope.split(' ').includes('domains:write') ? '7 days' : '30 days'}. Revoke access any time in MCP settings.</p></form>`,
+        `<form action="/oauth/consent" method="post"><span class="eyebrow">AI assistant access</span><h1>Connect ${e(metadata.client_name)}?</h1><p>Signed in as <strong>${e(user.email)}</strong><br>Portfolio: <strong>${e(user.label)}</strong></p><p>${row.scope.split(' ').includes('domains:write') ? 'You are granting management access to permitted portfolio tools. Sensitive changes require separate owner approval.' : row.scope.split(' ').includes('portfolio:read') ? 'Read your saved portfolio information.' : 'Request fresh provider data.'}</p>${row.scope.split(' ').includes('portfolio:sync') ? '<p>This assistant can contact your connected providers and refresh saved data. Provider limits apply.</p>' : '<p>Live provider refresh is disabled.</p>'}<p>This connection cannot authorize charges, renewals or transfers.</p>${agentClaim ? confirmation : `<p class="note">Client name supplied by the application. Access returns to <strong>${e(new URL(row.redirect_uri).origin)}</strong>.</p>`}<input type="hidden" name="id" value="${id}"><input type="hidden" name="csrf" value="${csrf}"><button name="decision" value="approve" type="submit">Allow ${row.scope.split(' ').includes('domains:write') ? 'management' : 'portfolio'} access</button> <button name="decision" value="deny" type="submit">Cancel</button><p class="note">${expiryNote} Revoke access any time in MCP settings.</p></form>`,
         user.workspace_id,
         'account',
       ),
@@ -875,12 +1018,10 @@ export function sharedMcpRoutes() {
     }
     const client = await authenticate(c.env, body);
     if (!client) return fail(c, 'invalid_client', 'Invalid client.', 401);
+    if (body.grant_type === 'refresh_token' && rootResourceEnabled(c))
+      return rotateSharedToken(c, client, body);
     if (body.grant_type !== 'authorization_code')
-      return fail(
-        c,
-        'unsupported_grant_type',
-        'Only authorization_code is supported.',
-      );
+      return fail(c, 'unsupported_grant_type', 'Unsupported grant type.');
     const now = Date.now(),
       hash = await tokenHash(body.code ?? '');
     const row = await c.env.CONTROL_DB.prepare(
@@ -907,10 +1048,18 @@ export function sharedMcpRoutes() {
         'invalid_scope',
         'Management access is temporarily unavailable.',
       );
+    const refreshable = canRefresh(
+      c,
+      row,
+      JSON.parse(client.metadata) as Metadata,
+    );
     return issueSharedToken(
       c,
       row,
-      mcpGrantLifetimeSeconds(row.scope.split(' ')) * 1000,
+      refreshable
+        ? refreshAccessLifetime
+        : mcpGrantLifetimeSeconds(row.scope.split(' ')) * 1000,
+      refreshable,
     );
   });
   app.post('/revoke', async (c) => {
@@ -930,10 +1079,12 @@ export function sharedMcpRoutes() {
     const client = await authenticate(c.env, body);
     if (!client) return fail(c, 'invalid_client', 'Invalid client.', 401);
     if (!body.token) return fail(c, 'invalid_request', 'Token required.');
+    const hash = await tokenHash(body.token);
     await c.env.CONTROL_DB.prepare(
-      'UPDATE mcp_grants SET revoked_at=? WHERE token_hash=? AND client_id=?',
+      `UPDATE mcp_grants SET revoked_at=? WHERE client_id=? AND revoked_at IS NULL
+        AND (token_hash=? OR id=(SELECT grant_id FROM mcp_refresh_tokens WHERE token_hash=?))`,
     )
-      .bind(Date.now(), await tokenHash(body.token), client.id)
+      .bind(Date.now(), client.id, hash, hash)
       .run();
     return c.json({});
   });
@@ -946,11 +1097,16 @@ export function sharedMcpRoutes() {
       '/.well-known/oauth-protected-resource' + (root ? '' : '/mcp');
     const challenge = `Bearer resource_metadata="${origin(c)}${metadataPath}", scope="${scope}"`;
     const unauthorized = () => {
-      c.header('WWW-Authenticate', challenge);
+      c.header(
+        'WWW-Authenticate',
+        c.req.header('authorization')
+          ? challenge + ', error="invalid_token"'
+          : challenge,
+      );
       return fail(
         c,
         'invalid_token',
-        'Connect and authorize your portfolio.',
+        'Reconnect in your assistant to authorize portfolio access.',
         401,
       );
     };
