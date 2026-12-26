@@ -2,6 +2,11 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { importDomains, planImport } from '../core/services/domain-import';
+import {
+  CONNECTION_RESULT_HEADER,
+  CONNECTION_RESULT_CONTRACT,
+} from '../shared/connection-contract';
 import { MemoryDocStore } from '../core/storage/doc-store';
 import { configureStore, hydrateStores } from '../core/storage/namespace';
 import { updateSettings } from '../core/services/settings';
@@ -90,6 +95,7 @@ beforeAll(async () => {
     '0049_mobile',
     '0050_mcp_refresh_tokens',
     '0051_mobile_inbox',
+    '0052_mobile_setup',
     '0006_sales_delivery',
   ]) {
     await db.exec(
@@ -184,6 +190,40 @@ beforeAll(async () => {
           messages: [],
           receivedAt: leadTime,
         });
+      if (
+        path === '/api/previewDomainImport' ||
+        path === '/api/importDomains'
+      ) {
+        const { args } = await request.json<{
+          args: Parameters<typeof importDomains>;
+        }>();
+        return Response.json({
+          result:
+            path === '/api/importDomains'
+              ? importDomains(...args)
+              : planImport(args[0]),
+        });
+      }
+      if (path === '/api/connectRegistrarAccount') {
+        const { args } = await request.json<{ args: unknown[] }>();
+        if (
+          request.headers.get(CONNECTION_RESULT_HEADER) !==
+            CONNECTION_RESULT_CONTRACT ||
+          args[0] !== 'dynadot' ||
+          args[2] !== 'Test account'
+        )
+          return new Response(null, { status: 400 });
+        return Response.json({
+          result:
+            Reflect.get(args[1] as object, 'apiKey') === 'fixture-ok'
+              ? { success: true, account: { private: 'must not return' } }
+              : {
+                  success: false,
+                  message: 'unsafe provider response',
+                  status: 401,
+                },
+        });
+      }
       if (path === '/api/getImportedDomains')
         return Response.json({ result: getImportedDomains() });
       if (path === '/api/hydrateFromCache')
@@ -424,6 +464,132 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
     await db.prepare('SELECT 1 FROM mobile_deliveries').first(),
   ).toBeNull();
 }, 20000);
+
+it('requires approval for setup, previews and applies imports, and never returns registrar credentials', async () => {
+  const phone = async (setup: string) => {
+    const consent = await gateway.fetch(
+      new Request(base + '/authorize', {
+        method: 'POST',
+        headers: { Origin: origin, Cookie: '__Host-dd_session=' + session },
+        body: new URLSearchParams({ user: owner, challenge, state, setup }),
+      }),
+      env,
+    );
+    const code = new URL(consent.headers.get('location')!).searchParams.get(
+      'code',
+    );
+    const { token } = (await (
+      await post('/exchange', { code, verifier })
+    ).json()) as { token: string };
+    return (payload: unknown) => post('/request', payload, token);
+  };
+  const legacy = await phone('0'),
+    call = await phone('1');
+  const domain = 'setup-example.net',
+    rows = [
+      {
+        domain,
+        expirationDate: '2027-12-31',
+        amount: '12.50',
+        currency: 'USD',
+        autoRenew: false,
+      },
+    ];
+  const add = {
+    action: 'addDomains',
+    rows,
+    preview: true,
+    importId: crypto.randomUUID(),
+  };
+  expect((await legacy(add)).status).toBe(403);
+  const catalog = await (await call({ action: 'setupCatalog' })).json();
+  expect(catalog).toMatchObject({
+    providers: expect.arrayContaining([
+      expect.objectContaining({
+        id: 'dynadot',
+        fields: expect.arrayContaining([
+          expect.objectContaining({ name: 'apiKey', secret: true }),
+        ]),
+      }),
+    ]),
+  });
+  for (const bad of [
+    [{ domain: 'bad' }],
+    [...rows, ...rows],
+    [{ domain, spelling: 'invalid' }],
+    [{ domain, expirationDate: '2026-02-31' }],
+  ])
+    expect((await call({ ...add, rows: bad, preview: false })).status).toBe(
+      400,
+    );
+  expect(await (await call(add)).json()).toMatchObject({ counts: { new: 1 } });
+  expect(getImportedDomains()[domain]).toBeUndefined();
+  expect(await (await call({ ...add, preview: false })).json()).toMatchObject({
+    counts: { new: 1 },
+  });
+  expect(getImportedDomains()[domain]).toMatchObject({
+    expirationDate: '2027-12-31',
+  });
+  expect(await (await call({ ...add, preview: false })).json()).toMatchObject({
+    counts: { unchanged: 1 },
+  });
+  expect(
+    (
+      await call({
+        ...add,
+        rows: [{ domain, expirationDate: '2028-01-01' }],
+        preview: false,
+      })
+    ).status,
+  ).toBe(409);
+  const connect = {
+    action: 'connectRegistrar',
+    registrar: 'dynadot',
+    label: 'Test account',
+    credentials: { apiKey: 'fixture-ok', apiSecret: 'fixture-secret' },
+  };
+  expect((await legacy(connect)).status).toBe(403);
+  expect(
+    (
+      await call({
+        ...connect,
+        credentials: { ...connect.credentials, unknown: 'value' },
+      })
+    ).status,
+  ).toBe(400);
+  expect((await call({ ...connect, credentials: {} })).status).toBe(400);
+  const deny = await call({
+    ...connect,
+    credentials: { ...connect.credentials, apiKey: 'fixture-bad' },
+  });
+  expect(deny.status).toBe(422);
+  expect(await deny.text()).not.toMatch(/unsafe provider|fixture-/);
+  expect(await (await call(connect)).json()).toEqual({ ok: true });
+  const local = {
+    action: 'push',
+    preferences: { renewals: true, buyers: false, quiet: true, zone: 'UTC' },
+    localOnly: true,
+    token: null,
+  };
+  expect((await call(local)).status).toBe(200);
+  expect(
+    await (await call({ action: 'portfolio', zone: 'UTC' })).json(),
+  ).toMatchObject({
+    preferences: local.preferences,
+    pushEnrolled: false,
+    setupAccess: true,
+  });
+  expect(
+    (
+      await call({
+        ...local,
+        preferences: { ...local.preferences, buyers: true },
+      })
+    ).status,
+  ).toBe(400);
+  await call({ action: 'logout' });
+  await legacy({ action: 'logout' });
+});
 
 it('keeps registrar identity separate from the default label and omits unconfigured slots', () => {
   const source = (name: string, configured: boolean) => ({

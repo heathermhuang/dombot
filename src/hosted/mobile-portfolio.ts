@@ -4,6 +4,10 @@ import { recipientStatus } from './verified-recipient';
 import { salesMailReady } from './sales-notifications';
 import { messageSchema } from '../shared/hosted-sales';
 import type { SessionUser } from './accounts';
+import {
+  CONNECTION_RESULT_CONTRACT,
+  CONNECTION_RESULT_HEADER,
+} from '../shared/connection-contract';
 import { workspaceKey, workspaceService, workspaceFor } from './workspaces';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { livePortfolioInventory } from '../shared/portfolio-inventory';
@@ -12,7 +16,12 @@ import { domainKey } from '../shared/account-key';
 import { toAscii } from '../shared/domain-name';
 import { qualifyRenewalDate } from '../shared/renewal-date';
 import { renewalPriceAge } from '../shared/renewal-price-age';
-import type { CachedSnapshot, RegistrarMeta, DomainEvent } from '../shared/ipc';
+import type {
+  ImportPlan,
+  CachedSnapshot,
+  RegistrarMeta,
+  DomainEvent,
+} from '../shared/ipc';
 import type { ImportedDomain } from '../shared/imported-domains';
 import type { MarketListing, MarketSale } from '../shared/markets';
 import type { SalesInboxItem, SalesThread } from '../shared/sales-api';
@@ -48,6 +57,9 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       headers: {
         'Content-Type': 'application/json',
         Origin: 'https://workspace.internal',
+        ...(path === '/api/connectRegistrarAccount'
+          ? { [CONNECTION_RESULT_HEADER]: CONNECTION_RESULT_CONTRACT }
+          : {}),
       },
       method,
       body: body ? JSON.stringify(body) : undefined,
@@ -196,6 +208,20 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
   }
   return {
     holdings,
+    previewImport: (rows: unknown[]) =>
+      rpc<ImportPlan>('previewDomainImport', [rows]),
+    addDomains: (rows: unknown[], importId: string) =>
+      rpc<ImportPlan>('importDomains', [rows, { importId }]),
+    connectRegistrar: (
+      name: string,
+      creds: Record<string, string>,
+      label: string,
+    ) =>
+      rpc<{ success: boolean; status?: number }>('connectRegistrarAccount', [
+        name,
+        creds,
+        label,
+      ]),
     reminders,
     inquiries,
     thread,

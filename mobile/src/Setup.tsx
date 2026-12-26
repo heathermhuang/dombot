@@ -1,0 +1,676 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  View,
+  type TextInputProps,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  ChevronLeft,
+  X,
+  Search,
+  Globe2,
+  Building2,
+  FileSpreadsheet,
+  CheckCircle2,
+  LockKeyhole,
+} from 'lucide-react-native';
+import * as Picker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import { randomUUID } from 'expo-crypto';
+import { ApiError, request } from './client';
+import {
+  checkRows,
+  parseList,
+  type DomainInput,
+  type SetupPage,
+  type Counts,
+  type Provider,
+} from './setup-input';
+import { Label, Panel, Line, Button, styles, useColors } from './ui';
+
+type Page = SetupPage | 'menu' | 'review' | 'success';
+const titles = {
+  menu: 'Add to portfolio',
+  'add-domain': 'Add a domain',
+  import: 'Import a list',
+  registrar: 'Connect a registrar',
+  review: 'Review domains',
+  success: 'Portfolio updated',
+};
+const options = [
+  ['add-domain', Globe2, 'Track a domain you already own'],
+  ['registrar', Building2, 'Sync domains and renewal dates'],
+  ['import', FileSpreadsheet, 'Choose a CSV or paste domain names'],
+] as const;
+
+function Field({
+  label,
+  hint,
+  ...props
+}: TextInputProps & { label: string; hint?: string }) {
+  const c = useColors();
+  return (
+    <View style={{ gap: 6 }}>
+      <Label weight={600} size={15}>
+        {label}
+      </Label>
+      <TextInput
+        accessibilityLabel={label}
+        placeholderTextColor={c.muted}
+        autoCorrect={false}
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        returnKeyType="done"
+        onSubmitEditing={Keyboard.dismiss}
+        {...props}
+        style={[
+          styles.input,
+          { backgroundColor: c.card, color: c.ink, borderColor: c.line },
+          props.multiline
+            ? { minHeight: 132, maxHeight: 210, textAlignVertical: 'top' }
+            : {},
+        ]}
+      />
+      {!!hint && (
+        <Label size={14} color={c.muted}>
+          {hint.replaceAll('`', '')}
+        </Label>
+      )}
+    </View>
+  );
+}
+const sampleProviders: Provider[] = ['Dynadot', 'GoDaddy', 'Porkbun'].map(
+  (name) => ({
+    id: name.toLowerCase(),
+    name,
+    summary: 'Sample account. No connection will be made.',
+    fields: [],
+  }),
+);
+export function Setup({
+  token,
+  start,
+  close,
+  done,
+  expired,
+  covered,
+}: {
+  token: string;
+  start: SetupPage | 'menu';
+  close: () => void;
+  done: (message: string) => void;
+  expired: () => void;
+  covered: boolean;
+}) {
+  const c = useColors(),
+    sample = token === 'sample';
+  const [page, setPage] = useState<Page>(start);
+  const [source, setSource] = useState<SetupPage>('add-domain');
+  const [input, setInput] = useState<DomainInput>({ domain: '' });
+  const [list, setList] = useState('');
+  const [draft, setDraft] = useState<{
+    rows: DomainInput[];
+    importId: string;
+    counts: Counts;
+  } | null>(null);
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  const [providers, setProviders] = useState<Provider[]>(
+    sample ? sampleProviders : [],
+  );
+  const [search, setSearch] = useState(''),
+    [provider, setProvider] = useState<Provider>();
+  const [values, setValues] = useState<Record<string, string>>({}),
+    [label, setLabel] = useState('');
+  const [result, setResult] = useState('');
+  const [typing, setTyping] = useState(false);
+  const working = useRef(false);
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setTyping(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () =>
+      setTyping(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  function go(next: Page) {
+    Keyboard.dismiss();
+    setError('');
+    setPage(next);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+  function back() {
+    if (working.current) return;
+    if (page === 'success') {
+      done(result);
+      return;
+    }
+    if (provider) {
+      setValues({});
+      setLabel('');
+      setProvider(undefined);
+      go('registrar');
+      return;
+    }
+    if (page === 'menu') {
+      close();
+      return;
+    }
+    go(page === 'review' ? source : 'menu');
+  }
+  async function perform(fn: () => Promise<void>) {
+    if (working.current) return;
+    working.current = true;
+    Keyboard.dismiss();
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        expired();
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'Try again.');
+      scroll.current?.scrollTo({ y: 0, animated: true });
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
+  }
+  const catalog = () =>
+    perform(async () =>
+      setProviders(
+        (
+          await request<{ providers: Provider[] }>(token, {
+            action: 'setupCatalog',
+          })
+        ).providers,
+      ),
+    );
+  useEffect(() => {
+    if (page === 'registrar' && !providers.length && !sample) void catalog();
+  }, [page]);
+  async function pick() {
+    const r = await Picker.getDocumentAsync({
+      type: [
+        'text/csv',
+        'text/plain',
+        'application/csv',
+        'application/vnd.ms-excel',
+        'text/comma-separated-values',
+      ],
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    if (r.canceled) return;
+    const asset = r.assets[0],
+      file = Platform.OS === 'web' ? null : new File(asset.uri);
+    try {
+      if ((asset.size ?? file?.size ?? 0) > 65536)
+        throw Error('Use a CSV smaller than 64 KB.');
+      const value = file ? await file.text() : await asset.file?.text();
+      if (!value) throw Error('No rows found. Paste a list below.');
+      setList(value);
+      parseList(value);
+    } finally {
+      if (file?.exists) file.delete();
+    }
+  }
+  async function preview() {
+    const rows = page === 'import' ? parseList(list) : checkRows([input]);
+    const importId = randomUUID();
+    const { counts } = sample
+      ? { counts: { new: rows.length, update: 0, unchanged: 0, history: 0 } }
+      : await request<{ counts: Counts }>(token, {
+          action: 'addDomains',
+          rows,
+          importId,
+          preview: true,
+        });
+    setDraft({ rows, importId, counts });
+    setSource(page === 'import' ? 'import' : 'add-domain');
+    go('review');
+  }
+  async function save() {
+    if (!draft) return;
+    const { rows, importId } = draft;
+    const { counts } = sample
+      ? draft
+      : await request<{ counts: Counts }>(token, {
+          action: 'addDomains',
+          rows,
+          importId,
+          preview: false,
+        });
+    setResult(
+      sample
+        ? 'Preview complete. No domains were saved.'
+        : counts.new === 1
+          ? 'Added 1 domain.'
+          : counts.new
+            ? 'Added ' + counts.new + ' domains.'
+            : 'These domains are already in your portfolio.',
+    );
+    go('success');
+  }
+  async function connect() {
+    if (!provider) return;
+    if (!sample)
+      await request(token, {
+        action: 'connectRegistrar',
+        registrar: provider.id,
+        label: label.trim(),
+        credentials: values,
+      });
+    setValues({});
+    setResult(
+      sample
+        ? 'Preview complete. No account was connected.'
+        : provider.name + ' connected. Your portfolio will refresh.',
+    );
+    setProvider(undefined);
+    go('success');
+  }
+  const choices = providers.filter((p) =>
+    p.name.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  return (
+    <Modal
+      animationType="slide"
+      onRequestClose={back}
+      presentationStyle="fullScreen"
+    >
+      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+          <View
+            style={[
+              styles.row,
+              { paddingHorizontal: 14, minHeight: 58, gap: 6 },
+            ]}
+          >
+            {page !== 'menu' && page !== 'success' && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Back"
+                disabled={busy}
+                style={{ padding: 10 }}
+                onPress={back}
+              >
+                <ChevronLeft color={c.ink} />
+              </Pressable>
+            )}
+            <Label
+              weight={700}
+              size={21}
+              style={{ flex: 1, letterSpacing: -0.6 }}
+            >
+              {provider?.name ?? titles[page]}
+            </Label>
+            {typing ? (
+              <Pressable
+                accessibilityRole="button"
+                style={{ padding: 11 }}
+                onPress={Keyboard.dismiss}
+              >
+                <Label weight={600} color={c.accent}>
+                  Done
+                </Label>
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close setup"
+                style={{ padding: 10 }}
+                disabled={busy}
+                onPress={() => (page === 'success' ? done(result) : close())}
+              >
+                <X color={c.ink} />
+              </Pressable>
+            )}
+          </View>
+          <ScrollView
+            ref={scroll}
+            contentContainerStyle={styles.content}
+            keyboardDismissMode={
+              Platform.OS === 'ios' ? 'interactive' : 'on-drag'
+            }
+            keyboardShouldPersistTaps="handled"
+          >
+            {sample && (
+              <Label color={c.warn} size={14}>
+                Preview only · Use sample information
+              </Label>
+            )}
+            {!!error && <Label color={c.danger}>{error}</Label>}
+            {page === 'menu' && (
+              <>
+                <Label color={c.muted}>
+                  How would you like to add domains?
+                </Label>
+                <Panel>
+                  {options.map(([key, Icon, detail]) => (
+                    <Line
+                      key={key}
+                      title={titles[key]}
+                      detail={detail}
+                      icon={<Icon size={21} color={c.accent} />}
+                      action={() => go(key)}
+                    />
+                  ))}
+                </Panel>
+                <Label color={c.muted} size={14}>
+                  Adding a domain tracks your holding. It does not register a
+                  name or change DNS.
+                </Label>
+              </>
+            )}
+            {page === 'add-domain' && (
+              <>
+                <Field
+                  label="Domain name"
+                  placeholder="example.com"
+                  keyboardType="url"
+                  maxLength={253}
+                  value={input.domain}
+                  onChangeText={(domain) => setInput({ ...input, domain })}
+                />
+                <Label size={17} weight={600}>
+                  Renewal details · Optional
+                </Label>
+                <Field
+                  label="Expiry date"
+                  placeholder="YYYY-MM-DD"
+                  maxLength={10}
+                  value={input.expirationDate ?? ''}
+                  onChangeText={(v) =>
+                    setInput({ ...input, expirationDate: v || undefined })
+                  }
+                />
+                <Field
+                  label="Registrar"
+                  placeholder="e.g. Dynadot"
+                  maxLength={100}
+                  value={input.registrarLabel ?? ''}
+                  onChangeText={(registrarLabel) =>
+                    setInput({ ...input, registrarLabel })
+                  }
+                />
+                <View style={styles.row}>
+                  <View style={{ flex: 2 }}>
+                    <Field
+                      label="Renewal cost"
+                      placeholder="0.00"
+                      keyboardType="decimal-pad"
+                      maxLength={19}
+                      value={input.amount ?? ''}
+                      onChangeText={(amount) =>
+                        setInput({
+                          ...input,
+                          amount: amount.replace(',', '.'),
+                          currency: amount
+                            ? (input.currency ?? 'USD')
+                            : undefined,
+                        })
+                      }
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Field
+                      label="Currency"
+                      placeholder="USD"
+                      autoCapitalize="characters"
+                      maxLength={3}
+                      value={input.currency ?? ''}
+                      onChangeText={(currency) =>
+                        setInput({ ...input, currency: currency.toUpperCase() })
+                      }
+                    />
+                  </View>
+                </View>
+                <Label weight={600} size={15}>
+                  Auto-renew at registrar
+                </Label>
+                <View style={styles.row}>
+                  {(['Unknown', 'On', 'Off'] as const).map((v, i) => {
+                    const autoRenew = [undefined, true, false][i],
+                      active = input.autoRenew === autoRenew;
+                    return (
+                      <Pressable
+                        key={v}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        onPress={() => setInput({ ...input, autoRenew })}
+                        style={{
+                          flex: 1,
+                          alignItems: 'center',
+                          paddingVertical: 13,
+                          borderRadius: 15,
+                          backgroundColor: active ? c.accent : c.card,
+                        }}
+                      >
+                        <Label
+                          size={14}
+                          weight={600}
+                          color={active ? c.bg : c.ink}
+                        >
+                          {v}
+                        </Label>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Button
+                  title="Review domain"
+                  disabled={!input.domain.trim()}
+                  onPress={() => perform(preview)}
+                  busy={busy}
+                />
+              </>
+            )}
+            {page === 'import' && (
+              <>
+                <Label color={c.muted}>
+                  Choose a CSV or paste up to 100 domain names, one per line.
+                </Label>
+                <Button
+                  title="Choose a file"
+                  onPress={() => perform(pick)}
+                  subtle
+                  disabled={busy}
+                />
+                <Field
+                  multiline
+                  label="Domain list"
+                  placeholder={'example.com\nexample.org'}
+                  value={list}
+                  onChangeText={setList}
+                  submitBehavior="newline"
+                  returnKeyType="default"
+                />
+                <Label color={c.muted} size={14}>
+                  Optional CSV columns after Domain include Expiration date
+                  (YYYY-MM-DD), Registrar, Auto-renew, Renewal price and
+                  Currency.
+                </Label>
+                <Button
+                  title="Review list"
+                  disabled={!list.trim()}
+                  busy={busy}
+                  onPress={() => perform(preview)}
+                />
+              </>
+            )}
+            {page === 'review' && draft && (
+              <>
+                <Label weight={700} size={24}>
+                  {draft.counts.new} new · {draft.counts.unchanged} unchanged
+                </Label>
+                <Label color={c.muted}>
+                  Existing holdings won’t be overwritten.
+                </Label>
+                <Panel>
+                  {draft.rows.map((r) => (
+                    <Line
+                      key={r.domain}
+                      title={r.domain}
+                      detail={[
+                        r.registrarLabel,
+                        r.expirationDate && 'Expires ' + r.expirationDate,
+                        r.amount && r.currency + ' ' + r.amount,
+                        r.autoRenew === undefined
+                          ? ''
+                          : 'Auto-renew ' + (r.autoRenew ? 'on' : 'off'),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    />
+                  ))}
+                </Panel>
+                <Button
+                  title={
+                    sample
+                      ? 'Finish preview'
+                      : draft.rows.length === 1
+                        ? 'Add domain'
+                        : 'Add domains'
+                  }
+                  disabled={!draft.counts.new}
+                  busy={busy}
+                  onPress={() => perform(save)}
+                />
+                <Button title="Edit" subtle disabled={busy} onPress={back} />
+              </>
+            )}
+            {page === 'registrar' && !provider && (
+              <>
+                <View style={styles.row}>
+                  <Search color={c.muted} size={22} />
+                  <TextInput
+                    accessibilityLabel="Find a registrar"
+                    style={[
+                      styles.input,
+                      {
+                        flex: 1,
+                        backgroundColor: c.card,
+                        color: c.ink,
+                        borderColor: c.line,
+                      },
+                    ]}
+                    value={search}
+                    onChangeText={setSearch}
+                    placeholder="Find a registrar"
+                    placeholderTextColor={c.muted}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    returnKeyType="search"
+                    onSubmitEditing={Keyboard.dismiss}
+                  />
+                </View>
+                {busy ? (
+                  <Label>Loading registrars…</Label>
+                ) : !providers.length ? (
+                  <Button title="Retry" onPress={catalog} />
+                ) : !choices.length ? (
+                  <Label>No matching registrar. Try another name.</Label>
+                ) : (
+                  <Panel>
+                    {choices.map((p) => (
+                      <Line
+                        key={p.id}
+                        title={p.name}
+                        action={() => {
+                          setProvider(p);
+                          setValues(
+                            Object.fromEntries(
+                              p.fields.map((f) => [f.name, f.initial ?? '']),
+                            ),
+                          );
+                          go('registrar');
+                        }}
+                      />
+                    ))}
+                  </Panel>
+                )}
+              </>
+            )}
+            {page === 'registrar' && provider && (
+              <>
+                <Label color={c.muted}>
+                  {provider.summary.replaceAll('`', '')}
+                </Label>
+                {!!provider.notice && (
+                  <Label color={c.warn}>{provider.notice}</Label>
+                )}
+                <Field
+                  label="Account name · Optional"
+                  placeholder="e.g. Personal"
+                  maxLength={100}
+                  value={label}
+                  onChangeText={setLabel}
+                />
+                {provider.fields.map((f) => (
+                  <Field
+                    key={f.name}
+                    label={f.label + (f.required ? '' : ' · Optional')}
+                    hint={
+                      f.initial
+                        ? 'Allowlist this IP in your registrar account.'
+                        : f.hint
+                    }
+                    secureTextEntry={f.secret}
+                    maxLength={4096}
+                    textContentType="none"
+                    importantForAutofill="noExcludeDescendants"
+                    value={values[f.name] ?? ''}
+                    onChangeText={(v) => setValues({ ...values, [f.name]: v })}
+                  />
+                ))}
+                <View style={styles.row}>
+                  <LockKeyhole size={18} color={c.muted} />
+                  <Label style={{ flex: 1 }} color={c.muted} size={14}>
+                    Domains checks access before saving your account. Use a
+                    read-only key where available.
+                  </Label>
+                </View>
+                <Button
+                  title={sample ? 'Finish preview' : 'Connect ' + provider.name}
+                  busy={busy}
+                  disabled={provider.fields.some(
+                    (f) => f.required && !values[f.name]?.trim(),
+                  )}
+                  onPress={() => perform(connect)}
+                />
+              </>
+            )}
+            {page === 'success' && (
+              <>
+                <CheckCircle2 size={48} color={c.accent} />
+                <Label weight={600} size={21}>
+                  {result}
+                </Label>
+                <Button title="View portfolio" onPress={() => done(result)} />
+              </>
+            )}
+          </ScrollView>
+          {covered && (
+            <View
+              style={{ position: 'absolute', inset: 0, backgroundColor: c.bg }}
+            />
+          )}
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </Modal>
+  );
+}

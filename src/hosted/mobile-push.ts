@@ -18,6 +18,7 @@ const choices = z
 export const pushSchema = z
   .object({
     action: z.literal('push'),
+    localOnly: z.literal(true).optional(),
     token: z
       .string()
       .regex(/^(Expo|Exponent)PushToken\[[a-zA-Z0-9_-]{10,200}\]$/)
@@ -40,10 +41,20 @@ export async function savePush(
   device: string,
   input: z.infer<typeof pushSchema>,
 ) {
-  const enabled = input.preferences.buyers || input.preferences.renewals;
+  if (input.localOnly && (input.token || input.preferences.buyers))
+    return Response.json(
+      { error: 'Buyer activity needs remote push.' },
+      { status: 400 },
+    );
+  const enabled =
+    !input.localOnly &&
+    (input.preferences.buyers || input.preferences.renewals);
   if (enabled && (!env.MOBILE_EXPO_ACCESS_TOKEN || !input.token))
     return Response.json(
-      { error: 'Push delivery is unavailable for this build.' },
+      {
+        error:
+          'Remote push is not configured. Update Domains for on-device renewal reminders.',
+      },
       { status: 503 },
     );
   const db = env.CONTROL_DB;
