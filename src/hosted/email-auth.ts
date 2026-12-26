@@ -1,5 +1,5 @@
 import { signupAlert } from './ops-telegram-signup';
-import { newSessionExpiresAt } from './account-session';
+import { finishReauthentication, newSessionExpiresAt } from './account-session';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { ON_DEMAND, accountLimit } from './on-demand';
 import { opaqueToken, tokenHash } from './crypto';
@@ -283,11 +283,12 @@ export class EmailAuth {
           .bind(await tokenHash(token), now, sessionHash, consumption),
       );
       statements.push(
-        db
-          .prepare(
-            'DELETE FROM sessions WHERE token_hash=?1 AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?2)',
-          )
-          .bind(sessionHash, await tokenHash(token)),
+        ...finishReauthentication(
+          this.env,
+          sessionHash!,
+          await tokenHash(token),
+          now,
+        ),
       );
     } else {
       statements.push(

@@ -2274,3 +2274,249 @@ describe('transaction-bound owner approval', () => {
     expect((await renew(rotated, id)).status).toBe(200);
   });
 });
+describe('mobile Ask identity confirmation', () => {
+  const next = '/oauth/consent?id=' + 'a'.repeat(64);
+  it('keeps the pending consent when switching from password to email', async () => {
+    const login = await gateway.fetch(
+      new Request(
+        env.CANONICAL_ORIGIN +
+          '/login/password?next=' +
+          encodeURIComponent(next),
+      ),
+      env,
+    );
+    const html = await login.text();
+    expect(html).toContain(
+      'href="/login?next=' + encodeURIComponent(next) + '"',
+    );
+    const failed = await post('/session/login', {
+      email: 'owner@example.test',
+      password: 'incorrect',
+      next,
+    });
+    expect(await failed.text()).toContain(
+      'href="/login?next=' + encodeURIComponent(next) + '"',
+    );
+  });
+  it.each(['email', 'password', 'passkey'])(
+    'keeps verified phone permissions, alerts and original expiry on %s step-up, but not logout',
+    async (method) => {
+      env.MOBILE_ENABLED = 'true';
+      const { accounts, user, token } = await owner();
+      const keys = new Passkeys(env),
+        auth = authenticator();
+      let previous = token;
+      if (method === 'passkey') {
+        const reg = await keys.options('register', user, token);
+        previous = (await keys.verify(
+          reg.id,
+          auth.register(reg.options.challenge),
+          user,
+          token,
+        ))!;
+      }
+      const hash = await tokenHash(previous),
+        expires = Date.now() + 300000;
+      await db
+        .prepare('UPDATE sessions SET authenticated_at=1 WHERE token_hash=?')
+        .bind(hash)
+        .run();
+      const phone = await tokenHash('controlled-device');
+      await db
+        .prepare(
+          "INSERT INTO mobile_devices(id,session_hash,token_hash,expires,preferences,push_token,setup_access,inbox_access) VALUES ('phone',?,?,?,?,'apns:fixture',1,1)",
+        )
+        .bind(hash, phone, expires, JSON.stringify({ renewals: true }))
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO mobile_devices(id,session_hash,expires) VALUES ('unfinished',?,?)",
+        )
+        .bind(hash, expires)
+        .run();
+      let fresh: string;
+      if (method === 'passkey') {
+        const stale = (await accounts.session(previous))!;
+        const challenge = await keys.options('reauth', stale, previous, next);
+        fresh = (await keys.verify(
+          challenge.id,
+          auth.assert(challenge.options.challenge, 1),
+          stale,
+          previous,
+        ))!;
+      } else {
+        let response;
+        if (method === 'password')
+          response = await post(
+            '/auth/password/confirm',
+            { password, next },
+            previous,
+          );
+        else {
+          const issued = await post(
+            '/auth/email/request',
+            { intent: 'reauth', next },
+            previous,
+          );
+          expect(issued.status).toBe(202);
+          const proof = delivered();
+          response = await post(
+            '/auth/email/confirm',
+            { id: proof.id, code: proof.code, next },
+            previous,
+          );
+        }
+        expect(response.headers.get('location')).toBe(next);
+        fresh = response.headers
+          .get('set-cookie')!
+          .match(/__Host-dd_session=([a-f0-9]{64})/)![1];
+      }
+      expect(await accounts.session(previous)).toBeNull();
+      expect((await accounts.session(fresh))?.id).toBe(user.id);
+      const row = await db
+        .prepare(
+          'SELECT session_hash,expires,setup_access,inbox_access,push_token,preferences FROM mobile_devices WHERE token_hash=?',
+        )
+        .bind(phone)
+        .first();
+      expect(row).toEqual({
+        session_hash: await tokenHash(fresh),
+        expires,
+        setup_access: 1,
+        inbox_access: 1,
+        push_token: 'apns:fixture',
+        preferences: JSON.stringify({ renewals: true }),
+      });
+      expect(
+        await db
+          .prepare(
+            "SELECT count(*) n FROM mobile_devices WHERE id='unfinished'",
+          )
+          .first('n'),
+      ).toBe(0);
+      await accounts.logout(fresh);
+      expect(
+        await db.prepare('SELECT count(*) n FROM mobile_devices').first('n'),
+      ).toBe(0);
+    },
+  );
+});
+it.each(['approve', 'deny'])(
+  'returns %s to the native Ask callback after a real stale-session email confirmation',
+  async (decision) => {
+    const { token, accounts } = await owner();
+    const origin = env.CANONICAL_ORIGIN;
+    env.MOBILE_ENABLED = 'true';
+    env.GATEWAY_KEYS = JSON.stringify({
+      [ids[0]]: 'test-gateway-key'.repeat(3),
+    });
+    Object.assign(env, {
+      WORKSPACE_0: {
+        fetch: async () => Response.json({ result: { mcpEnabled: true } }),
+      },
+    });
+    const get = (path: string, session?: string) =>
+      gateway.fetch(
+        new Request(new URL(path, origin), {
+          headers: {
+            Accept: 'text/html',
+            ...(session ? { Cookie: cookie(session) } : {}),
+          },
+        }),
+        env,
+      );
+    const redirect_uri = origin + '/mobile/v1/mcp-return',
+      resource = origin + '/mcp',
+      state = '9'.repeat(64),
+      verifier = 'd'.repeat(64);
+    const registered = await gateway.fetch(
+      new Request(origin + '/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Domains · Ask',
+          redirect_uris: [redirect_uri],
+          token_endpoint_auth_method: 'none',
+        }),
+      }),
+      env,
+    );
+    expect(registered.status).toBe(201);
+    const { client_id } = (await registered.json()) as { client_id: string };
+    const auth = await get(
+      '/authorize?' +
+        new URLSearchParams({
+          client_id,
+          redirect_uri,
+          resource,
+          scope: 'portfolio:read',
+          response_type: 'code',
+          state,
+          code_challenge: b64(hash(verifier)),
+          code_challenge_method: 'S256',
+        }),
+    );
+    expect(auth.status).toBe(303);
+    const next = auth.headers.get('location')!;
+    expect(next).toMatch(/^\/oauth\/consent\?id=[a-f0-9]{64}$/);
+    const noCookie = await get(next);
+    const login = await get(noCookie.headers.get('location')!);
+    expect(await login.text()).toContain('Connect Ask');
+    await db
+      .prepare('UPDATE sessions SET authenticated_at=1 WHERE user_id=?')
+      .bind('owner-id')
+      .run();
+    const expired = await get(next, token);
+    const path = expired.headers.get('location')!;
+    expect(path).toBe('/account/reauth?next=' + encodeURIComponent(next));
+    const identity = await (await get(path, token)).text();
+    expect(identity).toContain('Connect Ask');
+    expect(identity).not.toContain('Back to your portfolio');
+    expect(identity).toContain('name="next" value="' + next + '"');
+    const codePage = await post(
+      '/auth/email/request',
+      { intent: 'reauth', next },
+      token,
+    );
+    expect(await codePage.text()).toContain('Continue to Ask');
+    const proof = delivered();
+    const reply = await post(
+      '/auth/email/confirm',
+      { id: proof.id, code: proof.code, next },
+      token,
+    );
+    expect(reply.headers.get('location')).toBe(next);
+    const renewed = reply.headers
+      .get('set-cookie')!
+      .match(/__Host-dd_session=([a-f0-9]{64})/)![1];
+    expect(await accounts.session(token)).toBeNull();
+    const consent = await (await get(next, renewed)).text();
+    expect(consent).toContain('Allow and return to Domains');
+    const csrf = consent.match(/name="csrf" value="([a-f0-9]+)"/)![1];
+    const result = await post(
+      '/oauth/consent',
+      { decision, id: next.split('=')[1], csrf },
+      renewed,
+    );
+    expect(result.status).toBe(303);
+    const back = await get(result.headers.get('location')!, renewed);
+    const url = new URL(back.headers.get('location')!);
+    expect(url.href.split('?')[0]).toBe('domains.domains.mobile://complete');
+    expect(url.searchParams.get('state')).toBe(state);
+    if (decision === 'deny') {
+      expect(url.searchParams.get('cancel')).toBe('1');
+      expect(url.searchParams.has('code')).toBe(false);
+    } else {
+      const exchange = await post('/token', {
+        client_id,
+        code: url.searchParams.get('code')!,
+        code_verifier: verifier,
+        redirect_uri,
+        resource,
+        grant_type: 'authorization_code',
+      });
+      expect(await exchange.json()).toMatchObject({ scope: 'portfolio:read' });
+    }
+  },
+  20000,
+);
