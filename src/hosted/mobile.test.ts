@@ -81,6 +81,7 @@ beforeAll(async () => {
     '0045_mcp_sync',
     '0047_mcp_capacity',
     '0049_mobile',
+    '0050_mcp_refresh_tokens',
   ]) {
     await db.exec(
       readFileSync('hosted/migrations/' + file + '.sql', 'utf8')

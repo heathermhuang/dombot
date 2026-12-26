@@ -35,9 +35,14 @@ the tenant restrict access to approved tools.
 Authorization requires S256 PKCE, a registered redirect URI, explicit consent,
 same-origin POST, and fresh account authentication. Consent is bound to the user
 and browser session that viewed it. Codes expire after five minutes and can be
-exchanged once. Read and refresh grants last at most 30 days. Grants that include
-management expire after seven days. Reconnect after expiry. OAuth refresh tokens
-are unavailable. Unused client
+exchanged once. A client that registers for OAuth refresh can keep a newly approved
+`portfolio:read` connection to the shared `/mcp` resource active. Its access token lasts
+one hour, and use of its refresh token replaces both tokens and resets a 30-day
+inactivity window. The owner can revoke the connection at any time. Reuse of a
+consumed refresh token revokes the connection. Browser-granted connections without
+OAuth refresh expire after 30 days, or seven days if they include management.
+Portfolio sync and management permissions require a fresh connection on expiry.
+Unused client
 registrations and authorization requests expire and are pruned under rate limits.
 
 Successful password recovery revokes all of that user's shared MCP grants and

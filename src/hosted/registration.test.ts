@@ -53,6 +53,7 @@ beforeAll(async () => {
     '0003_lifecycle.sql',
     '0004_public_registration.sql',
     '0010_shared_mcp.sql',
+    '0050_mcp_refresh_tokens.sql',
     '0011_passkey_names.sql',
     '0044_mcp_generation.sql',
   ])

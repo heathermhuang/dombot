@@ -193,6 +193,7 @@ beforeAll(async () => {
   await control.exec(sql('hosted/migrations/0046_owner_transactions.sql'));
   await control.exec(sql('hosted/migrations/0045_mcp_sync.sql'));
   await control.exec(sql('hosted/migrations/0047_mcp_capacity.sql'));
+  await control.exec(sql('hosted/migrations/0050_mcp_refresh_tokens.sql'));
   await control.exec(sql('hosted/migrations/0015_portfolio_addresses.sql'));
   await control.exec(sql('hosted/migrations/0016_portfolio_domains.sql'));
   for (let i = 0; i < ids.length; i++) {
@@ -1333,7 +1334,7 @@ describe('real gateway and isolated Worker instances', () => {
       client_id: string;
       grant_types: string[];
     };
-    expect(client.grant_types).toEqual(['authorization_code']);
+    expect(client.grant_types).toEqual(['authorization_code', 'refresh_token']);
     const params = new URLSearchParams({
       client_id: client.client_id,
       redirect_uri: 'http://127.0.0.1:4567/callback',
