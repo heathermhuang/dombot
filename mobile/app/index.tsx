@@ -748,6 +748,9 @@ export default function Domains() {
                 (row.imported ? 'Added manually' : 'Registrar account')
               }
             />
+            {row.created && (
+              <Line title="Registered" end={formatDate(row.created)} />
+            )}
             <Line title="Expiry" end={formatDate(row.expires)} />
             {row.renewal && (
               <Line title="Renewal" end={formatDate(row.renewal)} />
