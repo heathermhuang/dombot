@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   TextInput,
   View,
@@ -29,6 +29,8 @@ type Turn = {
   expanded?: boolean;
 };
 export function Ask({
+  onAnswer,
+  expandedLayout,
   token,
   connected,
   setConnected,
@@ -38,6 +40,8 @@ export function Ask({
   onExpired,
 }: {
   token: string;
+  onAnswer: (a: Answer | null) => void;
+  expandedLayout: boolean;
   connected: boolean;
   setConnected: (v: boolean) => void;
   rows: Holding[];
@@ -49,6 +53,9 @@ export function Ask({
   const sample = token === 'sample';
   const [question, setQuestion] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
+  useEffect(() => {
+    onAnswer(turns.at(-1)?.answer ?? null);
+  }, [turns, onAnswer]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -252,64 +259,72 @@ export function Ask({
                       before renewing.
                     </Label>
                   )}
-                  {!!a.rows.length && (
-                    <Panel>
-                      {a.rows.slice(0, expanded ? undefined : 2).map((r, j) => {
-                        const row = rows.find(
-                          (h) =>
-                            h.name === r.domainName &&
-                            (r.accountId
-                              ? h.accountId === r.accountId
-                              : h.imported),
-                        );
-                        return (
-                          <Line
-                            key={j}
-                            title={r.domainName}
-                            detail={[
-                              formatDate(r.expirationDate),
-                              'Auto-renew ' +
-                                (r.autoRenew === null
-                                  ? 'unknown'
-                                  : r.autoRenew
-                                    ? 'on'
-                                    : 'off'),
-                              expanded &&
-                              r.renewalPrice &&
-                              r.renewalPrice.priceAge !== 'stale'
-                                ? '\n≈ ' +
-                                  formatMoney(
-                                    r.renewalPrice.currency,
-                                    r.renewalPrice.amount,
-                                  )
-                                : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')
-                              .replace(' · \n', '\n')}
-                            action={row ? () => open(row) : undefined}
-                          />
-                        );
-                      })}
-                    </Panel>
+                  {(!expandedLayout || i !== turns.length - 1) && (
+                    <>
+                      {!!a.rows.length && (
+                        <Panel>
+                          {a.rows
+                            .slice(0, expanded ? undefined : 2)
+                            .map((r, j) => {
+                              const row = rows.find(
+                                (h) =>
+                                  h.name === r.domainName &&
+                                  (r.accountId
+                                    ? h.accountId === r.accountId
+                                    : h.imported),
+                              );
+                              return (
+                                <Line
+                                  key={j}
+                                  title={r.domainName}
+                                  detail={[
+                                    formatDate(r.expirationDate),
+                                    'Auto-renew ' +
+                                      (r.autoRenew === null
+                                        ? 'unknown'
+                                        : r.autoRenew
+                                          ? 'on'
+                                          : 'off'),
+                                    expanded &&
+                                    r.renewalPrice &&
+                                    r.renewalPrice.priceAge !== 'stale'
+                                      ? '\n≈ ' +
+                                        formatMoney(
+                                          r.renewalPrice.currency,
+                                          r.renewalPrice.amount,
+                                        )
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')
+                                    .replace(' · \n', '\n')}
+                                  action={row ? () => open(row) : undefined}
+                                />
+                              );
+                            })}
+                        </Panel>
+                      )}
+                      {a.rows.length > 2 && (
+                        <Button
+                          subtle
+                          title={
+                            expanded
+                              ? 'Show fewer'
+                              : a.rows.length === a.total
+                                ? 'View all ' + a.total
+                                : 'Show ' + a.rows.length + ' domains'
+                          }
+                          onPress={() => {
+                            follow.current = false;
+                            update(i, { expanded: !expanded });
+                          }}
+                        />
+                      )}
+                    </>
                   )}
-                  {a.rows.length > 2 && (
-                    <Button
-                      subtle
-                      title={
-                        expanded
-                          ? 'Show fewer'
-                          : a.rows.length === a.total
-                            ? 'View all ' + a.total
-                            : 'Show ' + a.rows.length + ' domains'
-                      }
-                      onPress={() => {
-                        follow.current = false;
-                        update(i, { expanded: !expanded });
-                      }}
-                    />
-                  )}
-                  {(expanded || a.rows.length <= 2) &&
+                  {((expandedLayout && i === turns.length - 1) ||
+                    expanded ||
+                    a.rows.length <= 2) &&
                     a.rows.length < a.total && (
                       <Button
                         subtle

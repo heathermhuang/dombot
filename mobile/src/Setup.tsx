@@ -307,7 +307,7 @@ export function Setup({
     <Modal
       animationType="slide"
       onRequestClose={back}
-      presentationStyle="fullScreen"
+      presentationStyle={Platform.OS === 'ios' ? 'formSheet' : 'fullScreen'}
     >
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">

@@ -69,6 +69,7 @@ const delivery: Record<string, string> = {
   retryable: 'Retry pending',
 };
 export function InboxList({
+  selectedId,
   profile,
   onOpen,
   enable,
@@ -77,6 +78,7 @@ export function InboxList({
   refresh,
 }: {
   profile: Portfolio;
+  selectedId?: string;
   onOpen: (i: Inquiry) => void;
   enable: () => void;
   busy: boolean;
@@ -103,6 +105,7 @@ export function InboxList({
           {profile.inquiries.map((i) => (
             <Line
               key={i.id}
+              selected={selectedId === i.id}
               icon={<Mail size={20} color={c.accent} />}
               title={i.domain}
               detail={

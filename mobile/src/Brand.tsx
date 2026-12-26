@@ -1,4 +1,5 @@
-import { Image, View } from 'react-native';
+import { useState } from 'react';
+import { Image, View, useWindowDimensions } from 'react-native';
 import { Label, useColors, dark } from './ui';
 
 export function Mark({ size = 40 }: { size?: number }) {
@@ -12,32 +13,43 @@ export function Mark({ size = 40 }: { size?: number }) {
 }
 export function Brand({ large = false }: { large?: boolean }) {
   const c = useColors();
-  const size = large ? 27 : 21;
+  const [width, setWidth] = useState(0);
+  const mark = large ? 48 : width >= 202 ? 32 : 0;
+  const size = Math.min(
+    large ? 27 : 21,
+    Math.floor((width - (mark ? mark + 9 : 0)) / 7.9),
+  );
+  const { fontScale } = useWindowDimensions();
+  const onlyMark = width < 128 || fontScale > 1.1;
   return (
     <View
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={{
+        width: '100%',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 9,
         flexShrink: 1,
       }}
     >
-      <Mark size={large ? 48 : 32} />
-      <Label
-        weight={700}
-        size={size}
-        style={{ letterSpacing: -0.07 * size, flexShrink: 1 }}
-      >
-        domains
+      {(!!mark || onlyMark) && <Mark size={mark || 32} />}
+      {!onlyMark && (
         <Label
           weight={700}
           size={size}
-          color={c === dark ? '#ff976c' : '#ae3b16'}
+          style={{ letterSpacing: -0.07 * size, flexShrink: 1 }}
         >
-          .
+          domains
+          <Label
+            weight={700}
+            size={size}
+            color={c === dark ? '#ff976c' : '#ae3b16'}
+          >
+            .
+          </Label>
+          domains
         </Label>
-        domains
-      </Label>
+      )}
     </View>
   );
 }
