@@ -1,5 +1,8 @@
 import { registrars } from '@aoxborrow/registrar-client';
 import { z } from 'zod';
+import { recipientStatus } from './verified-recipient';
+import { salesMailReady } from './sales-notifications';
+import { messageSchema } from '../shared/hosted-sales';
 import type { SessionUser } from './accounts';
 import { workspaceKey, workspaceService, workspaceFor } from './workspaces';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
@@ -35,13 +38,18 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
   const service = workspaceService(env, workspace.binding);
   const key = await workspaceKey(env, id);
   // Only fixed operations below are exposed to the device.
-  async function read<T>(path: string, body?: unknown): Promise<T> {
+  async function read<T>(
+    path: string,
+    body?: unknown,
+    method = body ? 'POST' : 'GET',
+    recipientVerified = false,
+  ): Promise<T> {
     const request = new Request('https://workspace.internal' + path, {
       headers: {
         'Content-Type': 'application/json',
         Origin: 'https://workspace.internal',
       },
-      method: body ? 'POST' : 'GET',
+      method,
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(20000),
       redirect: 'manual',
@@ -54,7 +62,7 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
         owner.id,
         request,
         path.startsWith('/sales/')
-          ? { purpose: 'sales-owner', recipientVerified: false }
+          ? { purpose: 'sales-owner', recipientVerified }
           : undefined,
       ),
     );
@@ -85,9 +93,10 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
     }
     return { items: all, more: true };
   }
-  async function inquiries() {
+  async function inquiries(cursor?: string) {
     const page = await read<{ items: SalesInboxItem[]; cursor: string | null }>(
-      '/sales/inbox?verification=verified',
+      '/sales/inbox?verification=verified' +
+        (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
     );
     return {
       items: page.items
@@ -99,6 +108,7 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
           status: i.status,
         })),
       more: !!page.cursor,
+      cursor: page.cursor,
     };
   }
   async function holdings() {
@@ -118,12 +128,80 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       listings,
     );
   }
+  const leadPath = (lead: string) =>
+    '/sales/inbox/' + z.string().uuid().parse(lead);
+  async function thread(lead: string, cursor?: string) {
+    const result = await read<SalesThread>(
+      leadPath(lead) + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+    );
+    if (result.verification !== 'verified' || result.status === 'spam')
+      throw new MobileReadError(404);
+    return result;
+  }
+  async function canReply(email: string) {
+    return (
+      salesMailReady(env) && (await recipientStatus(env, id, email)).verified
+    );
+  }
+  async function conversation(lead: string, email: string, cursor?: string) {
+    const data = await thread(lead, cursor);
+    const delivery = new Map(
+      data.deliveries
+        .filter((d) => d.kind === 'buyer-reply')
+        .map((d) => [d.message_id, d.state]),
+    );
+    return {
+      id: data.id,
+      revision: data.revision,
+      domain: data.original.snapshot.domain,
+      name: data.original.name,
+      offer: data.original.offer,
+      receivedAt: data.receivedAt,
+      original: data.original.message,
+      canReply: await canReply(email),
+      messages: data.messages
+        .filter((m) => m.direction === 'buyer' || m.direction === 'reply')
+        .map((m) => ({
+          id: m.id,
+          body: m.body,
+          direction: m.direction,
+          createdAt: m.createdAt,
+          delivery: m.direction === 'reply' ? delivery.get(m.id) : undefined,
+        })),
+      cursor: data.cursor,
+    };
+  }
+  async function reply(
+    lead: string,
+    email: string,
+    message: z.infer<typeof messageSchema>,
+  ) {
+    if (!(await canReply(email))) throw new MobileReadError(403);
+    // The tenant owns revision checks, recipient selection, suppression and idempotency.
+    return read<{ id: string }>(
+      leadPath(lead) + '/messages',
+      messageSchema.parse({ ...message, direction: 'reply' }),
+      'POST',
+      true,
+    );
+  }
+  async function block(lead: string, revision: string) {
+    const current = await thread(lead);
+    if (current.revision !== revision) throw new MobileReadError(409);
+    return read<{ ok: boolean }>(
+      leadPath(lead),
+      { revision, status: 'spam', followUpAt: current.followUpAt },
+      'PATCH',
+    );
+  }
   return {
     holdings,
     reminders,
     inquiries,
-    thread: (lead: string) =>
-      read<SalesThread>('/sales/inbox/' + z.string().uuid().parse(lead)),
+    thread,
+    conversation,
+    reply,
+    block,
     decide: (body: unknown) => read('/notifications/decisions', body),
     async recheck(registrar: string, accountId: string) {
       const accounts = await rpc<RegistrarMeta[]>('getRegistrarMetadata');
@@ -182,7 +260,7 @@ export function projectHoldings(
     const d = qualifyRenewalDate(raw);
     const key = domainKey(d),
       accountId = d.accountId ?? d.registrar;
-    const source = sources.get(accountId);
+    const source = d.source === 'imported' ? undefined : sources.get(accountId);
     const price = snapshot.pricing[key];
     const age = renewalPriceAge(price);
     const provider = Object.entries(registrars).find(
@@ -225,16 +303,17 @@ export function projectHoldings(
   return {
     rows,
     accounts: accounts
-      .filter((a) => a.enabled)
+      .filter((a) => a.enabled && a.configured)
       .map((a) => ({
         id: a.accountId ?? a.name,
         registrar: a.name,
         label: a.accountLabel || a.displayName,
+        provider: a.displayName || a.name,
         checked: a.sync.lastSyncedAt,
         failed: !!a.sync.lastError,
       })),
     incomplete:
       !!snapshot.portfolio?.errors?.length ||
-      (!snapshot.portfolio && accounts.some((a) => a.enabled)),
+      (!snapshot.portfolio && accounts.some((a) => a.enabled && a.configured)),
   };
 }

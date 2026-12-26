@@ -44,6 +44,7 @@ import {
 } from '../src/ui';
 import {
   type Holding,
+  type Inquiry,
   type Portfolio,
   type Preferences,
   type Reminder,
@@ -68,6 +69,8 @@ import {
   signIn,
   zone,
 } from '../src/client';
+import { InboxList, Conversation, type Draft } from '../src/Inbox';
+import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
 import { Ask } from '../src/Ask';
 
 Notifications.setNotificationHandler({
@@ -105,6 +108,14 @@ export default function Domains() {
   const [profile, setProfile] = useState<Portfolio | null>(null);
   const [connected, setConnected] = useState(false);
   const [selected, setSelected] = useState('');
+  const [conversation, setConversation] = useState<Inquiry | null>(null);
+  const drafts = useRef(new Map<string, Draft>());
+  const [accountId, setAccountId] = useState('');
+  const accounts = useMemo(
+    () => (profile ? accountRows(profile) : []),
+    [profile],
+  );
+  const selectedAccount = accounts.find((a) => a.id === accountId);
   const [settings, setSettings] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
@@ -121,6 +132,7 @@ export default function Domains() {
   const working = useRef(false);
   const activeAccount = token === 'sample' ? '' : token;
   function navigate(destination: Tab) {
+    setConversation(null);
     setTab(destination);
     setSettings(false);
     setSelected('');
@@ -130,6 +142,8 @@ export default function Domains() {
   }
   function reset() {
     current.current = '';
+    drafts.current.clear();
+    setAccountId('');
     setProfile(null);
     setToken('');
     setLocked(false);
@@ -192,6 +206,11 @@ export default function Domains() {
     else reset();
   }
   useEffect(() => {
+    // A local browser preview has no native keychain or notification registration.
+    if (Platform.OS === 'web') {
+      setBusy(false);
+      return;
+    }
     void action(async () => {
       const session = await getToken();
       if (!session) return;
@@ -244,6 +263,7 @@ export default function Domains() {
     () =>
       (profile?.rows ?? [])
         .filter((r) => {
+          if (selectedAccount && !belongsTo(r, selectedAccount)) return false;
           if (filter === 'Manual' && r.auto !== false) return false;
           if (filter === 'Listed' && !r.markets.length) return false;
           if (
@@ -257,7 +277,7 @@ export default function Domains() {
             .includes(query.trim().toLowerCase());
         })
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [profile, query, filter],
+    [profile, query, filter, selectedAccount],
   );
   const open = (r: Holding) => {
     setSelected(r.key);
@@ -270,6 +290,7 @@ export default function Domains() {
     if (records?.length === 1) open(records[0]);
     else {
       setFilter('All');
+      setAccountId('');
       setQuery(r.domain);
       navigate('Domains');
     }
@@ -399,16 +420,19 @@ export default function Domains() {
           Renewal review is incomplete. Refresh or check the web portfolio.
         </Label>
       )}
-      {profile?.accounts
+      {accounts
         .filter((a) => a.failed)
         .map((a) => (
           <Line
             key={a.id}
-            title={a.label + ' needs attention'}
-            detail={'Last check · ' + time(a.checked)}
-            action={() =>
-              web('/w/' + profile.workspace + '/#/settings?tab=registrars')
-            }
+            title={a.title + ' needs attention'}
+            detail={checkedLabel(a.checked, a.failed)}
+            action={() => {
+              setAccountId(a.id);
+              setFilter('All');
+              setQuery('');
+              navigate('Domains');
+            }}
           />
         ))}
       <Panel>
@@ -427,33 +451,6 @@ export default function Domains() {
               formatDate(r.date)
             }
             action={() => openReminder(r)}
-          />
-        ))}
-      </Panel>
-    </>
-  );
-  const inbox = (
-    <>
-      {profile?.inboxIncomplete && (
-        <Line
-          title="Open the full inquiry inbox"
-          detail="Some inquiries may be missing."
-          action={() => web('/w/' + profile.workspace + '/#/sales/inbox')}
-        />
-      )}
-      <Panel>
-        {profile?.inquiries.map((i) => (
-          <Line
-            key={i.id}
-            icon={<Mail size={20} color={c.accent} />}
-            title={i.domain}
-            detail={'Buyer inquiry · ' + time(i.updatedAt)}
-            action={
-              activeAccount
-                ? () =>
-                    web('/w/' + profile.workspace + '/#/sales/inbox/' + i.id)
-                : undefined
-            }
           />
         ))}
       </Panel>
@@ -727,10 +724,47 @@ export default function Domains() {
     if (tab === 'Inbox')
       return (
         <>
-          {!profile.inquiries.length && !profile.inboxIncomplete && (
-            <Label color={c.muted}>No verified buyer inquiries.</Label>
-          )}
-          {inbox}
+          <InboxList
+            profile={profile}
+            busy={busy}
+            refresh={refresh}
+            onOpen={(inquiry) => {
+              if (!drafts.current.has(inquiry.id))
+                drafts.current.set(inquiry.id, { text: '' });
+              setConversation(inquiry);
+            }}
+            enable={() =>
+              action(async () => {
+                const previous = token;
+                const next = await signIn();
+                reset();
+                setBiometric(biometric);
+                await enter(next);
+                navigate('Inbox');
+                await request(previous, { action: 'logout' }).catch(
+                  () => undefined,
+                );
+              })
+            }
+            more={() =>
+              action(async () => {
+                const page = await request<{
+                  items: Inquiry[];
+                  cursor: string | null;
+                }>(token, { action: 'inquiries', cursor: profile.inboxCursor });
+                const ids = new Set(profile.inquiries.map((i) => i.id));
+                setProfile({
+                  ...profile,
+                  inboxCursor: page.cursor,
+                  inboxIncomplete: !!page.cursor,
+                  inquiries: [
+                    ...profile.inquiries,
+                    ...page.items.filter((i) => !ids.has(i.id)),
+                  ],
+                });
+              })
+            }
+          />
           <Label weight={600} size={18}>
             Renewal alerts
           </Label>
@@ -824,15 +858,17 @@ export default function Domains() {
           Registrar accounts
         </Label>
         <Panel>
-          {profile.accounts.map((a) => (
+          {accounts.map((a) => (
             <Line
               key={a.id}
-              title={a.label}
-              detail={time(a.checked)}
-              end={a.failed ? 'Check sync' : undefined}
+              title={a.title}
+              detail={checkedLabel(a.checked, a.failed)}
+              tone={a.failed ? c.warn : undefined}
+              end={a.count + ' ' + (a.count === 1 ? 'domain' : 'domains')}
               action={() => {
-                setQuery(a.label);
+                setQuery('');
                 setFilter('All');
+                setAccountId(a.id);
                 navigate('Domains');
               }}
             />
@@ -844,13 +880,8 @@ export default function Domains() {
   return (
     <Theme.Provider value={c}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          {covered ? (
-            <View style={{ flex: 1, backgroundColor: c.bg }} />
-          ) : locked ? (
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+          {locked ? (
             <View
               style={[styles.content, { flex: 1, justifyContent: 'center' }]}
             >
@@ -922,6 +953,35 @@ export default function Domains() {
                 </Label>
               </Pressable>
             </ScrollView>
+          ) : conversation ? (
+            <Conversation
+              key={conversation.id}
+              token={token}
+              inquiry={conversation}
+              draft={drafts.current.get(conversation.id)!}
+              onBack={() => setConversation(null)}
+              onExpired={() =>
+                void action(async () => {
+                  await clearSession();
+                  reset();
+                  setError('Sign in again to open your inbox.');
+                })
+              }
+              onUpdated={() => {
+                if (current.current === token) void refresh();
+              }}
+              onBlocked={() => {
+                drafts.current.delete(conversation.id);
+                setProfile({
+                  ...profile,
+                  inquiries: profile.inquiries.filter(
+                    (i) => i.id !== conversation.id,
+                  ),
+                });
+                setConversation(null);
+                setNotice('Sender blocked and marked as spam.');
+              }}
+            />
           ) : (
             <>
               <View
@@ -967,6 +1027,36 @@ export default function Domains() {
               {tab === 'Domains' && !selected && !settings ? (
                 <View style={{ flex: 1, paddingHorizontal: 18, gap: 12 }}>
                   {controls}
+                  {selectedAccount && (
+                    <View
+                      style={[
+                        styles.row,
+                        {
+                          borderRadius: 14,
+                          paddingHorizontal: 14,
+                          backgroundColor: c.wash,
+                        },
+                      ]}
+                    >
+                      <View style={{ flex: 1, paddingVertical: 10, gap: 4 }}>
+                        <Label weight={600}>{selectedAccount.title}</Label>
+                        <Label size={13} color={c.muted}>
+                          {checkedLabel(
+                            selectedAccount.checked,
+                            selectedAccount.failed,
+                          )}
+                        </Label>
+                      </View>
+                      <Pressable
+                        style={{ padding: 12 }}
+                        accessibilityLabel="Clear registrar filter"
+                        accessibilityRole="button"
+                        onPress={() => setAccountId('')}
+                      >
+                        <X size={20} color={c.accent} />
+                      </Pressable>
+                    </View>
+                  )}
                   <TextInput
                     accessibilityLabel="Search domains"
                     placeholder="Search domains or registrars"
@@ -1003,7 +1093,31 @@ export default function Domains() {
                     )}
                     refreshing={busy}
                     onRefresh={refresh}
-                    ListEmptyComponent={<Label>No matching holdings.</Label>}
+                    ListEmptyComponent={
+                      selectedAccount && !query && filter === 'All' ? (
+                        <View style={{ gap: 12, paddingTop: 10 }}>
+                          <Label color={c.muted}>
+                            No domains are saved for this account.
+                          </Label>
+                          <Button
+                            title="Recheck registrar"
+                            busy={busy}
+                            onPress={() =>
+                              action(async () => {
+                                await request(token, {
+                                  action: 'sync',
+                                  registrar: selectedAccount.registrar,
+                                  accountId: selectedAccount.id,
+                                });
+                                await load(token);
+                              })
+                            }
+                          />
+                        </View>
+                      ) : (
+                        <Label>No matching holdings.</Label>
+                      )
+                    }
                   />
                 </View>
               ) : (
@@ -1060,6 +1174,18 @@ export default function Domains() {
                 })}
               </View>
             </>
+          )}
+          {covered && (
+            <View
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: c.bg,
+              }}
+            />
           )}
         </KeyboardAvoidingView>
       </SafeAreaView>

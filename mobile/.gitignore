@@ -11,3 +11,7 @@ google-services.json
 .env*
 /build/
 *.log
+
+/credentials.json
+/credentials/
+*.keystore

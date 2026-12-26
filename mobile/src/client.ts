@@ -86,6 +86,11 @@ async function authorize(
   );
   if (result.type !== 'success') throw Error('Connection cancelled.');
   const redirect = new URL(result.url);
+  if (
+    redirect.searchParams.get('cancel') === '1' &&
+    redirect.searchParams.get('state') === state
+  )
+    throw Error('Connection cancelled.');
   const code = redirect.searchParams.get('code');
   if (
     result.url.split('?')[0] !== callback ||
