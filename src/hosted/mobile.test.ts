@@ -244,10 +244,15 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
     }),
     env,
   );
-  expect(consent.status).toBe(200);
-  const code = (await consent.text()).match(
-    /complete\?code=([a-f0-9]{64})/,
-  )![1];
+  expect(consent.status).toBe(303);
+  expect(consent.headers.get('content-security-policy')).toContain(
+    "form-action 'self' domains.domains.mobile:",
+  );
+  const callback = new URL(consent.headers.get('location')!);
+  expect(callback.href.split('?')[0]).toBe('domains.domains.mobile://complete');
+  expect(callback.searchParams.get('state')).toBe(state);
+  const code = callback.searchParams.get('code');
+  expect(code).toMatch(/^[a-f0-9]{64}$/);
   const response = await post('/exchange', { code, verifier });
   expect(response.status).toBe(200);
   const { token } = (await response.json()) as { token: string };
@@ -278,6 +283,83 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
     'notifications/initialized',
     'portfolio_query',
   ]);
+  const chat = async (question: string, options: unknown = {}) =>
+    post('/request', { ...ask, question, chat: options }, token);
+  const first = (await (await chat(ask.question)).json()) as {
+    criteria: unknown;
+  };
+  expect(first).toMatchObject({ criteria: { days: 30 }, total: 1 });
+  const follow = await chat('Only those with auto-renew off?', {
+    previous: first.criteria,
+  });
+  expect(await follow.json()).toMatchObject({
+    criteria: { days: 30, autoRenew: false },
+    total: 1,
+  });
+  expect(
+    await (await chat('And only .com?', { previous: first.criteria })).json(),
+  ).toMatchObject({ total: 0 });
+  expect(
+    await (
+      await chat(ask.question, { previous: first.criteria, offset: 1 })
+    ).json(),
+  ).toMatchObject({ total: 1, rows: [] });
+  expect(
+    (await chat('Next', { previous: { tool: 'renew' }, offset: 1 })).ok,
+  ).toBe(false);
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ response: '{"days":30,"tld":"net"}' })
+    .mockResolvedValueOnce({ response: '{"tool":"change_dns"}' });
+  const modelEnv = {
+    ...env,
+    MOBILE_ASK_AI: 'true',
+    SALES_COPY_AI: { run },
+  } as unknown as HostedEnv;
+  const question = 'Of those, which end in dot net?';
+  const freeForm = () =>
+    gateway.fetch(
+      new Request(base + '/request', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...ask,
+          question,
+          chat: { previous: first.criteria },
+        }),
+      }),
+      modelEnv,
+    );
+  expect(await (await freeForm()).json()).toMatchObject({
+    criteria: { days: 30, tld: 'net' },
+    total: 1,
+  });
+  const payload = run.mock.calls[0][1].messages;
+  expect(JSON.parse(payload[1].content)).toEqual({
+    previous: { days: 30 },
+    question,
+  });
+  for (const value of [name, grant, token, session])
+    expect(JSON.stringify(payload)).not.toContain(value);
+  expect((await freeForm()).status).toBe(422);
+  const setup = origin + '/account/setup/registrar';
+  expect(
+    (await gateway.fetch(new Request(setup), env)).headers.get('location'),
+  ).toContain('next=%2Faccount%2Fsetup%2Fregistrar');
+  expect(
+    (
+      await gateway.fetch(
+        new Request(setup, {
+          headers: { Cookie: '__Host-dd_session=' + session },
+        }),
+        env,
+      )
+    ).headers.get('location'),
+  ).toBe('/w/' + id + '/?setup=registrar#/settings?tab=registrars');
+
   await db.prepare('UPDATE mcp_grants SET revoked_at=?').bind(Date.now()).run();
   expect((await post('/request', ask, token)).status).toBe(403);
   const prefs = {
@@ -422,9 +504,14 @@ it('uses the real tenant inbox for verified conversations, retry-safe replies an
         }),
         env,
       );
-      const code = (await response.text()).match(
-        /complete\?code=([a-f0-9]{64})/,
-      )![1];
+      expect(response.status).toBe(303);
+      const callback = new URL(response.headers.get('location')!);
+      expect(callback.href.split('?')[0]).toBe(
+        'domains.domains.mobile://complete',
+      );
+      expect(callback.searchParams.get('state')).toBe(state);
+      const code = callback.searchParams.get('code');
+      expect(code).toMatch(/^[a-f0-9]{64}$/);
       return (
         (await (await post('/exchange', { code, verifier })).json()) as {
           token: string;

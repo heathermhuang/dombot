@@ -9,7 +9,7 @@ import { escapeHtml } from '../shared/html-escape';
 import { page } from './views';
 import { notificationPreferencesSchema } from '../shared/notification-policy';
 import { MobileReadError, portfolioReader } from './mobile-portfolio';
-import { askPortfolio } from './mobile-ask';
+import { askPortfolio, chatOptions } from './mobile-ask';
 import { savePush, pushSchema } from './mobile-push';
 import { drainSalesWorkspace } from './sales-notifications';
 import { messageSchema } from '../shared/hosted-sales';
@@ -59,6 +59,7 @@ const body = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('ask'),
+      chat: chatOptions.optional(),
       question: z.string().trim().min(1).max(360),
       grant: z.string().regex(codePattern),
     })
@@ -137,12 +138,9 @@ export function mobileRoutes() {
         form.inbox === '1' ? 1 : 0,
       )
       .run();
-    return c.html(
-      page(
-        'Open Domains',
-        `<section class="account phone-approval"><h1>Phone connected</h1><a class="button" href="${callback}?code=${code}&amp;state=${state}">Return to Domains</a></section>`,
-      ),
-    );
+    // Complete the system auth session with the fixed, registered callback.
+    c.header('Referrer-Policy', 'no-referrer');
+    return c.redirect(callback + '?code=' + code + '&state=' + state, 303);
   });
   app.get('/mcp-return', (c) => {
     const { code, state } = c.req.query();

@@ -3,6 +3,8 @@ import {
   AppState,
   FlatList,
   KeyboardAvoidingView,
+  Keyboard,
+  Modal,
   Linking,
   Platform,
   Pressable,
@@ -19,6 +21,7 @@ import * as LocalAuth from 'expo-local-authentication';
 import * as Notifications from 'expo-notifications';
 import {
   House,
+  Plus,
   Globe2,
   CalendarClock,
   Inbox,
@@ -71,6 +74,8 @@ import {
 } from '../src/client';
 import { InboxList, Conversation, type Draft } from '../src/Inbox';
 import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
+import { Brand } from '../src/Brand';
+import * as Browser from 'expo-web-browser';
 import { Ask } from '../src/Ask';
 
 Notifications.setNotificationHandler({
@@ -131,7 +136,39 @@ export default function Domains() {
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const working = useRef(false);
   const activeAccount = token === 'sample' ? '' : token;
+  const [typing, setTyping] = useState(false);
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => setTyping(true),
+    );
+    const hide = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setTyping(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  async function setup(path: string) {
+    setAdding(false);
+    if (!activeAccount) return;
+    try {
+      await Browser.openBrowserAsync(origin + '/account/setup/' + path, {
+        dismissButtonStyle: 'done',
+      });
+      // Android custom tabs refresh via AppState. iOS resolves on dismissal.
+      if (Platform.OS === 'ios' && current.current === activeAccount)
+        await refresh();
+    } catch {
+      setError('Could not open setup. Try again.');
+    }
+  }
   function navigate(destination: Tab) {
+    Keyboard.dismiss();
+    setAdding(false);
     setConversation(null);
     setTab(destination);
     setSettings(false);
@@ -280,6 +317,7 @@ export default function Domains() {
     [profile, query, filter, selectedAccount],
   );
   const open = (r: Holding) => {
+    Keyboard.dismiss();
     setSelected(r.key);
     setNotice('');
     setError('');
@@ -581,17 +619,10 @@ export default function Domains() {
                 }
               />
               <Panel>
-                <Line
-                  title="Add a domain"
-                  action={() => web('/account/setup/add-domain')}
-                />
+                <Line title="Add a domain" action={() => setup('add-domain')} />
                 <Line
                   title="Manage registrar accounts"
-                  action={() =>
-                    web(
-                      '/w/' + profile.workspace + '/#/settings?tab=registrars',
-                    )
-                  }
+                  action={() => setup('registrar')}
                 />
                 <Line
                   title="Manage MCP access"
@@ -711,16 +742,6 @@ export default function Domains() {
         <Label>This holding is no longer in your portfolio.</Label>
       );
     if (!profile) return null;
-    if (tab === 'Ask')
-      return (
-        <Ask
-          token={token}
-          connected={connected}
-          setConnected={setConnected}
-          rows={profile.rows}
-          open={open}
-        />
-      );
     if (tab === 'Inbox')
       return (
         <>
@@ -798,14 +819,16 @@ export default function Domains() {
               ? 'Waiting for inventory'
               : 'Bring in your first domain'}
           </Label>
+          <Button title="Add a domain" onPress={() => setup('add-domain')} />
           <Button
-            title="Add a domain"
-            onPress={() => web('/account/setup/add-domain')}
+            title="Connect a registrar"
+            onPress={() => setup('registrar')}
+            subtle
           />
           <Button
             title="Import a list"
             subtle
-            onPress={() => web('/account/setup/import')}
+            onPress={() => setup('import')}
           />
           <Button title="Refresh portfolio" onPress={refresh} />
         </>
@@ -906,10 +929,7 @@ export default function Domains() {
                 { flexGrow: 1, justifyContent: 'center', gap: 22 },
               ]}
             >
-              <Globe2 size={56} color={c.accent} />
-              <Label weight={700} size={25}>
-                domains.domains
-              </Label>
+              <Brand large />
               <Label weight={700} size={39} style={styles.title}>
                 Your domain portfolio, in one place.
               </Label>
@@ -987,7 +1007,7 @@ export default function Domains() {
               <View
                 style={[
                   styles.row,
-                  { paddingHorizontal: 20, paddingVertical: 6 },
+                  { paddingHorizontal: 16, paddingVertical: 6, gap: 5 },
                 ]}
               >
                 {selected || settings ? (
@@ -1000,13 +1020,41 @@ export default function Domains() {
                     <ChevronLeft color={c.ink} size={27} />
                   </Pressable>
                 ) : null}
-                <Label
-                  weight={700}
-                  size={24}
-                  style={{ flex: 1, letterSpacing: -0.6 }}
-                >
-                  {title}
-                </Label>
+                {title === 'Portfolio' ? (
+                  <View style={{ flex: 1 }}>
+                    <Brand />
+                  </View>
+                ) : (
+                  <Label
+                    weight={700}
+                    size={24}
+                    style={{ flex: 1, letterSpacing: -0.6 }}
+                  >
+                    {title}
+                  </Label>
+                )}
+                {!settings &&
+                  !selected &&
+                  (tab === 'Home' || tab === 'Domains') && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Add to portfolio"
+                      style={{
+                        height: 44,
+                        width: 44,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: 22,
+                        backgroundColor: c.wash,
+                      }}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setAdding(true);
+                      }}
+                    >
+                      <Plus size={24} color={c.accent} />
+                    </Pressable>
+                  )}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={
@@ -1014,7 +1062,12 @@ export default function Domains() {
                   }
                   style={{ padding: 11 }}
                   onPress={
-                    settings || selected ? close : () => setSettings(true)
+                    settings || selected
+                      ? close
+                      : () => {
+                          Keyboard.dismiss();
+                          setSettings(true);
+                        }
                   }
                 >
                   {settings || selected ? (
@@ -1024,7 +1077,109 @@ export default function Domains() {
                   )}
                 </Pressable>
               </View>
-              {tab === 'Domains' && !selected && !settings ? (
+              <Modal
+                transparent
+                visible={adding && !covered}
+                animationType="fade"
+                onRequestClose={() => setAdding(false)}
+              >
+                <View
+                  style={{
+                    flex: 1,
+                    justifyContent: 'flex-end',
+                    backgroundColor: '#0007',
+                  }}
+                >
+                  <Pressable
+                    accessibilityLabel="Dismiss setup"
+                    onPress={() => setAdding(false)}
+                    style={{ flex: 1 }}
+                  />
+                  <SafeAreaView
+                    edges={['bottom']}
+                    style={{
+                      backgroundColor: c.bg,
+                      borderTopLeftRadius: 26,
+                      borderTopRightRadius: 26,
+                    }}
+                  >
+                    <ScrollView contentContainerStyle={styles.content}>
+                      <Label weight={700} size={24}>
+                        Add to portfolio
+                      </Label>
+                      <Label color={c.muted} size={15}>
+                        {activeAccount
+                          ? 'Finish setup on domains.domains, then close the browser to refresh your portfolio.'
+                          : 'Sign in to add real domains and accounts.'}
+                      </Label>
+                      <Panel>
+                        <Line
+                          title="Add a domain"
+                          detail="Track a domain you already own"
+                          action={
+                            activeAccount
+                              ? () => setup('add-domain')
+                              : undefined
+                          }
+                        />
+                        <Line
+                          title="Connect a registrar"
+                          detail="Sync domains and renewal dates"
+                          action={
+                            activeAccount ? () => setup('registrar') : undefined
+                          }
+                        />
+                        <Line
+                          title="Import a list"
+                          detail="Add multiple domains from a CSV"
+                          action={
+                            activeAccount ? () => setup('import') : undefined
+                          }
+                        />
+                      </Panel>
+                      {!activeAccount && (
+                        <Button
+                          title="Exit preview to sign in"
+                          onPress={reset}
+                        />
+                      )}
+                      <Button
+                        subtle
+                        title="Cancel"
+                        onPress={() => setAdding(false)}
+                      />
+                    </ScrollView>
+                  </SafeAreaView>
+                </View>
+              </Modal>
+              <View
+                style={{
+                  flex: 1,
+                  display:
+                    tab === 'Ask' && !settings && !selected ? 'flex' : 'none',
+                }}
+              >
+                <Ask
+                  key={profile.workspace}
+                  token={token}
+                  rows={profile.rows}
+                  connected={connected}
+                  setConnected={setConnected}
+                  open={open}
+                  typing={typing}
+                  onExpired={() =>
+                    void action(async () => {
+                      await clearSession();
+                      reset();
+                      setError('Sign in again to open Ask.');
+                    })
+                  }
+                />
+              </View>
+              {tab === 'Ask' && !settings && !selected ? null : tab ===
+                  'Domains' &&
+                !selected &&
+                !settings ? (
                 <View style={{ flex: 1, paddingHorizontal: 18, gap: 12 }}>
                   {controls}
                   {selectedAccount && (
@@ -1057,35 +1212,79 @@ export default function Domains() {
                       </Pressable>
                     </View>
                   )}
-                  <TextInput
-                    accessibilityLabel="Search domains"
-                    placeholder="Search domains or registrars"
-                    placeholderTextColor={c.muted}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    value={query}
-                    onChangeText={setQuery}
-                    style={[
-                      styles.input,
-                      {
-                        color: c.ink,
-                        backgroundColor: c.card,
-                        borderColor: c.line,
-                      },
-                    ]}
-                  />
-                  <View>
-                    {chips(
-                      ['All', 'Due soon', 'Manual', 'Listed'],
-                      filter,
-                      setFilter,
+                  <View style={[styles.row, { gap: 8 }]}>
+                    <View style={{ flex: 1, justifyContent: 'center' }}>
+                      <TextInput
+                        accessibilityLabel="Search domains"
+                        returnKeyType="search"
+                        submitBehavior="blurAndSubmit"
+                        onSubmitEditing={Keyboard.dismiss}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder={
+                          typing
+                            ? 'Search domains'
+                            : 'Search domains or registrars'
+                        }
+                        placeholderTextColor={c.muted}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        value={query}
+                        onChangeText={setQuery}
+                        style={[
+                          styles.input,
+                          {
+                            color: c.ink,
+                            paddingRight: query ? 44 : 14,
+                            backgroundColor: c.card,
+                            borderColor: c.line,
+                          },
+                        ]}
+                      />
+                      {!!query && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear search"
+                          style={{
+                            position: 'absolute',
+                            right: 0,
+                            padding: 12,
+                          }}
+                          onPress={() => setQuery('')}
+                        >
+                          <X size={20} color={c.muted} />
+                        </Pressable>
+                      )}
+                    </View>
+                    {typing && (
+                      <Pressable
+                        accessibilityRole="button"
+                        style={{ paddingVertical: 13, paddingHorizontal: 4 }}
+                        onPress={Keyboard.dismiss}
+                      >
+                        <Label color={c.accent} weight={600}>
+                          Done
+                        </Label>
+                      </Pressable>
                     )}
                   </View>
+                  {(!typing || filter !== 'All') && (
+                    <View>
+                      {chips(
+                        ['All', 'Due soon', 'Manual', 'Listed'],
+                        filter,
+                        setFilter,
+                      )}
+                    </View>
+                  )}
                   <Label size={14} color={c.muted}>
                     {list.length} holdings
                   </Label>
                   <FlatList
                     data={list}
+                    keyboardDismissMode={
+                      Platform.OS === 'ios' ? 'interactive' : 'on-drag'
+                    }
                     keyboardShouldPersistTaps="handled"
                     keyExtractor={(r) => r.key}
                     renderItem={({ item }) => (
@@ -1135,6 +1334,7 @@ export default function Domains() {
               )}
               <View
                 style={{
+                  display: typing ? 'none' : 'flex',
                   flexDirection: 'row',
                   borderTopColor: c.line,
                   borderTopWidth: 1,

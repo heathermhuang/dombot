@@ -80,6 +80,7 @@ import { emailBudgetExpiryStatements } from './email-campaign';
 import { drainSetupReminders } from './setup-reminders';
 import { setupReminderRoutes } from './setup-reminder-routes';
 import {
+  registrarSetupPath,
   addOneDomainPath,
   importCsvPath,
   setupReminderPath,
@@ -319,6 +320,7 @@ const safeNext = (value: unknown) =>
         value === '/account/mcp' ||
         value === '/account/mcp?import=1' ||
         summitReturn(value) ||
+        value === registrarSetupPath ||
         value === addOneDomainPath ||
         value === importCsvPath ||
         value === setupReminderPath ||
@@ -564,7 +566,12 @@ app.use('*', async (c, next) => {
     /^\/admin\/users\/[^/]+(?:\/domains)?$/.test(pagePath);
   c.header(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" +
+    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'" +
+      // Both consent forms can complete via the registered mobile callback.
+      (c.req.path === '/mobile/v1/authorize' || c.req.path === '/oauth/consent'
+        ? ' domains.domains.mobile:'
+        : '') +
+      "; base-uri 'none'; frame-ancestors 'none'" +
       (c.req.path === '/'
         ? "; img-src 'self'; script-src 'self'" +
           (agentEnabled && url.origin === c.env.CANONICAL_ORIGIN
@@ -2043,6 +2050,7 @@ app.all('/w/:workspace/*', async (c) => {
               '',
               c.env.DOMBOT_MANAGED_PROXY_IP ?? '',
               parkioEnabled(c.env, id),
+              c.req.query('setup') === 'registrar',
             ),
       );
     }

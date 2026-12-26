@@ -29,6 +29,7 @@ import { addOneDomainStart, importStart } from './import-start-views';
 import { recipientEmailHash, recipientStatus } from './verified-recipient';
 import { page, workspacePage } from './views';
 import {
+  registrarSetupPath,
   addOneDomainPath,
   enrollSetupReminder,
   importCsvPath,
@@ -206,11 +207,18 @@ export function setupReminderRoutes() {
     }
   });
 
-  for (const path of [addOneDomainPath, importCsvPath]) {
+  for (const path of [addOneDomainPath, importCsvPath, registrarSetupPath]) {
     app.get(path, async (c) => {
       const user = await session(c.env, c.req.raw);
       if (!user)
         return c.redirect('/login?next=' + encodeURIComponent(path), 303);
+      if (path === registrarSetupPath)
+        return c.redirect(
+          '/w/' +
+            user.workspace_id +
+            '/?setup=registrar#/settings?tab=registrars',
+          303,
+        );
       return c.html(
         path === addOneDomainPath
           ? addOneDomainStart(user.workspace_id)
