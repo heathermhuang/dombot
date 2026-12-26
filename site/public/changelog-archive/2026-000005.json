@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-a8d7d4359df3049b48a5b5e0376201bb3b13249a-118",
+      "date": "2026-12-26",
+      "layer": "saas",
+      "title": "Hosted service update observed: Refresh read-only MCP access automatically (#380)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/a8d7d4359df3049b48a5b5e0376201bb3b13249a"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-379",
       "date": "2026-12-26",
       "layer": "saas",
