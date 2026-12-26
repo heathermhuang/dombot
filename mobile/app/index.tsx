@@ -206,6 +206,11 @@ export default function Domains() {
     else reset();
   }
   useEffect(() => {
+    // A local browser preview has no native keychain or notification registration.
+    if (Platform.OS === 'web') {
+      setBusy(false);
+      return;
+    }
     void action(async () => {
       const session = await getToken();
       if (!session) return;
@@ -875,10 +880,7 @@ export default function Domains() {
   return (
     <Theme.Provider value={c}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
           {locked ? (
             <View
               style={[styles.content, { flex: 1, justifyContent: 'center' }]}

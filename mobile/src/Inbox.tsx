@@ -368,6 +368,10 @@ export function Conversation({
       <ScrollView
         ref={scroll}
         keyboardShouldPersistTaps="handled"
+        onLayout={() => {
+          if (scrollToEnd.current && data)
+            scroll.current?.scrollToEnd({ animated: false });
+        }}
         contentContainerStyle={{ padding: 18, gap: 18, flexGrow: 1 }}
         onContentSizeChange={() => {
           if (scrollToEnd.current && data) {
@@ -491,6 +495,12 @@ export function Conversation({
           <View style={[styles.row, { alignItems: 'flex-end' }]}>
             <TextInput
               accessibilityLabel="Reply to buyer"
+              onFocus={() => {
+                scrollToEnd.current = true;
+              }}
+              onBlur={() => {
+                scrollToEnd.current = false;
+              }}
               placeholder={demo ? 'Try a sample reply' : 'Reply to buyer'}
               placeholderTextColor={c.muted}
               value={text}
