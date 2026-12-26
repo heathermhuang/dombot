@@ -4,7 +4,7 @@ import * as Crypto from 'expo-crypto';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import type { Preferences, Answer } from './portfolio';
+import type { Preferences, Answer, Criteria } from './portfolio';
 
 export const origin = 'https://domains.domains';
 const callback = 'domains.domains.mobile://complete';
@@ -147,10 +147,20 @@ export async function connectAsk() {
     throw Error('Read-only access required.');
   await Store.setItemAsync('domains-ask', result.access_token, options);
 }
-export async function ask(token: string, question: string) {
+export async function ask(
+  token: string,
+  question: string,
+  previous?: Criteria,
+  offset?: number,
+) {
   const grant = await getGrant();
   if (!grant) throw new ApiError('Connect Ask to your portfolio.', 403);
-  return request<Answer>(token, { action: 'ask', grant, question });
+  return request<Answer>(token, {
+    action: 'ask',
+    grant,
+    question,
+    chat: { previous, offset },
+  });
 }
 export async function clearSession() {
   await Promise.all([

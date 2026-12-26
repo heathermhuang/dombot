@@ -66,7 +66,9 @@ export type Portfolio = {
   preferences: Preferences | null;
   pending?: boolean;
 };
+export type Criteria = Record<string, string | boolean | number>;
 export type Answer = {
+  criteria: Criteria;
   tool: string;
   filters: Record<string, string | boolean | number>;
   total: number;
@@ -76,7 +78,11 @@ export type Answer = {
     accountId: string | null;
     expirationDate: string | null;
     autoRenew: boolean | null;
-    renewalPrice: { amount: number; currency: string } | null;
+    renewalPrice: {
+      amount: number;
+      currency: string;
+      priceAge?: string;
+    } | null;
   }[];
 };
 export const today = (date = new Date()) =>
@@ -99,7 +105,12 @@ export function renewalRows(rows: Holding[], window: number, now = today()) {
     )
     .sort((a, b) => daysLeft(a, now) - daysLeft(b, now));
 }
-export function forecast(rows: Holding[]) {
+export function forecast(
+  rows: {
+    name: string;
+    price: { currency: string; amount: number; age: string } | null;
+  }[],
+) {
   const totals = new Map<string, number>();
   const seen = new Set<string>();
   const duplicates = new Set<string>();

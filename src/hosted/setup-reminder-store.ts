@@ -1,5 +1,6 @@
 import { hasSqliteTable } from '../shared/sqlite-schema';
 
+export const registrarSetupPath = '/account/setup/registrar';
 export const addOneDomainPath = '/account/setup/add-domain';
 export const importCsvPath = '/account/setup/import';
 export const setupReminderPath = '/account/setup-reminder';

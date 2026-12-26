@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
+  Platform,
   BackHandler,
   Pressable,
   RefreshControl,
@@ -367,6 +369,7 @@ export function Conversation({
       </View>
       <ScrollView
         ref={scroll}
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         keyboardShouldPersistTaps="handled"
         onLayout={() => {
           if (scrollToEnd.current && data)
@@ -528,7 +531,10 @@ export function Conversation({
               }
               accessibilityRole="button"
               disabled={!text.trim() || busy}
-              onPress={() => perform(send)}
+              onPress={() => {
+                Keyboard.dismiss();
+                perform(send);
+              }}
               style={{
                 borderRadius: 25,
                 backgroundColor: c.accent,
