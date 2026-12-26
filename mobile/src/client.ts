@@ -192,11 +192,12 @@ export async function logout(token: string) {
     await clearSession();
   }
 }
-export function remoteAvailable(ready?: boolean) {
+export function remoteAvailable(ready?: { ios: boolean; android: boolean }) {
   return (
     !!ready &&
-    (Platform.OS === 'ios' ||
+    ((Platform.OS === 'ios' && ready.ios) ||
       (Platform.OS === 'android' &&
+        ready.android &&
         Constants.expoConfig?.extra?.androidPushConfigured === true))
   );
 }
@@ -207,11 +208,6 @@ export async function saveAlerts(
 ) {
   let token = null;
   if (preferences.buyers || preferences.renewals) {
-    const projectId =
-      Constants.easConfig?.projectId ??
-      Constants.expoConfig?.extra?.eas?.projectId;
-    if (remote && !projectId)
-      throw Error('Remote alerts require a signed push-enabled build.');
     if (Platform.OS === 'android')
       await Notifications.setNotificationChannelAsync('domains', {
         name: 'Portfolio alerts',
@@ -220,8 +216,12 @@ export async function saveAlerts(
     const permission = await Notifications.requestPermissionsAsync();
     if (!permission.granted)
       throw Error('Allow notifications in system settings to enable alerts.');
-    if (remote)
-      token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+    if (remote) {
+      const device = await Notifications.getDevicePushTokenAsync();
+      if (!device.data || device.type !== Platform.OS)
+        throw Error('Unable to register this phone. Try again later.');
+      token = (device.type === 'ios' ? 'apns:' : 'fcm:') + device.data;
+    }
   }
   await request(session, {
     action: 'push',

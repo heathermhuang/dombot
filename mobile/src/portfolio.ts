@@ -61,6 +61,7 @@ export type Portfolio = {
   inboxAccess?: boolean;
   setupAccess?: boolean;
   pushReady?: boolean;
+  pushPlatforms?: { ios: boolean; android: boolean };
   pushEnrolled?: boolean;
   sessionExpires?: number;
   inboxCursor?: string | null;

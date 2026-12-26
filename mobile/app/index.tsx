@@ -311,7 +311,7 @@ export default function Domains() {
     });
     return () => subscription.remove();
   }, [biometric, activeAccount]);
-  const remote = remoteAvailable(profile?.pushReady);
+  const remote = remoteAvailable(profile?.pushPlatforms);
   const row = profile?.rows.find((r) => r.key === selected);
   const reminder = profile?.reminders.find((r) => r.domain === row?.name);
   const pending = profile ? attention(profile) : [];
@@ -588,6 +588,16 @@ export default function Domains() {
               <Label weight={600} size={18}>
                 Notifications
               </Label>
+              {remote && (
+                <Label
+                  color={profile.pushEnrolled ? c.accent : c.muted}
+                  size={15}
+                >
+                  {profile.pushEnrolled
+                    ? 'Push alerts are registered on this phone.'
+                    : 'Choose your alerts, then save to register this phone for push.'}
+                </Label>
+              )}
               {!remote && (
                 <Label color={c.muted} size={15}>
                   Renewal reminders run on this phone at 9 am. Open Domains to
@@ -655,6 +665,30 @@ export default function Domains() {
                   })
                 }
               />
+              {remote && profile.pushEnrolled && (
+                <Button
+                  title="Send test notification"
+                  subtle
+                  disabled={busy}
+                  onPress={() =>
+                    action(async () => {
+                      const status = await Notifications.getPermissionsAsync();
+                      if (!status.granted)
+                        throw Error(
+                          'Allow notifications in system settings first.',
+                        );
+                      const result = await request<{ accepted: boolean }>(
+                        token,
+                        { action: 'testPush' },
+                      );
+                      if (result.accepted)
+                        setNotice(
+                          'Test accepted. Check this phone for a Domains notification.',
+                        );
+                    })
+                  }
+                />
+              )}
               <Button
                 subtle
                 title={biometric ? 'Turn off app lock' : 'Turn on app lock'}
