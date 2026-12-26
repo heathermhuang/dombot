@@ -1,0 +1,1068 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppState,
+  FlatList,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Switch,
+  TextInput,
+  useColorScheme,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Store from 'expo-secure-store';
+import * as LocalAuth from 'expo-local-authentication';
+import * as Notifications from 'expo-notifications';
+import {
+  House,
+  Globe2,
+  CalendarClock,
+  Inbox,
+  Sparkles,
+  Settings2,
+  ChevronLeft,
+  ArrowUpRight,
+  TriangleAlert,
+  Mail,
+  CalendarDays,
+  X,
+} from 'lucide-react-native';
+import {
+  Button,
+  DomainRow,
+  Label,
+  Line,
+  Panel,
+  Theme,
+  light,
+  dark,
+  styles,
+} from '../src/ui';
+import {
+  type Holding,
+  type Portfolio,
+  type Preferences,
+  type Reminder,
+  attention,
+  dateOf,
+  daysLeft,
+  forecast,
+  formatDate,
+  formatMoney,
+  renewalRows,
+  sample,
+} from '../src/portfolio';
+import {
+  ApiError,
+  clearSession,
+  getGrant,
+  getToken,
+  logout,
+  origin,
+  request,
+  saveAlerts,
+  signIn,
+  zone,
+} from '../src/client';
+import { Ask } from '../src/Ask';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+const tabs = [
+  ['Home', House],
+  ['Domains', Globe2],
+  ['Renewals', CalendarClock],
+  ['Inbox', Inbox],
+  ['Ask', Sparkles],
+] as const;
+type Tab = (typeof tabs)[number][0];
+const time = (n?: number | null) =>
+  n ? new Date(n).toLocaleString() : 'No successful check';
+const web = (path: string) => Linking.openURL(origin + path);
+const defaultPrefs = (): Preferences => ({
+  buyers: false,
+  renewals: false,
+  quiet: true,
+  zone: zone(),
+});
+function message(e: unknown) {
+  return e instanceof Error ? e.message : 'Please try again.';
+}
+export default function Domains() {
+  const c = useColorScheme() === 'dark' ? dark : light;
+  const [tab, setTab] = useState<Tab>('Home');
+  const [token, setToken] = useState('');
+  const [profile, setProfile] = useState<Portfolio | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [selected, setSelected] = useState('');
+  const [settings, setSettings] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('All');
+  const [days, setDays] = useState(30);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [locked, setLocked] = useState(false);
+  const [biometric, setBiometric] = useState(false);
+  const [covered, setCovered] = useState(false);
+  const [prefs, setPrefs] = useState(defaultPrefs);
+  const current = useRef('');
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const working = useRef(false);
+  const activeAccount = token === 'sample' ? '' : token;
+  function navigate(destination: Tab) {
+    setTab(destination);
+    setSettings(false);
+    setSelected('');
+    setNotice('');
+    setError('');
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+  function reset() {
+    current.current = '';
+    setProfile(null);
+    setToken('');
+    setLocked(false);
+    setBiometric(false);
+    setConnected(false);
+    setQuery('');
+    setFilter('All');
+    setPrefs(defaultPrefs());
+    navigate('Home');
+  }
+  async function action(fn: () => Promise<void>) {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await fn();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        await clearSession();
+        reset();
+      }
+      setError(message(e));
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
+  }
+  async function load(session: string) {
+    if (!session || session === 'sample') return;
+    const result = await request<Portfolio>(session, {
+      action: 'portfolio',
+      zone: zone(),
+    });
+    if (current.current !== session) return;
+    setProfile(result);
+    setPrefs(result.preferences ?? defaultPrefs());
+    return result;
+  }
+  function refresh() {
+    return action(async () => {
+      await load(token);
+    });
+  }
+  async function enter(session: string) {
+    current.current = session;
+    setToken(session);
+    setConnected(!!(await getGrant()));
+    await load(session);
+  }
+  async function unlock() {
+    const result = await LocalAuth.authenticateAsync({
+      promptMessage: 'Unlock Domains',
+    });
+    if (!result.success) return;
+    setLocked(false);
+    const session = await getToken();
+    if (session) await enter(session);
+    else reset();
+  }
+  useEffect(() => {
+    void action(async () => {
+      const session = await getToken();
+      if (!session) return;
+      if ((await Store.getItemAsync('domains-lock')) === 'yes') {
+        setBiometric(true);
+        setLocked(true);
+        return;
+      }
+      await enter(session);
+    });
+    function tapped(response: Notifications.NotificationResponse) {
+      const category = response.notification.request.content.data?.category;
+      if (category === 'buyers' || category === 'renewals') {
+        navigate(category === 'buyers' ? 'Inbox' : 'Renewals');
+        if (current.current)
+          void action(async () => {
+            await load(current.current);
+          });
+      }
+    }
+    const last = Notifications.getLastNotificationResponse();
+    if (last) {
+      tapped(last);
+      Notifications.clearLastNotificationResponse();
+    }
+    const listener =
+      Notifications.addNotificationResponseReceivedListener(tapped);
+    return () => listener.remove();
+  }, []);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      setCovered(state !== 'active');
+      if (state === 'background' && biometric) setLocked(true);
+      if (state === 'active' && !biometric && activeAccount)
+        void action(async () => {
+          await load(activeAccount);
+        });
+    });
+    return () => subscription.remove();
+  }, [biometric, activeAccount]);
+  const row = profile?.rows.find((r) => r.key === selected);
+  const reminder = profile?.reminders.find((r) => r.domain === row?.name);
+  const pending = profile ? attention(profile) : [];
+  const due = useMemo(
+    () => renewalRows(profile?.rows ?? [], tab === 'Home' ? 30 : days),
+    [profile, tab, days],
+  );
+  const costs = forecast(due);
+  const list = useMemo(
+    () =>
+      (profile?.rows ?? [])
+        .filter((r) => {
+          if (filter === 'Manual' && r.auto !== false) return false;
+          if (filter === 'Listed' && !r.markets.length) return false;
+          if (
+            filter === 'Due soon' &&
+            (!r.renewing || daysLeft(r) > 30 || daysLeft(r) < 0)
+          )
+            return false;
+          return [r.name, r.label, r.account]
+            .join(' ')
+            .toLowerCase()
+            .includes(query.trim().toLowerCase());
+        })
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [profile, query, filter],
+  );
+  const open = (r: Holding) => {
+    setSelected(r.key);
+    setNotice('');
+    setError('');
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  };
+  const openReminder = (r: Reminder) => {
+    const records = profile?.rows.filter((row) => row.name === r.domain);
+    if (records?.length === 1) open(records[0]);
+    else {
+      setFilter('All');
+      setQuery(r.domain);
+      navigate('Domains');
+    }
+  };
+  function close() {
+    setSelected('');
+    setSettings(false);
+    setError('');
+    setNotice('');
+  }
+  async function signOut() {
+    const session = activeAccount;
+    reset();
+    if (session) await logout(session);
+  }
+  async function mark(r: Reminder, value: 'expire' | 'handled' | null) {
+    if (token === 'sample') {
+      if (profile)
+        setProfile({
+          ...profile,
+          reminders: profile.reminders.map((item) =>
+            item.key === r.key
+              ? { ...r, decision: value ? { value, revision: 'sample' } : null }
+              : item,
+          ),
+        });
+    } else {
+      const cycle = value === 'expire' || r.decision?.value === 'expire';
+      await request(token, {
+        action: 'decision',
+        value,
+        key: cycle ? r.cycle : r.key,
+        revision: r.decision?.revision ?? null,
+        timeZone: zone(),
+      });
+      await load(token);
+    }
+    setNotice(
+      value
+        ? 'Reminder updated. The registrar controls renewal.'
+        : 'Reminders resumed.',
+    );
+  }
+  async function sync(r: Holding) {
+    await request(token, {
+      action: 'sync',
+      accountId: r.accountId,
+      registrar: r.registrar,
+    });
+    const updated = (await load(token))?.rows.find(
+      (item) => item.key === r.key,
+    );
+    if (
+      !updated ||
+      updated.failed ||
+      !updated.checked ||
+      updated.checked <= (r.checked || 0)
+    )
+      throw Error(
+        'Waiting for a new registrar observation. Check again later.',
+      );
+    setNotice(
+      updated.expires && r.expires && updated.expires > r.expires
+        ? 'The registrar now reports a later expiry.'
+        : 'The registrar has not reported a later expiry yet.',
+    );
+  }
+  const summary = (
+    <View
+      style={{
+        backgroundColor: '#153f32',
+        borderRadius: 24,
+        padding: 21,
+        gap: 10,
+      }}
+    >
+      <View style={[styles.row, { justifyContent: 'space-between' }]}>
+        <Label size={15} weight={500} color="#cae2d5">
+          Next {tab === 'Home' ? 30 : days} days
+        </Label>
+        <CalendarDays color="#cbefc2" size={21} />
+      </View>
+      <Label size={30} weight={700} color="#fff" style={styles.title}>
+        {costs.totals
+          .map(([currency, amount]) => formatMoney(currency, amount))
+          .join('\n') || (due.length ? 'No estimates' : 'Nothing due')}
+      </Label>
+      <Label color="#d7eadb" size={14}>
+        {due.length} upcoming · {costs.unpriced} excluded from estimate
+      </Label>
+      {!!costs.duplicates && (
+        <Label color="#ffd7a2" size={14}>
+          Check duplicate holdings before budgeting.
+        </Label>
+      )}
+      {tab === 'Home' && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            setDays(30);
+            navigate('Renewals');
+          }}
+          style={[
+            styles.row,
+            {
+              borderColor: '#48705e',
+              borderTopWidth: 1,
+              paddingTop: 13,
+              marginTop: 6,
+              minHeight: 44,
+              justifyContent: 'space-between',
+            },
+          ]}
+        >
+          <Label weight={600} color="#c6f2ac">
+            Review renewals
+          </Label>
+          <ArrowUpRight size={20} color="#c6f2ac" />
+        </Pressable>
+      )}
+    </View>
+  );
+  const alerts = (
+    <>
+      {profile?.reviewIncomplete && (
+        <Label color={c.warn}>
+          Renewal review is incomplete. Refresh or check the web portfolio.
+        </Label>
+      )}
+      {profile?.accounts
+        .filter((a) => a.failed)
+        .map((a) => (
+          <Line
+            key={a.id}
+            title={a.label + ' needs attention'}
+            detail={'Last check · ' + time(a.checked)}
+            action={() =>
+              web('/w/' + profile.workspace + '/#/settings?tab=registrars')
+            }
+          />
+        ))}
+      <Panel>
+        {pending.map((r) => (
+          <Line
+            key={r.key}
+            icon={<TriangleAlert size={20} color={c.warn} />}
+            title={r.domain}
+            detail={
+              (r.stale
+                ? 'Verify saved date'
+                : r.stage === 'failure' || r.stage === 'past-expiry'
+                  ? 'Check with registrar'
+                  : 'Review renewal') +
+              ' · ' +
+              formatDate(r.date)
+            }
+            action={() => openReminder(r)}
+          />
+        ))}
+      </Panel>
+    </>
+  );
+  const inbox = (
+    <>
+      {profile?.inboxIncomplete && (
+        <Line
+          title="Open the full inquiry inbox"
+          detail="Some inquiries may be missing."
+          action={() => web('/w/' + profile.workspace + '/#/sales/inbox')}
+        />
+      )}
+      <Panel>
+        {profile?.inquiries.map((i) => (
+          <Line
+            key={i.id}
+            icon={<Mail size={20} color={c.accent} />}
+            title={i.domain}
+            detail={'Buyer inquiry · ' + time(i.updatedAt)}
+            action={
+              activeAccount
+                ? () =>
+                    web('/w/' + profile.workspace + '/#/sales/inbox/' + i.id)
+                : undefined
+            }
+          />
+        ))}
+      </Panel>
+    </>
+  );
+  const chips = (
+    values: string[],
+    active: string,
+    choose: (v: string) => void,
+  ) => (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={{ gap: 8 }}
+    >
+      {values.map((label) => (
+        <Pressable
+          key={label}
+          accessibilityRole="button"
+          accessibilityState={{ selected: label === active }}
+          onPress={() => choose(label)}
+          style={{
+            paddingHorizontal: 15,
+            minHeight: 44,
+            borderRadius: 22,
+            justifyContent: 'center',
+            backgroundColor: label === active ? c.accent : c.wash,
+          }}
+        >
+          <Label
+            weight={600}
+            size={14}
+            color={label === active ? c.bg : c.accent}
+          >
+            {label}
+          </Label>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+  const title = settings
+    ? 'Settings'
+    : selected
+      ? 'Domain'
+      : tab === 'Home'
+        ? 'Portfolio'
+        : tab;
+  const feedback = (
+    <>
+      {!!error && <Label color={c.danger}>{error}</Label>}
+      {!!notice && <Label color={c.accent}>{notice}</Label>}
+    </>
+  );
+  const controls = profile && (
+    <>
+      {token === 'sample' && (
+        <Label color={c.warn} size={14} weight={600}>
+          Sample portfolio · Illustrative data
+        </Label>
+      )}
+      {profile.incomplete && (
+        <Label color={c.warn}>Some holdings could not be refreshed.</Label>
+      )}
+      {feedback}
+    </>
+  );
+  const view = () => {
+    if (settings && profile)
+      return (
+        <>
+          {activeAccount ? (
+            <>
+              <Label weight={600} size={18}>
+                Push notifications
+              </Label>
+              <Panel>
+                {(['renewals', 'buyers', 'quiet'] as const).map((k) => (
+                  <View key={k} style={[styles.row, { padding: 16 }]}>
+                    <Label style={{ flex: 1 }}>
+                      {
+                        {
+                          renewals: 'Renewal reminders',
+                          buyers: 'Verified buyer activity',
+                          quiet: 'Quiet hours · 10 pm – 8 am',
+                        }[k]
+                      }
+                    </Label>
+                    <Switch
+                      accessibilityLabel={k}
+                      value={prefs[k]}
+                      onValueChange={(v) => setPrefs({ ...prefs, [k]: v })}
+                    />
+                  </View>
+                ))}
+              </Panel>
+              <Label size={14} color={c.muted}>
+                Times use {zone()}. Alerts hide domain and buyer details. Sign
+                in again when your session expires to keep alerts active.
+              </Label>
+              <Button
+                title="Save alerts"
+                busy={busy}
+                onPress={() =>
+                  action(async () => {
+                    await saveAlerts(token, { ...prefs, zone: zone() });
+                    setNotice('Alert settings saved.');
+                  })
+                }
+              />
+              <Button
+                subtle
+                title={biometric ? 'Turn off app lock' : 'Turn on app lock'}
+                onPress={() =>
+                  action(async () => {
+                    if (!(await LocalAuth.isEnrolledAsync()))
+                      throw Error('Set up biometrics on your phone first.');
+                    const check = await LocalAuth.authenticateAsync({
+                      promptMessage: 'Confirm app lock',
+                    });
+                    if (check.success) {
+                      await Store.setItemAsync(
+                        'domains-lock',
+                        biometric ? 'no' : 'yes',
+                      );
+                      setBiometric(!biometric);
+                    }
+                  })
+                }
+              />
+              <Panel>
+                <Line
+                  title="Add a domain"
+                  action={() => web('/account/setup/add-domain')}
+                />
+                <Line
+                  title="Manage registrar accounts"
+                  action={() =>
+                    web(
+                      '/w/' + profile.workspace + '/#/settings?tab=registrars',
+                    )
+                  }
+                />
+                <Line
+                  title="Manage MCP access"
+                  action={() => web('/account/mcp')}
+                />
+                <Line title="Privacy" action={() => web('/privacy')} />
+                <Line
+                  title="Close and delete account"
+                  action={() => web('/account/close')}
+                />
+              </Panel>
+            </>
+          ) : null}
+          <Button
+            title={activeAccount ? 'Sign out' : 'Exit preview'}
+            onPress={() => action(signOut)}
+            subtle
+          />
+        </>
+      );
+    if (selected && profile)
+      return row ? (
+        <>
+          <Label size={29} weight={700}>
+            {row.name}
+          </Label>
+          <Panel>
+            <Line
+              title={row.label}
+              detail={
+                row.account ||
+                (row.imported ? 'Added manually' : 'Registrar account')
+              }
+            />
+            <Line title="Expiry" end={formatDate(row.expires)} />
+            {row.renewal && (
+              <Line title="Renewal" end={formatDate(row.renewal)} />
+            )}
+            <Line
+              title="Auto-renew"
+              end={row.auto === null ? 'Unknown' : row.auto ? 'On' : 'Off'}
+            />
+            <Line
+              title="Annual estimate"
+              end={
+                row.price
+                  ? formatMoney(row.price.currency, row.price.amount)
+                  : 'Unknown'
+              }
+              detail={
+                row.price
+                  ? [
+                      row.price.source,
+                      row.price.age,
+                      row.price.observed ? time(row.price.observed) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : undefined
+              }
+            />
+            <Line
+              title="Inventory checked"
+              detail={time(row.checked)}
+              end={row.failed ? 'Sync failed' : undefined}
+            />
+            <Line
+              title="For sale"
+              detail={
+                row.markets.join(', ') || 'No active marketplace recorded'
+              }
+            />
+          </Panel>
+          {row.provider && (
+            <Button
+              title={'Open ' + row.label}
+              onPress={() => Linking.openURL(row.provider!)}
+            />
+          )}
+          {row.canSync && (
+            <Button
+              title="Recheck this registrar account"
+              busy={busy}
+              onPress={() => action(() => sync(row))}
+              subtle
+            />
+          )}
+          {reminder && (
+            <>
+              <Label size={14} color={c.muted}>
+                These controls only affect reminders. Confirm renewal and
+                billing with your registrar.
+              </Label>
+              {reminder.decision ? (
+                <Button
+                  title="Resume reminders"
+                  onPress={() => action(() => mark(reminder, null))}
+                />
+              ) : (
+                <>
+                  <Button
+                    title="Mark handled"
+                    subtle
+                    onPress={() => action(() => mark(reminder, 'handled'))}
+                  />
+                  <Button
+                    title="Mute this renewal cycle"
+                    subtle
+                    onPress={() => action(() => mark(reminder, 'expire'))}
+                  />
+                </>
+              )}
+            </>
+          )}
+        </>
+      ) : (
+        <Label>This holding is no longer in your portfolio.</Label>
+      );
+    if (!profile) return null;
+    if (tab === 'Ask')
+      return (
+        <Ask
+          token={token}
+          connected={connected}
+          setConnected={setConnected}
+          rows={profile.rows}
+          open={open}
+        />
+      );
+    if (tab === 'Inbox')
+      return (
+        <>
+          {!profile.inquiries.length && !profile.inboxIncomplete && (
+            <Label color={c.muted}>No verified buyer inquiries.</Label>
+          )}
+          {inbox}
+          <Label weight={600} size={18}>
+            Renewal alerts
+          </Label>
+          {!pending.length && <Label color={c.muted}>No open reminders.</Label>}
+          {alerts}
+        </>
+      );
+    if (tab === 'Renewals')
+      return (
+        <>
+          {chips(['30 days', '90 days', '365 days'], days + ' days', (v) =>
+            setDays(parseInt(v)),
+          )}
+          {summary}
+          {alerts}
+          <Label weight={600} size={18}>
+            Renewal calendar
+          </Label>
+          <Panel>
+            {due.map((r) => (
+              <DomainRow key={r.key} row={r} open={open} />
+            ))}
+          </Panel>
+        </>
+      );
+    if (!profile.rows.length)
+      return (
+        <>
+          <Label size={24} weight={600}>
+            {profile.incomplete
+              ? 'Waiting for inventory'
+              : 'Bring in your first domain'}
+          </Label>
+          <Button
+            title="Add a domain"
+            onPress={() => web('/account/setup/add-domain')}
+          />
+          <Button
+            title="Import a list"
+            subtle
+            onPress={() => web('/account/setup/import')}
+          />
+          <Button title="Refresh portfolio" onPress={refresh} />
+        </>
+      );
+    return (
+      <>
+        <View style={styles.row}>
+          <Label size={32} weight={700} style={styles.title}>
+            {profile.rows.length.toLocaleString()} domains
+          </Label>
+        </View>
+        <Label color={c.muted} size={15}>
+          {profile.accounts.length} registrar accounts ·{' '}
+          {profile.rows.filter((r) => r.markets.length).length} listed
+        </Label>
+        <Pressable
+          onPress={() => navigate('Ask')}
+          accessibilityRole="button"
+          style={[
+            styles.row,
+            { backgroundColor: c.wash, padding: 16, borderRadius: 16 },
+          ]}
+        >
+          <Sparkles size={21} color={c.accent} />
+          <Label weight={600} style={{ flex: 1 }} color={c.accent}>
+            Ask Domains
+          </Label>
+          <ArrowUpRight size={19} color={c.accent} />
+        </Pressable>
+        <Label size={19} weight={600}>
+          Needs attention
+        </Label>
+        {!pending.length &&
+          !profile.reviewIncomplete &&
+          !profile.accounts.some((a) => a.failed) && (
+            <Label color={c.muted}>No renewal reminders need review.</Label>
+          )}
+        {alerts}
+        {!!profile.inquiries.length && (
+          <Line
+            title="Buyer inquiries"
+            detail="Open your inbox"
+            icon={<Mail color={c.accent} size={20} />}
+            end={String(profile.inquiries.length)}
+            action={() => navigate('Inbox')}
+          />
+        )}
+        {summary}
+        <Label size={19} weight={600}>
+          Registrar accounts
+        </Label>
+        <Panel>
+          {profile.accounts.map((a) => (
+            <Line
+              key={a.id}
+              title={a.label}
+              detail={time(a.checked)}
+              end={a.failed ? 'Check sync' : undefined}
+              action={() => {
+                setQuery(a.label);
+                setFilter('All');
+                navigate('Domains');
+              }}
+            />
+          ))}
+        </Panel>
+      </>
+    );
+  };
+  return (
+    <Theme.Provider value={c}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          {covered ? (
+            <View style={{ flex: 1, backgroundColor: c.bg }} />
+          ) : locked ? (
+            <View
+              style={[styles.content, { flex: 1, justifyContent: 'center' }]}
+            >
+              <Button title="Unlock Domains" onPress={() => action(unlock)} />
+              {feedback}
+              <Button
+                title="Sign out"
+                subtle
+                onPress={() =>
+                  action(async () => {
+                    const s = await getToken();
+                    reset();
+                    if (s) await logout(s);
+                  })
+                }
+              />
+            </View>
+          ) : !profile ? (
+            <ScrollView
+              contentContainerStyle={[
+                styles.content,
+                { flexGrow: 1, justifyContent: 'center', gap: 22 },
+              ]}
+            >
+              <Globe2 size={56} color={c.accent} />
+              <Label weight={700} size={25}>
+                domains.domains
+              </Label>
+              <Label weight={700} size={39} style={styles.title}>
+                Your domain portfolio, in one place.
+              </Label>
+              <Label color={c.muted} size={18}>
+                Review upcoming renewals, follow buyer inquiries and ask about
+                your domains.
+              </Label>
+              {feedback}
+              <Button
+                title={token ? 'Retry portfolio' : 'Sign in to Domains'}
+                busy={busy}
+                onPress={() =>
+                  action(async () => enter(token || (await signIn())))
+                }
+              />
+              {token ? (
+                <Button
+                  title="Sign out"
+                  subtle
+                  onPress={() => action(signOut)}
+                />
+              ) : (
+                <Button
+                  title="Explore sample portfolio"
+                  disabled={busy}
+                  subtle
+                  onPress={() => {
+                    current.current = 'sample';
+                    setToken('sample');
+                    setError('');
+                    setProfile(sample());
+                  }}
+                />
+              )}
+              <Pressable
+                onPress={() => web('/privacy')}
+                style={{ paddingVertical: 12 }}
+              >
+                <Label size={14} color={c.muted}>
+                  Privacy policy
+                </Label>
+              </Pressable>
+            </ScrollView>
+          ) : (
+            <>
+              <View
+                style={[
+                  styles.row,
+                  { paddingHorizontal: 20, paddingVertical: 6 },
+                ]}
+              >
+                {selected || settings ? (
+                  <Pressable
+                    accessibilityLabel="Back"
+                    accessibilityRole="button"
+                    hitSlop={8}
+                    onPress={close}
+                  >
+                    <ChevronLeft color={c.ink} size={27} />
+                  </Pressable>
+                ) : null}
+                <Label
+                  weight={700}
+                  size={24}
+                  style={{ flex: 1, letterSpacing: -0.6 }}
+                >
+                  {title}
+                </Label>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    settings || selected ? 'Close' : 'Settings'
+                  }
+                  style={{ padding: 11 }}
+                  onPress={
+                    settings || selected ? close : () => setSettings(true)
+                  }
+                >
+                  {settings || selected ? (
+                    <X size={22} color={c.ink} />
+                  ) : (
+                    <Settings2 size={22} color={c.ink} />
+                  )}
+                </Pressable>
+              </View>
+              {tab === 'Domains' && !selected && !settings ? (
+                <View style={{ flex: 1, paddingHorizontal: 18, gap: 12 }}>
+                  {controls}
+                  <TextInput
+                    accessibilityLabel="Search domains"
+                    placeholder="Search domains or registrars"
+                    placeholderTextColor={c.muted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    value={query}
+                    onChangeText={setQuery}
+                    style={[
+                      styles.input,
+                      {
+                        color: c.ink,
+                        backgroundColor: c.card,
+                        borderColor: c.line,
+                      },
+                    ]}
+                  />
+                  <View>
+                    {chips(
+                      ['All', 'Due soon', 'Manual', 'Listed'],
+                      filter,
+                      setFilter,
+                    )}
+                  </View>
+                  <Label size={14} color={c.muted}>
+                    {list.length} holdings
+                  </Label>
+                  <FlatList
+                    data={list}
+                    keyboardShouldPersistTaps="handled"
+                    keyExtractor={(r) => r.key}
+                    renderItem={({ item }) => (
+                      <DomainRow row={item} open={open} />
+                    )}
+                    refreshing={busy}
+                    onRefresh={refresh}
+                    ListEmptyComponent={<Label>No matching holdings.</Label>}
+                  />
+                </View>
+              ) : (
+                <ScrollView
+                  ref={scroll}
+                  keyboardShouldPersistTaps="handled"
+                  refreshControl={
+                    <RefreshControl refreshing={busy} onRefresh={refresh} />
+                  }
+                  contentContainerStyle={styles.content}
+                >
+                  {controls}
+                  {view()}
+                </ScrollView>
+              )}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  borderTopColor: c.line,
+                  borderTopWidth: 1,
+                  paddingVertical: 6,
+                  backgroundColor: c.card,
+                }}
+              >
+                {tabs.map(([name, Icon]) => {
+                  const color = tab === name ? c.accent : c.muted;
+                  return (
+                    <Pressable
+                      key={name}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: tab === name }}
+                      onPress={() => navigate(name)}
+                      style={{
+                        flex: 1,
+                        gap: 4,
+                        alignItems: 'center',
+                        paddingVertical: 8,
+                      }}
+                    >
+                      <Icon
+                        size={23}
+                        color={color}
+                        strokeWidth={tab === name ? 2.5 : 1.7}
+                      />
+                      <Label
+                        weight={tab === name ? 700 : 500}
+                        size={12}
+                        color={color}
+                      >
+                        {name}
+                      </Label>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          )}
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </Theme.Provider>
+  );
+}

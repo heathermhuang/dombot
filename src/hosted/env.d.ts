@@ -1,4 +1,7 @@
 interface HostedEnv {
+  MOBILE_ENABLED?: string;
+  MOBILE_ASK_AI?: string;
+  MOBILE_EXPO_ACCESS_TOKEN?: string;
   TIANHU_API_KEY?: string;
   OPS_TELEGRAM_QUEUE?: Queue<{ id: string }>;
   OPS_TELEGRAM_TOKEN?: string;

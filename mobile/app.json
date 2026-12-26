@@ -1,0 +1,65 @@
+{
+  "expo": {
+    "name": "Domains",
+    "slug": "domains-mobile",
+    "version": "0.1.0",
+    "scheme": "domains.domains.mobile",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "domains.domains.mobile",
+      "buildNumber": "1",
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "domains.domains.mobile",
+      "versionCode": 1,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "expo-secure-store",
+      "expo-font",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Unlock your private portfolio."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "domains"
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#123b30",
+          "image": "./assets/icon.png",
+          "imageWidth": 112
+        }
+      ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "1acd74e2-194e-4932-937c-01e39e0884ca"
+      }
+    },
+    "owner": "heathermhuang"
+  }
+}

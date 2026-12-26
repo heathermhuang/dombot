@@ -1,0 +1,192 @@
+import * as Store from 'expo-secure-store';
+import * as Browser from 'expo-web-browser';
+import * as Crypto from 'expo-crypto';
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+import type { Preferences, Answer } from './portfolio';
+
+export const origin = 'https://domains.domains';
+const callback = 'domains.domains.mobile://complete';
+const base = origin + '/mobile/v1';
+const options = { keychainAccessible: Store.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+export const getToken = () => Store.getItemAsync('domains-session', options);
+export const getGrant = () => Store.getItemAsync('domains-ask', options);
+export const forgetGrant = () => Store.deleteItemAsync('domains-ask', options);
+export const zone = () =>
+  Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+async function post<T>(url: string, body: unknown, token?: string): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const result = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: JSON.stringify(body),
+      credentials: 'omit',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    const data = await result.json().catch(() => null);
+    if (!result.ok || !data)
+      throw new ApiError(
+        data?.error_description ||
+          data?.error ||
+          'Service unavailable. Try again later.',
+        result.status,
+      );
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export const request = <T>(token: string, body: unknown) =>
+  post<T>(base + '/request', body, token);
+const random = () =>
+  Array.from(Crypto.getRandomBytes(32), (v) =>
+    v.toString(16).padStart(2, '0'),
+  ).join('');
+async function authorize(
+  url: string,
+  params: Record<string, string>,
+  mcp = false,
+) {
+  const verifier = random(),
+    state = random();
+  const digest = await Crypto.digestStringAsync(
+    Crypto.CryptoDigestAlgorithm.SHA256,
+    verifier,
+    { encoding: Crypto.CryptoEncoding.BASE64 },
+  );
+  const challenge = digest
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  const query = new URLSearchParams({
+    ...params,
+    ...(mcp
+      ? { code_challenge: challenge, code_challenge_method: 'S256' }
+      : { challenge }),
+    state,
+  });
+  const result = await Browser.openAuthSessionAsync(
+    url + '?' + query.toString(),
+    callback,
+  );
+  if (result.type !== 'success') throw Error('Connection cancelled.');
+  const redirect = new URL(result.url);
+  const code = redirect.searchParams.get('code');
+  if (
+    result.url.split('?')[0] !== callback ||
+    redirect.searchParams.get('state') !== state ||
+    !code ||
+    !/^[a-f0-9]{64}$/.test(code)
+  )
+    throw Error('Sign-in expired. Please try again.');
+  return { code, verifier };
+}
+export async function signIn() {
+  const proof = await authorize(base + '/authorize', {});
+  const { token } = await post<{ token: string }>(base + '/exchange', proof);
+  await forgetGrant();
+  await Store.setItemAsync('domains-session', token, options);
+  return token;
+}
+export async function connectAsk() {
+  const redirect_uri = base + '/mcp-return',
+    resource = origin + '/mcp';
+  let client_id = await Store.getItemAsync('domains-client', options);
+  if (!client_id) {
+    const registered = await post<{ client_id: string }>(origin + '/register', {
+      client_name: 'Domains · Ask',
+      redirect_uris: [redirect_uri],
+      token_endpoint_auth_method: 'none',
+    });
+    client_id = registered.client_id;
+    await Store.setItemAsync('domains-client', client_id, options);
+  }
+  const { code, verifier } = await authorize(
+    origin + '/authorize',
+    {
+      client_id,
+      redirect_uri,
+      resource,
+      response_type: 'code',
+      scope: 'portfolio:read',
+    },
+    true,
+  );
+  const result = await post<{ scope: string; access_token: string }>(
+    origin + '/token',
+    {
+      grant_type: 'authorization_code',
+      code,
+      code_verifier: verifier,
+      client_id,
+      redirect_uri,
+      resource,
+    },
+  );
+  if (result.scope !== 'portfolio:read')
+    throw Error('Read-only access required.');
+  await Store.setItemAsync('domains-ask', result.access_token, options);
+}
+export async function ask(token: string, question: string) {
+  const grant = await getGrant();
+  if (!grant) throw new ApiError('Connect Ask to your portfolio.', 403);
+  return request<Answer>(token, { action: 'ask', grant, question });
+}
+export async function clearSession() {
+  await Promise.all([
+    Store.deleteItemAsync('domains-session', options),
+    forgetGrant(),
+    Store.deleteItemAsync('domains-lock', options),
+  ]);
+}
+export async function logout(token: string) {
+  const grant = await getGrant(),
+    client_id = await Store.getItemAsync('domains-client', options);
+  if (grant && client_id)
+    await fetch(origin + '/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      body: JSON.stringify({ token: grant, client_id }),
+    }).catch(() => null);
+  try {
+    await request(token, { action: 'logout' });
+  } finally {
+    await clearSession();
+  }
+}
+export async function saveAlerts(session: string, preferences: Preferences) {
+  let token = null;
+  if (preferences.buyers || preferences.renewals) {
+    const projectId =
+      Constants.easConfig?.projectId ??
+      Constants.expoConfig?.extra?.eas?.projectId;
+    if (!projectId)
+      throw Error('Remote alerts require a signed push-enabled build.');
+    if (Platform.OS === 'android')
+      await Notifications.setNotificationChannelAsync('domains', {
+        name: 'Portfolio alerts',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+    const permission = await Notifications.requestPermissionsAsync();
+    if (!permission.granted)
+      throw Error('Allow notifications in system settings to enable alerts.');
+    token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  }
+  await request(session, { action: 'push', preferences, token });
+}

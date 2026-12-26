@@ -16,6 +16,8 @@ import {
 } from './readiness-store';
 import { portfolioReadinessRoutes } from './readiness-routes';
 import { parseAgentReadySetup } from '../agent-readiness/setup-link';
+import { mobileNext, mobileRoutes } from './mobile';
+import { drainMobilePush, wakeMobileBuyers } from './mobile-push';
 import { readSessionCookie, sessionCookie } from './account-session';
 import { offMarketIntake } from './off-market-intake';
 import {
@@ -320,6 +322,7 @@ const safeNext = (value: unknown) =>
         value === addOneDomainPath ||
         value === importCsvPath ||
         value === setupReminderPath ||
+        mobileNext(value) ||
         sharedMcpNext(value)
       ? value
       : '/app');
@@ -1014,6 +1017,7 @@ app.post('/internal/notifications/:workspace/wake', async (c) => {
   return c.json({ ok: true }, 202);
 });
 
+app.route('/mobile/v1', mobileRoutes());
 app.route('/', transactionRoutes());
 app.route('/', notificationPreferenceRoutes());
 
@@ -2957,6 +2961,17 @@ app.all('/w/:workspace/*', async (c) => {
     // Scheduled recovery owns reliability; this only shortens time to first attempt.
     try {
       c.executionCtx.waitUntil(drainSalesWorkspace(c.env, id).catch(() => {}));
+      if (
+        /^\/(?:i\/[A-Za-z0-9_-]{43}\/confirm|t\/[A-Za-z0-9_-]{43}\/messages)$/.test(
+          path,
+        )
+      ) {
+        c.executionCtx.waitUntil(
+          wakeMobileBuyers(c.env, id).catch(() =>
+            console.warn('Mobile inquiry wake deferred'),
+          ),
+        );
+      }
     } catch {
       /* Node route tests have no execution context. */
     }
@@ -3033,6 +3048,7 @@ export default {
     for (const [name, task] of Object.entries({
       monitorDynadotSync,
       drainSales,
+      drainMobilePush,
       drainNotifications,
       drainSetupReminders,
       drainSecurityNotifications,
