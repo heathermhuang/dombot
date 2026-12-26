@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-ccafad2f6a201a1d5386ffb059cee0f4e06d74a0-120",
+      "date": "2026-12-26",
+      "layer": "saas",
+      "title": "Hosted service update observed: Return to Domains after consent and add conversational portfolio search and setup shortcuts",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/ccafad2f6a201a1d5386ffb059cee0f4e06d74a0"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-379",
       "date": "2026-12-26",
       "layer": "saas",
