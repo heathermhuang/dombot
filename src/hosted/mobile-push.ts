@@ -1,3 +1,10 @@
+import {
+  available,
+  appleToken,
+  googleToken,
+  directDelivery,
+  textFor,
+} from './mobile-delivery';
 import { z } from 'zod';
 import {
   localDay,
@@ -20,8 +27,11 @@ export const pushSchema = z
     action: z.literal('push'),
     localOnly: z.literal(true).optional(),
     token: z
-      .string()
-      .regex(/^(Expo|Exponent)PushToken\[[a-zA-Z0-9_-]{10,200}\]$/)
+      .union([
+        z.string().regex(/^(Expo|Exponent)PushToken\[[a-zA-Z0-9_-]{10,200}\]$/),
+        z.string().regex(appleToken),
+        z.string().regex(googleToken),
+      ])
       .nullable(),
     preferences: choices,
   })
@@ -49,7 +59,7 @@ export async function savePush(
   const enabled =
     !input.localOnly &&
     (input.preferences.buyers || input.preferences.renewals);
-  if (enabled && (!env.MOBILE_EXPO_ACCESS_TOKEN || !input.token))
+  if (enabled && !available(env, input.token))
     return Response.json(
       {
         error:
@@ -134,13 +144,53 @@ async function finish(
       .bind(id, token)
       .run();
 }
+// A manual delivery test can target only the requesting phone's saved registration.
+export async function testPush(env: HostedEnv, device: string) {
+  const row = await env.CONTROL_DB.prepare(
+    `SELECT d.push_token FROM mobile_devices d JOIN sessions s ON s.token_hash=d.session_hash
+ JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
+ WHERE d.id=? AND d.expires>? AND s.expires_at>? AND w.enabled=1 AND d.push_token IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM closure_requests WHERE workspace_id=w.id)`,
+  )
+    .bind(device, Date.now(), Date.now())
+    .first<{ push_token: string }>();
+  const token = row?.push_token;
+  if (!token || !available(env, token) || !isNative(token))
+    return Response.json(
+      { error: 'Save alerts on this phone first.' },
+      { status: 409 },
+    );
+  const outcome = await directDelivery(env, token, 'test').catch(
+    () => 'unknown',
+  );
+  if (outcome === 'accepted') return Response.json({ accepted: true });
+  if (outcome === 'invalid') {
+    await env.CONTROL_DB.prepare(
+      'UPDATE mobile_devices SET push_token=NULL WHERE id=? AND push_token=?',
+    )
+      .bind(device, token)
+      .run();
+    return Response.json(
+      { error: 'Registration expired. Save alerts again.' },
+      { status: 409 },
+    );
+  }
+  return Response.json(
+    {
+      error: 'The notification service could not confirm the test. Try later.',
+    },
+    { status: 503 },
+  );
+}
+const isNative = (token: string) =>
+  appleToken.test(token) || googleToken.test(token);
 async function notify(
   env: HostedEnv,
   device: Device,
   category: 'renewals' | 'buyers',
   keys: string[],
 ) {
-  if (!keys.length) return;
+  if (!keys.length || !available(env, device.push_token)) return;
   const db = env.CONTROL_DB;
   const events = await Promise.all(
     keys.map((key) => tokenHash(category + ':' + key)),
@@ -165,21 +215,28 @@ async function notify(
     )
     .all<{ event: string }>();
   if (!claimed.results.length) return;
-  const message =
-    category === 'buyers'
-      ? 'You have new buyer activity.'
-      : 'Review your upcoming renewals.';
+  const message = textFor(category);
+  const native = isNative(device.push_token);
   let data: unknown;
   try {
-    data = await expo(env, 'send', {
-      to: device.push_token,
-      title: 'Domains',
-      body: message,
-      data: { category },
-      ttl: 3600,
-      channelId: 'domains',
-      sound: 'default',
-    });
+    if (native) {
+      const outcome = await directDelivery(env, device.push_token, category);
+      if (outcome === 'limited' || outcome === 'failed')
+        throw new PushLimited();
+      data =
+        outcome === 'accepted'
+          ? { status: 'ok' }
+          : { status: 'error', details: { error: 'DeviceNotRegistered' } };
+    } else
+      data = await expo(env, 'send', {
+        to: device.push_token,
+        title: 'Domains',
+        body: message,
+        data: { category },
+        ttl: 3600,
+        channelId: 'domains',
+        sound: 'default',
+      });
   } catch (error) {
     // Only a definitive refusal can safely release claims for the next check.
     const ids = JSON.stringify(claimed.results.map((row) => row.event));
@@ -205,7 +262,7 @@ async function notify(
     first.event,
     device.push_token,
     result,
-    true,
+    !native,
   );
   if (claimed.results.length > 1)
     await db
@@ -259,7 +316,7 @@ async function checkDevice(
   }
 }
 export async function wakeMobileBuyers(env: HostedEnv, workspace: string) {
-  if (env.MOBILE_ENABLED !== 'true' || !env.MOBILE_EXPO_ACCESS_TOKEN) return;
+  if (env.MOBILE_ENABLED !== 'true' || !hasSender(env)) return;
   const now = Date.now();
   const targets = await env.CONTROL_DB.prepare(
     `SELECT u.id,u.workspace_id,d.id device,d.push_token,d.preferences,d.enrolled FROM mobile_devices d JOIN sessions s ON s.token_hash=d.session_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
@@ -271,6 +328,8 @@ export async function wakeMobileBuyers(env: HostedEnv, workspace: string) {
     targets.results.map((device) => checkDevice(env, device, now, true)),
   );
 }
+const hasSender = (env: HostedEnv) =>
+  !!(env.MOBILE_EXPO_ACCESS_TOKEN || env.MOBILE_APNS || env.MOBILE_FCM);
 export async function drainMobilePush(env: HostedEnv) {
   if (env.MOBILE_ENABLED !== 'true') return;
   const db = env.CONTROL_DB,
@@ -279,7 +338,7 @@ export async function drainMobilePush(env: HostedEnv) {
     .prepare('DELETE FROM mobile_devices WHERE expires<=?')
     .bind(now)
     .run();
-  if (!env.MOBILE_EXPO_ACCESS_TOKEN) return;
+  if (!hasSender(env)) return;
   await db
     .prepare(
       "UPDATE mobile_deliveries SET state='unknown' WHERE (state='ticket' AND updated<?) OR (state='sending' AND updated<?)",
@@ -306,6 +365,7 @@ export async function drainMobilePush(env: HostedEnv) {
         console.warn('Mobile delivery needs review'),
       );
   }
+  if (!env.MOBILE_EXPO_ACCESS_TOKEN) return;
   const tickets = await db
     .prepare(
       "SELECT m.device,m.event,m.ticket,d.push_token FROM mobile_deliveries m JOIN mobile_devices d ON d.id=m.device WHERE m.state='ticket' AND m.updated<? AND d.push_token IS NOT NULL ORDER BY m.updated LIMIT 100",

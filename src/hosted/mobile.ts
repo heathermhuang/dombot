@@ -10,7 +10,8 @@ import { page } from './views';
 import { notificationPreferencesSchema } from '../shared/notification-policy';
 import { MobileReadError, portfolioReader } from './mobile-portfolio';
 import { askPortfolio, chatOptions } from './mobile-ask';
-import { savePush, pushSchema } from './mobile-push';
+import { available, deliveryPlatforms } from './mobile-delivery';
+import { savePush, pushSchema, testPush } from './mobile-push';
 import { drainSalesWorkspace } from './sales-notifications';
 import { messageSchema } from '../shared/hosted-sales';
 import { setupActions, setupPortfolio } from './mobile-setup';
@@ -67,6 +68,7 @@ const body = z.discriminatedUnion('action', [
     .strict(),
   ...setupActions,
   pushSchema,
+  z.object({ action: z.literal('testPush') }).strict(),
 ]);
 const invalid = () =>
   Response.json(
@@ -182,7 +184,7 @@ export function mobileRoutes() {
     )?.[1];
     if (!token) return invalid();
     const device = await c.env.CONTROL_DB.prepare(
-      `SELECT u.id,u.workspace_id,u.email,d.id device,d.preferences,d.inbox_access,d.setup_access,w.label,d.expires, (d.push_token IS NOT NULL) enrolled FROM mobile_devices d JOIN sessions s ON d.session_hash=s.token_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
+      `SELECT u.id,u.workspace_id,u.email,d.id device,d.preferences,d.inbox_access,d.setup_access,w.label,d.expires, d.push_token FROM mobile_devices d JOIN sessions s ON d.session_hash=s.token_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
       WHERE d.token_hash=? AND d.expires>? AND s.expires_at>? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests WHERE workspace_id=w.id)`,
     )
       .bind(await tokenHash(token), Date.now(), Date.now())
@@ -190,7 +192,7 @@ export function mobileRoutes() {
         Pick<SessionUser, 'id' | 'workspace_id' | 'email'> & {
           setup_access: number;
           expires: number;
-          enrolled: number;
+          push_token: string | null;
           label: string;
           inbox_access: number;
           device: string;
@@ -220,6 +222,7 @@ export function mobileRoutes() {
       portfolio: 90,
       decision: 60,
       push: 15,
+      testPush: 3,
       setupCatalog: 30,
       addDomains: 20,
       connectRegistrar: 6,
@@ -253,6 +256,7 @@ export function mobileRoutes() {
         action,
         c.req.header('cf-connecting-ip'),
       );
+    if (action.action === 'testPush') return testPush(c.env, id);
     if (action.action === 'push') return savePush(c.env, id, action);
     const base = {
       workspace,
@@ -260,7 +264,8 @@ export function mobileRoutes() {
       setupAccess: device.setup_access === 1,
       pushReady: !!c.env.MOBILE_EXPO_ACCESS_TOKEN,
       sessionExpires: device.expires,
-      pushEnrolled: !!device.enrolled && !!c.env.MOBILE_EXPO_ACCESS_TOKEN,
+      pushEnrolled: available(c.env, device.push_token),
+      pushPlatforms: deliveryPlatforms(c.env),
       preferences: device.preferences ? JSON.parse(device.preferences) : null,
     };
     if (await pendingWorkspace(c.env, workspace)) {

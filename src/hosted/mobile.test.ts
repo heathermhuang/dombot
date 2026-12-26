@@ -1,3 +1,4 @@
+import { generateKeyPair, exportPKCS8 } from 'jose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync } from 'node:fs';
@@ -453,6 +454,71 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
       .prepare("SELECT count(*) n FROM mobile_deliveries WHERE state='unknown'")
       .first('n'),
   ).toBe(2);
+  const nativeToken = 'apns:' + 'a1'.repeat(32);
+  const { privateKey } = await generateKeyPair('ES256', { extractable: true });
+  const registration = { ...prefs, token: nativeToken };
+  expect((await post('/request', registration, token)).status).toBe(503);
+  const previousSender = env.MOBILE_EXPO_ACCESS_TOKEN;
+  env.MOBILE_EXPO_ACCESS_TOKEN = undefined;
+  env.MOBILE_APNS = JSON.stringify({
+    keyId: 'TEST000002',
+    teamId: 'KAN26DP8R6',
+    privateKey: await exportPKCS8(privateKey),
+  });
+  try {
+    expect((await post('/request', { action: 'testPush' }, token)).status).toBe(
+      409,
+    );
+    expect((await post('/request', registration, token)).status).toBe(200);
+    expect(
+      (
+        await post(
+          '/request',
+          { action: 'testPush', token: nativeToken },
+          token,
+        )
+      ).status,
+    ).toBe(400);
+    const direct = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', direct);
+    const info = await (
+      await post('/request', { action: 'portfolio', zone: 'UTC' }, token)
+    ).json();
+    expect(info).toMatchObject({
+      pushEnrolled: true,
+      pushPlatforms: { ios: true, android: false },
+    });
+    expect(JSON.stringify(info)).not.toContain(nativeToken);
+    expect(
+      await (await post('/request', { action: 'testPush' }, token)).json(),
+    ).toEqual({ accepted: true });
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(direct.mock.calls)).not.toContain(name);
+    await db.prepare('DELETE FROM mobile_deliveries').run();
+    await db.prepare('UPDATE mobile_devices SET next_check=0').run();
+    await drainMobilePush(env);
+    expect(
+      await db
+        .prepare(
+          "SELECT count(*) n FROM mobile_deliveries WHERE state='accepted' AND ticket IS NULL",
+        )
+        .first('n'),
+    ).toBeGreaterThan(0);
+    direct.mockResolvedValueOnce(new Response(null, { status: 410 }));
+    expect((await post('/request', { action: 'testPush' }, token)).status).toBe(
+      409,
+    );
+    expect(
+      await db
+        .prepare(
+          'SELECT count(*) n FROM mobile_devices WHERE push_token IS NOT NULL',
+        )
+        .first('n'),
+    ).toBe(0);
+  } finally {
+    delete env.MOBILE_APNS;
+    env.MOBILE_EXPO_ACCESS_TOKEN = previousSender;
+  }
   expect((await post('/request', { action: 'logout' }, token)).status).toBe(
     200,
   );
