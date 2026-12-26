@@ -1,0 +1,13 @@
+/android/
+/ios/
+/.expo/
+/dist/
+/node_modules/
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+google-services.json
+.env*
+/build/
+*.log
