@@ -130,8 +130,18 @@ async function plan(
       temperature: 0,
     },
   );
-  const parsed = z.object({ response: z.string() }).parse(result);
-  return filters.parse(JSON.parse(parsed.response));
+  // Workers AI may decode a JSON answer before handing it to the binding.
+  // Validate every representation against the same closed filter schema.
+  const output = z
+    .object({
+      response: z.unknown().optional(),
+      choices: z
+        .array(z.object({ message: z.object({ content: z.unknown() }) }))
+        .optional(),
+    })
+    .parse(result);
+  const value = output.response ?? output.choices?.[0]?.message.content;
+  return filters.parse(typeof value === 'string' ? JSON.parse(value) : value);
 }
 const resultSchema = z.object({
   total: z.number().int().nonnegative(),
