@@ -1,0 +1,30 @@
+import groovy.json.JsonSlurper
+
+// Inject Android Gradle Plugin signing settings without command-line passwords.
+def configFile = new File(System.getenv('DOMAINS_SIGNING_FILE') ?:
+    new File(System.getProperty('user.home'), '.domains/signing/credentials.json').path)
+if (!configFile.isFile()) {
+    throw new GradleException('Provide the private Domains upload key configuration through DOMAINS_SIGNING_FILE.')
+}
+def signing = new JsonSlurper().parse(configFile).android.keystore
+def store = new File(configFile.parentFile, signing.keystorePath).canonicalFile
+if (!store.isFile() || !signing.keyAlias || !signing.keyPassword || !signing.keystorePassword) {
+    throw new GradleException('Incomplete Domains upload key configuration.')
+}
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            if (android.defaultConfig.applicationId != 'domains.domains.mobile') {
+                throw new GradleException('Unexpected Android application ID.')
+            }
+            def upload = android.signingConfigs.create('domainsUpload')
+            upload.storeFile = store
+            upload.storePassword = signing.keystorePassword
+            upload.keyAlias = signing.keyAlias
+            upload.keyPassword = signing.keyPassword
+            upload.storeType = 'JKS'
+            android.buildTypes.getByName('release').signingConfig = upload
+        }
+    }
+}
