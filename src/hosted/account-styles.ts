@@ -24,6 +24,11 @@ body:not(.landing-page)>footer{padding-top:24px;padding-bottom:24px}
 .skip-link{position:absolute;left:20px;top:-80px;z-index:10;padding:12px 20px;background:var(--ink);color:#fff;border-radius:6px}
 .skip-link:focus{top:12px}
 @media(max-width:600px){body:not(.landing-page)>header{padding-block:14px;gap:8px}body:not(.landing-page)>header>a:last-child:not(.brand){padding:8px 10px}body:not(.landing-page) main>form,body:not(.landing-page) .account{padding:26px 22px;margin:12px auto 36px;border-radius:12px}body:not(.landing-page)>main{padding-top:12px}body:not(.landing-page) .legal{padding:8px 0}}
+.phone-approval .phone-owner{overflow-wrap:anywhere;font-weight:600;color:var(--green)}
+.phone-approval .phone-cancel,.phone-approval .button{display:flex;justify-content:center;align-items:center;min-height:48px;margin-top:12px;text-decoration:none}
+.phone-approval .phone-cancel{border:1px solid var(--line);border-radius:8px;font-weight:600}
+.phone-approval .button{background:var(--green);color:white}
+@media(max-width:420px){body.gateway-page:has(.phone-approval)>header .brand{font-size:20px}body.gateway-page:has(.phone-approval)>header>a:last-child:not(.brand){padding:7px 9px;font-size:12px}}
 .domain-check{max-width:760px;margin:12px auto 36px}.domain-check h2{margin:12px 0}.domain-check form{margin:12px 0;max-width:none}.domain-check-options{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}.domain-check-options form{display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:16px;padding:18px;margin:0;border:1px solid var(--line);border-radius:8px;background:white}.domain-check-options form p{margin:0}.domain-check button{max-width:100%}
 @media(prefers-reduced-motion:reduce){body:not(.landing-page) input,body:not(.landing-page) button{transition:none}}
 

@@ -20,6 +20,13 @@ import { Accounts } from './accounts';
 import { drainMobilePush, wakeMobileBuyers } from './mobile-push';
 import { queryArgs } from './mobile-ask';
 import gateway from './gateway';
+import { Hono } from 'hono';
+import { buildAuthConfig, type AuthConfig } from '../worker/auth';
+import { createSalesRoutes } from '../worker/sales-routes';
+import { SalesStore } from '../worker/sales-store';
+import { SalesInquiryStore } from '../worker/sales-inquiry-store';
+import { recordVerifiedRecipient } from './verified-recipient';
+import { projectHoldings } from './mobile-portfolio';
 
 const origin = 'https://domains.domains',
   base = origin + '/mobile/v1';
@@ -66,7 +73,7 @@ beforeAll(async () => {
       cf: false,
       modules: true,
       script: 'export default {fetch(){return new Response("ok")}}',
-      d1Databases: { DB: 'mobile-test' },
+      d1Databases: { DB: 'mobile-test', INBOX: 'mobile-test-inbox' },
     }),
   );
   db = (await mf.getD1Database('DB')) as unknown as D1Database;
@@ -82,6 +89,8 @@ beforeAll(async () => {
     '0047_mcp_capacity',
     '0049_mobile',
     '0050_mcp_refresh_tokens',
+    '0051_mobile_inbox',
+    '0006_sales_delivery',
   ]) {
     await db.exec(
       readFileSync('hosted/migrations/' + file + '.sql', 'utf8')
@@ -319,3 +328,175 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
     await db.prepare('SELECT 1 FROM mobile_deliveries').first(),
   ).toBeNull();
 }, 20000);
+
+it('keeps registrar identity separate from the default label and omits unconfigured slots', () => {
+  const source = (name: string, configured: boolean) => ({
+    accountId: name,
+    name,
+    accountLabel: 'Default',
+    displayName: name === 'dynadot' ? 'Dynadot' : 'GoDaddy',
+    configured,
+    enabled: true,
+    sync: { lastSyncedAt: null, lastError: null },
+  });
+  const result = projectHoldings(
+    { portfolio: null, pricing: {}, detail: {} },
+    {},
+    [source('dynadot', true), source('godaddy', false)] as Parameters<
+      typeof projectHoldings
+    >[2],
+    [],
+    [],
+    [],
+  );
+  expect(result.accounts).toMatchObject([
+    { provider: 'Dynadot', label: 'Default', id: 'dynadot' },
+  ]);
+});
+
+it('uses the real tenant inbox for verified conversations, retry-safe replies and blocking', async () => {
+  const tenant = (await mf.getD1Database('INBOX')) as unknown as D1Database;
+  for (const file of [
+    '0002_publication',
+    '0004_sales',
+    '0009_sales_lifecycle',
+    '0005_sales_inquiries',
+    '0013_unlisted_domain_inquiries',
+    '0018_sales_claim_attempts',
+  ]) {
+    await tenant.exec(
+      readFileSync('migrations/' + file + '.sql', 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/\n/g, ' '),
+    );
+  }
+  const root = crypto.getRandomValues(new Uint8Array(32));
+  const bindings = {
+    DB: tenant,
+    DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
+    DOMBOT_AUTH: 'gateway',
+    DOMBOT_GATEWAY_SECRET: secret,
+    DOMBOT_WORKSPACE_ID: id,
+    DOMBOT_SALES_ORIGIN: origin,
+    DOMBOT_SALES_V1: 'true',
+    SALES_MAIL_ENABLED: 'true',
+  } as Env;
+  const inbox = new SalesInquiryStore(await SalesStore.from(bindings), origin);
+  const receipt = await inbox.intakeUnlisted({
+    domain: name,
+    idempotencyKey: crypto.randomUUID(),
+    name: 'Sample Buyer',
+    email: 'private@example.test',
+    message: 'Can we discuss this domain?',
+    turnstileToken: 'fixture',
+    website: '',
+  });
+  const auth = await buildAuthConfig(bindings, root);
+  const routes = new Hono<{ Bindings: Env; Variables: { auth: AuthConfig } }>();
+  routes.use('*', async (c, next) => {
+    c.set('auth', auth);
+    await next();
+  });
+  routes.route(
+    '/sales',
+    createSalesRoutes(async (_c, next) => next()),
+  );
+  const previous = env;
+  env = {
+    ...env,
+    SALES_MAIL_ENABLED: 'true',
+    SALES_MAIL_DELIVERY_VERIFIED: 'true',
+    SALES_EMAIL_FROM: 'sales@mail.domains.domains',
+    SALES_EMAIL: { send: vi.fn() },
+    SALES_MAIL_MONTHLY_LIMIT: '100',
+    SALES_MAIL_DAILY_LIMIT: '20',
+    WORKSPACE_0: { fetch: (req: Request) => routes.fetch(req, bindings) },
+  } as unknown as HostedEnv;
+  try {
+    const connect = async (inbox: string) => {
+      const response = await gateway.fetch(
+        new Request(base + '/authorize', {
+          method: 'POST',
+          headers: { Origin: origin, Cookie: '__Host-dd_session=' + session },
+          body: new URLSearchParams({ user: owner, state, challenge, inbox }),
+        }),
+        env,
+      );
+      const code = (await response.text()).match(
+        /complete\?code=([a-f0-9]{64})/,
+      )![1];
+      return (
+        (await (await post('/exchange', { code, verifier })).json()) as {
+          token: string;
+        }
+      ).token;
+    };
+    const old = await connect('0'),
+      token = await connect('1');
+    const lead = receipt.id;
+    const getThread = () => post('/request', { action: 'thread', lead }, token);
+    expect(
+      (await post('/request', { action: 'thread', lead }, old)).status,
+    ).toBe(403);
+    expect((await getThread()).status).toBe(404);
+    const [verification] = await inbox.lease();
+    await inbox.confirm(verification.mail.url.split('/').at(-1)!);
+    await inbox.message(lead, {
+      direction: 'private-note',
+      body: 'Seller only',
+      revision: (await inbox.lead(lead)).revision,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const revision = (await inbox.lead(lead)).revision;
+    const reply = {
+      action: 'reply',
+      lead,
+      message: {
+        body: 'Happy to discuss.',
+        direction: 'reply',
+        revision,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    };
+    expect((await post('/request', reply, token)).status).toBe(403);
+    await recordVerifiedRecipient(env, id, 'beta@example.test', Date.now());
+    const thread = await (await getThread()).json();
+    expect(thread).toMatchObject({
+      domain: name,
+      original: 'Can we discuss this domain?',
+      messages: [],
+      canReply: true,
+    });
+    expect(JSON.stringify(thread)).not.toContain('private@example.test');
+    expect((await post('/request', reply, old)).status).toBe(403);
+    expect((await post('/request', reply, token)).status).toBe(200);
+    expect((await post('/request', reply, token)).status).toBe(200);
+    const updated = (await (await getThread()).json()) as {
+      revision: string;
+      messages: unknown[];
+    };
+    expect(updated.messages).toMatchObject([
+      { body: 'Happy to discuss.', direction: 'reply', delivery: 'queued' },
+    ]);
+    expect(
+      (await post('/request', { action: 'block', lead, revision }, token))
+        .status,
+    ).toBe(409);
+    expect(
+      (
+        await post(
+          '/request',
+          { action: 'block', lead, revision: updated.revision },
+          token,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await getThread()).status).toBe(404);
+    expect(await inbox.suppressed('private@example.test')).toBe(true);
+    expect(
+      await (await post('/request', { action: 'inquiries' }, token)).json(),
+    ).toMatchObject({ items: [] });
+  } finally {
+    env = previous;
+  }
+}, 30000);

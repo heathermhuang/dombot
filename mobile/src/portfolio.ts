@@ -39,22 +39,27 @@ export type Preferences = {
   quiet: boolean;
   zone: string;
 };
+export type Inquiry = {
+  id: string;
+  domain: string;
+  status: string;
+  updatedAt: number;
+};
 export type Portfolio = {
   workspace: string;
   rows: Holding[];
   accounts: {
     id: string;
+    registrar: string;
+    provider?: string;
     label: string;
     failed: boolean;
     checked: number | null;
   }[];
   reminders: Reminder[];
-  inquiries: {
-    id: string;
-    domain: string;
-    status: string;
-    updatedAt: number;
-  }[];
+  inquiries: Inquiry[];
+  inboxAccess?: boolean;
+  inboxCursor?: string | null;
   incomplete?: boolean;
   reviewIncomplete?: boolean;
   inboxIncomplete?: boolean;
@@ -202,26 +207,25 @@ export function sample(): Portfolio {
     workspace: 'sample',
     rows,
     preferences: null,
-    accounts: rows
-      .slice(0, 3)
-      .map((r) => ({
-        id: r.accountId,
-        label: r.label,
-        failed: false,
-        checked: r.checked,
-      })),
-    reminders: rows
-      .slice(0, 5)
-      .map((r) => ({
-        key: r.key,
-        cycle: r.name + '|' + r.expires,
-        domain: r.name,
-        date: r.expires,
-        autoRenew: r.auto,
-        stage: 'review',
-        stale: false,
-        decision: null,
-      })),
+    accounts: rows.slice(0, 3).map((r) => ({
+      id: r.accountId,
+      registrar: r.registrar,
+      provider: r.label,
+      label: 'Default',
+      failed: false,
+      checked: r.checked,
+    })),
+    reminders: rows.slice(0, 5).map((r) => ({
+      key: r.key,
+      cycle: r.name + '|' + r.expires,
+      domain: r.name,
+      date: r.expires,
+      autoRenew: r.auto,
+      stage: 'review',
+      stale: false,
+      decision: null,
+    })),
+    inboxAccess: true,
     inquiries: [
       {
         id: 'demo',

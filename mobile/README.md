@@ -12,7 +12,7 @@ Run the following commands from `mobile/` on the release Mac after `npm ci`. The
 
 ## Hosted beta
 
-Apply control migration `0049_mobile.sql` before enabling `MOBILE_ENABLED=true` on the existing Domains.Domains gateway. The phone exchanges a single-use approval with S256 PKCE and stores the resulting device credential in SecureStore. The device expires with its authorizing session, currently at most seven days. Logging out of that web session removes its phone registrations. Existing account setup, account deletion, registrar management and inquiry replies open the authenticated website.
+Apply the control migrations through `0051_mobile_inbox.sql` before enabling `MOBILE_ENABLED=true` on the existing Domains.Domains gateway. The phone exchanges a single-use approval with S256 PKCE and stores the resulting device credential in SecureStore. The device expires with its authorizing session, currently at most seven days. Logging out of that web session removes its phone registrations. The phone shows verified inquiries, replies and spam controls in Inbox. Devices approved before build 2 need a one-time reconnection to use conversations. Account setup, deletion and registrar management open the authenticated website.
 
 Ask uses a separate OAuth grant for `portfolio:read`. Enable MCP in the portfolio first. Suggested questions run with deterministic filters. To support additional phrasing, enable `MOBILE_ASK_AI=true` with the gateway's Workers AI binding. Only the question is passed to the model. The gateway validates the proposed filters, calls the authorized MCP server and returns up to 25 matching holdings with the total and source filters.
 

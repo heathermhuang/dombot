@@ -11,6 +11,8 @@ import { notificationPreferencesSchema } from '../shared/notification-policy';
 import { MobileReadError, portfolioReader } from './mobile-portfolio';
 import { askPortfolio } from './mobile-ask';
 import { savePush, pushSchema } from './mobile-push';
+import { drainSalesWorkspace } from './sales-notifications';
+import { messageSchema } from '../shared/hosted-sales';
 import { pendingWorkspace } from './on-demand';
 
 const codePattern = /^[a-f0-9]{64}$/;
@@ -21,6 +23,8 @@ export const mobileNext = (path: unknown): path is string =>
   /^\/mobile\/v1\/authorize\?challenge=[A-Za-z0-9_-]{43}&state=[a-f0-9]{64}$/.test(
     path,
   );
+const lead = z.string().uuid();
+const cursor = z.string().min(1).max(2048).optional();
 const body = z.discriminatedUnion('action', [
   z.object({ action: z.literal('portfolio'), zone }).strict(),
   z
@@ -38,6 +42,18 @@ const body = z.discriminatedUnion('action', [
       registrar: z.string().min(1).max(64),
       accountId: z.string().min(1).max(160),
     })
+    .strict(),
+  z.object({ action: z.literal('inquiries'), cursor }).strict(),
+  z.object({ action: z.literal('thread'), lead, cursor }).strict(),
+  z
+    .object({
+      action: z.literal('reply'),
+      lead,
+      message: messageSchema.extend({ direction: z.literal('reply') }),
+    })
+    .strict(),
+  z
+    .object({ action: z.literal('block'), lead, revision: z.string().uuid() })
     .strict(),
   z.object({ action: z.literal('logout') }).strict(),
   z
@@ -57,7 +73,7 @@ const invalid = () =>
 const callback = 'domains.domains.mobile://complete';
 export function mobileRoutes() {
   const app = new Hono<{ Bindings: HostedEnv }>();
-  app.use('*', bodyLimit({ maxSize: 8192 }));
+  app.use('*', bodyLimit({ maxSize: 32768 }));
   app.use('*', async (c, next) => {
     if (
       c.env.MOBILE_ENABLED !== 'true' ||
@@ -86,7 +102,7 @@ export function mobileRoutes() {
     return c.html(
       page(
         'Connect Domains',
-        `<form method="post" action="/mobile/v1/authorize"><h1>Connect this phone?</h1><p>Domains can show your portfolio, refresh registrar data and manage reminders for ${escapeHtml(user.email)}. Ask requires separate read-only approval.</p><input type="hidden" name="challenge" value="${challenge}"><input type="hidden" name="state" value="${state}"><input type="hidden" name="user" value="${escapeHtml(user.id)}"><button>Connect Domains</button><a href="/app">Cancel</a></form>`,
+        `<form class="phone-approval" method="post" action="/mobile/v1/authorize"><h1>Connect this phone?</h1><p class="phone-owner">${escapeHtml(user.email)}</p><p>Use Domains to check your portfolio, refresh registrar data and manage reminders.</p><p>Read verified buyer inquiries, send replies and block spam. Ask needs separate read-only approval.</p><input type="hidden" name="inbox" value="1"><input type="hidden" name="challenge" value="${challenge}"><input type="hidden" name="state" value="${state}"><input type="hidden" name="user" value="${escapeHtml(user.id)}"><button type="submit">Connect Domains</button><a class="phone-cancel" href="${callback}?cancel=1&amp;state=${state}">Cancel</a></form>`,
       ),
     );
   });
@@ -110,7 +126,7 @@ export function mobileRoutes() {
       return c.text('Please try later.', 429);
     const code = opaqueToken();
     await c.env.CONTROL_DB.prepare(
-      'INSERT INTO mobile_devices(id,session_hash,challenge,code_hash,expires) VALUES(?,?,?,?,?)',
+      'INSERT INTO mobile_devices(id,session_hash,challenge,code_hash,expires,inbox_access) VALUES(?,?,?,?,?,?)',
     )
       .bind(
         crypto.randomUUID(),
@@ -118,12 +134,13 @@ export function mobileRoutes() {
         challenge,
         await tokenHash(code),
         Date.now() + 120000,
+        form.inbox === '1' ? 1 : 0,
       )
       .run();
     return c.html(
       page(
         'Open Domains',
-        `<section class="account"><h1>Phone approved</h1><a href="${callback}?code=${code}&amp;state=${state}">Return to Domains</a></section>`,
+        `<section class="account phone-approval"><h1>Phone connected</h1><a class="button" href="${callback}?code=${code}&amp;state=${state}">Return to Domains</a></section>`,
       ),
     );
   });
@@ -164,12 +181,13 @@ export function mobileRoutes() {
     )?.[1];
     if (!token) return invalid();
     const device = await c.env.CONTROL_DB.prepare(
-      `SELECT u.id,u.workspace_id,d.id device,d.preferences FROM mobile_devices d JOIN sessions s ON d.session_hash=s.token_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
+      `SELECT u.id,u.workspace_id,u.email,d.id device,d.preferences,d.inbox_access FROM mobile_devices d JOIN sessions s ON d.session_hash=s.token_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
       WHERE d.token_hash=? AND d.expires>? AND s.expires_at>? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests WHERE workspace_id=w.id)`,
     )
       .bind(await tokenHash(token), Date.now(), Date.now())
       .first<
-        Pick<SessionUser, 'id' | 'workspace_id'> & {
+        Pick<SessionUser, 'id' | 'workspace_id' | 'email'> & {
+          inbox_access: number;
           device: string;
           preferences: string | null;
         }
@@ -187,9 +205,17 @@ export function mobileRoutes() {
       return c.json({ ok: true });
     }
     const accounts = new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER);
-    const limit = { ask: 20, sync: 4, portfolio: 90, decision: 60, push: 15 }[
-      action.action
-    ];
+    const limit = {
+      inquiries: 60,
+      thread: 90,
+      reply: 30,
+      block: 12,
+      ask: 20,
+      sync: 4,
+      portfolio: 90,
+      decision: 60,
+      push: 15,
+    }[action.action];
     if (
       !(await accounts.rateLimit(
         'mobile:' + action.action + ':' + workspace,
@@ -210,6 +236,7 @@ export function mobileRoutes() {
     if (action.action === 'push') return savePush(c.env, id, action);
     const base = {
       workspace,
+      inboxAccess: device.inbox_access === 1,
       preferences: device.preferences ? JSON.parse(device.preferences) : null,
     };
     if (await pendingWorkspace(c.env, workspace)) {
@@ -227,6 +254,40 @@ export function mobileRoutes() {
     try {
       const reader = await portfolioReader(c.env, device);
       if (!reader) throw new MobileReadError(503);
+      if (action.action === 'inquiries')
+        return c.json(await reader.inquiries(action.cursor));
+      if (
+        action.action === 'thread' ||
+        action.action === 'reply' ||
+        action.action === 'block'
+      ) {
+        if (!device.inbox_access)
+          return c.json(
+            { error: 'Reconnect this phone to use buyer messages.' },
+            403,
+          );
+        if (action.action === 'thread')
+          return c.json(
+            await reader.conversation(action.lead, device.email, action.cursor),
+          );
+        if (action.action === 'block')
+          return c.json(await reader.block(action.lead, action.revision));
+        const saved = await reader.reply(
+          action.lead,
+          device.email,
+          action.message,
+        );
+        try {
+          c.executionCtx.waitUntil(
+            drainSalesWorkspace(c.env, workspace).catch(() =>
+              console.warn('Mobile reply dispatch deferred'),
+            ),
+          );
+        } catch {
+          // A scheduled pass also picks up committed messages.
+        }
+        return c.json(saved);
+      }
       if (action.action === 'decision') {
         return c.json(
           await reader.decide({
@@ -256,8 +317,23 @@ export function mobileRoutes() {
         inquiries: inquiries?.items ?? [],
         reviewIncomplete: !reminders || reminders.more,
         inboxIncomplete: !inquiries || inquiries.more,
+        inboxCursor: inquiries?.cursor ?? null,
       });
     } catch (error) {
+      if (
+        error instanceof MobileReadError &&
+        ['inquiries', 'thread', 'reply', 'block'].includes(action.action) &&
+        (error.status === 403 || error.status === 404)
+      )
+        return c.json(
+          {
+            error:
+              error.status === 404
+                ? 'This inquiry is no longer available.'
+                : 'Replies are unavailable for this conversation.',
+          },
+          error.status,
+        );
       if (error instanceof MobileReadError && error.status === 409)
         return c.json(
           { error: 'The record changed. Refresh and review it again.' },
