@@ -4,7 +4,7 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Keyboard,
-  Modal,
+  Alert,
   Linking,
   Platform,
   Pressable,
@@ -69,13 +69,16 @@ import {
   origin,
   request,
   saveAlerts,
+  remoteAvailable,
   signIn,
   zone,
 } from '../src/client';
 import { InboxList, Conversation, type Draft } from '../src/Inbox';
 import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
 import { Brand } from '../src/Brand';
-import * as Browser from 'expo-web-browser';
+import { scheduleLocal } from '../src/local-alerts';
+import { Setup } from '../src/Setup';
+import type { SetupPage } from '../src/setup-input';
 import { Ask } from '../src/Ask';
 
 Notifications.setNotificationHandler({
@@ -131,13 +134,14 @@ export default function Domains() {
   const [locked, setLocked] = useState(false);
   const [biometric, setBiometric] = useState(false);
   const [covered, setCovered] = useState(false);
+  const [localCount, setLocalCount] = useState<number | null>(null);
   const [prefs, setPrefs] = useState(defaultPrefs);
   const current = useRef('');
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const working = useRef(false);
   const activeAccount = token === 'sample' ? '' : token;
   const [typing, setTyping] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<SetupPage | 'menu' | false>(false);
   useEffect(() => {
     const show = Keyboard.addListener(
       Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
@@ -152,19 +156,34 @@ export default function Domains() {
       hide.remove();
     };
   }, []);
-  async function setup(path: string) {
-    setAdding(false);
-    if (!activeAccount) return;
-    try {
-      await Browser.openBrowserAsync(origin + '/account/setup/' + path, {
-        dismissButtonStyle: 'done',
-      });
-      // Android custom tabs refresh via AppState. iOS resolves on dismissal.
-      if (Platform.OS === 'ios' && current.current === activeAccount)
-        await refresh();
-    } catch {
-      setError('Could not open setup. Try again.');
+  function setup(path: SetupPage | 'menu') {
+    Keyboard.dismiss();
+    if (token === 'sample' || profile?.setupAccess) {
+      setAdding(path);
+      return;
     }
+    Alert.alert(
+      'Approve portfolio setup',
+      'This phone was connected before native setup was available. Sign in once to allow adding domains and registrar accounts.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Sign in',
+          onPress: () =>
+            void action(async () => {
+              const previous = token;
+              const next = await signIn();
+              reset();
+              setBiometric(biometric);
+              await enter(next);
+              if (current.current === next) setAdding(path);
+              await request(previous, { action: 'logout' }).catch(
+                () => undefined,
+              );
+            }),
+        },
+      ],
+    );
   }
   function navigate(destination: Tab) {
     Keyboard.dismiss();
@@ -188,6 +207,8 @@ export default function Domains() {
     setConnected(false);
     setQuery('');
     setFilter('All');
+    setLocalCount(null);
+    void scheduleLocal().catch(() => undefined);
     setPrefs(defaultPrefs());
     navigate('Home');
   }
@@ -219,6 +240,8 @@ export default function Domains() {
     if (current.current !== session) return;
     setProfile(result);
     setPrefs(result.preferences ?? defaultPrefs());
+    const count = await scheduleLocal(result).catch(() => null);
+    if (current.current === session) setLocalCount(count);
     return result;
   }
   function refresh() {
@@ -288,6 +311,7 @@ export default function Domains() {
     });
     return () => subscription.remove();
   }, [biometric, activeAccount]);
+  const remote = remoteAvailable(profile?.pushReady);
   const row = profile?.rows.find((r) => r.key === selected);
   const reminder = profile?.reminders.find((r) => r.domain === row?.name);
   const pending = profile ? attention(profile) : [];
@@ -562,8 +586,27 @@ export default function Domains() {
           {activeAccount ? (
             <>
               <Label weight={600} size={18}>
-                Push notifications
+                Notifications
               </Label>
+              {!remote && (
+                <Label color={c.muted} size={15}>
+                  Renewal reminders run on this phone at 9 am. Open Domains to
+                  refresh dates. Buyer alerts need remote push, which is still
+                  being set up.
+                </Label>
+              )}
+              {profile.preferences?.renewals && !profile.pushEnrolled && (
+                <Label
+                  color={localCount === null ? c.warn : c.accent}
+                  size={14}
+                >
+                  {localCount === null
+                    ? 'Could not schedule reminders. Check system notification permissions.'
+                    : localCount
+                      ? localCount + ' reminder days scheduled on this phone.'
+                      : 'No reminder dates before your sign-in expires.'}
+                </Label>
+              )}
               <Panel>
                 {(['renewals', 'buyers', 'quiet'] as const).map((k) => (
                   <View key={k} style={[styles.row, { padding: 16 }]}>
@@ -578,7 +621,8 @@ export default function Domains() {
                     </Label>
                     <Switch
                       accessibilityLabel={k}
-                      value={prefs[k]}
+                      disabled={k === 'buyers' && !remote}
+                      value={k === 'buyers' && !remote ? false : prefs[k]}
                       onValueChange={(v) => setPrefs({ ...prefs, [k]: v })}
                     />
                   </View>
@@ -593,8 +637,21 @@ export default function Domains() {
                 busy={busy}
                 onPress={() =>
                   action(async () => {
-                    await saveAlerts(token, { ...prefs, zone: zone() });
-                    setNotice('Alert settings saved.');
+                    await saveAlerts(
+                      token,
+                      {
+                        ...prefs,
+                        buyers: remote && prefs.buyers,
+                        zone: zone(),
+                      },
+                      remote,
+                    );
+                    await load(token);
+                    setNotice(
+                      remote
+                        ? 'Alert settings saved.'
+                        : 'On-device preferences saved.',
+                    );
                   })
                 }
               />
@@ -621,7 +678,7 @@ export default function Domains() {
               <Panel>
                 <Line title="Add a domain" action={() => setup('add-domain')} />
                 <Line
-                  title="Manage registrar accounts"
+                  title="Connect a registrar"
                   action={() => setup('registrar')}
                 />
                 <Line
@@ -1049,7 +1106,7 @@ export default function Domains() {
                       }}
                       onPress={() => {
                         Keyboard.dismiss();
-                        setAdding(true);
+                        setup('menu');
                       }}
                     >
                       <Plus size={24} color={c.accent} />
@@ -1077,81 +1134,33 @@ export default function Domains() {
                   )}
                 </Pressable>
               </View>
-              <Modal
-                transparent
-                visible={adding && !covered}
-                animationType="fade"
-                onRequestClose={() => setAdding(false)}
-              >
-                <View
-                  style={{
-                    flex: 1,
-                    justifyContent: 'flex-end',
-                    backgroundColor: '#0007',
+              {adding && (
+                <Setup
+                  token={token}
+                  start={adding}
+                  covered={covered}
+                  close={() => setAdding(false)}
+                  expired={() =>
+                    void action(async () => {
+                      if (current.current !== token) return;
+                      await clearSession();
+                      reset();
+                      setError('Sign in again to add domains.');
+                    })
+                  }
+                  done={(result) => {
+                    if (current.current !== token) return;
+                    navigate('Home');
+                    setAccountId('');
+                    setQuery('');
+                    setFilter('All');
+                    void action(async () => {
+                      await load(token);
+                      if (current.current === token) setNotice(result);
+                    });
                   }}
-                >
-                  <Pressable
-                    accessibilityLabel="Dismiss setup"
-                    onPress={() => setAdding(false)}
-                    style={{ flex: 1 }}
-                  />
-                  <SafeAreaView
-                    edges={['bottom']}
-                    style={{
-                      backgroundColor: c.bg,
-                      borderTopLeftRadius: 26,
-                      borderTopRightRadius: 26,
-                    }}
-                  >
-                    <ScrollView contentContainerStyle={styles.content}>
-                      <Label weight={700} size={24}>
-                        Add to portfolio
-                      </Label>
-                      <Label color={c.muted} size={15}>
-                        {activeAccount
-                          ? 'Finish setup on domains.domains, then close the browser to refresh your portfolio.'
-                          : 'Sign in to add real domains and accounts.'}
-                      </Label>
-                      <Panel>
-                        <Line
-                          title="Add a domain"
-                          detail="Track a domain you already own"
-                          action={
-                            activeAccount
-                              ? () => setup('add-domain')
-                              : undefined
-                          }
-                        />
-                        <Line
-                          title="Connect a registrar"
-                          detail="Sync domains and renewal dates"
-                          action={
-                            activeAccount ? () => setup('registrar') : undefined
-                          }
-                        />
-                        <Line
-                          title="Import a list"
-                          detail="Add multiple domains from a CSV"
-                          action={
-                            activeAccount ? () => setup('import') : undefined
-                          }
-                        />
-                      </Panel>
-                      {!activeAccount && (
-                        <Button
-                          title="Exit preview to sign in"
-                          onPress={reset}
-                        />
-                      )}
-                      <Button
-                        subtle
-                        title="Cancel"
-                        onPress={() => setAdding(false)}
-                      />
-                    </ScrollView>
-                  </SafeAreaView>
-                </View>
-              </Modal>
+                />
+              )}
               <View
                 style={{
                   flex: 1,

@@ -1,0 +1,196 @@
+import { z } from 'zod';
+import { registrars, type RegistrarName } from '@aoxborrow/registrar-client';
+import { REGISTRAR_HELP } from '../shared/registrar-help';
+import { readDomain } from '../shared/import-values';
+import { validFirstImport } from './first-import';
+import { validFirstConnection } from './on-demand-views';
+import { activateWorkspace, pendingWorkspace } from './on-demand';
+import { Accounts, type SessionUser } from './accounts';
+import { portfolioReader } from './mobile-portfolio';
+
+const row = z
+  .object({
+    domain: z.string().trim().min(1).max(253),
+    expirationDate: z.string().max(10).optional(),
+    registrarLabel: z.string().trim().max(100).optional(),
+    autoRenew: z.boolean().optional(),
+    amount: z.string().max(19).optional(),
+    currency: z.string().length(3).optional(),
+  })
+  .strict();
+export const setupActions = [
+  z.object({ action: z.literal('setupCatalog') }).strict(),
+  z
+    .object({
+      action: z.literal('addDomains'),
+      rows: z.array(row).min(1).max(100),
+      importId: z.string().uuid(),
+      preview: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('connectRegistrar'),
+      registrar: z.string().max(48),
+      label: z.string().trim().max(100),
+      credentials: z.record(
+        z.string().min(1).max(80),
+        z.string().trim().max(4096),
+      ),
+    })
+    .strict(),
+] as const;
+type Setup = z.infer<(typeof setupActions)[number]>;
+
+function catalog(env: HostedEnv) {
+  return Object.entries(registrars)
+    .map(([id, Provider]) => {
+      const help = REGISTRAR_HELP[id as RegistrarName];
+      return {
+        id,
+        name: Provider.displayName,
+        summary: help.summary,
+        notice: help.hostedNotice,
+        fields: Provider.configFields.map((f) => ({
+          name: f.name,
+          label: f.label,
+          required: !!f.required,
+          secret: f.type === 'password',
+          hint: help.fields[f.name],
+          initial:
+            id === 'namecheap' && f.name === 'clientIp'
+              ? env.DOMBOT_MANAGED_PROXY_IP
+              : undefined,
+        })),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+const fail = (error: string, status = 400) =>
+  Response.json({ error }, { status });
+const limited = () =>
+  fail('Setup request limit reached. Try again later.', 429);
+
+function normalize(input: Extract<Setup, { action: 'addDomains' }>) {
+  const seen = new Set<string>();
+  const rows = input.rows.map((r, i) => {
+    const domain = readDomain(r.domain);
+    if (
+      !domain ||
+      seen.has(domain) ||
+      Boolean(r.amount) !== Boolean(r.currency)
+    )
+      throw Error();
+    seen.add(domain);
+    const { registrarLabel, expirationDate, autoRenew } = r;
+    return {
+      domain,
+      line: i + 1,
+      ...(registrarLabel || expirationDate || autoRenew !== undefined
+        ? { registration: { registrarLabel, expirationDate, autoRenew } }
+        : {}),
+      ...(r.amount
+        ? { renewal: { amount: r.amount, currency: r.currency } }
+        : {}),
+    };
+  });
+  if (!validFirstImport({ args: [rows, { importId: input.importId }] }))
+    throw Error();
+  return rows;
+}
+export async function setupPortfolio(
+  env: HostedEnv,
+  user: SessionUser,
+  input: Setup,
+) {
+  if (input.action === 'setupCatalog')
+    return Response.json({ providers: catalog(env) });
+  const accounts = new Accounts(env.CONTROL_DB, env.AUTH_PEPPER);
+  const id = user.workspace_id;
+  let rows: ReturnType<typeof normalize> | undefined;
+  if (input.action === 'addDomains') {
+    try {
+      rows = normalize(input);
+    } catch {
+      return fail(
+        'Check for duplicate or invalid domains, expiry dates and renewal amounts.',
+      );
+    }
+  } else {
+    const provider = catalog(env).find((p) => p.id === input.registrar);
+    if (
+      !provider ||
+      Object.keys(input.credentials).some(
+        (k) => !provider.fields.some((f) => f.name === k),
+      ) ||
+      !validFirstConnection({
+        args: [input.registrar, input.credentials, input.label],
+      })
+    )
+      return fail('Check the required fields for this registrar.');
+  }
+  try {
+    if (await pendingWorkspace(env, id)) {
+      if (input.action === 'addDomains' && input.preview)
+        return Response.json({
+          counts: {
+            new: input.rows.length,
+            unchanged: 0,
+            update: 0,
+            history: 0,
+          },
+        });
+      if (!(await accounts.rateLimit('provision:' + id, 6))) return limited();
+      await activateWorkspace(
+        env,
+        user,
+        input.action === 'addDomains' ? 'import' : 'registrar',
+        crypto.randomUUID(),
+      );
+    }
+    const reader = await portfolioReader(env, user);
+    if (!reader)
+      return fail(
+        'Your portfolio is still being prepared. Refresh in a moment.',
+        503,
+      );
+    if (input.action === 'addDomains' && rows) {
+      const plan = await reader.previewImport(rows);
+      // Mobile setup only adds holdings. Never apply changes to existing records.
+      if (plan.counts.history || plan.counts.update)
+        return fail(
+          'This list would change existing or archived domains. Remove those names before adding new ones.',
+          409,
+        );
+      if (input.preview || plan.counts.new === 0)
+        return Response.json({ counts: plan.counts });
+      const result = await reader.addDomains(rows, input.importId);
+      return Response.json({ counts: result.counts });
+    }
+    if (input.action === 'connectRegistrar') {
+      if (!(await accounts.rateLimit('provider:' + id, 20))) return limited();
+      const result = await reader.connectRegistrar(
+        input.registrar,
+        input.credentials,
+        input.label,
+      );
+      if (result.success === true) return Response.json({ ok: true });
+      if (result.status === 401 || result.status === 403)
+        return fail(
+          'The registrar declined access. Check the key, permissions and allowed IP addresses.',
+          422,
+        );
+      return fail(
+        'Could not verify this account. Check the credentials and refresh before trying again.',
+        422,
+      );
+    }
+  } catch {
+    // Never forward provider exceptions, credential values or raw tenant responses.
+    return fail(
+      'Could not confirm setup. Refresh your portfolio before retrying.',
+      503,
+    );
+  }
+  return fail('Check your setup details.');
+}

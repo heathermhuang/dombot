@@ -59,6 +59,10 @@ export type Portfolio = {
   reminders: Reminder[];
   inquiries: Inquiry[];
   inboxAccess?: boolean;
+  setupAccess?: boolean;
+  pushReady?: boolean;
+  pushEnrolled?: boolean;
+  sessionExpires?: number;
   inboxCursor?: string | null;
   incomplete?: boolean;
   reviewIncomplete?: boolean;

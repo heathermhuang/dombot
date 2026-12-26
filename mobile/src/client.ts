@@ -1,3 +1,4 @@
+import { scheduleLocal } from './local-alerts';
 import * as Store from 'expo-secure-store';
 import * as Browser from 'expo-web-browser';
 import * as Crypto from 'expo-crypto';
@@ -25,7 +26,12 @@ export class ApiError extends Error {
 }
 async function post<T>(url: string, body: unknown, token?: string): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  const setup =
+    typeof body === 'object' &&
+    body !== null &&
+    'action' in body &&
+    ['addDomains', 'connectRegistrar'].includes(String(body.action));
+  const timer = setTimeout(() => controller.abort(), setup ? 120000 : 30000);
   try {
     const result = await fetch(url, {
       method: 'POST',
@@ -164,6 +170,7 @@ export async function ask(
 }
 export async function clearSession() {
   await Promise.all([
+    scheduleLocal().catch(() => undefined),
     Store.deleteItemAsync('domains-session', options),
     forgetGrant(),
     Store.deleteItemAsync('domains-lock', options),
@@ -185,13 +192,25 @@ export async function logout(token: string) {
     await clearSession();
   }
 }
-export async function saveAlerts(session: string, preferences: Preferences) {
+export function remoteAvailable(ready?: boolean) {
+  return (
+    !!ready &&
+    (Platform.OS === 'ios' ||
+      (Platform.OS === 'android' &&
+        Constants.expoConfig?.extra?.androidPushConfigured === true))
+  );
+}
+export async function saveAlerts(
+  session: string,
+  preferences: Preferences,
+  remote: boolean,
+) {
   let token = null;
   if (preferences.buyers || preferences.renewals) {
     const projectId =
       Constants.easConfig?.projectId ??
       Constants.expoConfig?.extra?.eas?.projectId;
-    if (!projectId)
+    if (remote && !projectId)
       throw Error('Remote alerts require a signed push-enabled build.');
     if (Platform.OS === 'android')
       await Notifications.setNotificationChannelAsync('domains', {
@@ -201,7 +220,13 @@ export async function saveAlerts(session: string, preferences: Preferences) {
     const permission = await Notifications.requestPermissionsAsync();
     if (!permission.granted)
       throw Error('Allow notifications in system settings to enable alerts.');
-    token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+    if (remote)
+      token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
   }
-  await request(session, { action: 'push', preferences, token });
+  await request(session, {
+    action: 'push',
+    preferences,
+    token,
+    ...(!remote ? { localOnly: true } : {}),
+  });
 }

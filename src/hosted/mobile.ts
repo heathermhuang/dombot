@@ -13,6 +13,7 @@ import { askPortfolio, chatOptions } from './mobile-ask';
 import { savePush, pushSchema } from './mobile-push';
 import { drainSalesWorkspace } from './sales-notifications';
 import { messageSchema } from '../shared/hosted-sales';
+import { setupActions, setupPortfolio } from './mobile-setup';
 import { pendingWorkspace } from './on-demand';
 
 const codePattern = /^[a-f0-9]{64}$/;
@@ -64,6 +65,7 @@ const body = z.discriminatedUnion('action', [
       grant: z.string().regex(codePattern),
     })
     .strict(),
+  ...setupActions,
   pushSchema,
 ]);
 const invalid = () =>
@@ -103,7 +105,7 @@ export function mobileRoutes() {
     return c.html(
       page(
         'Connect Domains',
-        `<form class="phone-approval" method="post" action="/mobile/v1/authorize"><h1>Connect this phone?</h1><p class="phone-owner">${escapeHtml(user.email)}</p><p>Use Domains to check your portfolio, refresh registrar data and manage reminders.</p><p>Read verified buyer inquiries, send replies and block spam. Ask needs separate read-only approval.</p><input type="hidden" name="inbox" value="1"><input type="hidden" name="challenge" value="${challenge}"><input type="hidden" name="state" value="${state}"><input type="hidden" name="user" value="${escapeHtml(user.id)}"><button type="submit">Connect Domains</button><a class="phone-cancel" href="${callback}?cancel=1&amp;state=${state}">Cancel</a></form>`,
+        `<form class="phone-approval" method="post" action="/mobile/v1/authorize"><h1>Connect this phone?</h1><p class="phone-owner">${escapeHtml(user.email)}</p><p>Use Domains to check your portfolio, add domains, connect registrars, refresh data and manage reminders.</p><p>Read verified buyer inquiries, send replies and block spam. Ask needs separate read-only approval.</p><input type="hidden" name="setup" value="1"><input type="hidden" name="inbox" value="1"><input type="hidden" name="challenge" value="${challenge}"><input type="hidden" name="state" value="${state}"><input type="hidden" name="user" value="${escapeHtml(user.id)}"><button type="submit">Connect Domains</button><a class="phone-cancel" href="${callback}?cancel=1&amp;state=${state}">Cancel</a></form>`,
       ),
     );
   });
@@ -127,7 +129,7 @@ export function mobileRoutes() {
       return c.text('Please try later.', 429);
     const code = opaqueToken();
     await c.env.CONTROL_DB.prepare(
-      'INSERT INTO mobile_devices(id,session_hash,challenge,code_hash,expires,inbox_access) VALUES(?,?,?,?,?,?)',
+      'INSERT INTO mobile_devices(id,session_hash,challenge,code_hash,expires,inbox_access,setup_access) VALUES(?,?,?,?,?,?,?)',
     )
       .bind(
         crypto.randomUUID(),
@@ -136,6 +138,7 @@ export function mobileRoutes() {
         await tokenHash(code),
         Date.now() + 120000,
         form.inbox === '1' ? 1 : 0,
+        form.setup === '1' ? 1 : 0,
       )
       .run();
     // Complete the system auth session with the fixed, registered callback.
@@ -179,12 +182,16 @@ export function mobileRoutes() {
     )?.[1];
     if (!token) return invalid();
     const device = await c.env.CONTROL_DB.prepare(
-      `SELECT u.id,u.workspace_id,u.email,d.id device,d.preferences,d.inbox_access FROM mobile_devices d JOIN sessions s ON d.session_hash=s.token_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
+      `SELECT u.id,u.workspace_id,u.email,d.id device,d.preferences,d.inbox_access,d.setup_access,w.label,d.expires, (d.push_token IS NOT NULL) enrolled FROM mobile_devices d JOIN sessions s ON d.session_hash=s.token_hash JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
       WHERE d.token_hash=? AND d.expires>? AND s.expires_at>? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests WHERE workspace_id=w.id)`,
     )
       .bind(await tokenHash(token), Date.now(), Date.now())
       .first<
         Pick<SessionUser, 'id' | 'workspace_id' | 'email'> & {
+          setup_access: number;
+          expires: number;
+          enrolled: number;
+          label: string;
           inbox_access: number;
           device: string;
           preferences: string | null;
@@ -213,6 +220,9 @@ export function mobileRoutes() {
       portfolio: 90,
       decision: 60,
       push: 15,
+      setupCatalog: 30,
+      addDomains: 20,
+      connectRegistrar: 6,
     }[action.action];
     if (
       !(await accounts.rateLimit(
@@ -224,6 +234,18 @@ export function mobileRoutes() {
         { error: 'Too many requests. Please try again later.' },
         429,
       );
+    if (
+      action.action === 'setupCatalog' ||
+      action.action === 'addDomains' ||
+      action.action === 'connectRegistrar'
+    ) {
+      if (device.setup_access !== 1)
+        return c.json(
+          { error: 'Approve setup access for this phone first.' },
+          403,
+        );
+      return setupPortfolio(c.env, device, action);
+    }
     if (action.action === 'ask')
       return askPortfolio(
         c.env,
@@ -235,6 +257,10 @@ export function mobileRoutes() {
     const base = {
       workspace,
       inboxAccess: device.inbox_access === 1,
+      setupAccess: device.setup_access === 1,
+      pushReady: !!c.env.MOBILE_EXPO_ACCESS_TOKEN,
+      sessionExpires: device.expires,
+      pushEnrolled: !!device.enrolled && !!c.env.MOBILE_EXPO_ACCESS_TOKEN,
       preferences: device.preferences ? JSON.parse(device.preferences) : null,
     };
     if (await pendingWorkspace(c.env, workspace)) {

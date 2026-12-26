@@ -7,6 +7,10 @@ module.exports = ({ config }) => {
   const projectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
   if (projectId) config.extra = { ...config.extra, eas: { projectId } };
   const googleServicesFile = process.env.GOOGLE_SERVICES_JSON;
+  config.extra = {
+    ...config.extra,
+    androidPushConfigured: !!googleServicesFile,
+  };
   if (googleServicesFile)
     config.android.googleServicesFile = googleServicesFile;
   if (process.env.DOMAINS_IOS_ARCHIVE !== '1') return config;
