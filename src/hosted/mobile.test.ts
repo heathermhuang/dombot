@@ -556,7 +556,7 @@ it('requires approval for setup, previews and applies imports, and never returns
   expect((await call({ ...lookup, domain: 'not a name' })).status).toBe(400);
   const registry = vi.fn(async (url: string) =>
     Response.json(
-      url.includes('data.iana.org')
+      url === 'https://data.iana.org/rdap/dns.json'
         ? { services: [[['net'], ['https://rdap.registry.example/']]] }
         : {
             ldhName: lookup.domain,
