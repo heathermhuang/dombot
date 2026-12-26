@@ -82,6 +82,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-ff21f8ed25518f916c36a84bca78bfb9573b2eb1-122",
+      "date": "2026-12-26",
+      "layer": "saas",
+      "title": "Hosted service update observed: Add native domain, CSV and registrar setup with scoped consent and on-device renewal alerts",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/ff21f8ed25518f916c36a84bca78bfb9573b2eb1"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-379",
       "date": "2026-12-26",
       "layer": "saas",
