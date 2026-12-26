@@ -1,7 +1,7 @@
 {
   "name": "domains-mobile",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
