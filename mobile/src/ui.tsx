@@ -131,6 +131,7 @@ export function Line({
   icon,
   action,
   tone,
+  selected,
 }: {
   title: string;
   detail?: string;
@@ -138,11 +139,13 @@ export function Line({
   icon?: ReactNode;
   action?: () => void;
   tone?: string;
+  selected?: boolean;
 }) {
   const c = useColors();
   return (
     <Pressable
       disabled={!action}
+      accessibilityState={selected === undefined ? undefined : { selected }}
       onPress={action}
       accessibilityRole={action ? 'button' : undefined}
       style={({ pressed }) => [
@@ -152,7 +155,7 @@ export function Line({
           padding: 16,
           borderBottomWidth: StyleSheet.hairlineWidth,
           borderColor: c.line,
-          backgroundColor: pressed ? c.wash : c.card,
+          backgroundColor: pressed || selected ? c.wash : c.card,
         },
       ]}
     >

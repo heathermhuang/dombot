@@ -8,7 +8,7 @@
     "icon": "./assets/icon.png",
     "ios": {
       "bundleIdentifier": "domains.domains.mobile",
-      "buildNumber": "7",
+      "buildNumber": "8",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false

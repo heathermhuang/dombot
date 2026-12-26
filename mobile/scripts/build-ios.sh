@@ -16,7 +16,7 @@ echo "Using local Xcode workspace $work"
 # Keep Xcode intermediates outside synced Documents folders.
 mkdir -p "$work/mobile"
 /usr/bin/rsync -a --exclude='*/android/build/' --exclude='*/android/.cxx/' \
-  app src assets node_modules package.json package-lock.json app.json app.config.js tsconfig.json "$work/mobile/"
+  app src assets modules node_modules package.json package-lock.json app.json app.config.js tsconfig.json "$work/mobile/"
 cd "$work/mobile"
 ./node_modules/.bin/expo prebuild --platform ios --no-install
 cd ios
