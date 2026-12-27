@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-1a756439669dc1b0dc30923252c2dacf7472e85b-126",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Hosted service update observed: Publish public support and account help, and prepare iOS build 10",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/1a756439669dc1b0dc30923252c2dacf7472e85b"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-390",
       "date": "2026-12-27",
       "layer": "saas",
