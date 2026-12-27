@@ -1166,6 +1166,7 @@ it('binds native registrar approval to the holding, consumes it once, and requir
   );
   expect(await portfolio.json()).toMatchObject({
     managementAccess: true,
+    reminders: [],
     rows: expect.arrayContaining([
       expect.objectContaining({ key: 'primary:' + managedName }),
       expect.objectContaining({ key: 'secondary:' + managedName }),

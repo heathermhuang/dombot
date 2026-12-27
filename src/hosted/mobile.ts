@@ -401,11 +401,25 @@ export function mobileRoutes() {
       }
       const portfolio = await reader.holdings();
       const reminders = await reader.reminders(action.zone).catch(() => null);
+      const held = new Set(portfolio.rows.map((row) => row.name));
+      // Reminder/decision reads are a separate projection. When current
+      // public evidence removed an imported holding, omit any old reminder
+      // for it without hiding a connected account that still holds the name.
+      const unregistered = new Set(
+        portfolio.archive
+          .filter(
+            (row) =>
+              row.imported && row.registered === false && !held.has(row.name),
+          )
+          .map((row) => row.name),
+      );
       const inquiries = await reader.inquiries().catch(() => null);
       return c.json({
         ...base,
         ...portfolio,
-        reminders: reminders?.items ?? [],
+        reminders:
+          reminders?.items.filter((item) => !unregistered.has(item.domain)) ??
+          [],
         inquiries: inquiries?.items ?? [],
         reviewIncomplete: !reminders || reminders.more,
         inboxIncomplete: !inquiries || inquiries.more,
