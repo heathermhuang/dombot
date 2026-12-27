@@ -57,6 +57,12 @@ body.gateway-workspace .import-start{max-width:920px;margin:12px 0 42px;padding:
 .import-start form:has([data-import-preview][hidden]) [data-import-submit]{display:none}
 body.gateway-page .legal,body.gateway-page .changelog{margin:clamp(12px,3vw,40px) auto;padding:clamp(20px,3.6vw,46px);background:#fff;border:1px solid var(--line);border-radius:12px}
 body.gateway-page .legal h1,body.gateway-page .changelog h1{margin-top:0}
+body.gateway-page .support h1{font-size:clamp(32px,6vw,46px);margin-bottom:16px}
+body.gateway-page .support .lead{font-size:clamp(18px,3vw,21px);margin:0}
+body.gateway-page .support details{margin:0;border-top:0}
+.support summary{font-weight:600;padding-block:14px;color:var(--green)}
+.support details p{margin:0 0 16px}
+.support section{scroll-margin-top:24px}
 body.gateway-page .legal h2{font-size:clamp(20px,2vw,26px);margin:28px 0 8px;line-height:1.25}
 body.gateway-page .legal details{border-block:1px solid var(--line);margin-top:20px}
 body.gateway-page .legal a,body.gateway-workspace .import-start form a{text-decoration:underline;text-underline-offset:.16em}
