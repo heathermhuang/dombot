@@ -222,6 +222,7 @@ import { changelogPage } from './changelog';
 import { loadChangelog } from './changelog-feed';
 import { requestAccess, closeWorkspace } from './lifecycle';
 import { legalPage, legalReady, legalVersion } from './legal';
+import { supportPage } from './support';
 import {
   Registration,
   registrationReady,
@@ -537,6 +538,8 @@ app.use('*', async (c, next) => {
       '/changelog',
       '/terms',
       '/privacy',
+      '/support',
+      '/support/',
       '/security',
       '/source',
     ].includes(c.req.path);
@@ -804,6 +807,8 @@ app.get('/terms', (c) =>
   c.html(legalPage('terms', c.env), legalReady(c.env) ? 200 : 503),
 );
 app.get('/security', (c) => c.html(hostedSecurity()));
+app.get('/support', (c) => c.html(supportPage()));
+app.get('/support/', (c) => c.redirect('/support', 308));
 app.get('/privacy', (c) =>
   c.html(legalPage('privacy', c.env), legalReady(c.env) ? 200 : 503),
 );

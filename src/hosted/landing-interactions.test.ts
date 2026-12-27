@@ -21,6 +21,7 @@ describe('hosted public landing', () => {
     expect(html).toContain('href="/connect-agent"');
     expect(html).toContain('href="/domains"');
     expect(html).toContain('href="/security"');
+    expect(html).toContain('href="/support">Support</a>');
     expect(html).not.toMatch(/<(form|input)\b/i);
     expect(landingScript).not.toMatch(
       /\b(fetch|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|innerHTML)\b/,
@@ -246,6 +247,40 @@ describe('hosted public landing', () => {
     expect(policy).not.toContain('connect-src');
     expect(policy).not.toContain("script-src 'unsafe-inline'");
   });
+
+  it.each(['true', 'false'])(
+    'serves support without a session when public addresses are %s',
+    async (enabled) => {
+      const env = { PUBLIC_SITE_ADDRESSES_ENABLED: enabled } as HostedEnv;
+      const response = await gateway.fetch(
+        new Request(production + '/support'),
+        env,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe(
+        'no-store, no-transform',
+      );
+      expect(response.headers.get('Content-Type')).toContain('text/html');
+      expect(response.headers.get('Content-Security-Policy')).toContain(
+        "default-src 'none'",
+      );
+      expect(response.headers.get('Set-Cookie')).toBeNull();
+      const html = await response.text();
+      expect(html).toContain('<h1>Domains support</h1>');
+      expect(html).toContain('href="mailto:domains@domains.domains"');
+      expect(html).toContain('Send test notification');
+      expect(html).toContain('id="delete-account"');
+      expect(html).toContain('href="/account/close"');
+      expect(html).toContain('href="/privacy"');
+      expect(html).not.toMatch(/<(form|input|script)\b/i);
+      const slash = await gateway.fetch(
+        new Request(production + '/support/'),
+        env,
+      );
+      expect(slash.status).toBe(308);
+      expect(slash.headers.get('Location')).toBe('/support');
+    },
+  );
 
   it('serves the public security page even with public portfolio addresses enabled', async () => {
     const response = await gateway.fetch(

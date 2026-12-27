@@ -1,3 +1,4 @@
+import { useKeyboardVisible } from './useKeyboardVisible';
 import { useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -137,19 +138,10 @@ export function Setup({
   const [values, setValues] = useState<Record<string, string>>({}),
     [label, setLabel] = useState('');
   const [result, setResult] = useState('');
-  const [typing, setTyping] = useState(false);
+  const typing = useKeyboardVisible();
   const working = useRef(false);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', () => setTyping(true));
-    const hide = Keyboard.addListener('keyboardDidHide', () =>
-      setTyping(false),
-    );
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
+
   function go(next: Page) {
     Keyboard.dismiss();
     setError('');
@@ -310,7 +302,11 @@ export function Setup({
       presentationStyle={Platform.OS === 'ios' ? 'formSheet' : 'fullScreen'}
     >
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+        <KeyboardAvoidingView
+          enabled={Platform.OS !== 'ios' || typing}
+          style={{ flex: 1 }}
+          behavior="padding"
+        >
           <View
             style={[
               styles.row,
