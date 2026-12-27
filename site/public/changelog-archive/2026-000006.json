@@ -16,6 +16,22 @@
           "url": "https://github.com/heathermhuang/dombot/pull/395"
         }
       ]
+    },
+    {
+      "id": "auto-saas-pr-396",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Align web and mobile renewal forecasts",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #396 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #396",
+          "url": "https://github.com/heathermhuang/dombot/pull/396"
+        }
+      ]
     }
   ]
 }
