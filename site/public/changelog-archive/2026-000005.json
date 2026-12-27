@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-3bb1623019be33f350b1b3038d1ae6fe2e471106-128",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Hosted service update observed: Add native domain management and hosted parity",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/3bb1623019be33f350b1b3038d1ae6fe2e471106"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-c1075bbae8d2ab9ecc1c8ee13ad4165035c3e9cb-127",
       "date": "2026-12-27",
       "layer": "saas",
