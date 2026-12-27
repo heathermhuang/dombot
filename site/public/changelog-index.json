@@ -33,7 +33,7 @@
     "signatures": {
       "aoxborrow/dombot:releases": "6b01dde09a8d89cc6f9aa679f2fe8831f94f304875c121c9300e882c13296632",
       "heathermhuang/dombot:releases": "21c94b981c98e89d6e301599c1d12c5d3b928cc7d7c1e469efe30fb6ac74d0f7",
-      "pulls": "8e2c77a4540090179c5cc895f57f90502381ef2f5c82ce337ef1befbddeb8611"
+      "pulls": "54a885896d3d0e7293455327d6c68f691708bc19cb703fc415dbc45e44e238db"
     },
     "upstreamHead": "5d83e7dabbaf5d81a64445872273f6a81d10be23",
     "mainHead": "5d7011ed25c8054979890f5b2d567673299abfb6",
@@ -52,6 +52,6 @@
       "heathermhuang/dombot:422392606": "saas-desktop-1-5-2",
       "heathermhuang/dombot:422382156": "saas-desktop-1-5-1"
     },
-    "archiveParent": "5d7011ed25c8054979890f5b2d567673299abfb6"
+    "archiveParent": "2cfc76b1d634515ee90dab392a88ab09c6a5b88f"
   }
 }
