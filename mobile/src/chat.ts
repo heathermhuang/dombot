@@ -40,8 +40,9 @@ export function describe({ total, criteria: f, rows }: Answer) {
   if (total > rows.length)
     return result + ' Showing ' + rows.length + ' of ' + count + '.';
   const { totals, unpriced } = forecast(
-    rows.map(({ domainName, renewalPrice: p }) => ({
+    rows.map(({ domainName, accountId, renewalPrice: p }) => ({
       name: domainName,
+      accountId,
       price: p && { ...p, age: p.priceAge ?? 'current' },
     })),
   );

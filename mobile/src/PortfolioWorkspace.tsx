@@ -291,7 +291,7 @@ export function RenewalOverview({
         </Label>
         {!!costs.duplicates && (
           <Label size={14} color={c.warn}>
-            Duplicate names are excluded.
+            Unresolved duplicate holdings are excluded.
           </Label>
         )}
         {!!due.length && (

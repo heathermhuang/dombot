@@ -258,6 +258,34 @@ describe('dueWithin', () => {
     expect(r.yearly).toBe(12); // only soon is priced
   });
 
+  it('keeps a date-only renewal due today in the forecast and its drill-down', () => {
+    const today = domain({
+      domainName: 'today.com',
+      renewalDate: new Date('2026-06-15T00:00:00Z'),
+    });
+    const dayBefore = domain({
+      domainName: 'yesterday.com',
+      expirationDate: new Date('2026-06-14T00:00:00Z'),
+    });
+    const pricing = Object.fromEntries([
+      price(today, 18),
+      price(dayBefore, 99),
+    ]);
+
+    expect(dueWithin([today, dayBefore], pricing, 0)).toMatchObject({
+      count: 1,
+      yearly: 18,
+    });
+    expect(upcomingByMonth([today, dayBefore], pricing, 1)[0]).toMatchObject({
+      count: 1,
+      yearly: 18,
+    });
+    expect(matchesRenewalMonth(today, '2026-06', NOW)).toBe(true);
+    expect(pastRenewalDates([today, dayBefore], NOW.getTime())).toEqual([
+      dayBefore,
+    ]);
+  });
+
   it('includes a renewal exactly at the cutoff boundary', () => {
     const at = domain({
       domainName: 'at.com',
