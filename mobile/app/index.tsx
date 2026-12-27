@@ -135,6 +135,11 @@ export default function Domains() {
     [profile],
   );
   const selectedAccount = accounts.find((a) => a.id === accountId);
+  const holdingAccountTitle = (holding: Holding) =>
+    accounts.find((account) => belongsTo(holding, account))?.title ??
+    [holding.label, holding.account !== holding.label ? holding.account : '']
+      .filter(Boolean)
+      .join(' · ');
   const [settings, setSettings] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
@@ -871,7 +876,7 @@ export default function Domains() {
       return row ? (
         <>
           {split ? (
-            <DomainHeading row={row} />
+            <DomainHeading row={row} accountTitle={holdingAccountTitle(row)} />
           ) : (
             <Label size={29} weight={700}>
               {row.name}
@@ -880,11 +885,8 @@ export default function Domains() {
           <Panel>
             {!split && (
               <Line
-                title={row.label}
-                detail={
-                  row.account ||
-                  (row.imported ? 'Added manually' : 'Registrar account')
-                }
+                title={holdingAccountTitle(row)}
+                detail={row.imported ? 'Added manually' : 'Registrar account'}
               />
             )}
             {row.renewal && row.renewal === row.expires ? (
@@ -974,6 +976,7 @@ export default function Domains() {
             <ManageDomain
               key={row.key}
               row={row}
+              accountTitle={holdingAccountTitle(row)}
               token={activeAccount}
               profile={profile}
               refresh={() => load(activeAccount)}
@@ -1126,11 +1129,17 @@ export default function Domains() {
                 <HoldingItem
                   key={r.key}
                   item={r}
+                  accountTitle={holdingAccountTitle(r)}
                   selected={r.key === row?.key}
                   open={open}
                 />
               ) : (
-                <DomainRow key={r.key} row={r} open={open} />
+                <DomainRow
+                  key={r.key}
+                  row={r}
+                  accountTitle={holdingAccountTitle(r)}
+                  open={open}
+                />
               ),
             )}
           </Panel>
@@ -1828,11 +1837,20 @@ export default function Domains() {
                                       split ? (
                                         <HoldingItem
                                           item={item}
+                                          accountTitle={holdingAccountTitle(
+                                            item,
+                                          )}
                                           selected={item.key === row?.key}
                                           open={open}
                                         />
                                       ) : (
-                                        <DomainRow row={item} open={open} />
+                                        <DomainRow
+                                          row={item}
+                                          accountTitle={holdingAccountTitle(
+                                            item,
+                                          )}
+                                          open={open}
+                                        />
                                       )
                                     }
                                     refreshing={pulling}

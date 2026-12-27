@@ -185,16 +185,18 @@ export function Line({
 }
 export function DomainRow({
   row,
+  accountTitle,
   open,
 }: {
   row: Holding;
+  accountTitle: string;
   open: (r: Holding) => void;
 }) {
   return (
     <Line
       title={row.name}
       detail={
-        row.label +
+        accountTitle +
         ' · ' +
         (row.archive
           ? row.archive.replace(/^./, (c) => c.toUpperCase())

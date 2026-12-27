@@ -162,12 +162,14 @@ function Field({
 
 export function ManageDomain({
   row,
+  accountTitle,
   token,
   profile,
   refresh,
   reconnect,
 }: {
   row: Holding;
+  accountTitle: string;
   token: string;
   profile: Portfolio;
   refresh: () => Promise<unknown>;
@@ -284,12 +286,7 @@ export function ManageDomain({
           : { kind: s.kind, enabled: after };
     Alert.alert(
       kinds[s.kind] + ' · ' + row.name,
-      [
-        row.label,
-        row.account,
-        'Current  ' + show(s.value),
-        'Proposed  ' + show(after),
-      ]
+      [accountTitle, 'Current  ' + show(s.value), 'Proposed  ' + show(after)]
         .filter(Boolean)
         .join('\n'),
       [
