@@ -26,7 +26,7 @@ it('sends a production notification only to the Domains topic and verifies the p
   expect(available(env, phone)).toBe(true);
   const send = vi.fn(async (url: string, init: RequestInit) => {
     expect(url).toBe('https://api.push.apple.com/3/device/' + phone.slice(5));
-    expect(init.redirect).toBe('error');
+    expect(init.redirect).toBe('manual');
     const headers = new Headers(init.headers);
     expect(headers.get('apns-topic')).toBe('domains.domains.mobile');
     expect(headers.get('apns-push-type')).toBe('alert');
@@ -90,7 +90,7 @@ it('uses a messaging-only Google grant restricted to the Domains project and pac
     expect(url).toBe(
       'https://fcm.googleapis.com/v1/projects/domains-mobile/messages:send',
     );
-    expect(init.redirect).toBe('error');
+    expect(init.redirect).toBe('manual');
     const { message } = JSON.parse(String(init.body));
     expect(message.token).toBe(android.slice(4));
     expect(message.android.restricted_package_name).toBe(

@@ -81,9 +81,11 @@ async function googleAuthorization(config: string) {
     .setIssuedAt()
     .setExpirationTime('1h')
     .sign(signer);
+  // workerd supports manual and follow. Keep credentials at the original
+  // endpoint and reject all redirects through the response status checks.
   const r = await fetch(oauth, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(8000),
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
@@ -118,7 +120,7 @@ export async function directDelivery(
     body = textFor(category);
   const params = {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(8000),
   } as const;
   if (appleToken.test(token) && env.MOBILE_APNS) {
