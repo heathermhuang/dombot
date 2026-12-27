@@ -30,7 +30,6 @@ import {
   Settings2,
   ChevronLeft,
   ArrowUpRight,
-  TriangleAlert,
   Mail,
   CalendarDays,
   X,
@@ -114,7 +113,7 @@ function message(e: unknown) {
 }
 export default function Domains() {
   const c = useColorScheme() === 'dark' ? dark : light;
-  const { layout, sensor } = useWorkspace();
+  const { layout, sensor, bar, measure } = useWorkspace();
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [tab, setTab] = useState<Tab>('Home');
   const [token, setToken] = useState('');
@@ -291,6 +290,16 @@ export default function Domains() {
     await applyAlerts(session, result, { refreshToken });
     return result;
   }
+  const [pulling, setPulling] = useState(false);
+  async function pullToRefresh() {
+    if (working.current) return;
+    setPulling(true);
+    try {
+      await refresh();
+    } finally {
+      setPulling(false);
+    }
+  }
   function refresh() {
     return action(async () => {
       await load(token);
@@ -414,7 +423,7 @@ export default function Domains() {
   );
 
   const split = layout.split;
-  const rail = layout.rail > 0;
+  const rail = !!bar;
   const showDetails = !!selected || !!conversation || settings;
   const fallback =
     split && !settings && !conversation
@@ -545,7 +554,7 @@ export default function Domains() {
     >
       <View style={[styles.row, { justifyContent: 'space-between' }]}>
         <Label size={15} weight={500} color="#cae2d5">
-          Next {tab === 'Home' ? 30 : days} days
+          Next {days} days
         </Label>
         <CalendarDays color="#cbefc2" size={21} />
       </View>
@@ -561,31 +570,6 @@ export default function Domains() {
         <Label color="#ffd7a2" size={14}>
           Check duplicate holdings before budgeting.
         </Label>
-      )}
-      {tab === 'Home' && (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            setDays(30);
-            navigate('Renewals');
-          }}
-          style={[
-            styles.row,
-            {
-              borderColor: '#48705e',
-              borderTopWidth: 1,
-              paddingTop: 13,
-              marginTop: 6,
-              minHeight: 44,
-              justifyContent: 'space-between',
-            },
-          ]}
-        >
-          <Label weight={600} color="#c6f2ac">
-            Review renewals
-          </Label>
-          <ArrowUpRight size={20} color="#c6f2ac" />
-        </Pressable>
       )}
     </View>
   );
@@ -615,17 +599,20 @@ export default function Domains() {
         {pending.map((r) => (
           <Line
             key={r.key}
-            icon={<TriangleAlert size={20} color={c.warn} />}
             title={r.domain}
             detail={
-              (r.stale
+              r.stale
                 ? 'Verify saved date'
                 : r.stage === 'failure' || r.stage === 'past-expiry'
-                  ? 'Check with registrar'
-                  : 'Review renewal') +
-              ' · ' +
-              formatDate(r.date)
+                  ? 'Check registrar'
+                  : 'Review renewal'
             }
+            tone={
+              r.stale || r.stage === 'failure' || r.stage === 'past-expiry'
+                ? c.warn
+                : undefined
+            }
+            end={formatDate(r.date)}
             selected={split && row?.name === r.domain}
             action={() => openReminder(r)}
           />
@@ -686,29 +673,22 @@ export default function Domains() {
       {profile.incomplete && (
         <Label color={c.warn}>Some holdings could not be refreshed.</Label>
       )}
-      {activeAccount && tab === 'Home' && (
+      {activeAccount && tab === 'Home' && alertStatus !== 'push' && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Notification settings"
           onPress={() => setSettings(true)}
           style={[styles.row, { minHeight: 44, gap: 8 }]}
         >
-          <Bell size={17} color={alertStatus === 'push' ? c.accent : c.muted} />
+          <Bell size={17} color={c.muted} />
           <Label
             size={14}
             weight={500}
             style={{ flex: 1 }}
-            color={
-              alertStatus === 'push'
-                ? c.accent
-                : alertStatus === 'blocked'
-                  ? c.warn
-                  : c.muted
-            }
+            color={alertStatus === 'blocked' ? c.warn : c.muted}
           >
             {
               {
-                push: 'Push notifications on',
                 blocked: 'Allow notifications in Settings',
                 off: 'Notifications off',
                 pending: busy
@@ -908,12 +888,15 @@ export default function Domains() {
                 }
               />
             )}
-            {row.created && (
-              <Line title="Registered" end={formatDate(row.created)} />
-            )}
-            <Line title="Expiry" end={formatDate(row.expires)} />
-            {row.renewal && (
-              <Line title="Renewal" end={formatDate(row.renewal)} />
+            {row.renewal && row.renewal === row.expires ? (
+              <Line title="Renewal and expiry" end={formatDate(row.renewal)} />
+            ) : (
+              <>
+                <Line title="Expiry" end={formatDate(row.expires)} />
+                {row.renewal && (
+                  <Line title="Renewal" end={formatDate(row.renewal)} />
+                )}
+              </>
             )}
             <Line
               title="Auto-renew"
@@ -943,6 +926,17 @@ export default function Domains() {
                   : undefined
               }
             />
+          </Panel>
+          {row.provider && (
+            <Button
+              title={'Open ' + row.label}
+              onPress={() => Linking.openURL(row.provider!)}
+            />
+          )}
+          <Panel>
+            {row.created && (
+              <Line title="Registered" end={formatDate(row.created)} />
+            )}
             <Line
               title="Inventory checked"
               detail={checkedLabel(row.checked, row.failed)}
@@ -955,12 +949,6 @@ export default function Domains() {
               }
             />
           </Panel>
-          {row.provider && (
-            <Button
-              title={'Open ' + row.label}
-              onPress={() => Linking.openURL(row.provider!)}
-            />
-          )}
           {row.canSync && (
             <Button
               title="Recheck this registrar account"
@@ -1129,83 +1117,38 @@ export default function Domains() {
           <Button title="Refresh portfolio" onPress={refresh} />
         </>
       );
-    if (split)
-      return (
-        <PortfolioOverview
-          profile={profile}
-          accounts={accounts}
-          showAll={() => showAccount('')}
-          filter={showAccount}
-          ask={() => navigate('Ask')}
-          inbox={() => navigate('Inbox')}
-          add={() => setup('registrar')}
-        />
-      );
     return (
-      <>
-        <View style={styles.row}>
-          <Label size={32} weight={700} style={styles.title}>
-            {profile.rows.length.toLocaleString()} domains
-          </Label>
-        </View>
-        <Label color={c.muted} size={15}>
-          {profile.accounts.length} registrar accounts ·{' '}
-          {profile.rows.filter((r) => r.markets.length).length} listed
-        </Label>
-        <Pressable
-          onPress={() => navigate('Ask')}
-          accessibilityRole="button"
-          style={[
-            styles.row,
-            { backgroundColor: c.wash, padding: 16, borderRadius: 16 },
-          ]}
-        >
-          <Sparkles size={21} color={c.accent} />
-          <Label weight={600} style={{ flex: 1 }} color={c.accent}>
-            Ask Domains
-          </Label>
-          <ArrowUpRight size={19} color={c.accent} />
-        </Pressable>
-        <Label size={19} weight={600}>
-          Needs attention
-        </Label>
-        {!pending.length &&
-          !profile.reviewIncomplete &&
-          !profile.accounts.some((a) => a.failed) && (
-            <Label color={c.muted}>No renewal reminders need review.</Label>
-          )}
-        {alerts}
-        {!!profile.inquiries.length && (
-          <Line
-            title="Buyer inquiries"
-            detail="Open your inbox"
-            icon={<Mail color={c.accent} size={20} />}
-            end={String(profile.inquiries.length)}
-            action={() => navigate('Inbox')}
-          />
-        )}
-        {summary}
-        <Label size={19} weight={600}>
-          Registrar accounts
-        </Label>
-        <Panel>
-          {accounts.map((a) => (
+      <PortfolioOverview
+        profile={profile}
+        accounts={accounts}
+        showAll={() => showAccount('')}
+        filter={showAccount}
+        inbox={() => navigate('Inbox')}
+        add={() => setup('registrar')}
+        alerts={alerts}
+        notifications={
+          alertStatus === 'push' ? () => setSettings(true) : undefined
+        }
+        count={pending.length + accounts.filter((a) => a.failed).length}
+        forecastLink={
+          !split ? (
             <Line
-              key={a.id}
-              title={a.title}
-              detail={checkedLabel(a.checked, a.failed)}
-              tone={a.failed ? c.warn : undefined}
-              end={a.count + ' ' + (a.count === 1 ? 'domain' : 'domains')}
-              action={() => {
-                setQuery('');
-                setFilter('All');
-                setAccountId(a.id);
-                navigate('Domains');
-              }}
+              title="Next 30 days"
+              detail={
+                due.length +
+                ' upcoming' +
+                (costs.unpriced ? ' · ' + costs.unpriced + ' excluded' : '')
+              }
+              end={
+                costs.totals
+                  .map(([unit, amount]) => '≈ ' + formatMoney(unit, amount))
+                  .join('\n') || undefined
+              }
+              action={showRenewals}
             />
-          ))}
-        </Panel>
-      </>
+          ) : null
+        }
+      />
     );
   };
   const signInActions = () => (
@@ -1277,7 +1220,7 @@ export default function Domains() {
     const showClose =
       settings ||
       (!!selected && (!split || (tab !== 'Domains' && tab !== 'Renewals')));
-    const budget = tab === 'Renewals' ? 'Renewal' : 'Domain';
+    const detailTitle = tab === 'Renewals' ? 'Renewal' : 'Domain';
     const context =
       tab === 'Ask' && answer ? (
         <Results answer={answer} rows={profile.rows} open={open} />
@@ -1321,9 +1264,6 @@ export default function Domains() {
         <RenewalOverview
           due={due}
           days={tab === 'Home' ? 30 : days}
-          alerts={alerts}
-          attention={pending.length + accounts.filter((a) => a.failed).length}
-          incomplete={profile.incomplete || !!profile.reviewIncomplete}
           open={open}
           onRenewals={showRenewals}
         />
@@ -1352,7 +1292,7 @@ export default function Domains() {
                 ? 'Settings'
                 : split && tab === 'Ask'
                   ? 'Domain details'
-                  : budget}
+                  : detailTitle}
             </Label>
             {showClose && (
               <Pressable
@@ -1374,7 +1314,9 @@ export default function Domains() {
             { paddingTop: split && !row ? 12 : 20 },
           ]}
           refreshControl={
-            <RefreshControl refreshing={busy} onRefresh={refresh} />
+            split ? undefined : (
+              <RefreshControl refreshing={pulling} onRefresh={pullToRefresh} />
+            )
           }
         >
           {(showClose || row) && feedback}
@@ -1383,487 +1325,479 @@ export default function Domains() {
       </>
     );
   };
+  const navigation =
+    profile && !locked && !typing && (split || !conversation) ? (
+      <View
+        style={[
+          {
+            flexDirection: rail ? 'column' : 'row',
+            backgroundColor: c.card,
+            borderColor: c.line,
+          },
+          bar
+            ? {
+                position: 'absolute',
+                ...bar,
+                borderRadius: bar.width / 2,
+                borderWidth: 1,
+                padding: 1,
+              }
+            : { borderTopWidth: 1, paddingVertical: 6 },
+        ]}
+      >
+        {tabs.map(([name, Icon]) => {
+          const active = tab === name;
+          const color = active ? c.accent : c.muted;
+          return (
+            <Pressable
+              key={name}
+              accessibilityRole="tab"
+              accessibilityLabel={name}
+              accessibilityState={{ selected: active }}
+              onPress={() => navigate(name)}
+              style={{
+                flex: 1,
+                minHeight: rail ? undefined : 48,
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: 3,
+                borderRadius: rail ? 32 : 0,
+                backgroundColor: rail && active ? c.wash : undefined,
+              }}
+            >
+              <Icon size={23} color={color} strokeWidth={active ? 2.5 : 1.75} />
+              {!rail && (
+                <Label weight={active ? 700 : 500} size={12} color={color}>
+                  {name}
+                </Label>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+    ) : null;
   return (
     <Theme.Provider value={c}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-        <View style={{ flex: 1 }}>
-          {sensor}
-          <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-            {locked ? (
-              <View
-                style={[styles.content, { flex: 1, justifyContent: 'center' }]}
-              >
-                <Button title="Unlock Domains" onPress={() => action(unlock)} />
-                {feedback}
-                <Button
-                  title="Sign out"
-                  subtle
-                  onPress={() =>
-                    action(async () => {
-                      const s = await getToken();
-                      reset();
-                      if (s) await logout(s);
-                    })
-                  }
-                />
-              </View>
-            ) : !profile ? (
-              <Panes
-                layout={{
-                  ...layout,
-                  rail: 0,
-                  primary:
-                    layout.primary +
-                    (layout.edge === 'left' && !layout.stacked
-                      ? layout.rail
-                      : 0),
-                }}
-                primary={
-                  <ScrollView
-                    contentContainerStyle={[
-                      styles.content,
-                      { flexGrow: 1, justifyContent: 'center', gap: 22 },
-                    ]}
-                  >
-                    <Brand large />
-                    <Label weight={700} size={39} style={styles.title}>
-                      Your domain portfolio, in one place.
-                    </Label>
-                    <Label color={c.muted} size={18}>
-                      Review upcoming renewals, follow buyer inquiries and ask
-                      about your domains.
-                    </Label>
-                    {!split && signInActions()}
-                  </ScrollView>
-                }
-                secondary={
-                  split ? (
+      <View onLayout={measure} style={{ flex: 1, backgroundColor: c.bg }}>
+        {sensor}
+        <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+          <View style={{ flex: 1 }}>
+            <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+              {locked ? (
+                <View
+                  style={[
+                    styles.content,
+                    { flex: 1, justifyContent: 'center' },
+                  ]}
+                >
+                  <Button
+                    title="Unlock Domains"
+                    onPress={() => action(unlock)}
+                  />
+                  {feedback}
+                  <Button
+                    title="Sign out"
+                    subtle
+                    onPress={() =>
+                      action(async () => {
+                        const s = await getToken();
+                        reset();
+                        if (s) await logout(s);
+                      })
+                    }
+                  />
+                </View>
+              ) : !profile ? (
+                <Panes
+                  layout={layout}
+                  primary={
                     <ScrollView
                       contentContainerStyle={[
                         styles.content,
-                        { flexGrow: 1, justifyContent: 'center', gap: 18 },
+                        { flexGrow: 1, justifyContent: 'center', gap: 22 },
                       ]}
                     >
-                      <Label size={26} weight={700}>
-                        Open your portfolio
+                      <Brand large />
+                      <Label weight={700} size={39} style={styles.title}>
+                        Your domain portfolio, in one place.
                       </Label>
-                      {signInActions()}
+                      <Label color={c.muted} size={18}>
+                        Review upcoming renewals, follow buyer inquiries and ask
+                        about your domains.
+                      </Label>
+                      {!split && signInActions()}
                     </ScrollView>
-                  ) : null
-                }
-              />
-            ) : (
-              <>
-                {adding && (
-                  <Setup
-                    token={token}
-                    start={adding}
-                    covered={covered}
-                    close={() => setAdding(false)}
-                    expired={() =>
-                      void action(async () => {
+                  }
+                  secondary={
+                    split ? (
+                      <ScrollView
+                        contentContainerStyle={[
+                          styles.content,
+                          { flexGrow: 1, justifyContent: 'center', gap: 18 },
+                        ]}
+                      >
+                        <Label size={26} weight={700}>
+                          Open your portfolio
+                        </Label>
+                        {signInActions()}
+                      </ScrollView>
+                    ) : null
+                  }
+                />
+              ) : (
+                <>
+                  {adding && (
+                    <Setup
+                      token={token}
+                      start={adding}
+                      covered={covered}
+                      close={() => setAdding(false)}
+                      expired={() =>
+                        void action(async () => {
+                          if (current.current !== token) return;
+                          await clearSession();
+                          reset();
+                          setError('Sign in again to add domains.');
+                        })
+                      }
+                      done={(result) => {
                         if (current.current !== token) return;
-                        await clearSession();
-                        reset();
-                        setError('Sign in again to add domains.');
-                      })
-                    }
-                    done={(result) => {
-                      if (current.current !== token) return;
-                      navigate('Home');
-                      setAccountId('');
-                      setQuery('');
-                      setFilter('All');
-                      void action(async () => {
-                        await load(token);
-                        if (current.current === token) setNotice(result);
-                      });
-                    }}
-                  />
-                )}
-                <View
-                  style={{
-                    flex: 1,
-                    flexDirection: rail
-                      ? layout.edge === 'right'
-                        ? 'row'
-                        : 'row-reverse'
-                      : 'column',
-                  }}
-                >
-                  <Panes
-                    layout={layout}
-                    focus={
-                      typing && layout.stacked ? !!conversation : showDetails
-                    }
-                    keyboard={typing}
-                    primary={
-                      <>
-                        <View
-                          style={[
-                            styles.row,
-                            {
-                              paddingHorizontal: 16,
-                              paddingVertical: 6,
-                              gap: 5,
-                            },
-                          ]}
-                        >
-                          {title === 'Portfolio' ? (
-                            <View style={{ flex: 1 }}>
-                              <Brand />
-                            </View>
-                          ) : (
-                            <Label
-                              weight={700}
-                              size={24}
-                              style={{ flex: 1, letterSpacing: -0.6 }}
-                            >
-                              {title}
-                            </Label>
-                          )}
-                          {(tab === 'Home' || tab === 'Domains') && (
+                        navigate('Home');
+                        setAccountId('');
+                        setQuery('');
+                        setFilter('All');
+                        void action(async () => {
+                          await load(token);
+                          if (current.current === token) setNotice(result);
+                        });
+                      }}
+                    />
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Panes
+                      layout={layout}
+                      focus={
+                        typing && layout.stacked ? !!conversation : showDetails
+                      }
+                      keyboard={typing}
+                      primary={
+                        <>
+                          <View
+                            style={[
+                              styles.row,
+                              {
+                                paddingHorizontal: 16,
+                                paddingVertical: 6,
+                                gap: 5,
+                              },
+                            ]}
+                          >
+                            {title === 'Portfolio' ? (
+                              <View style={{ flex: 1 }}>
+                                <Brand />
+                              </View>
+                            ) : (
+                              <Label
+                                weight={700}
+                                size={24}
+                                style={{ flex: 1, letterSpacing: -0.6 }}
+                              >
+                                {title}
+                              </Label>
+                            )}
+                            {(tab === 'Home' || tab === 'Domains') && (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Add to portfolio"
+                                style={{
+                                  height: 44,
+                                  width: 44,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  borderRadius: 22,
+                                  backgroundColor: c.wash,
+                                }}
+                                onPress={() => {
+                                  Keyboard.dismiss();
+                                  setup('menu');
+                                }}
+                              >
+                                <Plus size={24} color={c.accent} />
+                              </Pressable>
+                            )}
                             <Pressable
                               accessibilityRole="button"
-                              accessibilityLabel="Add to portfolio"
-                              style={{
-                                height: 44,
-                                width: 44,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                borderRadius: 22,
-                                backgroundColor: c.wash,
-                              }}
-                              onPress={() => {
-                                Keyboard.dismiss();
-                                setup('menu');
-                              }}
+                              accessibilityLabel={
+                                settings ? 'Close settings' : 'Settings'
+                              }
+                              style={{ padding: 11 }}
+                              onPress={
+                                settings
+                                  ? close
+                                  : () => {
+                                      Keyboard.dismiss();
+                                      setSettings(true);
+                                    }
+                              }
                             >
-                              <Plus size={24} color={c.accent} />
-                            </Pressable>
-                          )}
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={
-                              settings ? 'Close settings' : 'Settings'
-                            }
-                            style={{ padding: 11 }}
-                            onPress={
-                              settings
-                                ? close
-                                : () => {
-                                    Keyboard.dismiss();
-                                    setSettings(true);
-                                  }
-                            }
-                          >
-                            {settings ? (
-                              <X size={22} color={c.ink} />
-                            ) : (
-                              <Settings2 size={22} color={c.ink} />
-                            )}
-                          </Pressable>
-                        </View>
-                        <View
-                          style={{
-                            flex: 1,
-                            display: tab === 'Ask' ? 'flex' : 'none',
-                          }}
-                        >
-                          <Ask
-                            key={profile.workspace}
-                            token={token}
-                            rows={profile.rows}
-                            connected={connected}
-                            setConnected={setConnected}
-                            open={open}
-                            typing={typing}
-                            onAnswer={updateAnswer}
-                            expandedLayout={split}
-                            onExpired={() =>
-                              void action(async () => {
-                                await clearSession();
-                                reset();
-                                setError('Sign in again to open Ask.');
-                              })
-                            }
-                          />
-                        </View>
-                        {tab === 'Ask' ? null : tab === 'Domains' ? (
-                          <View
-                            style={{ flex: 1, paddingHorizontal: 18, gap: 12 }}
-                          >
-                            {controls}
-                            {selectedAccount && (
-                              <View
-                                style={[
-                                  styles.row,
-                                  {
-                                    borderRadius: 14,
-                                    paddingHorizontal: 14,
-                                    backgroundColor: c.wash,
-                                  },
-                                ]}
-                              >
-                                <View
-                                  style={{
-                                    flex: 1,
-                                    paddingVertical: 10,
-                                    gap: 4,
-                                  }}
-                                >
-                                  <Label weight={600}>
-                                    {selectedAccount.title}
-                                  </Label>
-                                  <Label size={13} color={c.muted}>
-                                    {checkedLabel(
-                                      selectedAccount.checked,
-                                      selectedAccount.failed,
-                                    )}
-                                  </Label>
-                                </View>
-                                <Pressable
-                                  style={{ padding: 12 }}
-                                  accessibilityLabel="Clear registrar filter"
-                                  accessibilityRole="button"
-                                  onPress={() => {
-                                    setSelected('');
-                                    setAccountId('');
-                                  }}
-                                >
-                                  <X size={20} color={c.accent} />
-                                </Pressable>
-                              </View>
-                            )}
-                            <View style={[styles.row, { gap: 8 }]}>
-                              <View
-                                style={{ flex: 1, justifyContent: 'center' }}
-                              >
-                                <TextInput
-                                  accessibilityLabel="Search domains"
-                                  returnKeyType="search"
-                                  submitBehavior="blurAndSubmit"
-                                  onSubmitEditing={Keyboard.dismiss}
-                                  spellCheck={false}
-                                  autoComplete="off"
-                                  placeholder={
-                                    typing
-                                      ? 'Search domains'
-                                      : 'Search domains or registrars'
-                                  }
-                                  placeholderTextColor={c.muted}
-                                  autoCapitalize="none"
-                                  autoCorrect={false}
-                                  value={query}
-                                  onChangeText={(value) => {
-                                    setSelected('');
-                                    setQuery(value);
-                                  }}
-                                  style={[
-                                    styles.input,
-                                    {
-                                      color: c.ink,
-                                      paddingRight: query ? 44 : 14,
-                                      backgroundColor: c.card,
-                                      borderColor: c.line,
-                                    },
-                                  ]}
-                                />
-                                {!!query && (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Clear search"
-                                    style={{
-                                      position: 'absolute',
-                                      right: 0,
-                                      padding: 12,
-                                    }}
-                                    onPress={() => {
-                                      setSelected('');
-                                      setQuery('');
-                                    }}
-                                  >
-                                    <X size={20} color={c.muted} />
-                                  </Pressable>
-                                )}
-                              </View>
-                              {typing && (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  style={{
-                                    paddingVertical: 13,
-                                    paddingHorizontal: 4,
-                                  }}
-                                  onPress={Keyboard.dismiss}
-                                >
-                                  <Label color={c.accent} weight={600}>
-                                    Done
-                                  </Label>
-                                </Pressable>
+                              {settings ? (
+                                <X size={22} color={c.ink} />
+                              ) : (
+                                <Settings2 size={22} color={c.ink} />
                               )}
-                            </View>
-                            {(!typing || filter !== 'All') && (
-                              <View>
-                                {chips(
-                                  ['All', 'Due soon', 'Manual', 'Listed'],
-                                  filter,
-                                  (v) => {
-                                    setSelected('');
-                                    setFilter(v);
-                                  },
-                                )}
-                              </View>
-                            )}
-                            <Label size={14} color={c.muted}>
-                              {list.length}{' '}
-                              {list.length === 1 ? 'holding' : 'holdings'}
-                            </Label>
-                            <FlatList
-                              data={list}
-                              keyboardDismissMode={
-                                Platform.OS === 'ios'
-                                  ? 'interactive'
-                                  : 'on-drag'
-                              }
-                              keyboardShouldPersistTaps="handled"
-                              keyExtractor={(r) => r.key}
-                              renderItem={({ item }) =>
-                                split ? (
-                                  <HoldingItem
-                                    item={item}
-                                    selected={item.key === row?.key}
-                                    open={open}
-                                  />
-                                ) : (
-                                  <DomainRow row={item} open={open} />
-                                )
-                              }
-                              refreshing={busy}
-                              onRefresh={refresh}
-                              ListEmptyComponent={
-                                selectedAccount &&
-                                !query &&
-                                filter === 'All' ? (
-                                  <View style={{ gap: 12, paddingTop: 10 }}>
-                                    <Label color={c.muted}>
-                                      No domains are saved for this account.
-                                    </Label>
-                                    <Button
-                                      title="Recheck registrar"
-                                      busy={busy}
-                                      onPress={() =>
-                                        action(async () => {
-                                          await request(token, {
-                                            action: 'sync',
-                                            registrar:
-                                              selectedAccount.registrar,
-                                            accountId: selectedAccount.id,
-                                          });
-                                          await load(token);
-                                        })
-                                      }
-                                    />
-                                  </View>
-                                ) : (
-                                  <Label>No matching holdings.</Label>
-                                )
+                            </Pressable>
+                          </View>
+                          <View
+                            style={{
+                              flex: 1,
+                              display: tab === 'Ask' ? 'flex' : 'none',
+                            }}
+                          >
+                            <Ask
+                              key={profile.workspace}
+                              token={token}
+                              rows={profile.rows}
+                              connected={connected}
+                              setConnected={setConnected}
+                              open={open}
+                              typing={typing}
+                              onAnswer={updateAnswer}
+                              expandedLayout={split}
+                              onExpired={() =>
+                                void action(async () => {
+                                  await clearSession();
+                                  reset();
+                                  setError('Sign in again to open Ask.');
+                                })
                               }
                             />
                           </View>
-                        ) : (
-                          <ScrollView
-                            ref={scroll}
-                            keyboardShouldPersistTaps="handled"
-                            refreshControl={
-                              <RefreshControl
-                                refreshing={busy}
-                                onRefresh={refresh}
-                              />
-                            }
-                            contentContainerStyle={styles.content}
-                          >
-                            {controls}
-                            {mainContent()}
-                          </ScrollView>
-                        )}
-                      </>
-                    }
-                    secondary={secondary()}
-                  />
-                  <View
-                    style={{
-                      display:
-                        (typing && (!rail || layout.stacked)) ||
-                        (!split && !!conversation)
-                          ? 'none'
-                          : 'flex',
-                      flexDirection: rail ? 'column' : 'row',
-                      width: rail ? layout.rail : undefined,
-                      justifyContent: rail ? 'center' : undefined,
-                      borderTopColor: c.line,
-                      borderTopWidth: rail ? 0 : 1,
-                      paddingVertical: 6,
-                      backgroundColor: c.card,
-                    }}
-                  >
-                    {tabs.map(([name, Icon]) => {
-                      const color = tab === name ? c.accent : c.muted;
-                      return (
-                        <Pressable
-                          key={name}
-                          accessibilityRole="tab"
-                          accessibilityLabel={name}
-                          accessibilityState={{ selected: tab === name }}
-                          onPress={() => navigate(name)}
-                          style={{
-                            flex: rail ? undefined : 1,
-                            minHeight: rail ? (typing ? 44 : 65) : 48,
-                            justifyContent: 'center',
-                            borderRadius: rail ? 16 : 0,
-                            marginHorizontal: rail ? 4 : 0,
-                            backgroundColor:
-                              rail && tab === name ? c.wash : undefined,
-                            gap: 4,
-                            alignItems: 'center',
-                            paddingVertical: 8,
-                          }}
-                        >
-                          <Icon
-                            size={23}
-                            color={color}
-                            strokeWidth={tab === name ? 2.5 : 1.7}
-                          />
-                          {(!rail || (split && !typing)) && (
-                            <Label
-                              weight={tab === name ? 700 : 500}
-                              size={12}
-                              color={color}
+                          {tab === 'Ask' ? null : tab === 'Domains' ? (
+                            <View
+                              style={{
+                                flex: 1,
+                                paddingHorizontal: 18,
+                                gap: 12,
+                              }}
                             >
-                              {name}
-                            </Label>
+                              {controls}
+                              {selectedAccount && (
+                                <View
+                                  style={[
+                                    styles.row,
+                                    {
+                                      borderRadius: 14,
+                                      paddingHorizontal: 14,
+                                      backgroundColor: c.wash,
+                                    },
+                                  ]}
+                                >
+                                  <View
+                                    style={{
+                                      flex: 1,
+                                      paddingVertical: 10,
+                                      gap: 4,
+                                    }}
+                                  >
+                                    <Label weight={600}>
+                                      {selectedAccount.title}
+                                    </Label>
+                                    <Label size={13} color={c.muted}>
+                                      {checkedLabel(
+                                        selectedAccount.checked,
+                                        selectedAccount.failed,
+                                      )}
+                                    </Label>
+                                  </View>
+                                  <Pressable
+                                    style={{ padding: 12 }}
+                                    accessibilityLabel="Clear registrar filter"
+                                    accessibilityRole="button"
+                                    onPress={() => {
+                                      setSelected('');
+                                      setAccountId('');
+                                    }}
+                                  >
+                                    <X size={20} color={c.accent} />
+                                  </Pressable>
+                                </View>
+                              )}
+                              <View style={[styles.row, { gap: 8 }]}>
+                                <View
+                                  style={{ flex: 1, justifyContent: 'center' }}
+                                >
+                                  <TextInput
+                                    accessibilityLabel="Search domains"
+                                    returnKeyType="search"
+                                    submitBehavior="blurAndSubmit"
+                                    onSubmitEditing={Keyboard.dismiss}
+                                    spellCheck={false}
+                                    autoComplete="off"
+                                    placeholder={
+                                      typing
+                                        ? 'Search domains'
+                                        : 'Search domains or registrars'
+                                    }
+                                    placeholderTextColor={c.muted}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    value={query}
+                                    onChangeText={(value) => {
+                                      setSelected('');
+                                      setQuery(value);
+                                    }}
+                                    style={[
+                                      styles.input,
+                                      {
+                                        color: c.ink,
+                                        paddingRight: query ? 44 : 14,
+                                        backgroundColor: c.card,
+                                        borderColor: c.line,
+                                      },
+                                    ]}
+                                  />
+                                  {!!query && (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      accessibilityLabel="Clear search"
+                                      style={{
+                                        position: 'absolute',
+                                        right: 0,
+                                        padding: 12,
+                                      }}
+                                      onPress={() => {
+                                        setSelected('');
+                                        setQuery('');
+                                      }}
+                                    >
+                                      <X size={20} color={c.muted} />
+                                    </Pressable>
+                                  )}
+                                </View>
+                                {typing && (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    style={{
+                                      paddingVertical: 13,
+                                      paddingHorizontal: 4,
+                                    }}
+                                    onPress={Keyboard.dismiss}
+                                  >
+                                    <Label color={c.accent} weight={600}>
+                                      Done
+                                    </Label>
+                                  </Pressable>
+                                )}
+                              </View>
+                              {(!typing || filter !== 'All') && (
+                                <View>
+                                  {chips(
+                                    ['All', 'Due soon', 'Manual', 'Listed'],
+                                    filter,
+                                    (v) => {
+                                      setSelected('');
+                                      setFilter(v);
+                                    },
+                                  )}
+                                </View>
+                              )}
+                              <Label size={14} color={c.muted}>
+                                {list.length}{' '}
+                                {list.length === 1 ? 'holding' : 'holdings'}
+                              </Label>
+                              <FlatList
+                                data={list}
+                                keyboardDismissMode={
+                                  Platform.OS === 'ios'
+                                    ? 'interactive'
+                                    : 'on-drag'
+                                }
+                                keyboardShouldPersistTaps="handled"
+                                keyExtractor={(r) => r.key}
+                                renderItem={({ item }) =>
+                                  split ? (
+                                    <HoldingItem
+                                      item={item}
+                                      selected={item.key === row?.key}
+                                      open={open}
+                                    />
+                                  ) : (
+                                    <DomainRow row={item} open={open} />
+                                  )
+                                }
+                                refreshing={pulling}
+                                onRefresh={pullToRefresh}
+                                ListEmptyComponent={
+                                  selectedAccount &&
+                                  !query &&
+                                  filter === 'All' ? (
+                                    <View style={{ gap: 12, paddingTop: 10 }}>
+                                      <Label color={c.muted}>
+                                        No domains are saved for this account.
+                                      </Label>
+                                      <Button
+                                        title="Recheck registrar"
+                                        busy={busy}
+                                        onPress={() =>
+                                          action(async () => {
+                                            await request(token, {
+                                              action: 'sync',
+                                              registrar:
+                                                selectedAccount.registrar,
+                                              accountId: selectedAccount.id,
+                                            });
+                                            await load(token);
+                                          })
+                                        }
+                                      />
+                                    </View>
+                                  ) : (
+                                    <Label>No matching holdings.</Label>
+                                  )
+                                }
+                              />
+                            </View>
+                          ) : (
+                            <ScrollView
+                              ref={scroll}
+                              keyboardShouldPersistTaps="handled"
+                              refreshControl={
+                                <RefreshControl
+                                  refreshing={pulling}
+                                  onRefresh={pullToRefresh}
+                                />
+                              }
+                              contentContainerStyle={styles.content}
+                            >
+                              {controls}
+                              {mainContent()}
+                            </ScrollView>
                           )}
-                        </Pressable>
-                      );
-                    })}
+                        </>
+                      }
+                      secondary={secondary()}
+                    />
+                    {!rail && navigation}
                   </View>
-                </View>
-              </>
-            )}
-            {covered && (
-              <View
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  backgroundColor: c.bg,
-                }}
-              />
-            )}
-          </KeyboardAvoidingView>
-        </View>
-      </SafeAreaView>
+                </>
+              )}
+              {covered && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: c.bg,
+                  }}
+                />
+              )}
+            </KeyboardAvoidingView>
+          </View>
+        </SafeAreaView>
+        {rail && !covered && navigation}
+      </View>
     </Theme.Provider>
   );
 }

@@ -10,6 +10,15 @@ Run the following commands from `mobile/` on the release Mac after `npm ci`. The
 - `npm run build:ios` uses CocoaPods and Xcode to export `build/Domains.ipa`. Install the Magic Crystal Limited Apple Distribution identity and the matching Domains App Store Beta profile first. The archive builds in a fresh local directory outside synced Documents. Set `DOMAINS_IOS_WORK` to an absolute path to reuse a dedicated workspace. Preserve the resulting archive and dSYMs for shipped versions. Use the Apple developer account’s existing App Store Connect upload workflow.
 - Increment the iOS build number and Android version code in `app.json` for each store upload. Use TestFlight and Play internal testing after creating the store records. Store signing, deployment and device alert acceptance are distinct checks.
 
+## iPhone Duo layout checks
+
+Use the [Duo simulator in Device Hub](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub) and the sample portfolio. The order matters. We reproduced the build 8 regression by starting in a compact view and expanding it after launch.
+
+1. Start closed in portrait. Check the five tabs sit within the [system bar guide](https://developer.apple.com/documentation/technologyoverviews/adjusting-bar-behavior-on-iphone-duo), with no second strip occupying the list. Check Add and Settings independently.
+2. Open in landscape without restarting. Home should show the portfolio and attention list beside the forecast. Select an alert, close the phone, then reopen. The same detail should appear alone when closed and alongside the highlighted alert when open. Close the detail to restore the forecast.
+3. Repeat with a search, an unsent Inbox reply and an Ask follow-up. Check both orientations, a partially folded pose, large text and a narrow Split View. Verify the keyboard leaves the active input visible. Check the refresh indicator only appears for the list the user pulled.
+4. Record the runtime and which poses were exercised. A JavaScript preview or a fixed-size native fixture can test geometry and state but cannot verify system bar placement during a hinge transition.
+
 ## Hosted beta
 
 Apply the control migrations through `0052_mobile_setup.sql` before enabling `MOBILE_ENABLED=true` on the existing Domains.Domains gateway. The phone exchanges a single-use approval with S256 PKCE and stores the resulting device credential in SecureStore. The device expires with its authorizing session, currently at most seven days. Logging out of that web session removes its phone registrations. The phone shows verified inquiries, replies and spam controls in Inbox. Devices approved before build 2 need a one-time reconnection to use conversations. Devices approved before build 4 need a fresh approval to add holdings and connect registrars. Account deletion and MCP settings still use the authenticated website.

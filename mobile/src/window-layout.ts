@@ -3,6 +3,10 @@ export type Geometry = {
   height: number;
   regular: boolean;
   edge: 'left' | 'right' | 'none';
+  barX?: number;
+  barY?: number;
+  barWidth?: number;
+  barHeight?: number;
   x: number;
   y: number;
   foldWidth: number;
@@ -13,8 +17,8 @@ export type Workspace = {
   stacked: boolean;
   gap: number;
   primary: number;
-  edge: Geometry['edge'];
-  rail: number;
+  width: number;
+  height: number;
 };
 
 export function workspaceLayout(
@@ -30,23 +34,15 @@ export function workspaceLayout(
     Math.abs(metrics.height - height) < 2
       ? metrics
       : undefined;
-  const edge = native?.edge ?? 'none';
   const sidewaysFold = !!native?.foldHeight && native.foldWidth > width * 0.6;
-  const rail =
-    edge !== 'none' && !sidewaysFold && width >= 338 && height >= 410
-      ? width < 540
-        ? 54
-        : 68
-      : 0;
-  const available = width - rail;
   const minimum = fontScale > 1.35 ? 338 : 286;
   const compact = {
     split: false,
     stacked: false,
     gap: 0,
     primary: 0,
-    edge,
-    rail,
+    width,
+    height,
   };
   if (native && sidewaysFold) {
     const first = native.y - 6;
@@ -60,21 +56,90 @@ export function workspaceLayout(
       };
   }
   if (native?.foldWidth && native.foldHeight > height * 0.6) {
-    const first = native.x - (edge === 'left' ? rail : 0) - 6;
+    const first = native.x - 6;
     const gap = native.foldWidth + 12;
-    if (first >= 248 && available - first - gap >= 248)
+    if (first >= 248 && width - first - gap >= 248)
       return { ...compact, split: true, primary: first, gap };
   }
   if (
     native?.regular === false ||
-    available < Math.max(610, minimum * 2 + 1) ||
+    width < Math.max(610, minimum * 2 + 1) ||
     height < 400
   )
     return compact;
   return {
     ...compact,
     split: true,
-    primary: Math.max(minimum, Math.min(440, Math.round(available * 0.455))),
+    primary: Math.min(
+      width - minimum - 1,
+      Math.max(minimum, Math.min(440, Math.round(width * 0.455))),
+    ),
     gap: 1,
+  };
+}
+
+// All coordinates are relative to the current safe content area. Keep each
+// pane anchored when flex layout would otherwise reuse a pre-fold basis.
+export function paneFrames(
+  layout: Workspace,
+  keyboard: boolean,
+  height = layout.height,
+) {
+  const { split, stacked, primary, gap, width } = layout;
+  const single = !split || (stacked && keyboard);
+  const offset = single ? 0 : primary + gap;
+  return {
+    single,
+    primary: {
+      right: single || stacked ? 0 : width - primary,
+      bottom: single || !stacked ? 0 : height - primary,
+    },
+    secondary: { left: stacked ? 0 : offset, top: stacked ? offset : 0 },
+  };
+}
+
+export function verticalTabs(
+  geometry: Geometry | undefined,
+  safe: { left: number; right: number; top: number; bottom: number },
+  width: number,
+  height: number,
+) {
+  if (
+    !geometry ||
+    geometry.edge === 'none' ||
+    Math.abs(geometry.width + safe.left + safe.right - width) >= 2 ||
+    Math.abs(geometry.height + safe.top + safe.bottom - height) >= 2
+  )
+    return;
+  const {
+    barX: x = 0,
+    barY: y = 0,
+    barWidth: w = 0,
+    barHeight: h = 0,
+  } = geometry;
+  // Only place controls inside UIKit's guide. A narrow or unavailable guide
+  // falls back to the horizontal tab bar inside the safe area.
+  if (
+    w < 48 ||
+    h < 224 ||
+    x < 0 ||
+    y < 0 ||
+    x + w > width + 1 ||
+    y + h > height + 1
+  )
+    return;
+  if (
+    geometry.edge === 'right'
+      ? x < width - safe.right - 1
+      : x + w > safe.left + 1
+  )
+    return;
+  const item = Math.min(60, Math.floor(h / 5));
+  const size = Math.min(w, 64);
+  return {
+    left: x + (w - size) / 2,
+    top: y + h - item * 5,
+    width: size,
+    height: item * 5,
   };
 }

@@ -4,7 +4,7 @@ import {
   ChevronRight,
   Mail,
   Plus,
-  Sparkles,
+  Bell,
   TriangleAlert,
   ArrowRight,
   CalendarClock,
@@ -30,7 +30,10 @@ export function PortfolioOverview({
   accounts,
   filter,
   showAll,
-  ask,
+  forecastLink,
+  alerts,
+  count,
+  notifications,
   inbox,
   add,
 }: {
@@ -38,14 +41,17 @@ export function PortfolioOverview({
   accounts: ReturnType<typeof accountRows>;
   filter: (id: string) => void;
   showAll: () => void;
-  ask: () => void;
+  forecastLink: ReactNode;
+  alerts: ReactNode;
+  count: number;
+  notifications?: () => void;
   inbox: () => void;
   add: () => void;
 }) {
   const c = useColors();
   const total = profile.rows.length;
   const listed = profile.rows.filter((r) => r.markets.length).length;
-  const manual = profile.rows.filter((r) => r.auto === false).length;
+
   const sorted = accounts.slice().sort((a, b) => b.count - a.count);
   const colors = ['#86d9a8', '#f3be6d', '#72c4c6', '#df9883', '#b5adf0'];
   return (
@@ -55,89 +61,93 @@ export function PortfolioOverview({
         accessibilityLabel={'View all ' + total + ' domains'}
         onPress={showAll}
         style={{
+          gap: 10,
+          padding: 17,
           overflow: 'hidden',
-          gap: 15,
-          borderRadius: 21,
+          borderRadius: 20,
           backgroundColor: '#153f32',
-          padding: 19,
         }}
       >
         <View
+          pointerEvents="none"
           style={{
             position: 'absolute',
-            right: -38,
-            top: -36,
+            right: -46,
+            top: -42,
             transform: [{ rotate: '-24deg' }],
           }}
-          pointerEvents="none"
         >
           <Svg
-            width={170}
-            height={170}
+            width={186}
+            height={186}
             viewBox="0 0 170 170"
             fill="none"
             stroke="#8ad3af"
-            opacity={0.23}
+            opacity={0.18}
             strokeWidth={1.2}
           >
             <Circle cx={85} cy={85} r={76} />
             <Ellipse cx={85} cy={85} rx={36} ry={76} />
             <Ellipse cx={85} cy={85} rx={76} ry={29} />
             <Path d="M9 85H161M85 9V161" />
-            <Circle cx={119} cy={111} r={6} fill="#c9e976" />
           </Svg>
         </View>
         <View style={styles.row}>
-          <Label size={15} weight={600} color="#d4efde" style={{ flex: 1 }}>
-            Total domains
+          <Label
+            weight={700}
+            size={28}
+            color="#fff"
+            style={{ flex: 1, letterSpacing: -0.9 }}
+          >
+            {total.toLocaleString()} {total === 1 ? 'domain' : 'domains'}
           </Label>
-          <ArrowUpRight size={20} color="#eaffef" />
+          <ArrowUpRight size={19} color="#eaffef" />
         </View>
-        <Label
-          size={43}
-          weight={700}
-          color="#fff"
-          style={{ letterSpacing: -1.5 }}
-        >
-          {total.toLocaleString()}
+        <Label size={14} color="#d4efde">
+          {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} ·{' '}
+          {listed} listed
         </Label>
-        <View
-          style={{
-            borderTopWidth: 1,
-            borderColor: '#42715e',
-            paddingTop: 13,
-            flexDirection: 'row',
-            gap: 10,
-          }}
-        >
-          {[
-            [manual, 'Manual renewal'],
-            [listed, 'Listed'],
-          ].map(([count, label]) => (
-            <View key={label} style={{ flex: 1, gap: 3 }}>
-              <Label size={21} weight={600} color="#fff">
-                {count}
-              </Label>
-              <Label size={13} color="#c8e3d3">
-                {label}
-              </Label>
-            </View>
-          ))}
-        </View>
       </Pressable>
-      <Panel>
-        <Line
-          icon={<Sparkles color={c.accent} size={21} />}
-          title="Ask Domains"
-          action={ask}
-        />
-        <Line
-          icon={<Mail color={c.accent} size={21} />}
-          title="Buyer inquiries"
-          end={String(profile.inquiries.length)}
-          action={inbox}
-        />
-      </Panel>
+      {forecastLink && <Panel>{forecastLink}</Panel>}
+      <View style={styles.row}>
+        <Label weight={600} size={19} style={{ flex: 1 }}>
+          Needs attention
+          {!!count && (
+            <Label size={16} weight={600} color={c.warn}>
+              {'  '}
+              {count}
+            </Label>
+          )}
+        </Label>
+        {notifications && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Push notifications on. Notification settings"
+            onPress={notifications}
+            style={[styles.row, { gap: 5, minHeight: 44 }]}
+          >
+            <Bell color={c.accent} size={15} />
+            <Label color={c.accent} size={13}>
+              Alerts on
+            </Label>
+          </Pressable>
+        )}
+      </View>
+      {!count && !profile.incomplete && !profile.reviewIncomplete && (
+        <Label color={c.muted}>No reminders need review.</Label>
+      )}
+      {alerts}
+      {!!profile.inquiries.length && (
+        <Panel>
+          <Line
+            icon={<Mail color={c.accent} size={21} />}
+            title="Buyer inquiries"
+            end={String(profile.inquiries.length)}
+            action={inbox}
+          />
+        </Panel>
+      )}
+
       <View style={[styles.row, { gap: 6 }]}>
         <Label size={18} weight={600} style={{ flex: 1 }}>
           Registrar accounts
@@ -215,18 +225,12 @@ export function PortfolioOverview({
 
 export function RenewalOverview({
   due,
-  alerts,
-  attention,
   onRenewals,
-  incomplete,
   open,
   days = 30,
 }: {
   due: Holding[];
-  alerts: ReactNode;
-  attention: number;
   onRenewals: () => void;
-  incomplete: boolean;
   open: (r: Holding) => void;
   days?: number;
 }) {
@@ -336,20 +340,6 @@ export function RenewalOverview({
           </View>
         )}
       </View>
-      <View style={[styles.row, { marginTop: 4 }]}>
-        <Label size={18} weight={600} style={{ flex: 1 }}>
-          Needs attention
-        </Label>
-        {attention > 0 && (
-          <Label color={c.warn} weight={600}>
-            {attention}
-          </Label>
-        )}
-      </View>
-      {!attention && !incomplete && (
-        <Label color={c.muted}>No reminders need review.</Label>
-      )}
-      {alerts}
       {!!automatic.length && (
         <>
           <Label weight={600} size={18}>
