@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-391",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Fix Duo keyboard handoffs for iOS build 10 and publish the support page",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #391 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #391",
+          "url": "https://github.com/heathermhuang/dombot/pull/391"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-91b8bc95928a87bfffc5430a5c032bdc357c124c-117",
       "date": "2026-12-26",
       "layer": "saas",
