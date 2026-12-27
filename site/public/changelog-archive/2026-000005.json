@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-392",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Prepare Domains 1.0 and fix Android keyboard overlap",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #392 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #392",
+          "url": "https://github.com/heathermhuang/dombot/pull/392"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-91b8bc95928a87bfffc5430a5c032bdc357c124c-117",
       "date": "2026-12-26",
       "layer": "saas",
