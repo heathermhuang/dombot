@@ -66,6 +66,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-393",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Fix mobile push requests on the Cloudflare Worker runtime",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #393 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #393",
+          "url": "https://github.com/heathermhuang/dombot/pull/393"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-91b8bc95928a87bfffc5430a5c032bdc357c124c-117",
       "date": "2026-12-26",
       "layer": "saas",
