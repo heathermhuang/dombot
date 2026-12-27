@@ -2,13 +2,13 @@
   "expo": {
     "name": "Domains",
     "slug": "domains-mobile",
-    "version": "0.1.5",
+    "version": "1.0",
     "scheme": "domains.domains.mobile",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
     "ios": {
       "bundleIdentifier": "domains.domains.mobile",
-      "buildNumber": "10",
+      "buildNumber": "11",
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "domains.domains.mobile",
-      "versionCode": 6,
+      "versionCode": 7,
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.SYSTEM_ALERT_WINDOW",
