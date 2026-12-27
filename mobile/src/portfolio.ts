@@ -145,16 +145,30 @@ export const publicSaleLabel = (state: Holding['publicSale']) =>
 export function forecast(
   rows: {
     name: string;
+    accountId: string | null;
     price: { currency: string; amount: number; age: string } | null;
   }[],
 ) {
   const totals = new Map<string, number>();
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const row of rows) {
-    if (seen.has(row.name)) duplicates.add(row.name);
-    seen.add(row.name);
+  const byName = new Map<
+    string,
+    { count: number; accounts: Set<string | null> }
+  >();
+  for (const { name, accountId } of rows) {
+    const group = byName.get(name) ?? { count: 0, accounts: new Set() };
+    group.count++;
+    group.accounts.add(accountId);
+    byName.set(name, group);
   }
+  const duplicates = new Set(
+    [...byName]
+      .filter(
+        ([, group]) =>
+          group.count > 1 &&
+          (group.accounts.has(null) || group.accounts.size !== group.count),
+      )
+      .map(([name]) => name),
+  );
   let unpriced = 0;
   for (const { price, name } of rows) {
     if (

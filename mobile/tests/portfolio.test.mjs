@@ -27,6 +27,23 @@ test('forecast separates currencies, excludes conflicting names, unknown and sta
     duplicates: 1,
   });
 });
+test('renewal forecast includes distinct accounts for the same domain', () => {
+  const row = sample().rows[0];
+  assert.deepEqual(
+    forecast([
+      { ...row, accountId: 'one' },
+      { ...row, accountId: 'two' },
+    ]),
+    { totals: [['USD', 37.98]], unpriced: 0, duplicates: 0 },
+  );
+  const unknownAccount = { ...row, accountId: null };
+  assert.deepEqual(forecast([row, unknownAccount]), {
+    totals: [],
+    unpriced: 2,
+    duplicates: 1,
+  });
+});
+
 test('renewal window starts today, includes the last day, and excludes sold or undated names', () => {
   const base = sample().rows[0];
   const rows = [

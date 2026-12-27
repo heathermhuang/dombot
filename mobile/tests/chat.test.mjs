@@ -24,7 +24,7 @@ test('chat refines the last selection and starts a fresh search independently', 
   );
   assert.throws(() => sampleAnswer('buy them', rows));
 });
-test('no misleading combined cost for pages, duplicate names, stale prices or mixed currencies', () => {
+test('no misleading combined cost for pages, unresolved duplicate holdings, stale prices or mixed currencies', () => {
   const a = sampleAnswer(prompts[0], sample().rows);
   assert.match(describe(a), /4 of 5/);
   assert.doesNotMatch(describe({ ...a, total: 41 }), /USD/);
@@ -32,6 +32,8 @@ test('no misleading combined cost for pages, duplicate names, stale prices or mi
   assert.match(describe(a), /USD.*EUR/);
   a.rows[1].renewalPrice.priceAge = 'stale';
   a.rows[4].domainName = a.rows[2].domainName;
+  assert.match(describe(a), /3 of 5.*104\.99/);
+  a.rows[4].accountId = a.rows[2].accountId;
   assert.match(describe(a), /1 of 5.*18\.99/);
   assert.doesNotMatch(describe(a), /EUR/);
 });

@@ -251,6 +251,14 @@ export function renewalDate(d: Domain): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+// Provider dates represent calendar days. Keep their UTC date component and
+// compare it with today's local calendar date, including across DST changes.
+const localCalendarDay = (date: Date) =>
+  Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+const renewalCalendarDay = (date: Date) =>
+  Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+const forecastMonth = (date: Date) => date.toISOString().slice(0, 7);
+
 const MONTH_NAMES = [
   'Jan',
   'Feb',
@@ -301,11 +309,12 @@ export function upcomingByMonth(
     index.set(key, bucket);
   }
   const lastKey = buckets[buckets.length - 1].key;
+  const today = localCalendarDay(now);
 
   for (const d of domains) {
     const date = renewalDate(d);
-    if (!date || date.getTime() < now.getTime()) continue;
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    if (!date || renewalCalendarDay(date) < today) continue;
+    const key = forecastMonth(date);
     if (key > lastKey) continue;
     const bucket = index.get(key);
     if (!bucket) continue;
@@ -331,14 +340,16 @@ export function dueWithin(
   currency = 'USD',
   fx?: ExchangeRates,
 ): { count: number; yearly: number; leftOut: CurrencyTotal[] } {
-  const now = Date.now();
-  const cutoff = now + days * 86_400_000;
+  const today = localCalendarDay(new Date());
+  const cutoff = today + days * 86_400_000;
   let count = 0;
   let yearly = 0;
   const leftOut: CurrencyTotal[] = [];
   for (const d of domains) {
     const date = renewalDate(d);
-    if (!date || date.getTime() < now || date.getTime() > cutoff) continue;
+    if (!date) continue;
+    const day = renewalCalendarDay(date);
+    if (day < today || day > cutoff) continue;
     count += 1;
     const p = priceOf(d, pricing);
     if (p?.renewal == null) continue;
@@ -354,9 +365,10 @@ export function pastRenewalDates(
   domains: Domain[],
   now = Date.now(),
 ): Domain[] {
+  const today = localCalendarDay(new Date(now));
   return domains.filter((domain) => {
     const date = renewalDate(domain);
-    return date !== null && date.getTime() < now;
+    return date !== null && renewalCalendarDay(date) < today;
   });
 }
 
@@ -380,8 +392,7 @@ export function matchesRenewalMonth(
   const date = renewalDate(domain);
   return (
     !!date &&
-    date.getTime() >= now.getTime() &&
-    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` ===
-      month
+    renewalCalendarDay(date) >= localCalendarDay(now) &&
+    forecastMonth(date) === month
   );
 }
