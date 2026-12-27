@@ -5,6 +5,7 @@ import {
   StyleSheet,
   useWindowDimensions,
   type ViewProps,
+  type LayoutChangeEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
 import { requireNativeViewManager } from 'expo-modules-core';
@@ -13,6 +14,8 @@ import {
   type Geometry,
   type Workspace,
   workspaceLayout,
+  paneFrames,
+  verticalTabs,
 } from './window-layout';
 import { useColors } from './ui';
 
@@ -25,8 +28,15 @@ const WindowView =
       >('DomainsWindow')
     : null;
 export function useWorkspace() {
-  const { width, height, fontScale } = useWindowDimensions(),
-    safe = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const [bounds, setBounds] = useState<{ width: number; height: number }>();
+  const { width, height } = bounds ?? window;
+  const fontScale = window.fontScale;
+  const safe = useSafeAreaInsets();
+  function measure(event: LayoutChangeEvent) {
+    const { width, height } = event.nativeEvent.layout;
+    if (width > 0 && height > 0) setBounds({ width, height });
+  }
   const [native, setNative] = useState<Geometry>();
   const size = {
     width: width - safe.left - safe.right,
@@ -40,7 +50,12 @@ export function useWorkspace() {
       onWindowChange={(event) => setNative(event.nativeEvent)}
     />
   ) : null;
-  return { layout, sensor };
+  return {
+    layout,
+    sensor,
+    measure,
+    bar: verticalTabs(native, safe, width, height),
+  };
 }
 
 // Both panes retain identity during a resize, including the chat composer,
@@ -59,36 +74,39 @@ export function Panes({
   keyboard?: boolean;
 }) {
   const c = useColors();
-  const { split, stacked, gap } = layout;
-  const single = !split || (stacked && keyboard);
-  const hidePrimary = single && focus;
-  const hideSecondary = single && !focus;
+  const [availableHeight, setAvailableHeight] = useState(0);
+  const frames = paneFrames(layout, keyboard, availableHeight || layout.height);
+  const hidePrimary = frames.single && focus;
+  const hideSecondary = frames.single && !focus;
+  const border = !frames.single && layout.gap === 1;
   return (
     <View
-      style={{
-        flex: 1,
-        flexDirection: stacked ? 'column' : 'row',
-        backgroundColor: c.bg,
-      }}
+      onLayout={(e) => setAvailableHeight(e.nativeEvent.layout.height)}
+      style={{ flex: 1, backgroundColor: c.bg, overflow: 'hidden' }}
     >
       <View
-        style={{
-          display: hidePrimary ? 'none' : 'flex',
-          flexBasis: single ? 0 : layout.primary,
-          flexGrow: single ? 1 : 0,
-          flexShrink: 1,
-          minWidth: 0,
-          maxWidth: '100%',
-        }}
+        testID="primary-pane"
+        style={[
+          StyleSheet.absoluteFill,
+          frames.primary,
+          { display: hidePrimary ? 'none' : 'flex', overflow: 'hidden' },
+        ]}
       >
         {primary}
       </View>
-      {!single && (
-        <View
-          style={{ backgroundColor: gap === 1 ? c.line : c.bg, flexBasis: gap }}
-        />
-      )}
-      <View style={{ flex: 1, display: hideSecondary ? 'none' : 'flex' }}>
+      <View
+        testID="detail-pane"
+        style={[
+          StyleSheet.absoluteFill,
+          frames.secondary,
+          {
+            display: hideSecondary ? 'none' : 'flex',
+            overflow: 'hidden',
+            borderLeftWidth: border ? StyleSheet.hairlineWidth : 0,
+            borderLeftColor: c.line,
+          },
+        ]}
+      >
         {secondary}
       </View>
     </View>
