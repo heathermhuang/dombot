@@ -14,7 +14,11 @@ import {
 } from './alert-preferences';
 import type { Preferences, Portfolio, Answer, Criteria } from './portfolio';
 
-export const origin = 'https://domains.domains';
+const localOrigin = process.env.EXPO_PUBLIC_DOMAINS_LOCAL_ORIGIN;
+export const origin =
+  __DEV__ && localOrigin && /^http:\/\/127\.0\.0\.1:\d{4,5}$/.test(localOrigin)
+    ? localOrigin
+    : 'https://domains.domains';
 const callback = 'domains.domains.mobile://complete';
 const base = origin + '/mobile/v1';
 const options = { keychainAccessible: Store.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
@@ -308,4 +312,26 @@ export async function syncAlerts(
     },
   });
   return { status, preferences };
+}
+
+export async function approveDomainChange(approval: {
+  id: string;
+  path: string;
+}) {
+  if (
+    !/^[a-f0-9]{64}$/.test(approval.id) ||
+    approval.path !== '/mobile/v1/confirm/' + approval.id
+  )
+    throw Error('Invalid approval. Review the change again.');
+  const result = await Browser.openAuthSessionAsync(
+    origin + approval.path,
+    callback,
+  );
+  if (result.type !== 'success') throw Error('Change cancelled.');
+  const url = new URL(result.url);
+  if (
+    result.url.split('?')[0] !== callback ||
+    url.searchParams.get('approved') !== approval.id
+  )
+    throw Error('Approval could not be confirmed. Review the change again.');
 }

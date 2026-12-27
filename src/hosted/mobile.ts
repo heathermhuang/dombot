@@ -16,15 +16,25 @@ import { drainSalesWorkspace } from './sales-notifications';
 import { messageSchema } from '../shared/hosted-sales';
 import { setupActions, setupPortfolio } from './mobile-setup';
 import { pendingWorkspace } from './on-demand';
+import { mobileWebLink, mobileWebPath } from './mobile-web-link';
+import { manageMobile, mobileManageAction } from './mobile-manage';
+import { mobileApprovalRoutes } from './mobile-approval';
+import { hasSqliteTable } from '../shared/sqlite-schema';
 
 const codePattern = /^[a-f0-9]{64}$/;
 const challengePattern = /^[A-Za-z0-9_-]{43}$/;
 const zone = notificationPreferencesSchema.shape.timeZone;
 export const mobileNext = (path: unknown): path is string =>
   typeof path === 'string' &&
-  /^\/mobile\/v1\/authorize\?challenge=[A-Za-z0-9_-]{43}&state=[a-f0-9]{64}$/.test(
+  (/^\/mobile\/v1\/authorize\?challenge=[A-Za-z0-9_-]{43}&state=[a-f0-9]{64}$/.test(
     path,
-  );
+  ) ||
+    /^\/mobile\/v1\/confirm\/[a-f0-9]{64}$/.test(path) ||
+    (path.length < 1800 &&
+      path.startsWith(mobileWebPath + '?') &&
+      !/[\r\n\\#]/.test(path) &&
+      mobileWebLink(new URLSearchParams(path.slice(mobileWebPath.length))) !==
+        null));
 const lead = z.string().uuid();
 const cursor = z.string().min(1).max(2048).optional();
 const body = z.discriminatedUnion('action', [
@@ -67,6 +77,7 @@ const body = z.discriminatedUnion('action', [
     })
     .strict(),
   ...setupActions,
+  mobileManageAction,
   pushSchema,
   z.object({ action: z.literal('testPush') }).strict(),
 ]);
@@ -88,6 +99,24 @@ export function mobileRoutes() {
     c.header('Cache-Control', 'private, no-store');
     await next();
   });
+  app.route('/', mobileApprovalRoutes());
+  app.get('/open', async (c) => {
+    const url = new URL(c.req.url);
+    const target = mobileWebLink(url.searchParams);
+    if (!target) return c.notFound();
+    const user = await new Accounts(
+      c.env.CONTROL_DB,
+      c.env.AUTH_PEPPER,
+    ).session(readSessionCookie(c.req.raw));
+    if (!user)
+      return c.redirect(
+        '/login?next=' + encodeURIComponent(url.pathname + url.search),
+        303,
+      );
+    if (user.workspace_id !== target.workspace)
+      return c.text('Open this link with its portfolio owner account.', 403);
+    return c.redirect(target.path, 303);
+  });
   app.get('/authorize', async (c) => {
     const { challenge, state } = c.req.query();
     if (!challengePattern.test(challenge) || !codePattern.test(state))
@@ -107,7 +136,7 @@ export function mobileRoutes() {
     return c.html(
       page(
         'Connect Domains',
-        `<form class="phone-approval" method="post" action="/mobile/v1/authorize"><h1>Connect this phone?</h1><p class="phone-owner">${escapeHtml(user.email)}</p><p>Use Domains to check your portfolio, add domains, connect registrars, refresh data and manage reminders.</p><p>Read verified buyer inquiries, send replies and block spam. Ask needs separate read-only approval.</p><input type="hidden" name="setup" value="1"><input type="hidden" name="inbox" value="1"><input type="hidden" name="challenge" value="${challenge}"><input type="hidden" name="state" value="${state}"><input type="hidden" name="user" value="${escapeHtml(user.id)}"><button type="submit">Connect Domains</button><a class="phone-cancel" href="${callback}?cancel=1&amp;state=${state}">Cancel</a></form>`,
+        `<form class="phone-approval" method="post" action="/mobile/v1/authorize"><h1>Connect this phone?</h1><p class="phone-owner">${escapeHtml(user.email)}</p><p>Use Domains to check your portfolio, add domains, connect registrars, refresh data and manage reminders. Manage domains, edit private Sales drafts, and review publication and registrar changes before applying them.</p><p>Read verified buyer inquiries, send replies and block spam. Ask needs separate read-only approval.</p><input type="hidden" name="management" value="1"><input type="hidden" name="setup" value="1"><input type="hidden" name="inbox" value="1"><input type="hidden" name="challenge" value="${challenge}"><input type="hidden" name="state" value="${state}"><input type="hidden" name="user" value="${escapeHtml(user.id)}"><button type="submit">Connect Domains</button><a class="phone-cancel" href="${callback}?cancel=1&amp;state=${state}">Cancel</a></form>`,
       ),
     );
   });
@@ -130,11 +159,12 @@ export function mobileRoutes() {
     if (!(await accounts.rateLimit('mobile-authorize:' + user.id, 12)))
       return c.text('Please try later.', 429);
     const code = opaqueToken();
+    const device = crypto.randomUUID();
     await c.env.CONTROL_DB.prepare(
       'INSERT INTO mobile_devices(id,session_hash,challenge,code_hash,expires,inbox_access,setup_access) VALUES(?,?,?,?,?,?,?)',
     )
       .bind(
-        crypto.randomUUID(),
+        device,
         await tokenHash(session),
         challenge,
         await tokenHash(code),
@@ -143,6 +173,15 @@ export function mobileRoutes() {
         form.setup === '1' ? 1 : 0,
       )
       .run();
+    if (
+      form.management === '1' &&
+      (await hasSqliteTable(c.env.CONTROL_DB, 'mobile_change_approvals'))
+    )
+      await c.env.CONTROL_DB.prepare(
+        'UPDATE mobile_devices SET management_access=1 WHERE id=?',
+      )
+        .bind(device)
+        .run();
     // Complete the system auth session with the fixed, registered callback.
     c.header('Referrer-Policy', 'no-referrer');
     return c.redirect(callback + '?code=' + code + '&state=' + state, 303);
@@ -230,6 +269,7 @@ export function mobileRoutes() {
       lookupDomain: 20,
       addDomains: 20,
       connectRegistrar: 6,
+      manage: 90,
     }[action.action];
     if (
       !(await accounts.rateLimit(
@@ -263,8 +303,18 @@ export function mobileRoutes() {
       );
     if (action.action === 'testPush') return testPush(c.env, id);
     if (action.action === 'push') return savePush(c.env, id, action);
+    const managementAccess =
+      (await hasSqliteTable(c.env.CONTROL_DB, 'mobile_change_approvals')) &&
+      (
+        await c.env.CONTROL_DB.prepare(
+          'SELECT management_access AS access FROM mobile_devices WHERE id=?',
+        )
+          .bind(id)
+          .first<{ access: number }>()
+      )?.access === 1;
     const base = {
       workspace,
+      managementAccess,
       inboxAccess: device.inbox_access === 1,
       setupAccess: device.setup_access === 1,
       pushReady: !!c.env.MOBILE_EXPO_ACCESS_TOKEN,
@@ -288,6 +338,14 @@ export function mobileRoutes() {
     try {
       const reader = await portfolioReader(c.env, device);
       if (!reader) throw new MobileReadError(503);
+      if (action.action === 'manage') {
+        if (!managementAccess)
+          return c.json(
+            { error: 'Reconnect this phone to manage domains.' },
+            403,
+          );
+        return c.json(await manageMobile(c.env, device, reader, action));
+      }
       if (action.action === 'inquiries')
         return c.json(await reader.inquiries(action.cursor));
       if (
@@ -354,6 +412,18 @@ export function mobileRoutes() {
         inboxCursor: inquiries?.cursor ?? null,
       });
     } catch (error) {
+      if (
+        action.action === 'manage' &&
+        error instanceof MobileReadError &&
+        [400, 403, 404, 409, 428, 429, 503].includes(error.status)
+      )
+        return Response.json(
+          { error: error.message },
+          {
+            status: error.status,
+            headers: { 'Cache-Control': 'private, no-store' },
+          },
+        );
       if (
         error instanceof MobileReadError &&
         ['inquiries', 'thread', 'reply', 'block'].includes(action.action) &&

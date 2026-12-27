@@ -11,6 +11,7 @@ import type { ApiMethodName, DombotApi } from '../../shared/ipc';
 import { clearAll, clearRegistrarCaches } from '../services/cache';
 import {
   applyDomainOp,
+  readRegistrarSettings,
   getUrlForwarding,
   getEmailForwarding,
   getTransferOut,
@@ -457,6 +458,10 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     async (target, op) => applyDomainOp(target, op),
   ),
   // Forwarding reads back the per-row dialogs. Live — not part of the cache.
+  readRegistrarSettings: method(
+    z.tuple([s.domainTarget]),
+    readRegistrarSettings,
+  ),
   getUrlForwarding: method(z.tuple([s.domainTarget]), getUrlForwarding),
   getEmailForwarding: method(z.tuple([s.domainTarget]), getEmailForwarding),
   getTransferOut: method(z.tuple([s.domainTarget]), getTransferOut),
@@ -727,8 +732,15 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     },
   ),
 
-  lookupRegistrations: method(z.tuple([s.domainNameList]), async (names) =>
-    lookupRegistrations(names),
+  lookupRegistrations: method(
+    z.tuple([
+      s.domainNameList,
+      z
+        .object({ maxQueries: z.number().int().min(0).max(8) })
+        .strict()
+        .optional(),
+    ]),
+    async (names, options = undefined) => lookupRegistrations(names, options),
   ),
   getRegistrationQuote: method(
     z.tuple([s.registrarName, s.domainName, s.accountId]),

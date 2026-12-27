@@ -30,6 +30,7 @@ import { Hono } from 'hono';
 import { buildAuthConfig, type AuthConfig } from '../worker/auth';
 import { createSalesRoutes } from '../worker/sales-routes';
 import { SalesStore } from '../worker/sales-store';
+import type { SalesListing } from '../shared/sales-api';
 import { SalesInquiryStore } from '../worker/sales-inquiry-store';
 import { recordVerifiedRecipient } from './verified-recipient';
 import { projectHoldings } from './mobile-portfolio';
@@ -61,6 +62,21 @@ const item = {
   stale: false,
   decision: null,
 };
+
+const managedName = 'managed.net';
+const managedRows = ['primary', 'secondary'].map((accountId) => ({
+  accountId,
+  registrar: accountId === 'primary' ? 'porkbun' : 'dynadot',
+  domainName: managedName,
+  source: 'registrar',
+  expirationDate: date,
+  autoRenew: false,
+  nameservers: ['ns1.fixture.net'],
+}));
+let managementFixture = false;
+let registration = true;
+let details = { autoRenew: false, nameservers: ['ns1.fixture.net'] };
+let writes = 0;
 beforeAll(async () => {
   const Original = globalThis.Request;
   vi.stubGlobal(
@@ -97,6 +113,7 @@ beforeAll(async () => {
     '0050_mcp_refresh_tokens',
     '0051_mobile_inbox',
     '0052_mobile_setup',
+    '0053_mobile_management',
     '0006_sales_delivery',
   ]) {
     await db.exec(
@@ -225,11 +242,68 @@ beforeAll(async () => {
                 },
         });
       }
+      if (path === '/sales/listings')
+        return Response.json({ items: [], cursor: null });
+      if (path === '/api/lookupRegistrations') {
+        return Response.json({
+          result: managementFixture
+            ? {
+                [name]: {
+                  registered: registration,
+                  checkedAt: new Date().toISOString(),
+                },
+              }
+            : {},
+        });
+      }
+      if (managementFixture && path === '/api/getRegistrarMetadata')
+        return Response.json({
+          result: managedRows.map((row) => ({
+            name: row.registrar,
+            accountId: row.accountId,
+            enabled: true,
+            configured: true,
+            displayName: 'Dynadot',
+            features: ['setAutoRenew', 'setNameservers'],
+            sync: { lastSyncedAt: now, lastError: null },
+          })),
+        });
+      if (managementFixture && path === '/api/readRegistrarSettings') {
+        const { args } = await request.json<{
+          args: [{ accountId: string }];
+        }>();
+        return Response.json({
+          result:
+            args[0].accountId === 'secondary' ? details : { autoRenew: true },
+        });
+      }
+      if (managementFixture && path === '/api/applyDomainOp') {
+        const { args } = await request.json<{
+          args: [{ accountId: string }, { enabled: boolean }];
+        }>();
+        expect(args[0]).toMatchObject({
+          accountId: 'secondary',
+          domainName: managedName,
+          registrar: 'dynadot',
+        });
+        writes++;
+        expect(args[1].enabled).toBe(true);
+        return Response.json({ result: { status: 'unknown' } });
+      }
       if (path === '/api/getImportedDomains')
         return Response.json({ result: getImportedDomains() });
       if (path === '/api/hydrateFromCache')
         return Response.json({
-          result: { portfolio: null, pricing: {}, detail: {} },
+          result: {
+            portfolio: managementFixture
+              ? {
+                  domains: managedRows,
+                  errors: [],
+                }
+              : null,
+            pricing: {},
+            detail: {},
+          },
         });
       return Response.json({ result: [] });
     },
@@ -742,7 +816,8 @@ it('uses the real tenant inbox for verified conversations, retry-safe replies an
     DOMBOT_SALES_V1: 'true',
     SALES_MAIL_ENABLED: 'true',
   } as Env;
-  const inbox = new SalesInquiryStore(await SalesStore.from(bindings), origin);
+  const sales = await SalesStore.from(bindings);
+  const inbox = new SalesInquiryStore(sales, origin);
   const receipt = await inbox.intakeUnlisted({
     domain: name,
     idempotencyKey: crypto.randomUUID(),
@@ -771,7 +846,12 @@ it('uses the real tenant inbox for verified conversations, retry-safe replies an
     SALES_EMAIL: { send: vi.fn() },
     SALES_MAIL_MONTHLY_LIMIT: '100',
     SALES_MAIL_DAILY_LIMIT: '20',
-    WORKSPACE_0: { fetch: (req: Request) => routes.fetch(req, bindings) },
+    WORKSPACE_0: {
+      fetch: (req: Request) =>
+        new URL(req.url).pathname.startsWith('/sales/')
+          ? routes.fetch(req, bindings)
+          : previous.WORKSPACE_0.fetch(req),
+    },
   } as unknown as HostedEnv;
   try {
     const connect = async (inbox: string) => {
@@ -779,7 +859,13 @@ it('uses the real tenant inbox for verified conversations, retry-safe replies an
         new Request(base + '/authorize', {
           method: 'POST',
           headers: { Origin: origin, Cookie: '__Host-dd_session=' + session },
-          body: new URLSearchParams({ user: owner, state, challenge, inbox }),
+          body: new URLSearchParams({
+            user: owner,
+            state,
+            challenge,
+            inbox,
+            management: '1',
+          }),
         }),
         env,
       );
@@ -862,7 +948,315 @@ it('uses the real tenant inbox for verified conversations, retry-safe replies an
     expect(
       await (await post('/request', { action: 'inquiries' }, token)).json(),
     ).toMatchObject({ items: [] });
+    const edit = (command: unknown) =>
+      post(
+        '/request',
+        { action: 'manage', key: ':' + name, name, command },
+        token,
+      );
+    const created = await edit({ kind: 'listingCreate' });
+    expect(created.status).toBe(200);
+    const privateDraft = await created.json<SalesListing>();
+    expect(privateDraft.published).toBeNull();
+    const webRevision = await sales.save(
+      { ...privateDraft.draft, description: 'Saved separately on web' },
+      privateDraft.revision,
+    );
+    const change = {
+      kind: 'listingSave',
+      id: privateDraft.draft.id,
+      revision: privateDraft.revision,
+      patch: {
+        mode: 'inquiry',
+        description: 'Saved on mobile',
+        minimumOffer: null,
+        destinationId: null,
+        allowQuestions: true,
+        includeInShop: false,
+        price: { amount: '2500', currency: 'USD' },
+      },
+    };
+    expect((await edit(change)).status).toBe(409);
+    expect((await sales.get(privateDraft.draft.id)).draft.description).toBe(
+      'Saved separately on web',
+    );
+    const saved = await edit({ ...change, revision: webRevision });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      published: null,
+      draft: {
+        description: 'Saved on mobile',
+        priceSource: { kind: 'override', price: { amount: '2500' } },
+      },
+    });
   } finally {
     env = previous;
   }
 }, 30000);
+
+it('projects current and missing registration evidence with independent public and marketplace states', () => {
+  const publicName = 'first-party.net';
+  const marketplaceName = 'market.net';
+  const publicId = crypto.randomUUID();
+  const publicRevision = crypto.randomUUID();
+  const inputs = {
+    [publicName]: {
+      registrar: null,
+      addedAt: now,
+      updatedAt: null,
+      expirationDate: date,
+    },
+    [marketplaceName]: {
+      registrar: null,
+      addedAt: now,
+      updatedAt: null,
+      expirationDate: date,
+    },
+    [name]: {
+      registrar: null,
+      addedAt: now,
+      updatedAt: null,
+      expirationDate: date,
+    },
+  };
+  const snapshot = { portfolio: null, pricing: {}, detail: {} };
+  const sale = {
+    draft: { id: publicId, domain: publicName },
+    published: { revision: publicRevision },
+    availability: 'available',
+    controlExpiresAt: now + 60_000,
+  } as SalesListing;
+  const listings = [
+    { name: marketplaceName, forSale: true, market: 'sedo' },
+  ] as Parameters<typeof projectHoldings>[5];
+  const pages = {
+    items: [sale],
+    incomplete: false,
+    routes: { [publicId]: publicRevision },
+  };
+  const lookup = {
+    checkedAt: new Date(now).toISOString(),
+    registered: false,
+    registrar: null,
+    created: null,
+    expires: null,
+  } as NonNullable<Parameters<typeof projectHoldings>[6]>[string];
+  const current = projectHoldings(
+    snapshot,
+    inputs,
+    [],
+    [],
+    [],
+    listings,
+    { [name]: lookup },
+    pages,
+    now,
+  );
+  expect(current.archive).toMatchObject([
+    { name, registered: false, archive: 'deleted', renewing: false },
+  ]);
+  expect(current.rows).toMatchObject([
+    { name: publicName, publicSale: 'live', markets: [] },
+    { name: marketplaceName, publicSale: 'none', markets: ['sedo'] },
+  ]);
+  const absent = projectHoldings(
+    snapshot,
+    inputs,
+    [],
+    [],
+    [],
+    listings,
+    {},
+    pages,
+    now,
+  );
+  expect(absent.rows.find((row) => row.name === name)).toMatchObject({
+    registered: null,
+    renewing: true,
+  });
+  const stale = projectHoldings(
+    snapshot,
+    inputs,
+    [],
+    [],
+    [],
+    listings,
+    {
+      [name]: {
+        ...lookup,
+        checkedAt: new Date(now - 90_000_000).toISOString(),
+      },
+    },
+    { ...pages, routes: {} },
+    now,
+  );
+  expect(stale.rows.find((row) => row.name === name)).toMatchObject({
+    registered: null,
+    renewing: true,
+  });
+  expect(stale.rows.find((row) => row.name === publicName)?.publicSale).toBe(
+    'needs-review',
+  );
+});
+
+it('preserves exact web holding and task through login and rejects another workspace', async () => {
+  const query = new URLSearchParams({
+    workspace: id,
+    domain: managedName,
+    holding: 'secondary:' + managedName,
+    task: 'renew',
+  });
+  const path = '/mobile/v1/open?' + query;
+  const anon = await gateway.fetch(new Request(origin + path), env);
+  expect(anon.headers.get('location')).toBe(
+    '/login?next=' + encodeURIComponent(path),
+  );
+  const cookie = { Cookie: '__Host-dd_session=' + session };
+  const open = await gateway.fetch(
+    new Request(origin + path, { headers: cookie }),
+    env,
+  );
+  expect(open.headers.get('location')).toBe(
+    '/w/' + id + '/#/?q=managed.net&holding=secondary%3Amanaged.net&task=renew',
+  );
+  query.set('workspace', crypto.randomUUID());
+  expect(
+    (
+      await gateway.fetch(
+        new Request(base + '/open?' + query, { headers: cookie }),
+        env,
+      )
+    ).status,
+  ).toBe(403);
+});
+
+it('binds native registrar approval to the holding, consumes it once, and requires provider reconciliation', async () => {
+  managementFixture = true;
+  registration = false;
+  const cookie = { Origin: origin, Cookie: '__Host-dd_session=' + session };
+  const consent = await gateway.fetch(
+    new Request(base + '/authorize', {
+      method: 'POST',
+      headers: cookie,
+      body: new URLSearchParams({
+        user: owner,
+        challenge,
+        state,
+        management: '1',
+      }),
+    }),
+    env,
+  );
+  const code = new URL(consent.headers.get('location')!).searchParams.get(
+    'code',
+  );
+  const { token } = await (
+    await post('/exchange', { code, verifier })
+  ).json<{ token: string }>();
+  const call = (command: unknown, key = 'secondary:' + managedName) =>
+    post(
+      '/request',
+      { action: 'manage', name: managedName, key, command },
+      token,
+    );
+  const portfolio = await post(
+    '/request',
+    { action: 'portfolio', zone: 'UTC' },
+    token,
+  );
+  expect(await portfolio.json()).toMatchObject({
+    managementAccess: true,
+    rows: expect.arrayContaining([
+      expect.objectContaining({ key: 'primary:' + managedName }),
+      expect.objectContaining({ key: 'secondary:' + managedName }),
+    ]),
+    archive: expect.arrayContaining([
+      expect.objectContaining({ name, registered: false, renewing: false }),
+    ]),
+  });
+  const change = {
+    kind: 'registrar',
+    before: false,
+    operation: { kind: 'autoRenew', enabled: true },
+  };
+  const unsupported = {
+    kind: 'registrar',
+    before: false,
+    operation: { kind: 'privacy', enabled: true },
+  };
+  expect(
+    (
+      await call(
+        { kind: 'prepare', change: unsupported },
+        'primary:' + managedName,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (await call({ kind: 'prepare', change }, 'missing:' + managedName)).status,
+  ).toBe(404);
+  const fresh = await new Accounts(db, secret).newSession({
+    id: owner,
+    email: 'beta@example.test',
+    workspace_id: id,
+    label: 'Beta',
+    credentialHash: 'fixture',
+  });
+  const browser = { Origin: origin, Cookie: '__Host-dd_session=' + fresh };
+  const prepare = async () => {
+    const response = await call({ kind: 'prepare', change });
+    expect(response.status).toBe(200);
+    return response.json<{ id: string; path: string }>();
+  };
+  const stale = await prepare();
+  await db
+    .prepare('UPDATE mobile_change_approvals SET expires=0 WHERE id=?')
+    .bind(stale.id)
+    .run();
+  expect(
+    (await call({ kind: 'execute', change, approval: stale.id })).status,
+  ).toBe(428);
+  const ticket = await prepare();
+  const execute = { kind: 'execute', change, approval: ticket.id };
+  expect((await call(execute)).status).toBe(428);
+  const confirmation = await gateway.fetch(
+    new Request(origin + ticket.path, { headers: browser }),
+    env,
+  );
+  expect(await confirmation.text()).toContain('Auto-renew · ' + managedName);
+  expect(
+    (
+      await gateway.fetch(
+        new Request(origin + ticket.path, { method: 'POST', headers: browser }),
+        env,
+      )
+    ).status,
+  ).toBe(200);
+  expect((await call(execute, 'primary:' + managedName)).status).toBe(428);
+  const written = await call(execute);
+  expect(await written.json()).toMatchObject({ status: 'unknown' });
+  expect(writes).toBe(1);
+  expect((await call({ kind: 'prepare', change })).status).toBe(409);
+  expect(await (await call({ kind: 'registrarRead' })).json()).toMatchObject({
+    settings: expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'autoRenew',
+        value: false,
+        pending: true,
+      }),
+    ]),
+  });
+  details = { ...details, autoRenew: true };
+  expect(await (await call({ kind: 'registrarRead' })).json()).toMatchObject({
+    settings: expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'autoRenew',
+        value: true,
+        pending: false,
+      }),
+    ]),
+  });
+  expect((await call(execute)).status).toBe(428);
+  expect(writes).toBe(1);
+  await post('/request', { action: 'logout' }, token);
+});

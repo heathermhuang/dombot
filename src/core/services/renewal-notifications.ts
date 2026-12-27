@@ -2,6 +2,8 @@ import { resolveRegistrar } from '../../shared/registrar-mapping';
 import { withParkioProjection } from './parkio-projection';
 import { PARKIO_INTERVAL } from '../../shared/parkio';
 import { marketSales } from './markets/sync';
+import { cachedRegistrationLookup } from './registration-lookup';
+import { isFreshRegistrationObservation } from '../../shared/registration-observation';
 import { currencyInfo } from '../../shared/money';
 import {
   getCachedPortfolio,
@@ -44,10 +46,20 @@ export function renewalNotificationRows(now = Date.now()): RenewalNoticeRow[] {
   );
   const pricing = getPortfolioPricing();
   const interval = getSettings().autoSyncIntervalMinutes * 60_000;
+  const registration = Object.fromEntries(
+    input.flatMap((domain) => {
+      if (domain.source !== 'imported') return [];
+      const name = toAscii(domain.domainName);
+      const lookup = cachedRegistrationLookup(name);
+      return lookup && isFreshRegistrationObservation(lookup.checkedAt, now)
+        ? [[name, lookup] as const]
+        : [];
+    }),
+  );
   return ownedAndRenewing(
     input,
     listEvents(),
-    {},
+    registration,
     now,
     marketSales(),
   ).renewing.flatMap((original) => {

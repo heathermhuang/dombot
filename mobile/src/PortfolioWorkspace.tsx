@@ -19,6 +19,7 @@ import {
   formatDate,
   formatMoney,
   forecast,
+  listedNames,
 } from './portfolio';
 import { type accountRows, checkedLabel } from './accounts';
 import { Label, Line, Panel, styles, useColors } from './ui';
@@ -50,7 +51,7 @@ export function PortfolioOverview({
 }) {
   const c = useColors();
   const total = profile.rows.length;
-  const listed = profile.rows.filter((r) => r.markets.length).length;
+  const listed = listedNames(profile.rows);
 
   const sorted = accounts.slice().sort((a, b) => b.count - a.count);
   const colors = ['#86d9a8', '#f3be6d', '#72c4c6', '#df9883', '#b5adf0'];
@@ -106,6 +107,9 @@ export function PortfolioOverview({
         <Label size={14} color="#d4efde">
           {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} ·{' '}
           {listed} listed
+          {profile.publicSalesIncomplete
+            ? ' · Public page status incomplete'
+            : ''}
         </Label>
       </Pressable>
       {forecastLink && <Panel>{forecastLink}</Panel>}

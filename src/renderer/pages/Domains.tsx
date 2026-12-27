@@ -1503,6 +1503,9 @@ export default function Domains() {
   // on one name, and follows it when a link changes it here (the bell).
   const [search, setSearch] = useState(() => params.get('q') ?? '');
   const qParam = params.get('q');
+  const linkedHolding = params.get('holding');
+  const linkedTask = params.get('task');
+  const handledLink = useRef('');
   useEffect(() => {
     if (qParam !== null) setSearch(qParam);
   }, [qParam]);
@@ -2260,7 +2263,9 @@ export default function Domains() {
       )
         return false;
       if (pastExpiryOnly && !standingOfRow(d).pastReportedExpiry) return false;
-      if (q && !d.domainName.toLowerCase().includes(q)) return false;
+      if (linkedHolding && domainKey(d) !== linkedHolding) return false;
+      if (!linkedHolding && q && !d.domainName.toLowerCase().includes(q))
+        return false;
       if (tld.length > 0 && !tld.includes(tldOf(d.domainName))) return false;
       // The "Registrar" filter picks individual accounts (by account id), or
       // the names you added by their registrar.
@@ -2350,6 +2355,7 @@ export default function Domains() {
     shown,
     pastExpiryOnly,
     standingOfRow,
+    linkedHolding,
     columnByKey,
     portfolioRegistrarLabels,
     search,
@@ -2428,6 +2434,37 @@ export default function Domains() {
   }, [selectionScope]);
   // Every bulk action uses exactly the checked names in the current result,
   // including deliberate selections on its other pages.
+  useEffect(() => {
+    if (!linkedHolding || !linkedTask) {
+      handledLink.current = '';
+      return;
+    }
+    const link = linkedHolding + '/' + linkedTask;
+    if (handledLink.current === link) return;
+    const exact = filtered.find((row) => domainKey(row) === linkedHolding);
+    if (!exact) return;
+    handledLink.current = link;
+    switch (linkedTask) {
+      case 'renew':
+        if (exact.source === 'registrar' && !exact.departed) setRenewFor(exact);
+        break;
+      case 'transfer':
+        if (exact.source === 'registrar' && !exact.departed)
+          setAuthCodeFor(exact);
+        break;
+      case 'url-forwarding':
+        if (exact.source === 'registrar' && !exact.departed)
+          setUrlForwardingFor(exact);
+        break;
+      case 'email-forwarding':
+        if (exact.source === 'registrar' && !exact.departed)
+          setEmailForwardingFor(exact);
+        break;
+      case 'bulk':
+        setSelectedMany([linkedHolding], true);
+        break;
+    }
+  }, [linkedHolding, linkedTask, filtered, setSelectedMany]);
   const selectedDomains = useMemo(
     () => filtered.filter((d) => selected.has(domainKey(d))),
     [filtered, selected],

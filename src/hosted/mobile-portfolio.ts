@@ -11,7 +11,15 @@ import {
 import { workspaceKey, workspaceService, workspaceFor } from './workspaces';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { livePortfolioInventory } from '../shared/portfolio-inventory';
-import { ownedAndRenewing } from '../shared/ownership';
+import {
+  archiveRows,
+  ownedAndRenewing,
+  ownershipByDomain,
+  standingOf,
+} from '../shared/ownership';
+import { Accounts } from './accounts';
+import { hasSqliteTable } from '../shared/sqlite-schema';
+import { isFreshRegistrationObservation } from '../shared/registration-observation';
 import { domainKey } from '../shared/account-key';
 import { toAscii } from '../shared/domain-name';
 import { qualifyRenewalDate } from '../shared/renewal-date';
@@ -20,11 +28,17 @@ import type {
   ImportPlan,
   CachedSnapshot,
   RegistrarMeta,
+  RegistrationLookup,
   DomainEvent,
 } from '../shared/ipc';
 import type { ImportedDomain } from '../shared/imported-domains';
 import type { MarketListing, MarketSale } from '../shared/markets';
-import type { SalesInboxItem, SalesThread } from '../shared/sales-api';
+import type {
+  SalesInboxItem,
+  SalesListing,
+  SalesPage,
+  SalesThread,
+} from '../shared/sales-api';
 import type { RenewalNoticeRow } from '../shared/notification-policy';
 
 export type Owner = Pick<SessionUser, 'id' | 'workspace_id'>;
@@ -35,8 +49,11 @@ type Reminder = RenewalNoticeRow & {
   decision: { value: string; revision: string } | null;
 };
 export class MobileReadError extends Error {
-  constructor(readonly status: number) {
-    super('Portfolio unavailable');
+  constructor(
+    readonly status: number,
+    message = 'Portfolio unavailable',
+  ) {
+    super(message);
   }
 }
 
@@ -52,11 +69,15 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
     body?: unknown,
     method = body ? 'POST' : 'GET',
     recipientVerified = false,
+    dnsWriteApproved = false,
   ): Promise<T> {
     const request = new Request('https://workspace.internal' + path, {
       headers: {
         'Content-Type': 'application/json',
         Origin: 'https://workspace.internal',
+        ...(path === '/api/owner-transaction'
+          ? { 'x-dombot-owner-transaction': '1' }
+          : {}),
         ...(path === '/api/connectRegistrarAccount'
           ? { [CONNECTION_RESULT_HEADER]: CONNECTION_RESULT_CONTRACT }
           : {}),
@@ -74,14 +95,22 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
         owner.id,
         request,
         path.startsWith('/sales/')
-          ? { purpose: 'sales-owner', recipientVerified }
+          ? {
+              purpose: 'sales-owner',
+              recipientVerified,
+              ...(dnsWriteApproved ? { dnsWriteApproved: true } : {}),
+            }
           : undefined,
       ),
     );
     const response = await service.fetch(request);
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new MobileReadError(response.status);
+      const error =
+        response.status < 500
+          ? await response.json<{ error?: string }>().catch(() => null)
+          : null;
+      if (!error && !response.bodyUsed) await response.body?.cancel();
+      throw new MobileReadError(response.status, error?.error?.slice(0, 350));
     }
     return response.json<T>();
   }
@@ -123,7 +152,26 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       cursor: page.cursor,
     };
   }
+  async function salePages() {
+    const items: SalesListing[] = [];
+    let cursor: string | null = null;
+    try {
+      for (let page = 0; page < 10; page++) {
+        const result: SalesPage<SalesListing> = await read(
+          '/sales/listings' +
+            (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+        );
+        items.push(...result.items);
+        cursor = result.cursor;
+        if (!cursor) return { items, incomplete: false };
+      }
+      return { items, incomplete: true };
+    } catch {
+      return { items, incomplete: true };
+    }
+  }
   async function holdings() {
+    // Tenant calls share the same storage context. Read them sequentially.
     const snapshot = await rpc<CachedSnapshot>('hydrateFromCache');
     const imports =
       await rpc<Record<string, ImportedDomain>>('getImportedDomains');
@@ -131,6 +179,59 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
     const events = await rpc<DomainEvent[]>('getDomainEvents');
     const sales = await rpc<MarketSale[]>('getMarketSales');
     const listings = await rpc<MarketListing[]>('getMarketListings');
+    const publicPages = await salePages();
+    let routes: Record<string, string> | undefined;
+    if (await hasSqliteTable(env.CONTROL_DB, 'public_domain_routes')) {
+      // The directory locates the current anonymous route and the tenant owns
+      // the current publication. Require agreement before calling it live.
+      const listingIds = publicPages.items
+        .filter((item) => item.published)
+        .map((item) => item.draft.id);
+      const located = await env.CONTROL_DB.prepare(
+        "SELECT listing_id,revision FROM public_domain_routes WHERE workspace_id=? AND state='active' AND listing_id IN (SELECT value FROM json_each(?))",
+      )
+        .bind(id, JSON.stringify(listingIds))
+        .all<{ listing_id: string; revision: string }>();
+      routes = Object.fromEntries(
+        located.results.map((route) => [route.listing_id, route.revision]),
+      );
+    }
+    const synced = new Set(
+      (snapshot.portfolio?.domains ?? []).map((d) => toAscii(d.domainName)),
+    );
+    const names = [
+      ...new Set([
+        ...Object.keys(imports).filter((name) => !synced.has(name)),
+        ...Array.from(ownershipByDomain(events, sales))
+          .filter(
+            ([name, state]) =>
+              !synced.has(name) && (state.removal || state.sale),
+          )
+          .map(([name]) => name),
+      ]),
+    ];
+    const registration: Record<string, RegistrationLookup> = {};
+    if (names.length) {
+      const limiter = new Accounts(env.CONTROL_DB, env.AUTH_PEPPER);
+      const liveBudget =
+        (await limiter.rateLimit('mobile-registration:' + id, 1)) &&
+        (await limiter.rateLimit('provider:' + id, 20));
+      // Walk cached evidence for the whole portfolio. At most one small batch
+      // per refresh can query RDAP, using the same provider budget as the web.
+      const refreshPage =
+        Math.floor(Date.now() / 600_000) % Math.ceil(names.length / 2000);
+      for (let offset = 0; offset < names.length; offset += 2000) {
+        const batch = await rpc<Record<string, RegistrationLookup>>(
+          'lookupRegistrations',
+          [
+            names.slice(offset, offset + 2000),
+            { maxQueries: offset / 2000 === refreshPage && liveBudget ? 8 : 0 },
+          ],
+        ).catch(() => null);
+        if (!batch) break;
+        Object.assign(registration, batch);
+      }
+    }
     return projectHoldings(
       snapshot,
       imports,
@@ -138,6 +239,8 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       events,
       sales,
       listings,
+      registration,
+      { ...publicPages, routes },
     );
   }
   const leadPath = (lead: string) =>
@@ -208,6 +311,9 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
   }
   return {
     holdings,
+    rpc,
+    read,
+    canReply,
     previewImport: (rows: unknown[]) =>
       rpc<ImportPlan>('previewDomainImport', [rows]),
     addDomains: (rows: unknown[], importId: string) =>
@@ -259,6 +365,13 @@ export function projectHoldings(
   events: DomainEvent[],
   sales: MarketSale[],
   listings: MarketListing[],
+  evidence: Record<string, RegistrationLookup> = {},
+  publicPages?: {
+    items: SalesListing[];
+    incomplete: boolean;
+    routes?: Record<string, string>;
+  },
+  now = Date.now(),
 ) {
   const synced = (snapshot.portfolio?.domains ?? []).map((d) => ({
     ...d,
@@ -266,24 +379,50 @@ export function projectHoldings(
     createdDate: d.createdDate ? new Date(d.createdDate) : null,
   }));
   const { live } = livePortfolioInventory(synced, imports);
+  const registration = Object.fromEntries(
+    Object.entries(evidence).filter(([, observation]) =>
+      isFreshRegistrationObservation(observation.checkedAt, now),
+    ),
+  );
+  const ownership = ownershipByDomain(events, sales);
   const { owned, renewing } = ownedAndRenewing(
     live,
     events,
-    {},
-    Date.now(),
+    registration,
+    now,
     sales,
   );
+  const publicByDomain = new Map(
+    publicPages?.items.map((item) => [item.draft.domain, item]),
+  );
+  const saleState = (name: string) => {
+    const item = publicByDomain.get(name);
+    if (!item) return publicPages?.incomplete === false ? 'none' : 'unknown';
+    if (!item.published) return 'draft';
+    if (item.availability === 'paused') return 'paused';
+    if (
+      item.availability !== 'available' ||
+      item.controlExpiresAt <= now ||
+      (item.published.sourceValidUntil ?? Infinity) <= now ||
+      (publicPages?.routes &&
+        publicPages.routes[item.draft.id] !== item.published.revision)
+    )
+      return 'needs-review';
+    return 'live';
+  };
   const due = new Set(renewing.map(domainKey));
   const sources = new Map(accounts.map((a) => [a.accountId ?? a.name, a]));
-  const markets = new Map<string, string[]>();
-  for (const listing of listings)
-    if (listing.forSale)
-      markets.set(listing.name, [
-        ...(markets.get(listing.name) ?? []),
-        listing.market,
-      ]);
-  const rows = owned.map((raw) => {
+  const markets = new Map<string, Set<string>>();
+  for (const listing of listings) {
+    if (!listing.forSale) continue;
+    const name = toAscii(listing.name);
+    const existing = markets.get(name) ?? new Set<string>();
+    existing.add(listing.market);
+    markets.set(name, existing);
+  }
+  const projectRow = (raw: (typeof live)[number]) => {
     const d = qualifyRenewalDate(raw);
+    const name = toAscii(d.domainName);
     const key = domainKey(d),
       accountId = d.accountId ?? d.registrar;
     const source = d.source === 'imported' ? undefined : sources.get(accountId);
@@ -294,7 +433,7 @@ export function projectHoldings(
     )?.[1];
     return {
       key,
-      name: toAscii(d.domainName),
+      name,
       registrar: d.registrar,
       accountId,
       label:
@@ -314,7 +453,16 @@ export function projectHoldings(
       canSync: !!source?.enabled && !d.parkio && d.source !== 'imported',
       provider: provider ? 'https://' + provider.website + '/' : null,
       renewing: due.has(key) && d.parkio?.missingSince == null,
-      markets: markets.get(toAscii(d.domainName)) ?? [],
+      markets: [...(markets.get(name) ?? [])],
+      publicSale: saleState(name),
+      listingId: publicByDomain.get(name)?.draft.id ?? null,
+      registered: registration[name]?.registered ?? null,
+      archive: standingOf(
+        d,
+        ownership.get(name),
+        registration[name]?.registered,
+        now,
+      ).label,
       price:
         age === 'unavailable'
           ? null
@@ -326,9 +474,29 @@ export function projectHoldings(
               observed: price.observedAt ?? null,
             },
     };
-  });
+  };
+  const rows = owned.map(projectRow);
+  const ownedKeys = new Set(rows.map((row) => row.key));
+  const archive = [
+    ...live.filter((row) => !ownedKeys.has(domainKey(row))),
+    ...archiveRows(ownership, live, accounts),
+  ].map(projectRow);
   return {
     rows,
+    archive,
+    activity: [...events]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 100)
+      .map(({ id, domain, type, setting, date, createdAt, accountId }) => ({
+        id,
+        domain: toAscii(domain),
+        type,
+        setting,
+        date,
+        createdAt,
+        accountId,
+      })),
+    publicSalesIncomplete: publicPages?.incomplete ?? true,
     accounts: accounts
       .filter((a) => a.enabled && a.configured)
       .map((a) => ({

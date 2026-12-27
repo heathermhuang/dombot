@@ -16,6 +16,11 @@ export type Holding = {
   provider: string | null;
   renewing: boolean;
   markets: string[];
+  publicSale?:
+    'live' | 'paused' | 'draft' | 'none' | 'needs-review' | 'unknown';
+  listingId?: string | null;
+  registered?: boolean | null;
+  archive?: string | null;
   price: {
     amount: number;
     currency: string;
@@ -49,6 +54,18 @@ export type Inquiry = {
 export type Portfolio = {
   workspace: string;
   rows: Holding[];
+  archive?: Holding[];
+  activity?: {
+    id: string;
+    domain: string;
+    type: string;
+    setting?: string;
+    date: string | null;
+    createdAt: number;
+    accountId?: string | null;
+  }[];
+  publicSalesIncomplete?: boolean;
+  managementAccess?: boolean;
   accounts: {
     id: string;
     registrar: string;
@@ -111,6 +128,20 @@ export function renewalRows(rows: Holding[], window: number, now = today()) {
     )
     .sort((a, b) => daysLeft(a, now) - daysLeft(b, now));
 }
+export const isListed = (row: Holding) =>
+  row.publicSale === 'live' || row.markets.length > 0;
+export const listedNames = (rows: Holding[]) =>
+  new Set(rows.filter(isListed).map((row) => row.name.toLowerCase())).size;
+export const publicSaleLabel = (state: Holding['publicSale']) =>
+  ({
+    live: 'Live',
+    paused: 'Paused',
+    draft: 'Private draft',
+    none: 'No sale page',
+    'needs-review': 'Needs review',
+    unknown: 'Status unavailable',
+  })[state ?? 'unknown'];
+
 export function forecast(
   rows: {
     name: string;

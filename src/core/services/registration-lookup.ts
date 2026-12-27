@@ -251,7 +251,11 @@ async function pooled<T>(
  */
 export async function lookupRegistrations(
   domainNames: string[],
-  options: { authoritative?: boolean; refresh?: boolean } = {},
+  options: {
+    authoritative?: boolean;
+    refresh?: boolean;
+    maxQueries?: number;
+  } = {},
 ): Promise<Record<string, RegistrationLookup>> {
   const now = Date.now();
   const keys = [
@@ -273,9 +277,20 @@ export async function lookupRegistrations(
       out[key] = withMappedRegistrar(cached);
     else stale.push(key);
   }
+  // Callers serving interactive summaries can reuse the whole cache while
+  // limiting cold RDAP traffic. Rotate the cold batch so large imports progress.
+  const limit = options.maxQueries;
+  const offset =
+    limit && stale.length > limit
+      ? (Math.floor(now / 600_000) * limit) % stale.length
+      : 0;
+  const query =
+    limit === undefined
+      ? stale
+      : [...stale.slice(offset), ...stale.slice(0, offset)].slice(0, limit);
   const authorities =
-    options.authoritative && stale.length ? await rdapAuthorities() : null;
-  await pooled(stale, async (key) => {
+    options.authoritative && query.length ? await rdapAuthorities() : null;
+  await pooled(query, async (key) => {
     let authority: string | undefined;
     if (options.authoritative) {
       try {

@@ -193,7 +193,13 @@ export function DomainRow({
   return (
     <Line
       title={row.name}
-      detail={row.label + ' · ' + formatDate(dateOf(row))}
+      detail={
+        row.label +
+        ' · ' +
+        (row.archive
+          ? row.archive.replace(/^./, (c) => c.toUpperCase())
+          : formatDate(dateOf(row)))
+      }
       end={
         row.price
           ? '≈ ' + formatMoney(row.price.currency, row.price.amount)

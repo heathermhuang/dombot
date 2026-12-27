@@ -24,6 +24,8 @@ import {
   isRegistrarDefaultSet,
   missingFeatureReason,
   opSummary,
+  reportsLock,
+  reportsPrivacy,
   unsupportedReason,
 } from '../../shared/domain-ops';
 import {
@@ -98,6 +100,37 @@ export interface ApplyOptions {
   changes?: DomainEvent[];
   /** Who asked, for the history: you (the default), a bulk job, or an agent. */
   source?: UserSource | typeof DomainEventSource.Bulk;
+}
+
+/** Exact provider evidence for management confirmations. The normal detail
+ * endpoint can merge cached flags and public delegation after a failed read.
+ * Those fallbacks are useful for display but cannot confirm a provider write. */
+export async function readRegistrarSettings(
+  target: DomainTarget,
+): Promise<Partial<Domain>> {
+  const account = resolveDomainAccount(
+    target.registrar,
+    target.domainName,
+    target.accountId,
+  );
+  const connection = await prepareDomainControlConnection(
+    target.registrar,
+    account.id,
+  );
+  return readOnRegistrarConnection(connection, async (client, options) => {
+    const domain = await client
+      .getDomain(target.domainName, options)
+      .catch(() => null);
+    const nameservers = domain?.nameservers?.length
+      ? domain.nameservers
+      : await client.getNameservers(target.domainName, options).catch(() => []);
+    return {
+      autoRenew: domain?.autoRenew,
+      privacy: reportsPrivacy(target.registrar) ? domain?.privacy : undefined,
+      locked: reportsLock(target.registrar) ? domain?.locked : undefined,
+      nameservers: nameservers.length ? nameservers : undefined,
+    };
+  });
 }
 
 /**

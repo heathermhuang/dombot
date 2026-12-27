@@ -62,6 +62,8 @@ import {
   formatDate,
   formatMoney,
   renewalRows,
+  isListed,
+  publicSaleLabel,
   sample,
 } from '../src/portfolio';
 import {
@@ -78,6 +80,7 @@ import {
   zone,
 } from '../src/client';
 import { InboxList, Conversation, type Draft } from '../src/Inbox';
+import { ManageDomain } from '../src/ManageDomain';
 import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
 import { Brand } from '../src/Brand';
 import { defaultsFor, type AlertStatus } from '../src/alert-preferences';
@@ -396,11 +399,11 @@ export default function Domains() {
   const costs = forecast(due);
   const list = useMemo(
     () =>
-      (profile?.rows ?? [])
+      (filter === 'Archive' ? (profile?.archive ?? []) : (profile?.rows ?? []))
         .filter((r) => {
           if (selectedAccount && !belongsTo(r, selectedAccount)) return false;
           if (filter === 'Manual' && r.auto !== false) return false;
-          if (filter === 'Listed' && !r.markets.length) return false;
+          if (filter === 'Listed' && !isListed(r)) return false;
           if (
             filter === 'Due soon' &&
             (!r.renewing || daysLeft(r) > 30 || daysLeft(r) < 0)
@@ -421,13 +424,16 @@ export default function Domains() {
   const fallback =
     split && !settings && !conversation
       ? tab === 'Domains'
-        ? list[0]
+        ? filter === 'Activity'
+          ? undefined
+          : list[0]
         : tab === 'Renewals'
           ? due[0]
           : undefined
       : undefined;
   const row = selected
-    ? profile?.rows.find((r) => r.key === selected)
+    ? (profile?.rows.find((r) => r.key === selected) ??
+      profile?.archive?.find((r) => r.key === selected))
     : fallback;
   const updateAnswer = useCallback(
     (next: Answer | null) => {
@@ -936,12 +942,55 @@ export default function Domains() {
               tone={row.failed ? c.warn : undefined}
             />
             <Line
-              title="For sale"
+              title="Public sale page"
+              detail={publicSaleLabel(row.publicSale)}
+            />
+            {row.archive && (
+              <Line
+                title="Archive"
+                end={row.archive.replace(/^./, (c) => c.toUpperCase())}
+              />
+            )}
+            {row.imported && (
+              <Line
+                title="Public registration"
+                end={
+                  row.registered === true
+                    ? 'Registered'
+                    : row.registered === false
+                      ? 'Unregistered'
+                      : 'Unknown'
+                }
+              />
+            )}
+            <Line
+              title="Marketplace"
               detail={
                 row.markets.join(', ') || 'No active marketplace recorded'
               }
             />
           </Panel>
+          {activeAccount && (
+            <ManageDomain
+              key={row.key}
+              row={row}
+              token={activeAccount}
+              profile={profile}
+              refresh={() => load(activeAccount)}
+              reconnect={() =>
+                action(async () => {
+                  const previous = token;
+                  const next = await signIn();
+                  reset();
+                  setBiometric(biometric);
+                  await enter(next);
+                  await request(previous, { action: 'logout' }).catch(
+                    () => undefined,
+                  );
+                })
+              }
+            />
+          )}
           {row.canSync && (
             <Button
               title="Recheck this registrar account"
@@ -1690,7 +1739,14 @@ export default function Domains() {
                               {(!typing || filter !== 'All') && (
                                 <View>
                                   {chips(
-                                    ['All', 'Due soon', 'Manual', 'Listed'],
+                                    [
+                                      'All',
+                                      'Due soon',
+                                      'Manual',
+                                      'Listed',
+                                      'Archive',
+                                      'Activity',
+                                    ],
                                     filter,
                                     (v) => {
                                       setSelected('');
@@ -1699,61 +1755,122 @@ export default function Domains() {
                                   )}
                                 </View>
                               )}
-                              <Label size={14} color={c.muted}>
-                                {list.length}{' '}
-                                {list.length === 1 ? 'holding' : 'holdings'}
-                              </Label>
-                              <FlatList
-                                data={list}
-                                keyboardDismissMode={
-                                  Platform.OS === 'ios'
-                                    ? 'interactive'
-                                    : 'on-drag'
-                                }
-                                keyboardShouldPersistTaps="handled"
-                                keyExtractor={(r) => r.key}
-                                renderItem={({ item }) =>
-                                  split ? (
-                                    <HoldingItem
-                                      item={item}
-                                      selected={item.key === row?.key}
-                                      open={open}
-                                    />
-                                  ) : (
-                                    <DomainRow row={item} open={open} />
-                                  )
-                                }
-                                refreshing={pulling}
-                                onRefresh={pullToRefresh}
-                                ListEmptyComponent={
-                                  selectedAccount &&
-                                  !query &&
-                                  filter === 'All' ? (
-                                    <View style={{ gap: 12, paddingTop: 10 }}>
-                                      <Label color={c.muted}>
-                                        No domains are saved for this account.
-                                      </Label>
-                                      <Button
-                                        title="Recheck registrar"
-                                        busy={busy}
-                                        onPress={() =>
-                                          action(async () => {
-                                            await request(token, {
-                                              action: 'sync',
-                                              registrar:
-                                                selectedAccount.registrar,
-                                              accountId: selectedAccount.id,
-                                            });
-                                            await load(token);
-                                          })
+                              {filter === 'Activity' ? (
+                                <FlatList
+                                  data={(profile.activity ?? []).filter(
+                                    (event) =>
+                                      (!selectedAccount ||
+                                        event.accountId ===
+                                          selectedAccount.id) &&
+                                      event.domain.includes(
+                                        query.trim().toLowerCase(),
+                                      ),
+                                  )}
+                                  keyExtractor={(event) => event.id}
+                                  refreshing={pulling}
+                                  onRefresh={pullToRefresh}
+                                  renderItem={({ item }) => {
+                                    const candidates = [
+                                      ...profile.rows,
+                                      ...(profile.archive ?? []),
+                                    ].filter(
+                                      (r) =>
+                                        r.name === item.domain &&
+                                        (!item.accountId ||
+                                          r.accountId === item.accountId),
+                                    );
+                                    const holding =
+                                      candidates.length === 1
+                                        ? candidates[0]
+                                        : undefined;
+                                    return (
+                                      <Line
+                                        title={item.domain}
+                                        detail={(
+                                          item.setting ?? item.type
+                                        ).replaceAll('-', ' ')}
+                                        end={formatDate(
+                                          item.date ??
+                                            new Date(item.createdAt)
+                                              .toISOString()
+                                              .slice(0, 10),
+                                        )}
+                                        action={
+                                          holding
+                                            ? () => open(holding)
+                                            : undefined
                                         }
                                       />
-                                    </View>
-                                  ) : (
-                                    <Label>No matching holdings.</Label>
-                                  )
-                                }
-                              />
+                                    );
+                                  }}
+                                  ListEmptyComponent={
+                                    <Label size={14} color={c.muted}>
+                                      No recent activity.
+                                    </Label>
+                                  }
+                                />
+                              ) : (
+                                <>
+                                  <Label size={14} color={c.muted}>
+                                    {list.length}{' '}
+                                    {list.length === 1 ? 'holding' : 'holdings'}
+                                  </Label>
+                                  <FlatList
+                                    data={list}
+                                    keyboardDismissMode={
+                                      Platform.OS === 'ios'
+                                        ? 'interactive'
+                                        : 'on-drag'
+                                    }
+                                    keyboardShouldPersistTaps="handled"
+                                    keyExtractor={(r) => r.key}
+                                    renderItem={({ item }) =>
+                                      split ? (
+                                        <HoldingItem
+                                          item={item}
+                                          selected={item.key === row?.key}
+                                          open={open}
+                                        />
+                                      ) : (
+                                        <DomainRow row={item} open={open} />
+                                      )
+                                    }
+                                    refreshing={pulling}
+                                    onRefresh={pullToRefresh}
+                                    ListEmptyComponent={
+                                      selectedAccount &&
+                                      !query &&
+                                      filter === 'All' ? (
+                                        <View
+                                          style={{ gap: 12, paddingTop: 10 }}
+                                        >
+                                          <Label color={c.muted}>
+                                            No domains are saved for this
+                                            account.
+                                          </Label>
+                                          <Button
+                                            title="Recheck registrar"
+                                            busy={busy}
+                                            onPress={() =>
+                                              action(async () => {
+                                                await request(token, {
+                                                  action: 'sync',
+                                                  registrar:
+                                                    selectedAccount.registrar,
+                                                  accountId: selectedAccount.id,
+                                                });
+                                                await load(token);
+                                              })
+                                            }
+                                          />
+                                        </View>
+                                      ) : (
+                                        <Label>No matching holdings.</Label>
+                                      )
+                                    }
+                                  />
+                                </>
+                              )}
                             </View>
                           ) : (
                             <ScrollView
