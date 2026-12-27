@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-390",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Fix the collapsing portfolio pane and navigation on iPhone Duo",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #390 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #390",
+          "url": "https://github.com/heathermhuang/dombot/pull/390"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-91b8bc95928a87bfffc5430a5c032bdc357c124c-117",
       "date": "2026-12-26",
       "layer": "saas",
