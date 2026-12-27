@@ -48,6 +48,22 @@
           "url": "https://github.com/heathermhuang/dombot/pull/396"
         }
       ]
+    },
+    {
+      "id": "auto-saas-pr-397",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Advance Domains private beta to iOS 13 and Android 9",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #397 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #397",
+          "url": "https://github.com/heathermhuang/dombot/pull/397"
+        }
+      ]
     }
   ]
 }
