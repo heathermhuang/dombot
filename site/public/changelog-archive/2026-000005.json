@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-c1075bbae8d2ab9ecc1c8ee13ad4165035c3e9cb-127",
+      "date": "2026-12-27",
+      "layer": "saas",
+      "title": "Hosted service update observed: Use supported manual redirects for direct push in workerd",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/c1075bbae8d2ab9ecc1c8ee13ad4165035c3e9cb"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-390",
       "date": "2026-12-27",
       "layer": "saas",
