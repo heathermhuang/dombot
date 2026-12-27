@@ -1377,7 +1377,7 @@ export default function Domains() {
           <View style={{ flex: 1 }}>
             <KeyboardAvoidingView
               enabled={Platform.OS !== 'ios' || typing}
-              keyboardVerticalOffset={Platform.OS === 'ios' ? safeTop : 0}
+              keyboardVerticalOffset={safeTop}
               style={{ flex: 1 }}
               behavior="padding"
             >
