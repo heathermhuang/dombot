@@ -1,3 +1,4 @@
+import { useKeyboardVisible } from '../src/useKeyboardVisible';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
@@ -15,7 +16,10 @@ import {
   useColorScheme,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import * as Store from 'expo-secure-store';
 import * as LocalAuth from 'expo-local-authentication';
 import * as Notifications from 'expo-notifications';
@@ -145,22 +149,11 @@ export default function Domains() {
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const working = useRef(false);
   const activeAccount = token === 'sample' ? '' : token;
-  const [typing, setTyping] = useState(false);
+  const typing = useKeyboardVisible();
+  // The keyboard reports screen coordinates. This view starts inside the safe area.
+  const { top: safeTop } = useSafeAreaInsets();
   const [adding, setAdding] = useState<SetupPage | 'menu' | false>(false);
-  useEffect(() => {
-    const show = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => setTyping(true),
-    );
-    const hide = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => setTyping(false),
-    );
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
+
   function setup(path: SetupPage | 'menu') {
     Keyboard.dismiss();
     if (token === 'sample' || profile?.setupAccess) {
@@ -1382,7 +1375,12 @@ export default function Domains() {
         {sensor}
         <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
           <View style={{ flex: 1 }}>
-            <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+            <KeyboardAvoidingView
+              enabled={Platform.OS !== 'ios' || typing}
+              keyboardVerticalOffset={Platform.OS === 'ios' ? safeTop : 0}
+              style={{ flex: 1 }}
+              behavior="padding"
+            >
               {locked ? (
                 <View
                   style={[

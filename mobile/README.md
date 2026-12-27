@@ -17,7 +17,9 @@ Use the [Duo simulator in Device Hub](https://developer.apple.com/documentation/
 1. Start closed in portrait. Check the five tabs sit within the [system bar guide](https://developer.apple.com/documentation/technologyoverviews/adjusting-bar-behavior-on-iphone-duo), with no second strip occupying the list. Check Add and Settings independently.
 2. Open in landscape without restarting. Home should show the portfolio and attention list beside the forecast. Select an alert, close the phone, then reopen. The same detail should appear alone when closed and alongside the highlighted alert when open. Close the detail to restore the forecast.
 3. Repeat with a search, an unsent Inbox reply and an Ask follow-up. Check both orientations, a partially folded pose, large text and a narrow Split View. Verify the keyboard leaves the active input visible. Check the refresh indicator only appears for the list the user pulled.
-4. Record the runtime and which poses were exercised. A JavaScript preview or a fixed-size native fixture can test geometry and state but cannot verify system bar placement during a hinge transition.
+4. After a query, dismiss the keyboard, select a result, fold, and reopen. Look for a stale Done control, lost navigation or a blank region below the detail. Repeat with an Ask follow-up. On the open display, rotate with an active Inbox draft and Ask input. Check the lower edge of each field against the keyboard, including the offset from the top safe area.
+5. Verify the screenshot dimensions and the active tab on both displays. The orientation reported by the automation driver can differ from what the app actually renders.
+6. Record the runtime and which poses were exercised. A JavaScript preview or a fixed-size native fixture can test geometry and state but cannot verify system bar placement during a hinge transition.
 
 ## Hosted beta
 
