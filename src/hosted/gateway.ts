@@ -2594,6 +2594,7 @@ app.all('/w/:workspace/*', async (c) => {
       'syncRegistrar',
       'stepRenewalPricing',
       'lookupRegistrations',
+      'readRegistrarSettings',
     ].includes(apiMethod)
   ) {
     const resetAt = (Math.floor(Date.now() / 600_000) + 1) * 600_000;

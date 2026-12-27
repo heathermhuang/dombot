@@ -991,6 +991,7 @@ export interface DombotApi {
   ) => Promise<DomainOpResult>;
   /** A domain's current URL forwarding rules, read live (not cached). Rejects
    *  when the registrar can't report them. */
+  readRegistrarSettings: (target: DomainTarget) => Promise<Partial<Domain>>;
   getUrlForwarding: (target: DomainTarget) => Promise<DomainForward[]>;
   /** A domain's current email forwarding rules, read live (not cached). */
   getEmailForwarding: (target: DomainTarget) => Promise<EmailForward[]>;
@@ -1329,6 +1330,7 @@ export interface DombotApi {
    */
   lookupRegistrations: (
     domainNames: string[],
+    options?: { maxQueries: number },
   ) => Promise<Record<string, RegistrationLookup>>;
 
   // Events (polling)

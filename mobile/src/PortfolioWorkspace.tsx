@@ -19,6 +19,7 @@ import {
   formatDate,
   formatMoney,
   forecast,
+  listedNames,
 } from './portfolio';
 import { type accountRows, checkedLabel } from './accounts';
 import { Label, Line, Panel, styles, useColors } from './ui';
@@ -50,7 +51,7 @@ export function PortfolioOverview({
 }) {
   const c = useColors();
   const total = profile.rows.length;
-  const listed = profile.rows.filter((r) => r.markets.length).length;
+  const listed = listedNames(profile.rows);
 
   const sorted = accounts.slice().sort((a, b) => b.count - a.count);
   const colors = ['#86d9a8', '#f3be6d', '#72c4c6', '#df9883', '#b5adf0'];
@@ -106,6 +107,9 @@ export function PortfolioOverview({
         <Label size={14} color="#d4efde">
           {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} ·{' '}
           {listed} listed
+          {profile.publicSalesIncomplete
+            ? ' · Public page status incomplete'
+            : ''}
         </Label>
       </Pressable>
       {forecastLink && <Panel>{forecastLink}</Panel>}
@@ -368,10 +372,12 @@ export function RenewalOverview({
 
 export function HoldingItem({
   item,
+  accountTitle,
   selected,
   open,
 }: {
   item: Holding;
+  accountTitle: string;
   selected: boolean;
   open: (r: Holding) => void;
 }) {
@@ -399,7 +405,10 @@ export function HoldingItem({
           {item.name}
         </Label>
         <Label size={13} color={c.muted}>
-          {item.label} · {formatDate(dateOf(item))}
+          {accountTitle} ·{' '}
+          {item.archive
+            ? item.archive.replace(/^./, (c) => c.toUpperCase())
+            : formatDate(dateOf(item))}
         </Label>
       </View>
       {needsReview && <TriangleAlert color={c.warn} size={17} />}
@@ -408,7 +417,13 @@ export function HoldingItem({
   );
 }
 
-export function DomainHeading({ row }: { row: Holding }) {
+export function DomainHeading({
+  row,
+  accountTitle,
+}: {
+  row: Holding;
+  accountTitle: string;
+}) {
   const c = useColors();
   const days = daysLeft(row);
   return (
@@ -416,16 +431,8 @@ export function DomainHeading({ row }: { row: Holding }) {
       <View style={styles.row}>
         <Globe2 size={23} color={c.accent} />
         <Label size={14} color={c.muted} weight={600} style={{ flex: 1 }}>
-          {[
-            row.label,
-            row.account && row.account !== row.label
-              ? row.account
-              : row.imported
-                ? 'Added manually'
-                : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
+          {accountTitle}
+          {row.imported ? ' · Added manually' : ''}
         </Label>
       </View>
       <Label size={28} weight={700} style={{ letterSpacing: -0.9 }}>

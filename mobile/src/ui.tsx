@@ -185,15 +185,23 @@ export function Line({
 }
 export function DomainRow({
   row,
+  accountTitle,
   open,
 }: {
   row: Holding;
+  accountTitle: string;
   open: (r: Holding) => void;
 }) {
   return (
     <Line
       title={row.name}
-      detail={row.label + ' · ' + formatDate(dateOf(row))}
+      detail={
+        accountTitle +
+        ' · ' +
+        (row.archive
+          ? row.archive.replace(/^./, (c) => c.toUpperCase())
+          : formatDate(dateOf(row)))
+      }
       end={
         row.price
           ? '≈ ' + formatMoney(row.price.currency, row.price.amount)

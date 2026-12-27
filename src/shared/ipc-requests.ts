@@ -21,6 +21,7 @@ export const IpcRequests = {
   listPortfolio: ['registrar:listPortfolio', 1],
   getDomainDetail: ['registrar:getDomainDetail', 5],
   applyDomainOp: ['domain:apply', 2],
+  readRegistrarSettings: ['domain:readRegistrarSettings', 1],
   getUrlForwarding: ['domain:getUrlForwarding', 1],
   getEmailForwarding: ['domain:getEmailForwarding', 1],
   getTransferOut: ['domain:getTransferOut', 1],
@@ -118,7 +119,7 @@ export const IpcRequests = {
   deleteUserEvent: ['domainEvents:deleteUserEvent', 1],
   deleteDomains: ['domainEvents:deleteDomains', 1],
   getRegistrationQuote: ['pricing:registrationQuote', 3],
-  lookupRegistrations: ['registration:lookup', 1],
+  lookupRegistrations: ['registration:lookup', 2],
   getRevisions: ['events:getRevisions', 0],
 } as const satisfies Requests;
 

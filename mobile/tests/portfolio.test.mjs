@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sample, forecast, renewalRows, attention } from '../src/portfolio.ts';
+import {
+  sample,
+  forecast,
+  renewalRows,
+  attention,
+  listedNames,
+  isListed,
+} from '../src/portfolio.ts';
 test('forecast separates currencies, excludes conflicting names, unknown and stale estimates', () => {
   const row = sample().rows[0];
   const result = forecast([
@@ -46,4 +53,36 @@ test('handled reminders leave the queue and past expiry overrides auto-renew', (
     attention(p).map((r) => r.domain),
     ['mail.app', 'sdk.io'],
   );
+});
+
+test('listed counts first-party and marketplace sales once per name across accounts', () => {
+  const row = sample().rows[0];
+  const publicOnly = {
+    ...row,
+    name: 'first-party.net',
+    publicSale: 'live',
+    markets: [],
+  };
+  const marketOnly = {
+    ...row,
+    name: 'market.net',
+    publicSale: 'none',
+    markets: ['sedo'],
+  };
+  const draft = {
+    ...row,
+    name: 'private.net',
+    publicSale: 'draft',
+    markets: [],
+  };
+  assert.equal(
+    listedNames([
+      publicOnly,
+      { ...publicOnly, accountId: 'other' },
+      marketOnly,
+      draft,
+    ]),
+    2,
+  );
+  assert.equal(isListed(draft), false);
 });

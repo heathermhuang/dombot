@@ -97,6 +97,71 @@ const salePreview = (sale: Awaited<ReturnType<typeof observeSale>>) => {
  <dt>Buyer destination</dt><dd>${listing.route && destination ? link(destination, destination) : 'No public buyer action'}</dd>
  ${dns?.prices.length ? `<dt>Price from public DNS</dt><dd>${dns.prices.map((p) => e(p.currency + ' ' + p.amount)).join(', ')}</dd>` : ''}</dl>`;
 };
+type SalePresence = NonNullable<
+  Awaited<ReturnType<typeof domainPresence>>
+>['sales'];
+async function scanSaleReadiness(
+  env: HostedEnv,
+  user: Pick<SessionUser, 'workspace_id' | 'id'>,
+  domain: string,
+  sales: Extract<SalePresence, { state: 'known' }>['value'] | null,
+  generation: string,
+  entryStartedAt: number | null,
+) {
+  const w = user.workspace_id;
+  const sale = await observeSale(env, w, domain, fetch, user.id);
+  if (
+    sale.listing &&
+    (sales?.publishedRevision !== sale.listing.revision ||
+      sales?.id !== sale.listingId)
+  )
+    return null;
+  const observation =
+    !sale.listing && sales?.publishedRevision && !sales.actionable
+      ? suppressedSaleObservation(
+          sales.publishedRevision,
+          !!sales.sourceTermsExpired,
+        )
+      : sale.result;
+  await recordSale(
+    env,
+    w,
+    domain,
+    observation,
+    sales?.draftRevision ?? null,
+    entryStartedAt,
+    sale.matches,
+    generation,
+  );
+  return { sale, observation };
+}
+
+export async function mobileReadinessCheck(
+  env: HostedEnv,
+  user: Pick<SessionUser, 'workspace_id' | 'id'>,
+  domain: string,
+) {
+  const w = user.workspace_id,
+    db = env.CONTROL_DB;
+  if (!agentCatalogEnabled(env)) return 404;
+  if (
+    !(await new Accounts(db, env.AUTH_PEPPER).rateLimit('readiness:' + w, 40))
+  )
+    return 429;
+  const presence = await domainPresence(env, w, user.id, domain);
+  if (!presence) return 404;
+  const sales = presence.sales.state === 'known' ? presence.sales.value : null;
+  if (!sales || (sales.editingEnabled === false && !sales.publishedRevision))
+    return 503;
+  const generation = await checkGeneration(db, [w, domain, 'sale']);
+  if (
+    !generation ||
+    !(await scanSaleReadiness(env, user, domain, sales, generation, null))
+  )
+    return 409;
+  return 200;
+}
+
 export function portfolioReadinessRoutes() {
   const app = new Hono<{
     Bindings: HostedEnv;
@@ -383,30 +448,17 @@ export function portfolioReadinessRoutes() {
     if (g === 'sale') {
       const entryStartedAt =
         op === 'start' ? await startSaleSetup(db, w, at) : null;
-      const sale = await observeSale(c.env, w, domain, fetch, user.id);
-      observation =
-        !sale.listing && sales?.publishedRevision && !sales.actionable
-          ? suppressedSaleObservation(
-              sales.publishedRevision,
-              !!sales.sourceTermsExpired,
-            )
-          : sale.result;
-      if (
-        sale.listing &&
-        (sales?.publishedRevision !== sale.listing.revision ||
-          sales?.id !== sale.listingId)
-      )
-        return c.text('The listing changed. Check it again.', 409);
-      await recordSale(
+      const checked = await scanSaleReadiness(
         c.env,
-        w,
+        user,
         domain,
-        observation,
-        sales?.draftRevision ?? null,
-        entryStartedAt,
-        sale.matches,
+        sales,
         generation,
+        entryStartedAt,
       );
+      if (!checked) return c.text('The listing changed. Check it again.', 409);
+      const { sale } = checked;
+      observation = checked.observation;
       if (posted && op === 'table-dns')
         return c.json({ checkedAt: observation.checkedAt });
       const next = observation.outcome;
