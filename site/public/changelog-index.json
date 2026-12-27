@@ -1,21 +1,21 @@
 {
   "version": 3,
-  "totalEntries": 500,
+  "totalEntries": 501,
   "core": 96,
-  "saas": 404,
+  "saas": 405,
   "years": [
     {
       "year": "2026",
-      "count": 500,
+      "count": 501,
       "core": 96,
-      "saas": 404,
-      "lastPart": 5,
+      "saas": 405,
+      "lastPart": 6,
       "oldest": "2026-08-30",
       "newest": "2026-12-27",
       "latest": {
-        "all": "2026-000005",
+        "all": "2026-000006",
         "core": "2026-000004",
-        "saas": "2026-000005"
+        "saas": "2026-000006"
       }
     }
   ],
@@ -23,20 +23,20 @@
     {
       "id": "2026-000000",
       "path": "changelog-archive-index/2026-000000.json",
-      "sha256": "c801713d7d85a0c38725a3481d23e9bfad6eded644337f03e1113630511c533b",
+      "sha256": "859c290b5b63b09b168c49f38c155a03b2f55fd6ff1f8de9d2f569efbdb8239a",
       "year": "2026",
       "firstPart": 1,
-      "lastPart": 5
+      "lastPart": 6
     }
   ],
   "state": {
     "signatures": {
       "aoxborrow/dombot:releases": "6b01dde09a8d89cc6f9aa679f2fe8831f94f304875c121c9300e882c13296632",
       "heathermhuang/dombot:releases": "21c94b981c98e89d6e301599c1d12c5d3b928cc7d7c1e469efe30fb6ac74d0f7",
-      "pulls": "02d390eaae091dab690674ec934fba95ea78bf0ff9c059fa36232fbee1356241"
+      "pulls": "8e2c77a4540090179c5cc895f57f90502381ef2f5c82ce337ef1befbddeb8611"
     },
     "upstreamHead": "5d83e7dabbaf5d81a64445872273f6a81d10be23",
-    "mainHead": "3bb1623019be33f350b1b3038d1ae6fe2e471106",
+    "mainHead": "5d7011ed25c8054979890f5b2d567673299abfb6",
     "gatewaySource": "3bb1623019be33f350b1b3038d1ae6fe2e471106",
     "curationFingerprint": "cbc903f1301dc436abaa0869de5fdc2cba75396170c8d5918e1558f1536206d3",
     "gatewayObservationSerial": 128,
@@ -52,6 +52,6 @@
       "heathermhuang/dombot:422392606": "saas-desktop-1-5-2",
       "heathermhuang/dombot:422382156": "saas-desktop-1-5-1"
     },
-    "archiveParent": "35a7d759f1d3e07ab15e73c8f61c2b919301d648"
+    "archiveParent": "5d7011ed25c8054979890f5b2d567673299abfb6"
   }
 }
