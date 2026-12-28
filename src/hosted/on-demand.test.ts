@@ -252,7 +252,8 @@ describe('on-demand account lifecycle', () => {
     const firstRun = await (
       await request('/w/' + user.workspace_id + '/', token)
     ).text();
-    expect(firstRun).toContain('href="/account/setup/add-domain"');
+    expect(firstRun).toContain('data-add-one-domain');
+    expect(firstRun).toContain('src="/auth/import-start.js"');
     expect(firstRun).toContain('Choose your registrar');
     const entry = await request('/account/mcp', token);
     expect(entry.status).toBe(200);
@@ -482,6 +483,87 @@ describe('on-demand account lifecycle', () => {
         .bind(a.user.workspace_id)
         .first('reason'),
     ).toBe('import');
+  });
+  it('restores the editor only for an empty interrupted importer and protects the original accepted request', async () => {
+    const a = await signup();
+    let owned = 0;
+    let imports = 0;
+    env.DISPATCHER = {
+      get: () => ({
+        fetch: async (req: Request) => {
+          if (
+            new URL(req.url).pathname === '/platform-internal/admin-inventory'
+          ) {
+            const query = await req.json();
+            return Response.json({
+              at: Date.now(),
+              available: owned > 0,
+              owned,
+              archived: 0,
+              unobservedAccounts: 0,
+              failedAccounts: 0,
+              staleAccounts: 0,
+              priced: 0,
+              unpriced: owned,
+              ambiguous: 0,
+              stalePrices: 0,
+              totals: [],
+              matched: owned,
+              rows: [],
+              query,
+            });
+          }
+          imports++;
+          return Response.json({ error: 'interrupted' }, { status: 503 });
+        },
+      }),
+    } as unknown as DispatchNamespace;
+    const jobs: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (work: Promise<unknown>) => jobs.push(work),
+    } as unknown as ExecutionContext;
+    const base = '/w/' + a.user.workspace_id;
+    const response = await gateway.fetch(
+      new Request('https://domains.domains' + base + '/api/importDomains', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://domains.domains',
+          Cookie: '__Host-dd_session=' + a.token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(validImportBody),
+      }),
+      env,
+      ctx,
+    );
+    await Promise.all(jobs);
+    expect(response.status).toBe(503);
+    expect(imports).toBe(1);
+    expect(jobs.length).toBeGreaterThanOrEqual(2);
+    await db
+      .prepare('INSERT INTO ops_telegram_domain_watch(user_id) VALUES(?)')
+      .bind(a.user.id)
+      .run();
+    env.OPS_TELEGRAM_QUEUE = {} as HostedEnv['OPS_TELEGRAM_QUEUE'];
+    const recovery = await request('/account/health', a.token);
+    expect(recovery.status).toBe(200);
+    expect(await recovery.text()).toContain('No domains were saved');
+    const home = () =>
+      gateway.fetch(
+        new Request('https://domains.domains' + base + '/', {
+          headers: {
+            Cookie: '__Host-dd_session=' + a.token,
+            'Sec-Fetch-Dest': 'document',
+          },
+        }),
+        env,
+      );
+    expect((await home()).headers.get('location')).toBe('/account/health');
+    owned = 1;
+    expect(
+      await (await request('/account/health', a.token)).text(),
+    ).not.toContain('No domains were saved');
+    expect(imports).toBe(1);
   });
   it('keeps the editor available while allocation is paused and retains input for a valid retry', async () => {
     const a = await signup();
@@ -863,6 +945,8 @@ describe('one-time empty portfolio reminder', () => {
         const page = await browser.newPage({
           viewport: { width: 390, height: 844 },
         });
+        page.setDefaultTimeout(10000);
+        page.setDefaultNavigationTimeout(12000);
         await page.context().addCookies([
           {
             name: '__Host-dd_session',
@@ -892,6 +976,18 @@ describe('one-time empty portfolio reminder', () => {
           });
         });
 
+        const approveImport = async () => {
+          const dialog = page.getByRole('dialog');
+          await dialog.getByText(/Existing marketplace listings/).waitFor();
+          await dialog.getByRole('button', { name: 'Send email code' }).click();
+          const input = dialog.getByLabel('Six-digit code');
+          await input.waitFor();
+          const code = messages
+            .at(-1)!
+            .text!.match(/code in the browser that requested it: (\d{6})/)![1];
+          await input.fill(code);
+          await dialog.getByRole('button', { name: 'Approve once' }).click();
+        };
         await page.goto(links[0]);
         await page
           .getByLabel('Domain name', { exact: true })
@@ -900,9 +996,11 @@ describe('one-time empty portfolio reminder', () => {
         const one = page.waitForResponse(
           (res) =>
             res.url().endsWith('/api/importDomains') &&
-            res.request().method() === 'POST',
+            res.request().method() === 'POST' &&
+            res.status() !== 428,
         );
         await page.getByRole('button', { name: 'Save domain' }).click();
+        await approveImport();
         const savedDomain = await one;
         const saveError = savedDomain.ok()
           ? undefined
@@ -928,9 +1026,11 @@ describe('one-time empty portfolio reminder', () => {
         const csv = page.waitForResponse(
           (res) =>
             res.url().endsWith('/api/importDomains') &&
-            res.request().method() === 'POST',
+            res.request().method() === 'POST' &&
+            res.status() !== 428,
         );
         await page.getByRole('button', { name: 'Save domains' }).click();
+        await approveImport();
         expect((await csv).status()).toBe(200);
         await page.getByRole('heading', { name: 'Import complete' }).waitFor();
         await page.getByRole('link', { name: 'Open my portfolio' }).click();

@@ -717,6 +717,23 @@ describe('canonical public domain routing', () => {
       }),
     ).rejects.toThrow(/conflicting/);
   });
+  it('offers a clean public form for inquiry links without submitting a message', async () => {
+    await publish();
+    const link = await route('/working.io/inquiries?email=discard', 'GET', {
+      Accept: 'text/html',
+    });
+    expect(link.status).toBe(303);
+    expect(link.headers.get('Location')).toBe(
+      '/working.io#inquiry-confirmation',
+    );
+    expect(
+      (await route('/missing.io/inquiries', 'GET', { Accept: 'text/html' }))
+        .status,
+    ).toBe(404);
+    expect(calls.mock.calls.every(([, req]) => req.method === 'GET')).toBe(
+      true,
+    );
+  });
   it('checks origin before inquiry discovery, redirects old POSTs with their method, and never probes with a mutation', async () => {
     await publish();
     expect(
@@ -2059,6 +2076,25 @@ describe('public agent catalog', () => {
       );
     });
     syntheticIntake = dispatch;
+    // Opening an inquiry URL is a read. It must not consume the ten
+    // submission slots for this buyer or record a lead.
+    for (let i = 0; i < 11; i++) {
+      const link = await fetchGateway(
+        listingPath + '/inquiries?email=discard',
+        { headers: { Accept: 'text/html', 'cf-connecting-ip': '203.0.113.1' } },
+      );
+      expect(link.status).toBe(303);
+      expect(link.headers.get('location')).toBe(
+        origin + '/working.io?from=agent#inquiry-confirmation',
+      );
+    }
+    const read = await fetchGateway(listingPath + '/inquiries');
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({
+      method: 'POST',
+      buyerVerificationRequired: true,
+    });
+    expect(dispatch).not.toHaveBeenCalled();
     expect((await post(data, 'https://other.example.com')).status).toBe(403);
     expect(
       (await post({ ...data, observedRevision: crypto.randomUUID() })).status,

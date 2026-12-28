@@ -797,6 +797,16 @@ it('distinguishes never-synced empty holdings, missing observations and failed a
     query: adminInventoryQuerySchema.parse({}),
   });
   expect(healthPage(workspace, empty)).toContain('Resume import');
+  const gap = healthPage(
+    workspace,
+    { ...empty, available: true, owned: 1, priced: 1 },
+    true,
+  );
+  expect(gap).toContain('Your registrar could not quote every renewal');
+  expect(gap).toContain('href="/account/renewal-capture"');
+  expect(
+    healthPage(workspace, { ...empty, available: true, owned: 1, priced: 1 }),
+  ).not.toContain('could not quote every renewal');
   expect(healthPage(workspace, { ...empty, unobservedAccounts: 1 })).toContain(
     'Check the connection',
   );

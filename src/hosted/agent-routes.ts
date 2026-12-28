@@ -133,7 +133,9 @@ for (const path of [
       !(await agentAdmission(
         c.env,
         c.req.raw,
-        c.req.path.endsWith('/inquiries') ? 'submit' : 'read',
+        c.req.method === 'POST' && c.req.path.endsWith('/inquiries')
+          ? 'submit'
+          : 'read',
       ))
     )
       return error(429, 'Rate limit reached. Try again later.');
@@ -273,6 +275,33 @@ agentRoutes.get('/api/agent/listings/:domain', async (c) => {
       recordAgentEvent(c.env, [live], 'price', agentSource(c.req.raw, 'API')),
     );
   return c.json(live.listing, 200, readHeaders);
+});
+// A link preview or browser GET must never spend the buyer submission quota.
+agentRoutes.get('/api/agent/listings/:domain/inquiries', async (c) => {
+  const domain = saleDomainSchema.safeParse(c.req.param('domain'));
+  if (!domain.success) return error(404, 'Listing unavailable.');
+  const live = await readAgentListing(c.env, domain.data);
+  const route = live?.listing.route;
+  if (!route || route.type === 'provider-handoff')
+    return error(404, 'Listing unavailable.');
+  if (c.req.header('Accept')?.includes('text/html'))
+    return new Response(null, {
+      status: 303,
+      headers: {
+        ...readHeaders,
+        Location: route.browserUrl + '#inquiry-confirmation',
+        'Referrer-Policy': 'no-referrer',
+      },
+    });
+  return c.json(
+    {
+      browserUrl: route.browserUrl,
+      method: 'POST',
+      buyerVerificationRequired: true,
+    },
+    200,
+    readHeaders,
+  );
 });
 agentRoutes.get('/api/agent/listings/:domain/provider', async (c) => {
   const domain = saleDomainSchema.safeParse(c.req.param('domain'));

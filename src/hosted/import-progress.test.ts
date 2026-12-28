@@ -29,3 +29,15 @@ it('refuses overlapping submissions and resets for a different review', async ()
   await first;
   expect(importProgress([1], 'b', 2).confirmed).toBe(0);
 });
+
+it('restores a complete prefix only, leaves uncertain rows for explicit retry', async () => {
+  const rows = ['a', 'b', 'c'];
+  const chunks: string[][] = [];
+  const restored = importProgress(rows, 'same', 2, 2);
+  await restored.resume(async (chunk) => {
+    chunks.push(chunk);
+  });
+  expect(chunks).toEqual([['c']]);
+  for (const offset of [1, 3, 4, -1, NaN])
+    expect(() => importProgress(rows, 'same', 2, offset)).toThrow('checkpoint');
+});

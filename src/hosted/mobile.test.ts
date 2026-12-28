@@ -109,6 +109,9 @@ beforeAll(async () => {
     '0005_passwordless_passkeys',
     '0010_shared_mcp',
     '0021_shared_mcp_permissions',
+    '0006_sales_delivery',
+    '0023_production_import_qa',
+    '0042_portfolio_activity',
     '0043_mcp_consent',
     '0044_mcp_generation',
     '0045_mcp_sync',
@@ -118,7 +121,6 @@ beforeAll(async () => {
     '0051_mobile_inbox',
     '0052_mobile_setup',
     '0053_mobile_management',
-    '0006_sales_delivery',
   ]) {
     await db.exec(
       readFileSync('hosted/migrations/' + file + '.sql', 'utf8')
@@ -429,7 +431,7 @@ it('opens the portfolio while registry refresh is pending and uses the new evide
       rows: [{ name, registered: null }],
       reminders: [item],
     });
-    expect(background).toHaveLength(1);
+    expect(background).toHaveLength(2); // refresh and activity
     await vi.waitFor(() => expect(calls).toEqual([0, 8]));
 
     finishRegistry();
@@ -439,7 +441,17 @@ it('opens the portfolio while registry refresh is pending and uses the new evide
       archive: [{ name, registered: false }],
       reminders: [],
     });
-    expect(background).toHaveLength(1);
+    expect(background).toHaveLength(3); // only the second activity write
+    expect(calls.filter((n) => n > 0)).toEqual([8]);
+    await Promise.all(background);
+    expect(
+      await db
+        .prepare(
+          "select sum(hits) n from portfolio_activity where action='open' and user_id=?",
+        )
+        .bind(owner)
+        .first('n'),
+    ).toBe(2);
   } finally {
     clearTimeout(timeout);
     finishRegistry();
@@ -757,6 +769,14 @@ it('requires approval for setup, previews and applies imports, and never returns
     },
   });
   expect(getImportedDomains()[lookup.domain]).toBeUndefined();
+  const activity = async (action: string) =>
+    (await db
+      .prepare(
+        'SELECT sum(hits) n FROM portfolio_activity WHERE user_id=? AND action=?',
+      )
+      .bind(owner, action)
+      .first<number>('n')) ?? 0;
+  const opens = await activity('open');
   const domain = 'setup-example.net',
     rows = [
       {
@@ -795,6 +815,7 @@ it('requires approval for setup, previews and applies imports, and never returns
     );
   expect(await (await call(add)).json()).toMatchObject({ counts: { new: 1 } });
   expect(getImportedDomains()[domain]).toBeUndefined();
+  expect(await activity('import')).toBe(0);
   expect(await (await call({ ...add, preview: false })).json()).toMatchObject({
     counts: { new: 1 },
   });
@@ -814,6 +835,7 @@ it('requires approval for setup, previews and applies imports, and never returns
       })
     ).status,
   ).toBe(409);
+  expect(await activity('import')).toBe(1);
   const connect = {
     action: 'connectRegistrar',
     registrar: 'dynadot',
@@ -836,7 +858,9 @@ it('requires approval for setup, previews and applies imports, and never returns
   });
   expect(deny.status).toBe(422);
   expect(await deny.text()).not.toMatch(/unsafe provider|fixture-/);
+  expect(await activity('registrar')).toBe(0);
   expect(await (await call(connect)).json()).toEqual({ ok: true });
+  expect(await activity('registrar')).toBe(1);
   const local = {
     action: 'push',
     preferences: { renewals: true, buyers: false, quiet: true, zone: 'UTC' },
@@ -859,6 +883,7 @@ it('requires approval for setup, previews and applies imports, and never returns
       })
     ).status,
   ).toBe(400);
+  expect(await activity('open')).toBe(opens + 1);
   await call({ action: 'logout' });
   await legacy({ action: 'logout' });
 });

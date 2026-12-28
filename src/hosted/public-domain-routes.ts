@@ -118,12 +118,19 @@ export async function publicDomainRequest(
     !(request.method === 'POST' && inquiry)
   )
     return new Response('Method not allowed', { status: 405, headers });
-  if (inquiry && request.method !== 'POST') return unavailable();
+  const formLink =
+    inquiry &&
+    ['GET', 'HEAD'].includes(request.method) &&
+    request.headers.get('accept')?.includes('text/html');
+  if (inquiry && request.method !== 'POST' && !formLink) return unavailable();
   if (
     request.method === 'POST' &&
     request.headers.get('origin') !== incoming.origin
   )
-    return new Response('Bad origin', { status: 403, headers });
+    return new Response(
+      'Open the listing on this site to send a new inquiry. Cross-site submissions are blocked.',
+      { status: 403, headers },
+    );
 
   try {
     if (
@@ -179,6 +186,14 @@ export async function publicDomainRequest(
       result.listing !== route.listing_id
     )
       return unavailable();
+    if (formLink)
+      return new Response(null, {
+        status: 303,
+        headers: {
+          ...headers,
+          Location: '/' + domain + '#inquiry-confirmation',
+        },
+      });
     await directory.settle(route, result.revision);
     const canonicalPath = `/${domain}${suffix}`;
     if (legacy || incoming.pathname !== canonicalPath)

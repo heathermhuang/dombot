@@ -1,3 +1,4 @@
+import { observeActivity, retainWork } from './activity';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -292,7 +293,28 @@ export function mobileRoutes() {
           { error: 'Approve setup access for this phone first.' },
           403,
         );
-      return setupPortfolio(c.env, device, action);
+      const task = setupPortfolio(c.env, device, action);
+      if (action.action === 'addDomains' && !action.preview) {
+        return retainWork(
+          c,
+          task.then(async (response) => {
+            if (response.ok) {
+              const result = (await response
+                .clone()
+                .json()
+                .catch(() => null)) as { counts?: { new?: number } } | null;
+              if ((result?.counts?.new ?? 0) > 0)
+                await observeActivity(c, device.id, 'import');
+            } else if (response.status >= 500)
+              await observeActivity(c, device.id, 'import_error');
+            return response;
+          }),
+        );
+      }
+      const response = await task;
+      if (action.action === 'connectRegistrar' && response.ok)
+        await observeActivity(c, device.id, 'registrar');
+      return response;
     }
     if (action.action === 'ask')
       return askPortfolio(
@@ -326,6 +348,7 @@ export function mobileRoutes() {
     if (await pendingWorkspace(c.env, workspace)) {
       if (action.action !== 'portfolio')
         return c.json({ error: 'Add your first domain.' }, 409);
+      await observeActivity(c, device.id, 'open');
       return c.json({
         ...base,
         rows: [],
@@ -400,6 +423,7 @@ export function mobileRoutes() {
         return c.json({ ok: true });
       }
       const { portfolio, refreshRegistration } = await reader.holdings();
+      await observeActivity(c, device.id, 'open');
       const reminders = await reader.reminders(action.zone).catch(() => null);
       const held = new Set(portfolio.rows.map((row) => row.name));
       // Reminder/decision reads are a separate projection. When current

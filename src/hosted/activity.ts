@@ -12,6 +12,41 @@ export function activityAction(method: string, status: number) {
   if (method === 'importDomains' && status >= 500) return 'import_error';
 }
 
+// Keep application operations independent of analytics availability. The
+// same promise is awaited when there is no Worker execution context.
+export function retainWork<T>(
+  ctx: { readonly executionCtx: { waitUntil(task: Promise<unknown>): void } },
+  task: Promise<T>,
+) {
+  try {
+    ctx.executionCtx.waitUntil(
+      task.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  } catch {
+    /* Local fixtures have no execution context. */
+  }
+  return task;
+}
+export async function observeActivity(
+  ctx: {
+    readonly executionCtx: { waitUntil(task: Promise<unknown>): void };
+    env: HostedEnv;
+  },
+  userId: string,
+  action: string,
+) {
+  const work = recordActivity(ctx.env, userId, action).catch(() =>
+    console.warn('Activity observation unavailable'),
+  );
+  try {
+    ctx.executionCtx.waitUntil(work);
+  } catch {
+    await work;
+  }
+}
 export async function recordActivity(
   env: HostedEnv,
   userId: string,
@@ -80,6 +115,8 @@ export async function activityReport(env: HostedEnv, now = Date.now()) {
  count(*) FILTER(WHERE joined>=?2-6) signups, count(*) FILTER(WHERE joined BETWEEN ?2-13 AND ?2-7) previous,
  count(*) FILTER(WHERE joined>=?2-6 AND NOT waiting) provisioned,
  count(*) FILTER(WHERE joined>=?2-6 AND observed) firsts,
+ count(*) FILTER(WHERE id IN (SELECT user_id FROM ops_telegram_domain_watch) AND workspace_id IN (SELECT workspace_id FROM pending_workspaces WHERE reason='import' AND activated_at IS NOT NULL AND activated_at<unixepoch()*1000-3600000)) unconfirmed,
+ count(*) FILTER(WHERE observed AND joined>=?2-6 AND id NOT IN(SELECT user_id FROM active WHERE day>=?2-6)) untracked,
  count(*) FILTER(WHERE id IN (SELECT user_id FROM active WHERE day=?2)) daily,
  count(*) FILTER(WHERE id IN (SELECT user_id FROM active WHERE day>=?2-6)) weekly,
  count(*) FILTER(WHERE id IN (SELECT user_id FROM active WHERE day>=?2-29)) monthly,
@@ -115,7 +152,8 @@ export async function activityReport(env: HostedEnv, now = Date.now()) {
         `SELECT event, CASE WHEN source LIKE '%ReleaseQA%' OR source LIKE '%node%' OR source LIKE '%curl%' OR source LIKE '%python%' THEN 'Tooling'
  WHEN source LIKE '%Mozilla%' THEN 'Browser label' WHEN source LIKE '%OpenAI%' OR source LIKE '%ChatGPT%' THEN 'AI label' ELSE 'Other' END channel,
  count(distinct CASE WHEN substr(id,1,8)='receipt:' THEN id ELSE substr(id,1,36) END) requests,
- count(*) results,count(distinct domain) names FROM agent_catalog_events WHERE occurred_at>=?
+ count(*) results,count(distinct domain) names,
+ count(distinct CASE WHEN event='query' AND length(trim(query))>0 THEN substr(id,1,36) END) searched FROM agent_catalog_events WHERE occurred_at>=?
  AND domain NOT IN ('working.io','sales-pilot.alternative.domains') GROUP BY 1,2 ORDER BY 1,2`,
       )
       .bind((today - 6) * dayMs),
