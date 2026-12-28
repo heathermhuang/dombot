@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-a6b05739a303b76d940da99e33275931d51ce725-131",
+      "date": "2026-12-28",
+      "layer": "saas",
+      "title": "Hosted service update observed: Resume interrupted first imports, complete owner approvals and account for mobile activity",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/a6b05739a303b76d940da99e33275931d51ce725"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-398",
       "date": "2026-12-28",
       "layer": "saas",
