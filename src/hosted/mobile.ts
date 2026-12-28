@@ -399,7 +399,7 @@ export function mobileRoutes() {
         await reader.recheck(action.registrar, action.accountId);
         return c.json({ ok: true });
       }
-      const portfolio = await reader.holdings();
+      const { portfolio, refreshRegistration } = await reader.holdings();
       const reminders = await reader.reminders(action.zone).catch(() => null);
       const held = new Set(portfolio.rows.map((row) => row.name));
       // Reminder/decision reads are a separate projection. When current
@@ -414,6 +414,15 @@ export function mobileRoutes() {
           .map((row) => row.name),
       );
       const inquiries = await reader.inquiries().catch(() => null);
+      if (refreshRegistration) {
+        try {
+          c.executionCtx.waitUntil(
+            refreshRegistration().catch(() => undefined),
+          );
+        } catch {
+          // The runtime may not provide a background context.
+        }
+      }
       return c.json({
         ...base,
         ...portfolio,
