@@ -30,6 +30,7 @@ import { Hono } from 'hono';
 import { buildAuthConfig, type AuthConfig } from '../worker/auth';
 import { createSalesRoutes } from '../worker/sales-routes';
 import { SalesStore } from '../worker/sales-store';
+import type { RegistrationLookup } from '../shared/ipc';
 import type { SalesListing } from '../shared/sales-api';
 import { SalesInquiryStore } from '../worker/sales-inquiry-store';
 import { recordVerifiedRecipient } from './verified-recipient';
@@ -75,6 +76,9 @@ const managedRows = ['primary', 'secondary'].map((accountId) => ({
 }));
 let managementFixture = false;
 let registration = true;
+let registrationRead:
+  | ((maxQueries: number) => Promise<Record<string, RegistrationLookup>>)
+  | undefined;
 let details = { autoRenew: false, nameservers: ['ns1.fixture.net'] };
 let writes = 0;
 beforeAll(async () => {
@@ -245,6 +249,14 @@ beforeAll(async () => {
       if (path === '/sales/listings')
         return Response.json({ items: [], cursor: null });
       if (path === '/api/lookupRegistrations') {
+        if (registrationRead) {
+          const { args } = await request.json<{
+            args: [string[], { maxQueries: number }];
+          }>();
+          return Response.json({
+            result: await registrationRead(args[1].maxQueries),
+          });
+        }
         return Response.json({
           result: managementFixture
             ? {
@@ -330,7 +342,12 @@ afterAll(async () => {
   vi.unstubAllGlobals();
   await mf?.dispose();
 });
-function post(path: string, body: unknown, token?: string) {
+function post(
+  path: string,
+  body: unknown,
+  token?: string,
+  ctx?: ExecutionContext,
+) {
   return gateway.fetch(
     new Request(base + path, {
       method: 'POST',
@@ -341,6 +358,7 @@ function post(path: string, body: unknown, token?: string) {
       body: JSON.stringify(body),
     }),
     env,
+    ctx,
   );
 }
 it('limits Ask filters to supported cached reads and uses whole calendar dates', () => {
@@ -350,6 +368,87 @@ it('limits Ask filters to supported cached reads and uses whole calendar dates',
   });
   expect(() => queryArgs({ tool: 'renew' })).toThrow();
 });
+it('opens the portfolio while registry refresh is pending and uses the new evidence on the next read', async () => {
+  const consent = await gateway.fetch(
+    new Request(base + '/authorize', {
+      method: 'POST',
+      headers: { Origin: origin, Cookie: '__Host-dd_session=' + session },
+      body: new URLSearchParams({ user: owner, state, challenge }),
+    }),
+    env,
+  );
+  const code = new URL(consent.headers.get('location')!).searchParams.get(
+    'code',
+  );
+  const { token } = await (
+    await post('/exchange', { code, verifier })
+  ).json<{ token: string }>();
+
+  const background: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil: (task: Promise<unknown>) => background.push(task),
+    passThroughOnException() {},
+  } as ExecutionContext;
+  let finishRegistry!: () => void;
+  const registry = new Promise<void>((resolve) => {
+    finishRegistry = resolve;
+  });
+  let cached: Record<string, RegistrationLookup> = {};
+  const calls: number[] = [];
+  registrationRead = async (maxQueries) => {
+    calls.push(maxQueries);
+    if (maxQueries > 0) {
+      await registry;
+      cached = {
+        [name]: {
+          registered: false,
+          checkedAt: new Date().toISOString(),
+          registrar: null,
+          created: null,
+          expires: null,
+        } as RegistrationLookup,
+      };
+    }
+    return cached;
+  };
+  const portfolio = () =>
+    post('/request', { action: 'portfolio', zone: 'UTC' }, token, ctx);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const first = portfolio();
+  try {
+    const response = await Promise.race([
+      first,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Portfolio still waiting for the registry')),
+          2200,
+        );
+      }),
+    ]);
+    expect(await response.json()).toMatchObject({
+      rows: [{ name, registered: null }],
+      reminders: [item],
+    });
+    expect(background).toHaveLength(1);
+    await vi.waitFor(() => expect(calls).toEqual([0, 8]));
+
+    finishRegistry();
+    await Promise.all(background);
+    expect(await (await portfolio()).json()).toMatchObject({
+      rows: [],
+      archive: [{ name, registered: false }],
+      reminders: [],
+    });
+    expect(background).toHaveLength(1);
+  } finally {
+    clearTimeout(timeout);
+    finishRegistry();
+    await Promise.allSettled([first, ...background]);
+    registrationRead = undefined;
+    await post('/request', { action: 'logout' }, token);
+  }
+});
+
 it('connects the phone, reads inventory and invokes the actual scoped MCP tool, sends one opt-in push with mail off, then signs out', async () => {
   const consent = await gateway.fetch(
     new Request(base + '/authorize', {

@@ -211,37 +211,44 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       ]),
     ];
     const registration: Record<string, RegistrationLookup> = {};
+    const pageSize = 2000;
+    let refreshNames: string[] = [];
     if (names.length) {
-      const limiter = new Accounts(env.CONTROL_DB, env.AUTH_PEPPER);
-      const liveBudget =
-        (await limiter.rateLimit('mobile-registration:' + id, 1)) &&
-        (await limiter.rateLimit('provider:' + id, 20));
-      // Walk cached evidence for the whole portfolio. At most one small batch
-      // per refresh can query RDAP, using the same provider budget as the web.
       const refreshPage =
-        Math.floor(Date.now() / 600_000) % Math.ceil(names.length / 2000);
-      for (let offset = 0; offset < names.length; offset += 2000) {
+        Math.floor(Date.now() / 600_000) % Math.ceil(names.length / pageSize);
+      for (let offset = 0; offset < names.length; offset += pageSize) {
+        const page = names.slice(offset, offset + pageSize);
         const batch = await rpc<Record<string, RegistrationLookup>>(
           'lookupRegistrations',
-          [
-            names.slice(offset, offset + 2000),
-            { maxQueries: offset / 2000 === refreshPage && liveBudget ? 8 : 0 },
-          ],
+          [page, { maxQueries: 0 }],
         ).catch(() => null);
         if (!batch) break;
         Object.assign(registration, batch);
+        if (offset / pageSize === refreshPage)
+          refreshNames = page.filter((name) => !Object.hasOwn(batch, name));
       }
     }
-    return projectHoldings(
-      snapshot,
-      imports,
-      accounts,
-      events,
-      sales,
-      listings,
-      registration,
-      { ...publicPages, routes },
-    );
+    async function refreshRegistration() {
+      const limiter = new Accounts(env.CONTROL_DB, env.AUTH_PEPPER);
+      if (!(await limiter.rateLimit('mobile-registration:' + id, 1))) return;
+      if (!(await limiter.rateLimit('provider:' + id, 20))) return;
+      await rpc('lookupRegistrations', [refreshNames, { maxQueries: 8 }]);
+    }
+    return {
+      portfolio: projectHoldings(
+        snapshot,
+        imports,
+        accounts,
+        events,
+        sales,
+        listings,
+        registration,
+        { ...publicPages, routes },
+      ),
+      refreshRegistration: refreshNames.length
+        ? refreshRegistration
+        : undefined,
+    };
   }
   const leadPath = (lead: string) =>
     '/sales/inbox/' + z.string().uuid().parse(lead);
