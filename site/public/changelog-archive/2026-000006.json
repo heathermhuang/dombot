@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-398",
+      "date": "2026-12-28",
+      "layer": "saas",
+      "title": "Open mobile portfolios before live registry refresh",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #398 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #398",
+          "url": "https://github.com/heathermhuang/dombot/pull/398"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-e6f3d8a83b0c529c5c56daa8e7bee4fc03541aa0-129",
       "date": "2026-12-27",
       "layer": "saas",
