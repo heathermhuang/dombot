@@ -6,6 +6,7 @@ export type Provider = {
   name: string;
   summary: string;
   notice?: string;
+  links?: { label: string; url: string }[];
   fields: Array<{
     name: string;
     label: string;

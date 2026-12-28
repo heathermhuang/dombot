@@ -1,6 +1,7 @@
 import { useKeyboardVisible } from './useKeyboardVisible';
 import { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -22,6 +23,14 @@ import {
   CheckCircle2,
   LockKeyhole,
 } from 'lucide-react-native';
+import { openBrowserAsync } from 'expo-web-browser';
+import {
+  nextActivation,
+  activationDelay,
+  connectionMessage,
+  setupLinks,
+  type Activation,
+} from './registrar-setup';
 import * as Picker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
@@ -138,6 +147,7 @@ export function Setup({
   const [values, setValues] = useState<Record<string, string>>({}),
     [label, setLabel] = useState('');
   const [result, setResult] = useState('');
+  const [waiting, setWaiting] = useState<Activation>();
   const typing = useKeyboardVisible();
   const working = useRef(false);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -155,6 +165,7 @@ export function Setup({
       return;
     }
     if (provider) {
+      setWaiting(undefined);
       setValues({});
       setLabel('');
       setProvider(undefined);
@@ -274,24 +285,66 @@ export function Setup({
     );
     go('success');
   }
-  async function connect() {
+  async function connect(previous?: Activation) {
     if (!provider) return;
-    if (!sample)
-      await request(token, {
-        action: 'connectRegistrar',
-        registrar: provider.id,
-        label: label.trim(),
-        credentials: values,
-      });
+    setWaiting(undefined);
+    let message = 'Preview complete. No account was connected.';
+    if (!sample) {
+      const started = previous?.started ?? Date.now();
+      try {
+        const response = await request<{ ok: true; synced?: number | null }>(
+          token,
+          {
+            action: 'connectRegistrar',
+            registrar: provider.id,
+            label: label.trim(),
+            credentials: values,
+          },
+        );
+        if (response.ok !== true)
+          throw Error('Refresh your portfolio before trying again.');
+        message = connectionMessage(provider.name, response.synced);
+      } catch (error) {
+        const next =
+          error instanceof ApiError &&
+          nextActivation(
+            provider.id,
+            error,
+            started,
+            previous?.attempt ?? 0,
+            Date.now(),
+          );
+        if (!next) throw error;
+        setWaiting(next);
+        scroll.current?.scrollTo({ y: 0, animated: true });
+        return;
+      }
+    }
     setValues({});
-    setResult(
-      sample
-        ? 'Preview complete. No account was connected.'
-        : provider.name + ' connected. Your portfolio will refresh.',
-    );
+    setLabel('');
+    setResult(message);
     setProvider(undefined);
     go('success');
   }
+  // Keep the pending form in memory only. Backgrounding pauses the timer.
+  // Closing, editing, signing out or locking the app cancels it.
+  useEffect(() => {
+    if (!waiting || covered || busy) return;
+    const expiredWait = () => {
+      setWaiting(undefined);
+      setError(
+        'Automatic checks ended. Check the key and secret, then try again.',
+      );
+    };
+    const delay = activationDelay(waiting, Date.now());
+    if (delay === null) return expiredWait();
+    const timer = setTimeout(() => {
+      if (AppState.currentState !== 'active') return;
+      if (activationDelay(waiting, Date.now()) === null) return expiredWait();
+      void perform(() => connect(waiting));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [waiting, covered, busy]);
   const choices = providers.filter((p) =>
     p.name.toLowerCase().includes(search.trim().toLowerCase()),
   );
@@ -578,55 +631,107 @@ export function Setup({
                 )}
               </>
             )}
-            {page === 'registrar' && provider && (
-              <>
-                <Label color={c.muted}>
-                  {provider.summary.replaceAll('`', '')}
-                </Label>
-                {!!provider.notice && (
-                  <Label color={c.warn}>{provider.notice}</Label>
-                )}
-                <Field
-                  label="Account name · Optional"
-                  placeholder="e.g. Personal"
-                  maxLength={100}
-                  value={label}
-                  onChangeText={setLabel}
-                />
-                {provider.fields.map((f) => (
-                  <Field
-                    key={f.name}
-                    label={f.label + (f.required ? '' : ' · Optional')}
-                    hint={
-                      f.initial
-                        ? 'Allowlist this IP in your registrar account.'
-                        : f.hint
-                    }
-                    secureTextEntry={f.secret}
-                    maxLength={4096}
-                    textContentType="none"
-                    importantForAutofill="noExcludeDescendants"
-                    value={values[f.name] ?? ''}
-                    onChangeText={(v) => setValues({ ...values, [f.name]: v })}
-                  />
-                ))}
-                <View style={styles.row}>
-                  <LockKeyhole size={18} color={c.muted} />
-                  <Label style={{ flex: 1 }} color={c.muted} size={14}>
-                    Domains checks access before saving your account. Use a
-                    read-only key where available.
+            {page === 'registrar' &&
+              provider &&
+              (waiting ? (
+                <View style={{ gap: 16 }} accessibilityLiveRegion="polite">
+                  <Label size={21} weight={600}>
+                    Waiting for Dynadot
                   </Label>
+                  <Label color={c.muted}>
+                    Dynadot hasn’t accepted the key yet. New settings can take
+                    10 minutes or more. We’ll check again at{' '}
+                    {new Date(waiting.due).toLocaleTimeString([], {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}{' '}
+                    while this screen is open.
+                  </Label>
+                  <Label color={c.muted}>
+                    Already using an active key? Check the key and secret, API
+                    access and IP restrictions.
+                  </Label>
+                  <Button
+                    title="Stop waiting and edit"
+                    subtle
+                    onPress={() => setWaiting(undefined)}
+                  />
                 </View>
-                <Button
-                  title={sample ? 'Finish preview' : 'Connect ' + provider.name}
-                  busy={busy}
-                  disabled={provider.fields.some(
-                    (f) => f.required && !values[f.name]?.trim(),
+              ) : (
+                <>
+                  <Label color={c.muted}>
+                    {provider.summary.replaceAll('`', '')}
+                  </Label>
+                  {!!provider.notice && (
+                    <Label color={c.warn}>{provider.notice}</Label>
                   )}
-                  onPress={() => perform(connect)}
-                />
-              </>
-            )}
+                  {setupLinks(provider, sample).map((link) => (
+                    <Button
+                      key={link.url}
+                      title={link.label}
+                      subtle
+                      disabled={busy}
+                      onPress={() =>
+                        perform(async () => {
+                          try {
+                            await openBrowserAsync(link.url);
+                          } catch {
+                            throw Error(
+                              'Could not open the registrar. Try again from your browser.',
+                            );
+                          }
+                        })
+                      }
+                    />
+                  ))}
+                  <Field
+                    editable={!busy}
+                    label="Account name · Optional"
+                    placeholder="e.g. Personal"
+                    maxLength={100}
+                    value={label}
+                    onChangeText={setLabel}
+                  />
+                  {provider.fields.map((f) => (
+                    <Field
+                      key={f.name}
+                      label={f.label + (f.required ? '' : ' · Optional')}
+                      hint={
+                        f.initial
+                          ? 'Allowlist this IP in your registrar account.'
+                          : f.hint
+                      }
+                      editable={!busy}
+                      secureTextEntry={f.secret}
+                      maxLength={4096}
+                      textContentType="none"
+                      importantForAutofill="noExcludeDescendants"
+                      value={values[f.name] ?? ''}
+                      onChangeText={(v) =>
+                        setValues({ ...values, [f.name]: v })
+                      }
+                    />
+                  ))}
+                  <View style={styles.row}>
+                    <LockKeyhole size={18} color={c.muted} />
+                    <Label style={{ flex: 1 }} color={c.muted} size={14}>
+                      Domains checks access before saving your account. Use a
+                      read-only key where available.
+                    </Label>
+                  </View>
+                  <Button
+                    title={
+                      sample ? 'Finish preview' : 'Connect ' + provider.name
+                    }
+                    busy={busy}
+                    disabled={provider.fields.some(
+                      (f) => f.required && !values[f.name]?.trim(),
+                    )}
+                    onPress={() => perform(connect)}
+                  />
+                </>
+              ))}
             {page === 'success' && (
               <>
                 <CheckCircle2 size={48} color={c.accent} />

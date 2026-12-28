@@ -164,6 +164,7 @@ beforeAll(async () => {
     [{ domainName: name, fields: { expirationDate: date, autoRenew: false } }],
     { source: DomainEventSource.User },
   );
+  let syncedAccount = '';
   const tenant = {
     async fetch(request: Request) {
       const proof = await verifyGatewayRequest(secret, id, request);
@@ -238,16 +239,55 @@ beforeAll(async () => {
         )
           return new Response(null, { status: 400 });
         return Response.json({
-          result:
-            Reflect.get(args[1] as object, 'apiKey') === 'fixture-ok'
-              ? { success: true, account: { private: 'must not return' } }
-              : {
-                  success: false,
-                  message: 'unsafe provider response',
-                  status: 401,
+          result: ['fixture-ok', 'fixture-sync-error'].includes(
+            Reflect.get(args[1] as object, 'apiKey'),
+          )
+            ? {
+                success: true,
+                account: {
+                  id:
+                    Reflect.get(args[1] as object, 'apiKey') === 'fixture-ok'
+                      ? 'new-account'
+                      : 'failed-sync',
+                  registrar: 'dynadot',
+                  private: 'must not return',
                 },
+              }
+            : {
+                success: false,
+                message: 'unsafe provider response',
+                status:
+                  Reflect.get(args[1] as object, 'apiKey') ===
+                  'fixture-forbidden'
+                    ? 403
+                    : 401,
+              },
         });
       }
+      if (path === '/api/syncRegistrar' && !managementFixture) {
+        const { args } = await request.json<{ args: [string, string] }>();
+        expect(args[0]).toBe('dynadot');
+        if (args[1] === 'failed-sync')
+          return new Response(null, { status: 503 });
+        expect(args[1]).toBe('new-account');
+        syncedAccount = args[1];
+        return Response.json({ result: { private: 'must not return' } });
+      }
+      if (
+        path === '/api/getRegistrarMetadata' &&
+        syncedAccount &&
+        !managementFixture
+      )
+        return Response.json({
+          result: [
+            {
+              name: 'dynadot',
+              accountId: syncedAccount,
+              enabled: true,
+              sync: { lastSyncedAt: now, lastError: null, domainCount: 12 },
+            },
+          ],
+        });
       if (path === '/sales/listings')
         return Response.json({ items: [], cursor: null });
       if (path === '/api/lookupRegistrations') {
@@ -798,6 +838,11 @@ it('requires approval for setup, previews and applies imports, and never returns
     providers: expect.arrayContaining([
       expect.objectContaining({
         id: 'dynadot',
+        links: expect.arrayContaining([
+          expect.objectContaining({
+            url: 'https://www.dynadot.com/account/domain/setting/api.html',
+          }),
+        ]),
         fields: expect.arrayContaining([
           expect.objectContaining({ name: 'apiKey', secret: true }),
         ]),
@@ -857,10 +902,33 @@ it('requires approval for setup, previews and applies imports, and never returns
     credentials: { ...connect.credentials, apiKey: 'fixture-bad' },
   });
   expect(deny.status).toBe(422);
-  expect(await deny.text()).not.toMatch(/unsafe provider|fixture-/);
+  const denied = await deny.json();
+  expect(denied).toMatchObject({ code: 'dynadot_key_rejected' });
+  expect(JSON.stringify(denied)).not.toMatch(/unsafe provider|fixture-/);
+  const forbidden = await call({
+    ...connect,
+    credentials: { ...connect.credentials, apiKey: 'fixture-forbidden' },
+  });
+  expect(forbidden.status).toBe(422);
+  expect(await forbidden.json()).not.toHaveProperty('code');
+  // Start a fresh fixture window for the two successful saves. The approval,
+  // malformed-input and rejection cases above share this workspace's budget.
+  const prefix = await tokenHash('mobile:connectRegistrar:' + id);
+  await db
+    .prepare('DELETE FROM rate_limits WHERE key = ?')
+    .bind(prefix + ':' + Math.floor(Date.now() / 600_000))
+    .run();
   expect(await activity('registrar')).toBe(0);
-  expect(await (await call(connect)).json()).toEqual({ ok: true });
+  expect(await (await call(connect)).json()).toEqual({ ok: true, synced: 12 });
   expect(await activity('registrar')).toBe(1);
+  expect(
+    await (
+      await call({
+        ...connect,
+        credentials: { ...connect.credentials, apiKey: 'fixture-sync-error' },
+      })
+    ).json(),
+  ).toEqual({ ok: true, synced: null });
   const local = {
     action: 'push',
     preferences: { renewals: true, buyers: false, quiet: true, zone: 'UTC' },
