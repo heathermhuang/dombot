@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-9d8a25872c7993ed7715f9d2f573a85970bb44e7-130",
+      "date": "2026-12-28",
+      "layer": "saas",
+      "title": "Hosted service update observed: Open mobile portfolios before live registry refresh",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/9d8a25872c7993ed7715f9d2f573a85970bb44e7"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-398",
       "date": "2026-12-28",
       "layer": "saas",
