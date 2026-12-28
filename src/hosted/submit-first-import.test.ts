@@ -40,3 +40,33 @@ it('does not replay an uncertain submission, a tenant error or a fresh sign-in r
   expect(pending).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledTimes(3);
 });
+
+it('keeps small saves alive on navigation without exceeding the browser quota for larger batches', async () => {
+  const send = vi.fn(async (url: string, init: RequestInit) => {
+    expect(url).toBe('/save');
+    expect(init.method).toBe('POST');
+    return Response.json({ result: {} });
+  });
+  vi.stubGlobal('fetch', send);
+  await submitFirstImport('/save', rows, 'one', vi.fn());
+  await submitFirstImport(
+    '/save',
+    Array(25).fill({ ...rows[0], notes: 'あ'.repeat(1000) }),
+    'two',
+    vi.fn(),
+  );
+  expect(send.mock.calls.map((c) => c[1].keepalive)).toEqual([true, false]);
+});
+
+it('fits imports with display spellings into the owner approval envelope', async () => {
+  const { importBatchSize } = await import('../../hosted/submit-first-import');
+  const long = Array(500).fill({ ...rows[0], notes: 'x'.repeat(4000) });
+  const size = importBatchSize(long);
+  expect(size).toBeLessThan(500);
+  expect(
+    JSON.stringify({
+      args: [long.slice(0, size), { importId: crypto.randomUUID() }],
+    }).length,
+  ).toBeLessThan(128000);
+  expect(importBatchSize([{ line: 1, domain: 'example.net' }])).toBe(2000);
+});

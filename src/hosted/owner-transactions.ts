@@ -192,6 +192,21 @@ function summary(name: string, args: unknown[], body: unknown) {
       JSON.stringify(op, null, 2),
     ].join('\n');
   }
+  if (name === 'importDomains' && Array.isArray(args[0])) {
+    const names = args[0]
+      .filter((row) => row?.spelling)
+      .map((row) => String(row.spelling));
+    return (
+      'Save ' +
+      args[0].length +
+      ' import rows, including capitalization for ' +
+      names.length +
+      ' names. Existing marketplace listings may also show the new spelling.\n' +
+      names.join('\n') +
+      '\n\nFull import details\n' +
+      JSON.stringify(args[0], null, 2)
+    );
+  }
   const details =
     name === 'setMarketSaleAuthCode'
       ? [

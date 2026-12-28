@@ -2,7 +2,7 @@ import { admitTransaction, transactionRoutes } from './owner-transactions';
 import { tianhuInternal } from './tianhu';
 import { checkPortfolioSignals } from './portfolio-signals';
 import { healthPage, readHealth } from './portfolio-health';
-import { activityAction, recordActivity } from './activity';
+import { activityAction, observeActivity, retainWork } from './activity';
 import { legacyAsset } from './legacy-asset';
 import {
   workspaceThemeIntegrity,
@@ -1814,20 +1814,23 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   c.header('Set-Cookie', sessionCookie(c.req.url, token));
   return c.redirect(safeNext(parsed.data.next), 303);
 });
+// The first-domain watch is only a hint. Never ask an owner to replay
+// an import unless the current tenant confirms there are no holdings.
+async function outstandingImport(
+  env: HostedEnv,
+  user: { id: string; workspace_id: string },
+) {
+  if (!env.OPS_TELEGRAM_QUEUE) return false;
+  return !!(await env.CONTROL_DB.prepare(
+    "SELECT 1 FROM pending_workspaces p JOIN ops_telegram_domain_watch d ON d.user_id=? JOIN users u ON u.id=d.user_id AND u.workspace_id=p.workspace_id WHERE p.workspace_id=? AND p.reason='import' AND p.activated_at IS NOT NULL",
+  )
+    .bind(user.id, user.workspace_id)
+    .first()
+    .catch(() => null));
+}
 app.get('/app', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
-  // Direct a returning importer to recovery only while first-domain observation
-  // is outstanding. Health reads live cached holdings before suggesting a retry.
-  if (
-    user &&
-    c.env.OPS_TELEGRAM_QUEUE &&
-    (await c.env.CONTROL_DB.prepare(
-      "SELECT 1 FROM pending_workspaces p JOIN ops_telegram_domain_watch d ON d.user_id=? WHERE p.workspace_id=? AND p.reason='import' AND p.activated_at IS NOT NULL",
-    )
-      .bind(user.id, user.workspace_id)
-      .first()
-      .catch(() => null))
-  )
+  if (user && (await outstandingImport(c.env, user)))
     return c.redirect('/account/health', 303);
   return user
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
@@ -1921,7 +1924,25 @@ app.get('/account/health', async (c) => {
     c.req.query('q') ?? '',
     offset,
   ).catch(() => null);
-  return c.html(healthPage(id, info), info ? 200 : 503);
+  if (
+    info &&
+    info.owned === 0 &&
+    info.archived === 0 &&
+    !info.unobservedAccounts &&
+    !info.failedAccounts &&
+    !info.staleAccounts &&
+    (await outstandingImport(c.env, user))
+  )
+    return c.html(importStart(id, false, true));
+  const limited = info?.owned
+    ? await c.env.CONTROL_DB.prepare(
+        "SELECT 1 FROM renewal_pricing_checks WHERE workspace_id=? AND outcome='unsupported' AND checked_at>unixepoch()*1000-7200000",
+      )
+        .bind(id)
+        .first()
+        .catch(() => null)
+    : null;
+  return c.html(healthPage(id, info, !!limited), info ? 200 : 503);
 });
 app.get('/account', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
@@ -2094,6 +2115,12 @@ app.get('/.well-known/:kind/w/:workspace/*', (c) => {
   );
 });
 
+// Allow an in-flight same-origin import to finish if the tab closes while
+// setup is running. Use the original request once, with all owner checks intact.
+app.use('/w/:workspace/api/importDomains', async (c, next) => {
+  if (c.req.method !== 'POST' || !sameOrigin(c.req.raw)) return next();
+  return retainWork(c, next());
+});
 app.all('/w/:workspace/*', async (c) => {
   const id = c.req.param('workspace');
   let configured = await workspaceFor(c.env, id);
@@ -2195,17 +2222,7 @@ app.all('/w/:workspace/*', async (c) => {
         operationId: setupReference,
         code: 'setup_unavailable',
       });
-      if (importing) {
-        try {
-          c.executionCtx.waitUntil(
-            recordActivity(c.env, user.id, 'setup_error').catch(() =>
-              console.warn('Activity observation unavailable'),
-            ),
-          );
-        } catch {
-          /* no execution context in local fixtures */
-        }
-      }
+      if (importing) await observeActivity(c, user.id, 'setup_error');
       c.header('X-Setup-Reference', setupReference);
       c.header('Retry-After', '30');
       return c.json(
@@ -2311,8 +2328,26 @@ app.all('/w/:workspace/*', async (c) => {
       user ? 403 : 401,
     );
   }
-  // An interrupted first import can finish allocating the tenant while the
-  // browser still has the pre-allocation editor URL. Keep that link usable.
+  if (
+    path === '/' &&
+    c.req.method === 'GET' &&
+    user?.workspace_id === id &&
+    c.req.header('Sec-Fetch-Dest') === 'document' &&
+    !url.search &&
+    (await outstandingImport(c.env, user))
+  ) {
+    const state = await readHealth(c.env, id, '', 0).catch(() => null);
+    if (
+      state &&
+      state.owned === 0 &&
+      state.archived === 0 &&
+      !state.unobservedAccounts &&
+      !state.failedAccounts &&
+      !state.staleAccounts
+    )
+      return c.redirect('/account/health', 303);
+  }
+  // The old pre-allocation URL must still reach the editor after setup.
   if (path === '/import' && c.req.method === 'GET' && user?.workspace_id === id)
     return c.redirect(importCsvPath, 303);
   if (path.startsWith('/connectors/parkio/') && c.req.method !== 'GET') {
@@ -2914,15 +2949,14 @@ app.all('/w/:workspace/*', async (c) => {
     wakeOps(c.env, c.executionCtx, id);
   const activity = activityAction(apiMethod, response.status);
   if (activity && owner && user && c.req.method === 'POST') {
-    try {
-      c.executionCtx.waitUntil(
-        recordActivity(c.env, user.id, activity).catch(() =>
-          console.warn('Activity observation unavailable'),
-        ),
-      );
-    } catch {
-      /* no execution context in local fixtures */
-    }
+    if (activity === 'registrar') {
+      const result = (await response
+        .clone()
+        .json()
+        .catch(() => null)) as { result?: { success?: boolean } } | null;
+      if (result?.result?.success === true)
+        await observeActivity(c, user.id, activity);
+    } else await observeActivity(c, user.id, activity);
   }
   if (deletionBindings)
     await consumeDeletionReceipt(

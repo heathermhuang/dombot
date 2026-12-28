@@ -3,8 +3,18 @@ export function importProgress<T, R>(
   rows: readonly T[],
   id: string,
   size: number,
+  confirmed = 0,
 ) {
-  let next = 0,
+  if (
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    !Number.isSafeInteger(confirmed) ||
+    confirmed < 0 ||
+    (confirmed >= rows.length && confirmed !== 0) ||
+    confirmed % size !== 0
+  )
+    throw Error('Invalid import checkpoint');
+  let next = confirmed,
     running = false;
   const receipts: R[] = [];
   return {

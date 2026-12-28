@@ -1,0 +1,11 @@
+# Resuming a first import
+
+The account owner can open /account/health after signing in. When the first-domain watch still applies to a provisioned importer, the gateway checks the current tenant for owned and archived domains and unresolved registrar observations before offering the editor. An unavailable inventory must never be mistaken for an empty one. The owner can also open the editor through /account/setup/import. Never request file contents or registrar credentials by email.
+
+The gateway keeps the original same-origin import request running within the platform background-work limit. Small browser saves also use keepalive. Neither mechanism guarantees completion on a disconnect. The signed-in mobile handler keeps a pending add request alive in the same way. A pre-forwarding setup rejection with a setup reference and the documented delay can be retried once. Unknown results require checking the portfolio first.
+
+An opt-in tab draft retains the input, mappings, date order, currency and progress for up to 30 minutes from the last save of the draft. A reload requires another review. Import ID and confirmed offset are restored only if the normalized row fingerprint still matches. Every chunk requires a receipt with the same ID, row lines, normalized domain names and outcome totals. No automatic submission happens on restore. Capitalization can affect existing marketplace listings and requires the same single-use approval as the main application. Never persist approvals or credentials in the draft.
+
+The gateway counts successful mobile portfolio responses, confirmed new mobile additions and successful registrar connections alongside existing web activity. Mobile preview, rejected connections and already-present rows do not count as completed setup. Administrators and registered QA remain excluded. A first-domain observation without an activity row is a coverage gap. Do not reconstruct historical retention from a later snapshot.
+
+Catalog reads do not use the marketplace submission quota. Opening an inquiry link in a browser returns the eligible canonical form. The API also provides the browser destination to read clients. GET never submits an inquiry, and POST still requires the matching origin and applicable buyer checks. Empty catalog searches, verified inquiries and submitted prices are distinct measures.

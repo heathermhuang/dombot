@@ -30,7 +30,11 @@ export async function readHealth(
   );
   return value;
 }
-export function healthPage(id: string, data: AdminInventory | null) {
+export function healthPage(
+  id: string,
+  data: AdminInventory | null,
+  limitedPricing = false,
+) {
   const base = '/w/' + encodeURIComponent(id) + '/';
   const link = (offset: number) =>
     '/account/health?offset=' +
@@ -53,7 +57,7 @@ export function healthPage(id: string, data: AdminInventory | null) {
         row.renewal && row.currency
           ? row.renewal + ' ' + row.currency
           : 'Unknown';
-      return `<tr><td><a href="${base}#/?q=${encodeURIComponent(row.domain)}">${e(row.domain)}</a><br>${e(row.registrar || row.source)}${row.inventoryStale ? ' · Stale inventory' : ''}</td><td data-label="Saved expiry">${expiry}</td><td data-label="Renewal evidence">${e(amount)}${amount === 'Unknown' ? '' : '<br>' + e(row.priceSource) + (row.priceSource === row.priceAge ? '' : ' · ' + e(row.priceAge))}${row.quoteAt ? ' · ' + date(row.quoteAt) : ''}</td></tr>`;
+      return `<tr><td><a href="${base}#/?q=${encodeURIComponent(row.domain)}">${e(row.domain)}</a><br>${e(row.registrar || row.source)}${row.inventoryStale ? ' · Stale inventory' : ''}</td><td data-label="Saved expiry">${expiry}</td><td data-label="Renewal evidence">${e(amount)}${amount === 'Unknown' ? '<br><a href="' + base + '#/renewals">Review fee</a>' : '<br>' + e(row.priceSource) + (row.priceSource === row.priceAge ? '' : ' · ' + e(row.priceAge))}${row.quoteAt ? ' · ' + date(row.quoteAt) : ''}</td></tr>`;
     })
     .join('');
   const details = !data
@@ -64,6 +68,7 @@ export function healthPage(id: string, data: AdminInventory | null) {
       : data.owned === 0
         ? `<p>No owned domains are saved in this portfolio. If your last upload stopped before saving, select the original file or paste your list again. Check the preview before saving.</p><p><a class="button" href="/account/setup/import">Resume import</a> <a href="/account/setup/add-domain">Add one domain</a></p>`
         : `<p><strong>${data.owned} owned</strong> · ${data.priced} priced · ${data.unpriced} unpriced · ${data.stalePrices} stale prices</p>
+ ${limitedPricing || data.unpriced || data.stalePrices ? `<aside class="notice"><strong>${limitedPricing ? 'Your registrar could not quote every renewal.' : 'Some renewal fees need review.'}</strong> Last known fees retain their dates. Unknown fees are excluded from totals. <a href="${base}#/renewals">Review renewal records</a> for individual price checks, or <a href="/account/renewal-capture">add an itemized receipt or dashboard observation</a>.</aside>` : ''}
  <p>Registrar accounts with errors ${data.failedAccounts} · Stale ${data.staleAccounts} · Unobserved ${data.unobservedAccounts}</p>
  <p>Saved estimates by currency · ${data.totals.map((t) => e(t.amount + ' ' + t.currency) + ' (' + t.domains + ' names)').join(' · ') || 'No totals available'}</p>
  <p>Confirm past dates and stale prices in your registrar account. Registry dates alone cannot confirm payment. Estimates and past payments can differ from the next bill.</p>

@@ -1,3 +1,4 @@
+import { confirmedImport } from './import-receipt';
 import { importProgress } from './import-progress';
 import {
   readTable,
@@ -11,7 +12,7 @@ import { FIELD_INFO, type ImportField } from '../src/shared/import-columns';
 import { RATE_CURRENCIES } from '../src/shared/currencies';
 import type { ImportRow } from '../src/shared/ipc';
 import { typedSpelling } from '../src/shared/domain-spelling';
-import { submitFirstImport } from './submit-first-import';
+import { submitFirstImport, importBatchSize } from './submit-first-import';
 import { assertDomainName } from '../src/shared/domain-name';
 
 const form = document.querySelector<HTMLFormElement>('[data-first-import]');
@@ -50,6 +51,7 @@ async function saveImport(
     );
   if (!response.ok || result.error)
     throw Error(result.error || 'Import could not complete. Please retry.');
+  confirmedImport(result.result, rows, importId);
 }
 
 function addOne(form: HTMLFormElement) {
@@ -127,6 +129,7 @@ function start(form: HTMLFormElement) {
     ReturnType<typeof importProgress<ImportRow, void>> | undefined;
   const invalidate = () => {
     checkpoint = undefined;
+    review.disabled = false;
     submit.textContent = 'Save domains';
     revision++;
     rows = [];
@@ -138,6 +141,7 @@ function start(form: HTMLFormElement) {
   };
   function load() {
     invalidate();
+    review.disabled = false;
     table = readTable(text.value);
     setup = guessSetup(table, context());
     dateOrder.value = setup.dateOrder;
@@ -169,6 +173,16 @@ function start(form: HTMLFormElement) {
   // Recovery is opt-in and scoped to this tab and immutable workspace. Never submit restored text.
   const keep = find<HTMLInputElement>('[data-keep-draft]');
   const key = 'portfolio-import:' + form.dataset.base;
+  type Resume = { fingerprint: string; importId: string; confirmed: number };
+  let resume: Resume | undefined;
+  let fingerprint = '';
+  const checkSaved = document.createElement('a');
+  checkSaved.href = '/account/health';
+  checkSaved.target = '_blank';
+  checkSaved.rel = 'noopener';
+  checkSaved.textContent = 'Check saved domains in a new tab';
+  checkSaved.hidden = true;
+  status.after(checkSaved);
   function clearDraft() {
     try {
       sessionStorage.removeItem(key);
@@ -182,7 +196,14 @@ function start(form: HTMLFormElement) {
     try {
       sessionStorage.setItem(
         key,
-        JSON.stringify({ value: text.value, until: Date.now() + 1800000 }),
+        JSON.stringify({
+          value: text.value,
+          until: Date.now() + 1800000,
+          currency: currency.value,
+          dateOrder: dateOrder.value,
+          columns: setup?.columns,
+          resume,
+        }),
       );
     } catch {
       keep.checked = false;
@@ -196,7 +217,29 @@ function start(form: HTMLFormElement) {
     if (draft && typeof draft.value === 'string' && draft.until > Date.now()) {
       text.value = draft.value;
       keep.checked = true;
+      if (RATE_CURRENCIES.some((c) => c === draft.currency))
+        currency.value = draft.currency;
       load();
+      if (draft.dateOrder === 'mdy' || draft.dateOrder === 'dmy')
+        dateOrder.value = draft.dateOrder;
+      const loaded = setup as ImportSetup | null;
+      if (
+        loaded &&
+        Array.isArray(draft.columns) &&
+        draft.columns.length === loaded.columns.length &&
+        draft.columns.every(
+          (c: unknown) =>
+            c === null ||
+            (typeof c === 'string' && Object.hasOwn(FIELD_INFO, c)),
+        )
+      ) {
+        loaded.columns = draft.columns;
+        mapping
+          .querySelectorAll('select')
+          .forEach((select, i) => (select.value = loaded.columns[i] ?? ''));
+      }
+      resume = draft.resume;
+      checkSaved.hidden = false;
       status.textContent =
         'Restored your list. Check saved domains, columns and currency before reviewing again.';
     } else clearDraft();
@@ -204,32 +247,47 @@ function start(form: HTMLFormElement) {
     clearDraft();
   }
   text.addEventListener('input', () => {
+    resume = undefined;
+    file.value = '';
     load();
     remember();
   });
   file.addEventListener('change', async () => {
     const selected = file.files?.[0];
-    invalidate();
-    const current = revision;
     if (!selected) return;
+    invalidate();
+    review.disabled = true;
+    const current = revision;
+    const restore = () => {
+      if (current !== revision) return;
+      review.disabled = false;
+      file.value = '';
+      status.textContent = text.value
+        ? 'The new file was not loaded. The previous list is still shown.'
+        : 'Choose a readable CSV or paste a list.';
+    };
     if (selected.size > 8 * 1024 * 1024) {
-      status.textContent = 'Choose a file smaller than 8 MB.';
+      restore();
+      status.textContent += ' Choose a file smaller than 8 MB.';
       return;
     }
     try {
       const value = await selected.text();
       if (current !== revision) return;
+      resume = undefined;
       text.value = value;
       load();
       remember();
     } catch {
-      status.textContent =
-        'The file could not be read. Try again or paste its contents.';
+      restore();
     }
   });
-  currency.addEventListener('change', invalidate);
-  dateOrder.addEventListener('change', invalidate);
-  review.addEventListener('click', () => {
+  for (const option of [currency, dateOrder, mapping])
+    option.addEventListener('change', () => {
+      if (option !== mapping) invalidate();
+      remember();
+    });
+  review.addEventListener('click', async () => {
     invalidate();
     if (!table || !setup || !table.rows.length) {
       status.textContent = 'Choose a file or paste at least one domain.';
@@ -262,12 +320,40 @@ function start(form: HTMLFormElement) {
           'No valid domains were found. Check your list and column matching.';
         return;
       }
+      const current = revision;
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(JSON.stringify(built.rows)),
+      );
+      if (current !== revision) return;
+      fingerprint = Array.from(new Uint8Array(digest), (x) =>
+        x.toString(16).padStart(2, '0'),
+      ).join('');
+      const chunkSize = importBatchSize(built.rows);
+      const saved =
+        resume?.fingerprint === fingerprint &&
+        typeof resume.importId === 'string' &&
+        /^[a-f0-9-]{36}$/.test(resume.importId) &&
+        Number.isSafeInteger(resume.confirmed) &&
+        resume.confirmed >= 0 &&
+        resume.confirmed < built.rows.length &&
+        resume.confirmed % chunkSize === 0
+          ? resume
+          : null;
       rows = built.rows;
-      importId = crypto.randomUUID();
-      checkpoint = importProgress(rows, importId, 2000);
+      importId = saved?.importId ?? crypto.randomUUID();
+      checkpoint = importProgress(
+        rows,
+        importId,
+        chunkSize,
+        saved?.confirmed ?? 0,
+      );
       const body = find<HTMLTableSectionElement>('[data-import-rows]');
       body.replaceChildren();
-      for (const row of rows.slice(0, 100)) {
+      for (const row of rows.slice(
+        checkpoint.confirmed,
+        checkpoint.confirmed + 100,
+      )) {
         const tr = document.createElement('tr'),
           domain = document.createElement('td'),
           details = document.createElement('td');
@@ -305,10 +391,17 @@ function start(form: HTMLFormElement) {
       }
       find<HTMLElement>('[data-import-summary]').textContent =
         `${rows.length.toLocaleString('en-US')} domain${rows.length === 1 ? '' : 's'} ready to save. ${built.merged} duplicate rows merged; ${built.skipped} blank or non-domain rows skipped.${rows.length > 100 ? ' Showing the first 100 domains.' : ''}`;
+      if (saved) {
+        find<HTMLElement>('[data-import-summary]').textContent =
+          `${saved.confirmed} rows already confirmed. ${rows.length - saved.confirmed} unconfirmed. Showing up to 100 of those rows.`;
+        submit.textContent = 'Resume import';
+        checkSaved.hidden = false;
+      }
       preview.hidden = false;
       submit.disabled = false;
-      status.textContent =
-        'Review complete. Save domains to finish your import.';
+      status.textContent = saved
+        ? 'Check saved domains before resuming. An interrupted request may have finished.'
+        : 'Review complete. Save domains to finish your import.';
     } catch (error) {
       status.textContent =
         error instanceof Error
@@ -328,12 +421,25 @@ function start(form: HTMLFormElement) {
         HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
       >('input,textarea,select'),
     );
+    resume = { fingerprint, importId, confirmed: checkpoint!.confirmed };
+    remember();
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener('beforeunload', guard);
     inputs.forEach((input) => (input.disabled = true));
     status.textContent = 'Saving your domains…';
     try {
       await checkpoint!.resume(async (chunk, id, offset) => {
         status.textContent = `Saving domains ${offset + 1}–${offset + chunk.length} of ${rows.length}…`;
         await saveImport(form, chunk, id);
+        resume = {
+          fingerprint,
+          importId: id,
+          confirmed: offset + chunk.length,
+        };
+        if (resume.confirmed < rows.length) remember();
       });
       clearDraft();
       const receipt = document.createElement('section');
@@ -374,11 +480,14 @@ function start(form: HTMLFormElement) {
       status.textContent =
         (error instanceof Error ? error.message : 'Import interrupted.') +
         ` ${checkpoint?.confirmed ?? 0} rows confirmed. Your list is still here. Check your portfolio before retrying unconfirmed rows.`;
+      checkSaved.hidden = false;
       submit.textContent = 'Resume import';
       busy = false;
       submit.disabled = false;
       review.disabled = false;
       inputs.forEach((input) => (input.disabled = false));
+    } finally {
+      window.removeEventListener('beforeunload', guard);
     }
   });
 }
