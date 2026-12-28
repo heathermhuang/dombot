@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-399",
+      "date": "2026-12-28",
+      "layer": "saas",
+      "title": "Recover incomplete first imports, verify save receipts and track mobile usage",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #399 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #399",
+          "url": "https://github.com/heathermhuang/dombot/pull/399"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-e6f3d8a83b0c529c5c56daa8e7bee4fc03541aa0-129",
       "date": "2026-12-27",
       "layer": "saas",
