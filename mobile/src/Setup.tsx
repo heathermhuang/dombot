@@ -34,6 +34,7 @@ import {
 import * as Picker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
+import { type accountRows, checkedLabel } from './accounts';
 import { formatDate } from './portfolio';
 import { ApiError, request } from './client';
 import {
@@ -50,9 +51,10 @@ type Lookup = {
   status: 'found' | 'notFound' | 'unavailable' | 'unsupported' | 'sample';
   row: DomainInput;
 };
-type Page = SetupPage | 'menu' | 'review' | 'success';
+type Page = SetupPage | 'dynadot' | 'menu' | 'review' | 'success';
 const titles = {
   menu: 'Add to portfolio',
+  dynadot: 'Dynadot',
   'add-domain': 'Add a domain',
   import: 'Import a list',
   registrar: 'Connect a registrar',
@@ -117,7 +119,11 @@ export function Setup({
   done,
   expired,
   covered,
+  accounts = [],
+  showAccount,
 }: {
+  accounts?: ReturnType<typeof accountRows>;
+  showAccount?: (id: string) => void;
   token: string;
   start: SetupPage | 'menu';
   close: () => void;
@@ -128,7 +134,7 @@ export function Setup({
   const c = useColors(),
     sample = token === 'sample';
   const [page, setPage] = useState<Page>(start);
-  const [source, setSource] = useState<SetupPage>('add-domain');
+  const [source, setSource] = useState<SetupPage | 'dynadot'>('add-domain');
   const [name, setName] = useState('');
   const [list, setList] = useState('');
   const [draft, setDraft] = useState<{
@@ -164,10 +170,19 @@ export function Setup({
       done(result);
       return;
     }
+    if (page === 'review' && source === 'dynadot') {
+      setDraft(null);
+      go('dynadot');
+      return;
+    }
     if (provider) {
       setWaiting(undefined);
       setValues({});
       setLabel('');
+      if (page === 'registrar' && provider.id === 'dynadot' && !sample) {
+        go('dynadot');
+        return;
+      }
       setProvider(undefined);
       go('registrar');
       return;
@@ -230,17 +245,21 @@ export function Setup({
       if ((asset.size ?? file?.size ?? 0) > 65536)
         throw Error('Use a CSV smaller than 64 KB.');
       const value = file ? await file.text() : await asset.file?.text();
-      if (!value) throw Error('No rows found. Paste a list below.');
-      setList(value);
-      parseList(value);
+      if (!value) throw Error('No rows found. Choose a different file.');
+      if (page === 'dynadot') await preview(parseList(value, true));
+      else {
+        setList(value);
+        parseList(value);
+      }
     } finally {
       if (file?.exists) file.delete();
     }
   }
-  async function preview() {
+  async function preview(fileRows?: DomainInput[]) {
     let lookup: Lookup | undefined;
     let rows: DomainInput[];
-    if (page === 'import') rows = parseList(list);
+    if (fileRows) rows = fileRows;
+    else if (page === 'import') rows = parseList(list);
     else {
       const [{ domain }] = checkRows([
         { domain: name.trim().replace(/\.$/, '') },
@@ -260,7 +279,13 @@ export function Setup({
           preview: true,
         });
     setDraft({ rows, importId, counts, lookup: lookup?.status });
-    setSource(page === 'import' ? 'import' : 'add-domain');
+    setSource(
+      page === 'dynadot'
+        ? 'dynadot'
+        : page === 'import'
+          ? 'import'
+          : 'add-domain',
+    );
     go('review');
   }
   async function save() {
@@ -274,6 +299,7 @@ export function Setup({
           importId,
           preview: false,
         });
+    if (source === 'dynadot') setProvider(undefined);
     setResult(
       sample
         ? 'Preview complete. No domains were saved.'
@@ -382,7 +408,7 @@ export function Setup({
               size={21}
               style={{ flex: 1, letterSpacing: -0.6 }}
             >
-              {provider?.name ??
+              {(page === 'review' ? undefined : provider?.name) ??
                 (page === 'review' && draft?.lookup
                   ? 'Review domain'
                   : titles[page])}
@@ -527,7 +553,9 @@ export function Setup({
                       unchanged
                     </Label>
                     <Label color={c.muted}>
-                      Existing holdings won’t be overwritten.
+                      {source === 'dynadot'
+                        ? 'One-time import. These rows won’t sync with Dynadot. Existing holdings stay unchanged.'
+                        : 'Existing holdings won’t be overwritten.'}
                     </Label>
                     <Panel>
                       {draft.rows.map((r) => (
@@ -572,10 +600,73 @@ export function Setup({
                   />
                 )}
                 <Button
-                  title={draft.lookup ? 'Edit name' : 'Edit'}
+                  title={
+                    source === 'dynadot'
+                      ? 'Back to Dynadot'
+                      : draft.lookup
+                        ? 'Edit name'
+                        : 'Edit'
+                  }
                   subtle
                   disabled={busy}
                   onPress={back}
+                />
+              </>
+            )}
+            {page === 'dynadot' && provider && (
+              <>
+                {showAccount &&
+                  accounts.some((a) => a.registrar === 'dynadot') && (
+                    <>
+                      <Label weight={600}>Already connected</Label>
+                      <Panel>
+                        {accounts
+                          .filter((a) => a.registrar === 'dynadot')
+                          .map((a) => (
+                            <Line
+                              key={a.id}
+                              title={a.title}
+                              detail={
+                                a.count +
+                                (a.count === 1 ? ' domain · ' : ' domains · ') +
+                                checkedLabel(a.checked, a.failed)
+                              }
+                              action={
+                                busy ? undefined : () => showAccount(a.id)
+                              }
+                            />
+                          ))}
+                      </Panel>
+                    </>
+                  )}
+                <Label size={21} weight={600}>
+                  Import without an API key
+                </Label>
+                <Label color={c.muted}>
+                  In Dynadot, open My Domains → Folders and download a CSV.
+                  Choose up to 100 domains. You can review them before adding.
+                </Label>
+                <Button
+                  title="Choose Dynadot CSV"
+                  busy={busy}
+                  onPress={() => perform(pick)}
+                />
+                <Label color={c.muted} size={14}>
+                  One-time import only. Contact details and notes stay out of
+                  your portfolio.
+                </Label>
+                <Label size={21} weight={600}>
+                  Keep domains in sync
+                </Label>
+                <Label color={c.muted}>
+                  Connect a new Dynadot account with its API key and secret for
+                  automatic refreshes.
+                </Label>
+                <Button
+                  title="Connect with API key"
+                  subtle
+                  disabled={busy}
+                  onPress={() => go('registrar')}
                 />
               </>
             )}
@@ -623,7 +714,11 @@ export function Setup({
                               p.fields.map((f) => [f.name, f.initial ?? '']),
                             ),
                           );
-                          go('registrar');
+                          go(
+                            !sample && p.id === 'dynadot'
+                              ? 'dynadot'
+                              : 'registrar',
+                          );
                         }}
                       />
                     ))}

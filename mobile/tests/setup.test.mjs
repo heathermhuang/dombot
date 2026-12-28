@@ -60,3 +60,54 @@ test('local reminders group by day at 9 am and expire with the session', () => {
   );
   assert.deepEqual(localDates([row], now, now), []);
 });
+
+const dynadot =
+  '\uFEFFDomain,Renewal Status,Punycode,Expiration Date,Expiration Date Timestamp,Name Server,Locked,Privacy,Registration Date,Registration Date,Folder,Admin Email,Domain Note\r\n';
+const record =
+  'example.io,auto renew,,2021/11/24 11:43 PST,1637783035000,NS: ns1.example.net,yes,full,2020/11/24 11:43 PST,1606247035000,Private,owner@example.com,"Private, note"';
+test('Dynadot exports preserve calendar expiry and discard unrelated account data', () => {
+  const rows = parseList(
+    dynadot +
+      record +
+      '\r\n' +
+      record
+        .replace('example.io', 'second.net')
+        .replace('auto renew', 'do not renew'),
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
+    { domain: 'example.io', expirationDate: '2021-11-24', autoRenew: true },
+    { domain: 'second.net', expirationDate: '2021-11-24', autoRenew: false },
+  ]);
+  assert.equal(
+    parseList(dynadot + record.replace('auto renew', 'manual renew'))[0]
+      .autoRenew,
+    false,
+  );
+  assert.equal(
+    parseList(dynadot + record.replace('auto renew', ''))[0].autoRenew,
+    undefined,
+  );
+});
+test('dedicated file picker accepts only the Dynadot format and checks conflicting fields', () => {
+  assert.throws(() => parseList('Domain\nexample.net', true), /Dynadot export/);
+  assert.throws(
+    () =>
+      parseList(
+        dynadot + record.replace('auto renew,,', 'auto renew,other.net,'),
+        true,
+      ),
+    /Punycode/,
+  );
+  assert.equal(parseList(dynadot + record, true)[0].domain, 'example.io');
+});
+test('Dynadot imports fail closed on ambiguous columns, dates, duplicates and unsupported statuses', () => {
+  for (const text of [
+    dynadot + record.replace('2021/11/24', '2021/02/31'),
+    dynadot + record.replace('auto renew', 'pending'),
+    dynadot + record + '\n' + record,
+    dynadot.replace('Name Server', 'Domain') + record,
+    dynadot + record + ',extra',
+    dynadot.replace('Punycode', 'Unexpected') + record,
+  ])
+    assert.throws(() => parseList(text));
+});
