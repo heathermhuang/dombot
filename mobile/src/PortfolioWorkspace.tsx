@@ -59,7 +59,9 @@ export function PortfolioOverview({
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={'View all ' + total + ' domains'}
+        accessibilityLabel={
+          total === 1 ? 'View 1 domain' : 'View all ' + total + ' domains'
+        }
         onPress={showAll}
         style={{
           gap: 10,
