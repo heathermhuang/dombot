@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-400",
+      "date": "2026-12-29",
+      "layer": "saas",
+      "title": "Guide Dynadot onboarding and verify first-domain sync across web and mobile",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #400 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #400",
+          "url": "https://github.com/heathermhuang/dombot/pull/400"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-9d8a25872c7993ed7715f9d2f573a85970bb44e7-130",
       "date": "2026-12-28",
       "layer": "saas",
