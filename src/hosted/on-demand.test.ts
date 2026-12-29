@@ -590,6 +590,43 @@ describe('on-demand account lifecycle', () => {
     expect((await submitImport(a.user.workspace_id, a.token)).status).toBe(200);
     expect(provision).toHaveBeenCalledTimes(1);
   });
+  it('resumes the same first mobile setup after a dispatch failure, once', async () => {
+    const { user } = await signup();
+    const operation = crypto.randomUUID();
+    const wait = vi.fn(async () => {});
+    const prepare = vi
+      .fn(async (id: string) => provision(id))
+      .mockRejectedValueOnce(Error('dispatch failed'));
+    env.PROVISIONER = { provision: prepare };
+    await activateWorkspace(env, user, 'import', operation, wait);
+    expect(prepare.mock.calls).toEqual(
+      Array(2).fill([user.workspace_id, user.id, operation]),
+    );
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(
+      await db.prepare('SELECT count(*) n FROM platform_workspaces').first('n'),
+    ).toBe(1);
+  });
+  it('stops after a second preparation failure and never admits a workspace', async () => {
+    const { user } = await signup();
+    const prepare = vi.fn(async () => {
+      throw Error('unavailable');
+    });
+    env.PROVISIONER = { provision: prepare };
+    await expect(
+      activateWorkspace(
+        env,
+        user,
+        'registrar',
+        crypto.randomUUID(),
+        async () => {},
+      ),
+    ).rejects.toThrow('unavailable');
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(
+      await db.prepare('SELECT count(*) n FROM platform_workspaces').first('n'),
+    ).toBe(0);
+  });
   it('rejects a receipt belonging to another workspace without admitting it', async () => {
     const s = await signup();
     env.PROVISIONER = {

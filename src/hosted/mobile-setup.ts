@@ -161,12 +161,20 @@ export async function setupPortfolio(
           },
         });
       if (!(await accounts.rateLimit('provision:' + id, 6))) return limited();
-      await activateWorkspace(
-        env,
-        user,
-        input.action === 'addDomains' ? 'import' : 'registrar',
-        crypto.randomUUID(),
-      );
+      try {
+        await activateWorkspace(
+          env,
+          user,
+          input.action === 'addDomains' ? 'import' : 'registrar',
+          crypto.randomUUID(),
+          () => new Promise<void>((resolve) => setTimeout(resolve, 30_000)),
+        );
+      } catch {
+        return fail(
+          'Your portfolio is still being prepared. Nothing was submitted to the registrar or saved to your portfolio. Please try again in a moment.',
+          503,
+        );
+      }
     }
     const reader = await portfolioReader(env, user);
     if (!reader)

@@ -49,6 +49,7 @@ export async function activateWorkspace(
   user: SessionUser,
   reason: 'registrar' | 'market' | 'import',
   operationId?: string,
+  waitForRecovery?: () => Promise<void>,
 ) {
   if (!onDemandReady(env))
     throw Error(
@@ -60,11 +61,22 @@ export async function activateWorkspace(
     .bind(Date.now(), reason, user.workspace_id, user.id)
     .first();
   if (!requested) throw Error('Portfolio setup is unavailable. Sign in again.');
-  const receipt = provisionReceipt.parse(
-    await (operationId
+  const prepare = () =>
+    operationId
       ? env.PROVISIONER!.provision(user.workspace_id, user.id, operationId)
-      : env.PROVISIONER!.provision(user.workspace_id, user.id)),
-  );
+      : env.PROVISIONER!.provision(user.workspace_id, user.id);
+  const started = Date.now();
+  // A just-created Worker may not yet be reachable for qualification.
+  // Resume only the journaled provisioning RPC, before any user mutation.
+  // Invalid receipts, admission writes and tenant requests are never retried.
+  const result = await prepare().catch(async (error) => {
+    if (!waitForRecovery || !operationId || Date.now() - started > 45_000)
+      throw error;
+    await waitForRecovery();
+    if (!(await pendingWorkspace(env, user.workspace_id))) throw error;
+    return prepare();
+  });
+  const receipt = provisionReceipt.parse(result);
   if (
     receipt.workspace !== user.workspace_id ||
     receipt.templateSha256 !== env.ON_DEMAND_TEMPLATE_SHA256
