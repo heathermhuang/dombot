@@ -547,7 +547,6 @@ export function Setup({
                   />
                 ) : (
                   <>
-                    {' '}
                     <Label weight={700} size={24}>
                       {draft.counts.new} new · {draft.counts.unchanged}{' '}
                       unchanged

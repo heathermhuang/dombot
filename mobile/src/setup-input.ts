@@ -1,3 +1,4 @@
+import punycode from 'punycode/punycode.js';
 import Papa from 'papaparse';
 
 export type SetupPage = 'add-domain' | 'import' | 'registrar';
@@ -149,8 +150,7 @@ function dynadotRows(header: string[], lines: string[][]) {
       if (
         !domain ||
         (ascii &&
-          /^[\x00-\x7F]+$/.test(domain) &&
-          ascii.toLowerCase() !== domain.toLowerCase())
+          punycode.toASCII(domain.toLowerCase()) !== ascii.toLowerCase())
       )
         throw Error('Check the domain and Punycode on row ' + (i + 2) + '.');
       return {
@@ -167,7 +167,12 @@ export function parseList(text: string, requireDynadot = false) {
     throw Error('Choose a smaller CSV with up to 100 domains.');
   const data = Papa.parse<string[]>(text.trim(), {
     skipEmptyLines: 'greedy',
-    delimiter: text.includes('\t') ? '\t' : ',',
+    delimiter: text
+      .trim()
+      .split(/[\r\n]/, 1)[0]
+      .includes('\t')
+      ? '\t'
+      : ',',
   });
   if (data.errors.length)
     throw Error('Check the CSV formatting and quotation marks.');

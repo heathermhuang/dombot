@@ -111,3 +111,23 @@ test('Dynadot imports fail closed on ambiguous columns, dates, duplicates and un
   ])
     assert.throws(() => parseList(text));
 });
+
+test('Dynadot rejects mismatched IDNs and ignores tabs in private notes', () => {
+  const idn = record.replace(
+    'example.io,auto renew,,',
+    'münich.de,auto renew,xn--mnich-kva.de,',
+  );
+  assert.equal(parseList(dynadot + idn, true)[0].domain, 'xn--mnich-kva.de');
+  assert.throws(
+    () =>
+      parseList(dynadot + idn.replace('xn--mnich-kva.de', 'other.com'), true),
+    /Punycode/,
+  );
+  assert.equal(
+    parseList(
+      dynadot + record.replace('Private, note', 'Private\tnote'),
+      true,
+    )[0].domain,
+    'example.io',
+  );
+});

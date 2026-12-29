@@ -17,10 +17,87 @@ if(form){
  const select=form.querySelector('select[name=registrar]'),status=form.querySelector('[role=status]'),button=form.querySelector('button[type=submit]');
  const update=()=>{for(const group of form.querySelectorAll('fieldset[data-registrar]')){const active=group.dataset.registrar===select.value;group.hidden=!active;group.disabled=!active;}button.disabled=!select.value;};
  select.addEventListener('change',update);update();
- form.addEventListener('submit',async event=>{event.preventDefault();if(!form.reportValidity())return;button.disabled=true;status.textContent='Preparing your private portfolio and connecting your registrar…';
-  const fields=new FormData(form),creds={};for(const [name,value]of fields){if(name.startsWith(select.value+'.'))creds[name.slice(select.value.length+1)]=value;}
-  try{const response=await fetch(form.action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','${CONNECTION_RESULT_HEADER}':'${CONNECTION_RESULT_CONTRACT}'},body:JSON.stringify({args:[select.value,creds]})});const result=await response.json();if(!response.ok)throw Error(result.error||'Connection could not complete. Please retry.');if(result.result?.success!==true){const failure=result.result;throw Object.assign(Error(failure?.message||'Connection could not complete. Please retry.'),{status:failure?.status});}location.assign(form.dataset.base+'/');}
-  catch(error){status.textContent=select.value==='dynadot'&&(error.status===401||/401.*Unauthorized/i.test(error.message))?'Dynadot has not accepted this key yet. New keys may take a few minutes to activate. Wait a little, then retry. Your entries are still here.':error.message;button.disabled=false;}
+ const stop=form.querySelector('[data-stop-wait]');
+ let timer, busy=false, leaving=false;
+ function lock(value){
+   busy=value;
+   select.disabled=value;
+   button.disabled=value||!select.value;
+   for(const group of form.querySelectorAll('fieldset[data-registrar]'))
+     group.disabled=value||group.dataset.registrar!==select.value;
+ }
+ function cancel(){
+   if(timer===undefined)return;
+   clearTimeout(timer);
+   timer=undefined;
+   stop.hidden=true; button.hidden=false;
+   status.textContent='Automatic checks stopped. Review your key and secret.';
+   lock(false);
+ }
+ stop.addEventListener('click',cancel);
+ window.addEventListener('pagehide',()=>{leaving=true;cancel();});
+ window.addEventListener('pageshow',()=>{leaving=false;});
+ form.addEventListener('submit',async event=>{
+   event.preventDefault();
+   if(busy||!form.reportValidity())return;
+   const registrar=select.value, creds={};
+   for(const [name,value] of new FormData(form)){
+     if(name.startsWith(registrar+'.'))creds[name.slice(registrar.length+1)]=value.trim();
+   }
+   lock(true);
+   const started=Date.now();
+   const post=async(url,args)=>{
+     const response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','${CONNECTION_RESULT_HEADER}':'${CONNECTION_RESULT_CONTRACT}'},body:JSON.stringify({args})});
+     const reply=await response.json();
+     if(!response.ok)throw Error(reply.error||'Connection could not complete. Refresh before retrying.');
+     return reply.result;
+   };
+   const pending='Dynadot has not accepted this key yet. Check your key, secret, API access and IP restrictions.';
+   const checks=[30,60,180,300,600].map(s=>started+s*1000);
+   async function attempt(){
+     timer=undefined;
+     stop.hidden=true; button.hidden=false;
+     status.textContent='Preparing your private portfolio and connecting your registrar…';
+     let result;
+     try{
+       if(Date.now()>started+605000)throw Error(pending);
+       result=await post(form.action,[registrar,creds]);
+       if(registrar==='dynadot'&&result?.success===false&&result.status===401){
+         const now=Date.now();
+         while(checks.length&&checks[0]<=now)checks.shift();
+         if(!checks.length||leaving)throw Error(pending);
+         const delay=checks.shift()-now;
+         status.textContent=pending+' New settings can take 10 minutes or more. Checking again in '+Math.ceil(delay/1000)+' seconds.';
+         stop.hidden=false; button.hidden=true;
+         timer=setTimeout(attempt,delay);
+         return;
+       }
+       if(result?.success!==true)throw Error(result?.message||'Connection could not complete. Refresh before retrying.');
+     }catch(error){
+       status.textContent=error.message;
+       lock(false);
+       return;
+     }
+     // Saving succeeded. Never retry creation if the inventory read fails.
+     form.reset();
+     const account=result.account;
+     if(account?.registrar!==registrar||!account.id){
+       location.assign(form.dataset.base+'/#/settings?tab=registrars');
+       return;
+     }
+     status.textContent='Account saved. Checking your domains…';
+     try{
+       await post(form.dataset.base+'/api/syncRegistrar',[registrar,account.id]);
+       const metadata=await post(form.dataset.base+'/api/getRegistrarMetadata',[]);
+       const sync=metadata.find(a=>a.name===registrar&&(a.accountId??a.name)===account.id&&a.enabled)?.sync;
+       if(sync?.lastSyncedAt&&sync.lastError===null&&sync.domainCount>0){
+         location.assign(form.dataset.base+'/');
+         return;
+       }
+     }catch{ /* The saved account and retry action are in Settings. */ }
+     location.assign(form.dataset.base+'/#/settings?tab=registrars&account='+encodeURIComponent(account.id));
+   }
+   await attempt();
  });
 }`;
 
@@ -86,7 +163,7 @@ export function portfolioStart(
     <button type="submit">Add one domain</button><p role="status" aria-live="polite"></p>
     <noscript><p>Enable JavaScript to save a domain.</p></noscript></form>
     <div class="first-choices"><a href="${base}/import">Import a domain list</a> <span>Paste names or upload a CSV</span></div>
-    <details${expandRegistrar ? ' open' : ''}><summary>Connect your first registrar</summary>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${parkio ? `<p><a class="button" href="/connectors/parkio">Connect Park.io →</a></p><p class="note">Sign in once to bring in your active Park.io domains. No API key is needed.</p>` : ''}<form action="${base}/api/connectRegistrarAccount" data-first-registrar data-base="${base}" method="post"><p>Choose a provider to import your domains and renewal dates.</p><label>Registrar<select required name="registrar"><option value="">Choose your registrar</option>${catalog.map(({ name, Provider }) => `<option value="${e(name)}">${e(Provider.displayName)}</option>`).join('')}</select></label>${catalog.map(({ name, Provider, help }) => `<fieldset data-registrar="${e(name)}" hidden disabled><p>${e(help.summary)}</p>${help.hostedNotice ? `<p class="notice">${e(help.hostedNotice)}</p>` : ''}${help.links.map((link) => `<p><a target="_blank" rel="noopener noreferrer" href="${e(link.url)}">${e(link.label)} ↗</a></p>`).join('')}${name === 'namecheap' && managedIp ? `<p class="notice">Allowlist ${e(managedIp)} in your Namecheap API settings before connecting.</p>` : ''}${Provider.configFields.map((field) => `<label>${e(field.label)}<input name="${e(name + '.' + field.name)}" type="${field.type === 'password' ? 'password' : 'text'}" autocomplete="off" spellcheck="false" maxlength="4096" value="${name === 'namecheap' && field.name === 'clientIp' ? e(managedIp) : ''}" ${field.required ? 'required' : ''}></label>`).join('')}</fieldset>`).join('')}<button type="submit" disabled>Connect registrar</button><p role="status" aria-live="polite"></p><noscript><p>Enable JavaScript to connect your registrar.</p></noscript><p class="note">Your API credentials stay out of your sign-in records. They are saved in your private portfolio only after the connection succeeds.</p></form></details><details><summary>Connect a marketplace instead</summary><p>Use your existing marketplace account to bring in its listings and sales.</p>${marketForms}</details></section>`,
+    <details${expandRegistrar ? ' open' : ''}><summary>Connect your first registrar</summary>${error ? `<p class="error" role="alert">${e(error)}</p>` : ''}${parkio ? `<p><a class="button" href="/connectors/parkio">Connect Park.io →</a></p><p class="note">Sign in once to bring in your active Park.io domains. No API key is needed.</p>` : ''}<form action="${base}/api/connectRegistrarAccount" data-first-registrar data-base="${base}" method="post"><p>Choose a provider to import your domains and renewal dates.</p><label>Registrar<select required name="registrar"><option value="">Choose your registrar</option>${catalog.map(({ name, Provider }) => `<option value="${e(name)}">${e(Provider.displayName)}</option>`).join('')}</select></label>${catalog.map(({ name, Provider, help }) => `<fieldset data-registrar="${e(name)}" hidden disabled><p>${e(help.summary)}</p>${name === 'dynadot' ? `<p>For a one-time snapshot without a key, <a href="${base}/import">import a Dynadot CSV</a>.</p>` : ''}${help.hostedNotice ? `<p class="notice">${e(help.hostedNotice)}</p>` : ''}${help.links.map((link) => `<p><a target="_blank" rel="noopener noreferrer" href="${e(link.url)}">${e(link.label)} ↗</a></p>`).join('')}${name === 'namecheap' && managedIp ? `<p class="notice">Allowlist ${e(managedIp)} in your Namecheap API settings before connecting.</p>` : ''}${Provider.configFields.map((field) => `<label>${e(field.label)}<input name="${e(name + '.' + field.name)}" type="${field.type === 'password' ? 'password' : 'text'}" autocomplete="off" spellcheck="false" maxlength="4096" value="${name === 'namecheap' && field.name === 'clientIp' ? e(managedIp) : ''}" ${field.required ? 'required' : ''}></label>`).join('')}</fieldset>`).join('')}<button type="submit" disabled>Connect registrar</button><button type="button" data-stop-wait hidden>Stop waiting and edit</button><p role="status" aria-live="polite"></p><noscript><p>Enable JavaScript to connect your registrar.</p></noscript><p class="note">Your API credentials stay out of your sign-in records. They are saved in your private portfolio only after the connection succeeds.</p></form></details><details><summary>Connect a marketplace instead</summary><p>Use your existing marketplace account to bring in its listings and sales.</p>${marketForms}</details></section>`,
     id,
     'setup',
   ).replace(
