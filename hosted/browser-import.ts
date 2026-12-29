@@ -102,6 +102,8 @@ function addOne(form: HTMLFormElement) {
       button.disabled = input.disabled = false;
     }
   });
+  // Enable submission only after we can stop native form POSTs and validate.
+  button.disabled = false;
 }
 
 function start(form: HTMLFormElement) {
@@ -305,6 +307,7 @@ function start(form: HTMLFormElement) {
       if (option !== mapping) invalidate();
       remember();
     });
+  if (!file.files?.length) review.disabled = false;
   review.addEventListener('click', async () => {
     invalidate();
     if (!table || !setup || !table.rows.length) {

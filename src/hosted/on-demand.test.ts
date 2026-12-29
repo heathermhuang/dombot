@@ -1038,14 +1038,36 @@ describe('one-time empty portfolio reminder', () => {
           await input.fill(code);
           await dialog.getByRole('button', { name: 'Approve once' }).click();
         };
+        // A slow module must not allow the browser to POST form-encoded input
+        // directly to the JSON endpoint, including from the keyboard.
+        let release!: () => void;
+        const scriptReady = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await page.route('**/auth/import-start.js', async (route) => {
+          await scriptReady;
+          await route.fallback();
+        });
         await page.goto(
           entry === 'workspace'
             ? 'https://domains.domains/w/' + user.workspace_id + '/'
             : links[0],
+          { waitUntil: 'commit' },
         );
-        await page
-          .getByLabel('Domain name', { exact: true })
-          .fill('Single-Reminder.example');
+        const domainInput = page.getByLabel('Domain name', { exact: true });
+        await domainInput.fill('Single-Reminder.example');
+        const earlySubmit = page.locator(
+          '[data-add-one-domain] button[type=submit]',
+        );
+        try {
+          expect(await earlySubmit.isDisabled()).toBe(true);
+          await domainInput.press('Enter');
+          expect(await domainInput.inputValue()).toBe(
+            'Single-Reminder.example',
+          );
+        } finally {
+          release();
+        }
         expect(provision).not.toHaveBeenCalled();
         const opened = page.waitForResponse(
           (r) =>
