@@ -46,6 +46,19 @@ const provision = vi.fn(async (workspace: string) => {
   return resources.get(workspace)!;
 });
 beforeAll(async () => {
+  // Cloudflare injects the auth module into tenant HTML. The Node fixture
+  // serves a static heading without a head element or a browser auth client.
+  vi.stubGlobal(
+    'HTMLRewriter',
+    class {
+      on() {
+        return this;
+      }
+      transform(response: Response) {
+        return response;
+      }
+    },
+  );
   const NativeRequest = globalThis.Request;
   vi.stubGlobal(
     'Request',
@@ -859,9 +872,9 @@ describe('one-time empty portfolio reminder', () => {
     expect(sent).toBe(1);
     expect(await state(user.id)).toMatchObject({ state: 'uncertain' });
   });
-  it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS)(
-    'follows both delivered links in Chrome and saves domains through the packaged tenant',
-    async () => {
+  it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS).each(['workspace', 'reminder'])(
+    'opens the packaged tenant after a first save from %s in Chrome',
+    async (entry) => {
       const { user, token } = await signupThroughForm(true);
       await db
         .prepare(
@@ -988,18 +1001,32 @@ describe('one-time empty portfolio reminder', () => {
           await input.fill(code);
           await dialog.getByRole('button', { name: 'Approve once' }).click();
         };
-        await page.goto(links[0]);
+        await page.goto(
+          entry === 'workspace'
+            ? 'https://domains.domains/w/' + user.workspace_id + '/'
+            : links[0],
+        );
         await page
           .getByLabel('Domain name', { exact: true })
           .fill('Single-Reminder.example');
         expect(provision).not.toHaveBeenCalled();
+        const opened = page.waitForResponse(
+          (r) =>
+            r.request().isNavigationRequest() &&
+            new URL(r.url()).pathname === '/w/' + user.workspace_id + '/',
+        );
         const one = page.waitForResponse(
           (res) =>
             res.url().endsWith('/api/importDomains') &&
             res.request().method() === 'POST' &&
             res.status() !== 428,
         );
-        await page.getByRole('button', { name: 'Save domain' }).click();
+        await page
+          .getByRole('button', {
+            name: entry === 'workspace' ? 'Add one domain' : 'Save domain',
+            exact: true,
+          })
+          .click();
         await approveImport();
         const savedDomain = await one;
         const saveError = savedDomain.ok()
@@ -1011,6 +1038,14 @@ describe('one-time empty portfolio reminder', () => {
             user.workspace_id +
             '/#/?q=single-reminder.example',
         );
+
+        // A hash-only change can leave the original onboarding form mounted.
+        const document = await opened;
+        expect(document.status()).toBe(200);
+        expect(await document.text()).toContain('<h1>Portfolio</h1>');
+        await page
+          .getByRole('heading', { name: 'Portfolio', exact: true })
+          .waitFor();
 
         await page.goto(links[1]);
         await page

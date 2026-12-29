@@ -87,7 +87,13 @@ function addOne(form: HTMLFormElement) {
       const destination = form.dataset.continueMcp
         ? '/#/settings?tab=mcp'
         : '/#/?q=' + encodeURIComponent(domain);
-      location.assign(form.dataset.base + destination);
+      const target = form.dataset.base + destination;
+      // The workspace URL serves both the empty form and the provisioned app.
+      // A fragment-only navigation would leave the disabled form on screen.
+      if (location.pathname === form.dataset.base + '/' && !location.search) {
+        history.replaceState(null, '', target);
+        location.reload();
+      } else location.assign(target);
     } catch (error) {
       status.textContent =
         error instanceof Error
