@@ -93,12 +93,15 @@ export const REGISTRAR_HELP: Record<RegistrarName, RegistrarHelp> = {
 
   dynadot: {
     summary:
-      'An API key and secret from Tools › API in your account. The account ' +
-      'must be unlocked with API access enabled before they are shown.',
+      'Unlock your account in Tools › API. Enable API access, then copy the production key and its matching secret. Allow at least 10 minutes for new settings to take effect.',
     links: [
       {
-        label: 'Where to find your API key',
-        url: 'https://www.dynadot.com/help/question/1151',
+        label: 'Open Dynadot API settings',
+        url: 'https://www.dynadot.com/account/domain/setting/api.html',
+      },
+      {
+        label: 'Dynadot setup guide',
+        url: 'https://www.dynadot.com/help/question/find-API-settings',
       },
     ],
     fields: {},

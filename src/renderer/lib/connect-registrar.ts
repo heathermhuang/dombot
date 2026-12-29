@@ -5,7 +5,7 @@ import type {
 } from '../../shared/ipc';
 
 export const DYNADOT_ACTIVATION_NOTICE =
-  'Dynadot hasn’t accepted this key yet. New keys can take a few minutes to become active. We’ll try again every 30 seconds for up to 3 minutes. You can stop waiting at any time.';
+  'Dynadot hasn’t accepted this key yet. New settings can take 10 minutes or more. We’ll check again automatically during the first 10 minutes. You can stop waiting at any time.';
 
 export class DynadotActivationPending extends Error {
   constructor() {
@@ -41,20 +41,27 @@ export async function connectRegistrarWithActivationWait(
   signal: AbortSignal,
   onWaiting: (waiting: boolean) => void,
 ): Promise<RegistrarAccount> {
-  const deadline = Date.now() + 180_000;
+  // Space checks out so a fresh key gets a test at the ten-minute mark.
+  const started = Date.now();
+  const checks = [30, 60, 180, 300, 600].map(
+    (seconds) => started + seconds * 1000,
+  );
+  const deadline = started + 600_000;
   for (let retry = 0; ; retry++) {
     signal.throwIfAborted();
-    if (retry > 0 && Date.now() > deadline)
+    if (retry > 0 && Date.now() > deadline + 5_000)
       throw new DynadotActivationPending();
     const result = await connect();
     if (result.success) return result.account;
     if (registrar !== 'dynadot' || result.status !== 401)
       throw new Error(result.message);
-    if (retry >= 6 || Date.now() >= deadline)
+    const now = Date.now();
+    const next = checks.find((time) => time > now);
+    if (retry >= checks.length || next === undefined)
       throw new DynadotActivationPending();
     onWaiting(true);
     try {
-      await waitForActivation(signal, Math.min(30_000, deadline - Date.now()));
+      await waitForActivation(signal, next - now);
     } finally {
       onWaiting(false);
     }

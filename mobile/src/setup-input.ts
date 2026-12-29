@@ -1,3 +1,4 @@
+import punycode from 'punycode/punycode.js';
 import Papa from 'papaparse';
 
 export type SetupPage = 'add-domain' | 'import' | 'registrar';
@@ -6,6 +7,7 @@ export type Provider = {
   name: string;
   summary: string;
   notice?: string;
+  links?: { label: string; url: string }[];
   fields: Array<{
     name: string;
     label: string;
@@ -82,12 +84,95 @@ export function checkRows(rows: DomainInput[]) {
     };
   });
 }
-export function parseList(text: string) {
+// Same identifying columns as the desktop Dynadot export. Keep only the
+// phone's supported tracking fields. Folders may contain external domains.
+function dynadotRows(header: string[], lines: string[][]) {
+  const required = [
+    'domain',
+    'renewalstatus',
+    'punycode',
+    'expirationdate',
+    'expirationdatetimestamp',
+  ];
+  if (!required.every((key) => header.includes(key))) return;
+  if (
+    required.some((key) => header.indexOf(key) !== header.lastIndexOf(key)) ||
+    header.includes('domainname')
+  )
+    throw Error('Check the duplicate columns in this Dynadot export.');
+  return checkRows(
+    lines.map((line, i) => {
+      if (line.length !== header.length)
+        throw Error('Check the columns on row ' + (i + 2) + '.');
+      const field = (name: string) => line[header.indexOf(name)].trim();
+      const status = field('renewalstatus')
+        .toLowerCase()
+        .replace(/[ _-]+/g, '');
+      const autoRenew = [
+        'autorenew',
+        'autorenewal',
+        'yes',
+        'on',
+        'true',
+        '1',
+      ].includes(status)
+        ? true
+        : [
+              'donotrenew',
+              'manualrenew',
+              'manual',
+              'no',
+              'off',
+              'false',
+              '0',
+            ].includes(status)
+          ? false
+          : undefined;
+      if (status && autoRenew === undefined)
+        throw Error('Check the renewal status on row ' + (i + 2) + '.');
+      // Use the date printed by Dynadot. Converting its timestamp to UTC
+      // may move an expiry to the next calendar day.
+      const raw = field('expirationdate');
+      const date = raw.match(
+        /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s+[A-Z]{2,5})?)?$/i,
+      );
+      if (!date && (raw || field('expirationdatetimestamp')))
+        throw Error('Check the expiration date on row ' + (i + 2) + '.');
+      const expirationDate = date
+        ? date[1] +
+          '-' +
+          date[2].padStart(2, '0') +
+          '-' +
+          date[3].padStart(2, '0')
+        : undefined;
+      const domain = field('domain');
+      const ascii = field('punycode');
+      if (
+        !domain ||
+        (ascii &&
+          punycode.toASCII(domain.toLowerCase()) !== ascii.toLowerCase())
+      )
+        throw Error('Check the domain and Punycode on row ' + (i + 2) + '.');
+      return {
+        domain: ascii || domain,
+        expirationDate,
+        autoRenew,
+      };
+    }),
+  );
+}
+
+export function parseList(text: string, requireDynadot = false) {
   if (text.length > 65536)
     throw Error('Choose a smaller CSV with up to 100 domains.');
   const data = Papa.parse<string[]>(text.trim(), {
     skipEmptyLines: 'greedy',
-    delimiter: text.includes('\t') ? '\t' : ',',
+    delimiter: text
+      .trim()
+      .split(/[\r\n]/, 1)[0]
+      .includes('\t')
+      ? '\t'
+      : ',',
   });
   if (data.errors.length)
     throw Error('Check the CSV formatting and quotation marks.');
@@ -109,6 +194,12 @@ export function parseList(text: string) {
     lines[0]?.map((v) => v.trim().toLowerCase().replace(/[ _-]/g, '')) ?? [];
   const labeled = header.some((h) => h === 'domain' || h === 'domainname');
   if (labeled) lines.shift();
+  const dynadot = dynadotRows(header, lines);
+  if (dynadot) return dynadot;
+  if (requireDynadot)
+    throw Error(
+      'Choose a Dynadot export with Domain, Renewal Status, Punycode, Expiration Date and Expiration Date Timestamp. For other files use Import a list.',
+    );
   const keys = labeled
     ? header.map((h) => (Object.hasOwn(fields, h) ? fields[h] : null))
     : (['domain'] as const);

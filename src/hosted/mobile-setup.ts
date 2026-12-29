@@ -58,6 +58,7 @@ function catalog(env: HostedEnv) {
         id,
         name: Provider.displayName,
         summary: help.summary,
+        links: help.links,
         notice: help.hostedNotice,
         fields: Provider.configFields.map((f) => ({
           name: f.name,
@@ -193,7 +194,31 @@ export async function setupPortfolio(
         input.credentials,
         input.label,
       );
-      if (result.success === true) return Response.json({ ok: true });
+      if (result.success === true) {
+        // The connection is already saved. Never report a first-sync error as
+        // a failed connection or give the app permission to repeat the save.
+        const account = result.account;
+        const synced =
+          account?.id && account.registrar === input.registrar
+            ? await reader
+                .firstSync(input.registrar, account.id)
+                .catch(() => null)
+            : null;
+        return Response.json({ ok: true, synced });
+      }
+      if (
+        result.success === false &&
+        input.registrar === 'dynadot' &&
+        result.status === 401
+      )
+        return Response.json(
+          {
+            code: 'dynadot_key_rejected',
+            error:
+              'Dynadot hasn’t accepted the key. Check the key and secret, API access and IP restrictions. New settings can take 10 minutes or more.',
+          },
+          { status: 422 },
+        );
       if (result.status === 401 || result.status === 403)
         return fail(
           'The registrar declined access. Check the key, permissions and allowed IP addresses.',

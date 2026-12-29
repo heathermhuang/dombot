@@ -25,6 +25,7 @@ import { toAscii } from '../shared/domain-name';
 import { qualifyRenewalDate } from '../shared/renewal-date';
 import { renewalPriceAge } from '../shared/renewal-price-age';
 import type {
+  ConnectRegistrarResult,
   ImportPlan,
   CachedSnapshot,
   RegistrarMeta,
@@ -330,11 +331,27 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       creds: Record<string, string>,
       label: string,
     ) =>
-      rpc<{ success: boolean; status?: number }>('connectRegistrarAccount', [
+      rpc<ConnectRegistrarResult>('connectRegistrarAccount', [
         name,
         creds,
         label,
       ]),
+    async firstSync(registrar: string, accountId: string) {
+      await rpc('syncRegistrar', [registrar, accountId]);
+      const accounts = await rpc<RegistrarMeta[]>('getRegistrarMetadata');
+      const sync = accounts.find(
+        (a) =>
+          a.name === registrar &&
+          (a.accountId ?? a.name) === accountId &&
+          a.enabled,
+      )?.sync;
+      return sync?.lastSyncedAt &&
+        sync.lastError === null &&
+        Number.isSafeInteger(sync.domainCount) &&
+        sync.domainCount >= 0
+        ? sync.domainCount
+        : null;
+    },
     reminders,
     inquiries,
     thread,

@@ -31,6 +31,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -62,6 +63,7 @@ async function post<T>(url: string, body: unknown, token?: string): Promise<T> {
           data?.error ||
           'Service unavailable. Try again later.',
         result.status,
+        typeof data?.code === 'string' ? data.code : undefined,
       );
     return data;
   } finally {

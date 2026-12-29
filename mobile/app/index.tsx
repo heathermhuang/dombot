@@ -1506,6 +1506,8 @@ export default function Domains() {
                     <Setup
                       token={token}
                       start={adding}
+                      accounts={accounts}
+                      showAccount={showAccount}
                       covered={covered}
                       close={() => setAdding(false)}
                       expired={() =>

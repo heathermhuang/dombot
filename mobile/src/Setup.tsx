@@ -1,6 +1,7 @@
 import { useKeyboardVisible } from './useKeyboardVisible';
 import { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -22,9 +23,18 @@ import {
   CheckCircle2,
   LockKeyhole,
 } from 'lucide-react-native';
+import { openBrowserAsync } from 'expo-web-browser';
+import {
+  nextActivation,
+  activationDelay,
+  connectionMessage,
+  setupLinks,
+  type Activation,
+} from './registrar-setup';
 import * as Picker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
+import { type accountRows, checkedLabel } from './accounts';
 import { formatDate } from './portfolio';
 import { ApiError, request } from './client';
 import {
@@ -41,9 +51,10 @@ type Lookup = {
   status: 'found' | 'notFound' | 'unavailable' | 'unsupported' | 'sample';
   row: DomainInput;
 };
-type Page = SetupPage | 'menu' | 'review' | 'success';
+type Page = SetupPage | 'dynadot' | 'menu' | 'review' | 'success';
 const titles = {
   menu: 'Add to portfolio',
+  dynadot: 'Dynadot',
   'add-domain': 'Add a domain',
   import: 'Import a list',
   registrar: 'Connect a registrar',
@@ -108,7 +119,11 @@ export function Setup({
   done,
   expired,
   covered,
+  accounts = [],
+  showAccount,
 }: {
+  accounts?: ReturnType<typeof accountRows>;
+  showAccount?: (id: string) => void;
   token: string;
   start: SetupPage | 'menu';
   close: () => void;
@@ -119,7 +134,7 @@ export function Setup({
   const c = useColors(),
     sample = token === 'sample';
   const [page, setPage] = useState<Page>(start);
-  const [source, setSource] = useState<SetupPage>('add-domain');
+  const [source, setSource] = useState<SetupPage | 'dynadot'>('add-domain');
   const [name, setName] = useState('');
   const [list, setList] = useState('');
   const [draft, setDraft] = useState<{
@@ -138,6 +153,7 @@ export function Setup({
   const [values, setValues] = useState<Record<string, string>>({}),
     [label, setLabel] = useState('');
   const [result, setResult] = useState('');
+  const [waiting, setWaiting] = useState<Activation>();
   const typing = useKeyboardVisible();
   const working = useRef(false);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -154,9 +170,19 @@ export function Setup({
       done(result);
       return;
     }
+    if (page === 'review' && source === 'dynadot') {
+      setDraft(null);
+      go('dynadot');
+      return;
+    }
     if (provider) {
+      setWaiting(undefined);
       setValues({});
       setLabel('');
+      if (page === 'registrar' && provider.id === 'dynadot' && !sample) {
+        go('dynadot');
+        return;
+      }
       setProvider(undefined);
       go('registrar');
       return;
@@ -219,17 +245,21 @@ export function Setup({
       if ((asset.size ?? file?.size ?? 0) > 65536)
         throw Error('Use a CSV smaller than 64 KB.');
       const value = file ? await file.text() : await asset.file?.text();
-      if (!value) throw Error('No rows found. Paste a list below.');
-      setList(value);
-      parseList(value);
+      if (!value) throw Error('No rows found. Choose a different file.');
+      if (page === 'dynadot') await preview(parseList(value, true));
+      else {
+        setList(value);
+        parseList(value);
+      }
     } finally {
       if (file?.exists) file.delete();
     }
   }
-  async function preview() {
+  async function preview(fileRows?: DomainInput[]) {
     let lookup: Lookup | undefined;
     let rows: DomainInput[];
-    if (page === 'import') rows = parseList(list);
+    if (fileRows) rows = fileRows;
+    else if (page === 'import') rows = parseList(list);
     else {
       const [{ domain }] = checkRows([
         { domain: name.trim().replace(/\.$/, '') },
@@ -249,7 +279,13 @@ export function Setup({
           preview: true,
         });
     setDraft({ rows, importId, counts, lookup: lookup?.status });
-    setSource(page === 'import' ? 'import' : 'add-domain');
+    setSource(
+      page === 'dynadot'
+        ? 'dynadot'
+        : page === 'import'
+          ? 'import'
+          : 'add-domain',
+    );
     go('review');
   }
   async function save() {
@@ -263,6 +299,7 @@ export function Setup({
           importId,
           preview: false,
         });
+    if (source === 'dynadot') setProvider(undefined);
     setResult(
       sample
         ? 'Preview complete. No domains were saved.'
@@ -274,24 +311,66 @@ export function Setup({
     );
     go('success');
   }
-  async function connect() {
+  async function connect(previous?: Activation) {
     if (!provider) return;
-    if (!sample)
-      await request(token, {
-        action: 'connectRegistrar',
-        registrar: provider.id,
-        label: label.trim(),
-        credentials: values,
-      });
+    setWaiting(undefined);
+    let message = 'Preview complete. No account was connected.';
+    if (!sample) {
+      const started = previous?.started ?? Date.now();
+      try {
+        const response = await request<{ ok: true; synced?: number | null }>(
+          token,
+          {
+            action: 'connectRegistrar',
+            registrar: provider.id,
+            label: label.trim(),
+            credentials: values,
+          },
+        );
+        if (response.ok !== true)
+          throw Error('Refresh your portfolio before trying again.');
+        message = connectionMessage(provider.name, response.synced);
+      } catch (error) {
+        const next =
+          error instanceof ApiError &&
+          nextActivation(
+            provider.id,
+            error,
+            started,
+            previous?.attempt ?? 0,
+            Date.now(),
+          );
+        if (!next) throw error;
+        setWaiting(next);
+        scroll.current?.scrollTo({ y: 0, animated: true });
+        return;
+      }
+    }
     setValues({});
-    setResult(
-      sample
-        ? 'Preview complete. No account was connected.'
-        : provider.name + ' connected. Your portfolio will refresh.',
-    );
+    setLabel('');
+    setResult(message);
     setProvider(undefined);
     go('success');
   }
+  // Keep the pending form in memory only. Backgrounding pauses the timer.
+  // Closing, editing, signing out or locking the app cancels it.
+  useEffect(() => {
+    if (!waiting || covered || busy) return;
+    const expiredWait = () => {
+      setWaiting(undefined);
+      setError(
+        'Automatic checks ended. Check the key and secret, then try again.',
+      );
+    };
+    const delay = activationDelay(waiting, Date.now());
+    if (delay === null) return expiredWait();
+    const timer = setTimeout(() => {
+      if (AppState.currentState !== 'active') return;
+      if (activationDelay(waiting, Date.now()) === null) return expiredWait();
+      void perform(() => connect(waiting));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [waiting, covered, busy]);
   const choices = providers.filter((p) =>
     p.name.toLowerCase().includes(search.trim().toLowerCase()),
   );
@@ -329,7 +408,7 @@ export function Setup({
               size={21}
               style={{ flex: 1, letterSpacing: -0.6 }}
             >
-              {provider?.name ??
+              {(page === 'review' ? undefined : provider?.name) ??
                 (page === 'review' && draft?.lookup
                   ? 'Review domain'
                   : titles[page])}
@@ -468,13 +547,14 @@ export function Setup({
                   />
                 ) : (
                   <>
-                    {' '}
                     <Label weight={700} size={24}>
                       {draft.counts.new} new · {draft.counts.unchanged}{' '}
                       unchanged
                     </Label>
                     <Label color={c.muted}>
-                      Existing holdings won’t be overwritten.
+                      {source === 'dynadot'
+                        ? 'One-time import. These rows won’t sync with Dynadot. Existing holdings stay unchanged.'
+                        : 'Existing holdings won’t be overwritten.'}
                     </Label>
                     <Panel>
                       {draft.rows.map((r) => (
@@ -519,10 +599,73 @@ export function Setup({
                   />
                 )}
                 <Button
-                  title={draft.lookup ? 'Edit name' : 'Edit'}
+                  title={
+                    source === 'dynadot'
+                      ? 'Back to Dynadot'
+                      : draft.lookup
+                        ? 'Edit name'
+                        : 'Edit'
+                  }
                   subtle
                   disabled={busy}
                   onPress={back}
+                />
+              </>
+            )}
+            {page === 'dynadot' && provider && (
+              <>
+                {showAccount &&
+                  accounts.some((a) => a.registrar === 'dynadot') && (
+                    <>
+                      <Label weight={600}>Already connected</Label>
+                      <Panel>
+                        {accounts
+                          .filter((a) => a.registrar === 'dynadot')
+                          .map((a) => (
+                            <Line
+                              key={a.id}
+                              title={a.title}
+                              detail={
+                                a.count +
+                                (a.count === 1 ? ' domain · ' : ' domains · ') +
+                                checkedLabel(a.checked, a.failed)
+                              }
+                              action={
+                                busy ? undefined : () => showAccount(a.id)
+                              }
+                            />
+                          ))}
+                      </Panel>
+                    </>
+                  )}
+                <Label size={21} weight={600}>
+                  Import without an API key
+                </Label>
+                <Label color={c.muted}>
+                  In Dynadot, open My Domains → Folders and download a CSV.
+                  Choose up to 100 domains. You can review them before adding.
+                </Label>
+                <Button
+                  title="Choose Dynadot CSV"
+                  busy={busy}
+                  onPress={() => perform(pick)}
+                />
+                <Label color={c.muted} size={14}>
+                  One-time import only. Contact details and notes stay out of
+                  your portfolio.
+                </Label>
+                <Label size={21} weight={600}>
+                  Keep domains in sync
+                </Label>
+                <Label color={c.muted}>
+                  Connect a new Dynadot account with its API key and secret for
+                  automatic refreshes.
+                </Label>
+                <Button
+                  title="Connect with API key"
+                  subtle
+                  disabled={busy}
+                  onPress={() => go('registrar')}
                 />
               </>
             )}
@@ -570,7 +713,11 @@ export function Setup({
                               p.fields.map((f) => [f.name, f.initial ?? '']),
                             ),
                           );
-                          go('registrar');
+                          go(
+                            !sample && p.id === 'dynadot'
+                              ? 'dynadot'
+                              : 'registrar',
+                          );
                         }}
                       />
                     ))}
@@ -578,55 +725,107 @@ export function Setup({
                 )}
               </>
             )}
-            {page === 'registrar' && provider && (
-              <>
-                <Label color={c.muted}>
-                  {provider.summary.replaceAll('`', '')}
-                </Label>
-                {!!provider.notice && (
-                  <Label color={c.warn}>{provider.notice}</Label>
-                )}
-                <Field
-                  label="Account name · Optional"
-                  placeholder="e.g. Personal"
-                  maxLength={100}
-                  value={label}
-                  onChangeText={setLabel}
-                />
-                {provider.fields.map((f) => (
-                  <Field
-                    key={f.name}
-                    label={f.label + (f.required ? '' : ' · Optional')}
-                    hint={
-                      f.initial
-                        ? 'Allowlist this IP in your registrar account.'
-                        : f.hint
-                    }
-                    secureTextEntry={f.secret}
-                    maxLength={4096}
-                    textContentType="none"
-                    importantForAutofill="noExcludeDescendants"
-                    value={values[f.name] ?? ''}
-                    onChangeText={(v) => setValues({ ...values, [f.name]: v })}
-                  />
-                ))}
-                <View style={styles.row}>
-                  <LockKeyhole size={18} color={c.muted} />
-                  <Label style={{ flex: 1 }} color={c.muted} size={14}>
-                    Domains checks access before saving your account. Use a
-                    read-only key where available.
+            {page === 'registrar' &&
+              provider &&
+              (waiting ? (
+                <View style={{ gap: 16 }} accessibilityLiveRegion="polite">
+                  <Label size={21} weight={600}>
+                    Waiting for Dynadot
                   </Label>
+                  <Label color={c.muted}>
+                    Dynadot hasn’t accepted the key yet. New settings can take
+                    10 minutes or more. We’ll check again at{' '}
+                    {new Date(waiting.due).toLocaleTimeString([], {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}{' '}
+                    while this screen is open.
+                  </Label>
+                  <Label color={c.muted}>
+                    Already using an active key? Check the key and secret, API
+                    access and IP restrictions.
+                  </Label>
+                  <Button
+                    title="Stop waiting and edit"
+                    subtle
+                    onPress={() => setWaiting(undefined)}
+                  />
                 </View>
-                <Button
-                  title={sample ? 'Finish preview' : 'Connect ' + provider.name}
-                  busy={busy}
-                  disabled={provider.fields.some(
-                    (f) => f.required && !values[f.name]?.trim(),
+              ) : (
+                <>
+                  <Label color={c.muted}>
+                    {provider.summary.replaceAll('`', '')}
+                  </Label>
+                  {!!provider.notice && (
+                    <Label color={c.warn}>{provider.notice}</Label>
                   )}
-                  onPress={() => perform(connect)}
-                />
-              </>
-            )}
+                  {setupLinks(provider, sample).map((link) => (
+                    <Button
+                      key={link.url}
+                      title={link.label}
+                      subtle
+                      disabled={busy}
+                      onPress={() =>
+                        perform(async () => {
+                          try {
+                            await openBrowserAsync(link.url);
+                          } catch {
+                            throw Error(
+                              'Could not open the registrar. Try again from your browser.',
+                            );
+                          }
+                        })
+                      }
+                    />
+                  ))}
+                  <Field
+                    editable={!busy}
+                    label="Account name · Optional"
+                    placeholder="e.g. Personal"
+                    maxLength={100}
+                    value={label}
+                    onChangeText={setLabel}
+                  />
+                  {provider.fields.map((f) => (
+                    <Field
+                      key={f.name}
+                      label={f.label + (f.required ? '' : ' · Optional')}
+                      hint={
+                        f.initial
+                          ? 'Allowlist this IP in your registrar account.'
+                          : f.hint
+                      }
+                      editable={!busy}
+                      secureTextEntry={f.secret}
+                      maxLength={4096}
+                      textContentType="none"
+                      importantForAutofill="noExcludeDescendants"
+                      value={values[f.name] ?? ''}
+                      onChangeText={(v) =>
+                        setValues({ ...values, [f.name]: v })
+                      }
+                    />
+                  ))}
+                  <View style={styles.row}>
+                    <LockKeyhole size={18} color={c.muted} />
+                    <Label style={{ flex: 1 }} color={c.muted} size={14}>
+                      Domains checks access before saving your account. Use a
+                      read-only key where available.
+                    </Label>
+                  </View>
+                  <Button
+                    title={
+                      sample ? 'Finish preview' : 'Connect ' + provider.name
+                    }
+                    busy={busy}
+                    disabled={provider.fields.some(
+                      (f) => f.required && !values[f.name]?.trim(),
+                    )}
+                    onPress={() => perform(connect)}
+                  />
+                </>
+              ))}
             {page === 'success' && (
               <>
                 <CheckCircle2 size={48} color={c.accent} />
