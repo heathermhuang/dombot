@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-3aee8293f869e88a3b269b744ac3a5f4745169f0-134",
+      "date": "2026-12-29",
+      "layer": "saas",
+      "title": "Hosted service update observed: Keep first-save controls disabled until the import handlers are ready",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/3aee8293f869e88a3b269b744ac3a5f4745169f0"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-42df6f332bdb6d6e393402102bcee7dc4672beb8-133",
       "date": "2026-12-29",
       "layer": "saas",
