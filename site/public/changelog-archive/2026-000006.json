@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-75ba9a37a7e2f98d0e6c4322183b2865f5e5794b-132",
+      "date": "2026-12-29",
+      "layer": "saas",
+      "title": "Hosted service update observed: Complete the first web sync, guard CSV identity and prepare mobile 1.0.1",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/75ba9a37a7e2f98d0e6c4322183b2865f5e5794b"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-400",
       "date": "2026-12-29",
       "layer": "saas",
