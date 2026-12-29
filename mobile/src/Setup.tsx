@@ -153,6 +153,7 @@ export function Setup({
   const [values, setValues] = useState<Record<string, string>>({}),
     [label, setLabel] = useState('');
   const [result, setResult] = useState('');
+  const [saving, setSaving] = useState(false);
   const [waiting, setWaiting] = useState<Activation>();
   const typing = useKeyboardVisible();
   const working = useRef(false);
@@ -588,8 +589,25 @@ export function Setup({
                   }
                   disabled={!draft.counts.new}
                   busy={busy}
-                  onPress={() => perform(save)}
+                  onPress={() =>
+                    perform(async () => {
+                      setSaving(true);
+                      try {
+                        await save();
+                      } finally {
+                        setSaving(false);
+                      }
+                    })
+                  }
                 />
+                {saving && !sample && (
+                  <View accessibilityLiveRegion="polite">
+                    <Label color={c.muted}>
+                      Saving to your private portfolio… First-time setup can
+                      take a minute. Keep this screen open.
+                    </Label>
+                  </View>
+                )}
                 {draft.lookup === 'unavailable' && (
                   <Button
                     title="Retry lookup"

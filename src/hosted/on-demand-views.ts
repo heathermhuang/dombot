@@ -11,7 +11,15 @@ import type { MarketId } from '../shared/markets';
 
 export const onboardingScriptPath = '/auth/portfolio-start.js';
 export const onboardingScript = `
-for(const form of document.querySelectorAll('[data-first-market]')){form.addEventListener('submit',async event=>{event.preventDefault();if(!form.reportValidity())return;const button=form.querySelector('button'),status=form.querySelector('[role=status]');button.disabled=true;status.textContent='Preparing your portfolio and connecting marketplace…';try{const credentials=Object.fromEntries(new FormData(form));const response=await fetch(form.action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:[form.dataset.market,credentials]})});const result=await response.json();if(!response.ok)throw Error(result.error||'Connection could not complete. Please retry.');location.assign(form.dataset.base+'/#/settings?tab=markets');}catch(error){status.textContent=error.message;button.disabled=false;}});}
+// After activation the same workspace path serves a different document.
+function openPortfolio(base,hash=''){
+ const target=base+'/'+hash;
+ if(location.pathname===base+'/'&&!location.search){
+   history.replaceState(null,'',target);
+   location.reload();
+ }else location.assign(target);
+}
+for(const form of document.querySelectorAll('[data-first-market]')){form.addEventListener('submit',async event=>{event.preventDefault();if(!form.reportValidity())return;const button=form.querySelector('button'),status=form.querySelector('[role=status]');button.disabled=true;status.textContent='Preparing your portfolio and connecting marketplace…';try{const credentials=Object.fromEntries(new FormData(form));const response=await fetch(form.action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({args:[form.dataset.market,credentials]})});const result=await response.json();if(!response.ok)throw Error(result.error||'Connection could not complete. Please retry.');openPortfolio(form.dataset.base,'#/settings?tab=markets');}catch(error){status.textContent=error.message;button.disabled=false;}});}
 const form=document.querySelector('[data-first-registrar]');
 if(form){
  const select=form.querySelector('select[name=registrar]'),status=form.querySelector('[role=status]'),button=form.querySelector('button[type=submit]');
@@ -82,7 +90,7 @@ if(form){
      form.reset();
      const account=result.account;
      if(account?.registrar!==registrar||!account.id){
-       location.assign(form.dataset.base+'/#/settings?tab=registrars');
+       openPortfolio(form.dataset.base,'#/settings?tab=registrars');
        return;
      }
      status.textContent='Account saved. Checking your domains…';
@@ -91,11 +99,11 @@ if(form){
        const metadata=await post(form.dataset.base+'/api/getRegistrarMetadata',[]);
        const sync=metadata.find(a=>a.name===registrar&&(a.accountId??a.name)===account.id&&a.enabled)?.sync;
        if(sync?.lastSyncedAt&&sync.lastError===null&&sync.domainCount>0){
-         location.assign(form.dataset.base+'/');
+         openPortfolio(form.dataset.base);
          return;
        }
      }catch{ /* The saved account and retry action are in Settings. */ }
-     location.assign(form.dataset.base+'/#/settings?tab=registrars&account='+encodeURIComponent(account.id));
+     openPortfolio(form.dataset.base,'#/settings?tab=registrars&account='+encodeURIComponent(account.id));
    }
    await attempt();
  });

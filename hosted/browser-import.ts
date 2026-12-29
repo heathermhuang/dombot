@@ -87,7 +87,13 @@ function addOne(form: HTMLFormElement) {
       const destination = form.dataset.continueMcp
         ? '/#/settings?tab=mcp'
         : '/#/?q=' + encodeURIComponent(domain);
-      location.assign(form.dataset.base + destination);
+      const target = form.dataset.base + destination;
+      // The workspace URL serves both the empty form and the provisioned app.
+      // A fragment-only navigation would leave the disabled form on screen.
+      if (location.pathname === form.dataset.base + '/' && !location.search) {
+        history.replaceState(null, '', target);
+        location.reload();
+      } else location.assign(target);
     } catch (error) {
       status.textContent =
         error instanceof Error
@@ -214,7 +220,14 @@ function start(form: HTMLFormElement) {
   keep.addEventListener('change', remember);
   try {
     const draft = JSON.parse(sessionStorage.getItem(key) ?? 'null');
-    if (draft && typeof draft.value === 'string' && draft.until > Date.now()) {
+    if (text.value || file.files?.length) {
+      // Keep current input private even if a prior draft opted in.
+      keep.checked = false;
+    } else if (
+      draft &&
+      typeof draft.value === 'string' &&
+      draft.until > Date.now()
+    ) {
       text.value = draft.value;
       keep.checked = true;
       if (RATE_CURRENCIES.some((c) => c === draft.currency))
@@ -252,7 +265,7 @@ function start(form: HTMLFormElement) {
     load();
     remember();
   });
-  file.addEventListener('change', async () => {
+  async function loadFile() {
     const selected = file.files?.[0];
     if (!selected) return;
     invalidate();
@@ -281,7 +294,12 @@ function start(form: HTMLFormElement) {
     } catch {
       restore();
     }
-  });
+  }
+  file.addEventListener('change', loadFile);
+  // File selection and paste can finish before this deferred module loads.
+  // A current selection wins over a restored tab draft, but never auto-saves.
+  if (file.files?.length) void loadFile();
+  else if (text.value && !setup) load();
   for (const option of [currency, dateOrder, mapping])
     option.addEventListener('change', () => {
       if (option !== mapping) invalidate();
