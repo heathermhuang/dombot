@@ -21,7 +21,7 @@ export function importStart(
   <label class="check"><input type="checkbox" data-keep-draft><span>Keep this list and confirmed progress in this tab for recovery. Reopen <a href="/account/setup/import">Import</a> within 30 minutes to review it again. Use only on a private device.</span></label>
   <details class="import-options"><summary>Currency and date format</summary><div class="options"><label>Default currency<select data-import-currency></select></label><label>Dates such as 03/04/2026<select data-import-date><option value="mdy">Month / day / year</option><option value="dmy">Day / month / year</option></select></label></div></details>
   <section data-import-columns hidden><h2>Match your columns</h2><p>Choose what each column contains. Columns set to “Don’t import” are excluded.</p><div data-import-mapping></div></section>
-  <button type="button" data-import-review>Review import</button>
+  <button type="button" data-import-review disabled>Review import</button>
   <p role="status" aria-live="polite"></p><ul data-import-issues></ul>
   <section data-import-preview hidden><h2>Review your import</h2><p data-import-summary></p><div class="scroll"><table><thead><tr><th>Domain</th><th>Details to import</th></tr></thead><tbody data-import-rows></tbody></table></div></section>
   <button type="submit" data-import-submit disabled>Save domains</button>
@@ -48,7 +48,7 @@ export function addOneDomainStart(
     <h1>${forAssistant ? 'Set up your private portfolio' : 'Add one domain.'}</h1>
     <p>${forAssistant ? 'Add a domain you own to start your portfolio. Next, choose your assistant in AI settings.' : 'Add a domain you own. It stays private until you choose to publish it.'}</p>
     <label>Domain name<input name="domain" type="text" value="${e(domain)}" maxlength="253" autocapitalize="none" spellcheck="false" required></label>
-    <button type="submit">Save domain</button><p role="status" aria-live="polite"></p>
+    <button type="submit" disabled>Save domain</button><p role="status" aria-live="polite"></p>
     <noscript><p>Enable JavaScript to save your domain.</p></noscript>
     <p>${forAssistant ? '<a href="/account/mcp?import=1">Import a list instead</a>' : '<a href="/account/setup/import">Import a CSV instead</a>'}</p></form>`,
     id,
