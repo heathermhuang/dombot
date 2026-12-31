@@ -223,6 +223,7 @@ import {
   setNameserversCached,
   setPrivacyCached,
   syncRegistrar,
+  syncDueAccounts,
 } from './registrars';
 
 import { NamecomRegistrationCheck } from './namecom-registration';
@@ -2071,3 +2072,80 @@ it.each([false, true])(
     });
   },
 );
+
+it('pauses only the rejected account, keeps holdings and resumes on targeted success', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
+  try {
+    const scheduled = () => getPortfolio(true, 'scheduled');
+    seedSlice(
+      'dynadot',
+      [domain({ domainName: 'saved.example', registrar: 'dynadot' })],
+      { lastSyncedAt: 4242 },
+    );
+    const denied = {
+      domains: [],
+      errors: [
+        { error: Object.assign(new Error('Unauthorized'), { status: 401 }) },
+      ],
+    };
+    const ok = { domains: [], errors: [] };
+    listPortfolio.mockResolvedValue(denied);
+    await syncRegistrar('dynadot');
+    const data = () =>
+      store.portfolio.dynadot.data as {
+        authentication?: { state: string; retryAt?: number };
+        lastSyncedAt: number;
+        lastError: string | null;
+      };
+    expect(data().authentication).toEqual({
+      state: 'retry',
+      retryAt: 1800086400000,
+    });
+    listPortfolio.mockClear().mockResolvedValue(ok);
+    await scheduled();
+    expect(listPortfolio).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1800086400000);
+    listPortfolio.mockClear().mockResolvedValueOnce(denied);
+    const cached = await scheduled();
+    expect(listPortfolio).toHaveBeenCalledTimes(2);
+    expect(data().authentication?.state).toBe('paused');
+    expect(data().lastSyncedAt).toBe(4242);
+    expect(cached.domains.map((d) => d.domainName)).toContain('saved.example');
+    now.mockReturnValue(1801086400000);
+    listPortfolio.mockClear();
+    await scheduled();
+    await getPortfolio(true);
+    expect(listPortfolio).toHaveBeenCalledTimes(2);
+    await syncRegistrar('dynadot');
+    expect(data().authentication).toBeUndefined();
+    expect(data().lastError).toBeNull();
+    expect(data().lastSyncedAt).toBe(Date.now());
+    listPortfolio.mockClear();
+    await scheduled();
+    expect(listPortfolio).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('stops a previously rejected legacy connection before dispatch and still syncs a due sibling', async () => {
+  seedSlice('dynadot', [
+    domain({ domainName: 'saved.example', registrar: 'dynadot' }),
+  ]);
+  const entry = store.portfolio.dynadot.data as Record<string, unknown>;
+  Object.assign(entry, {
+    lastError:
+      "Request to 'https://registrar.invalid/list' failed with HTTP 401",
+    inventoryFailures: 2,
+    inventoryRetryAt: 1,
+  });
+  listPortfolio.mockResolvedValue({ domains: [], errors: [] });
+  expect(await syncDueAccounts(86400000)).toBe(true);
+  expect(listPortfolio).toHaveBeenCalledTimes(1);
+  expect(
+    getRegistrarMetadata().find((m) => m.name === 'dynadot')?.sync
+      .authentication,
+  ).toEqual({ state: 'paused' });
+  expect(store.portfolio.dynadot.data).toBe(entry);
+  expect(await syncDueAccounts(86400000)).toBe(false);
+});

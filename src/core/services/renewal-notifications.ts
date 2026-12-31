@@ -132,6 +132,12 @@ export function renewalNotificationRows(now = Date.now()): RenewalNoticeRow[] {
         autoRenew: d.autoRenewUnknown ? null : d.autoRenew,
         observedAt: at,
         stale,
+        ...(stale &&
+        account?.sync.authentication?.state === 'paused' &&
+        !imported &&
+        !d.parkio
+          ? { syncPaused: true }
+          : {}),
         imported,
         price: knownPrice
           ? `${price.currency} ${price.renewal!.toFixed(currency!.decimals)}${['tld', 'base'].includes(price.source) ? ' (TLD estimate; premium renewals may differ)' : price.source === 'manual' ? ' (manual estimate)' : price.source === 'paid' ? ' (last paid)' : price.source === 'notice' ? ' (upcoming notice)' : price.source === 'external' ? ' (external estimate)' : ' (last known quote)'}${price.conflict ? ' · Review price difference' : ''}`

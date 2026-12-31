@@ -63,9 +63,9 @@ export function renewalReview(row: RenewalNoticeRow, at: number) {
   return {
     recovery,
     registrar,
-    status,
+    status: row.syncPaused ? 'Cached date · Sync paused' : status,
     dates,
-    setup,
+    setup: row.syncPaused ? 'Auto-renew status needs confirmation' : setup,
     nextStep,
     estimate: recovery
       ? 'Recovery fee: confirm with registrar'

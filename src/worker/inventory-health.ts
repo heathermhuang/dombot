@@ -1,3 +1,4 @@
+import { credentialRecovery } from '../shared/credential-recovery';
 import { z } from 'zod';
 import { summarizeInventory } from '../shared/inventory-health';
 import { tenantDataCipher, parseRootSecret } from './keys';
@@ -44,6 +45,8 @@ export async function readInventoryHealth(env: DomBotEnvironment) {
         .parse(await open(first.minutes))
     : 1440;
   const accounts = [];
+  let paused = 0;
+  const reconnect: string[] = [];
   if (interval)
     for (const row of results) {
       if (disabled.has(row.key)) continue;
@@ -52,6 +55,11 @@ export async function readInventoryHealth(env: DomBotEnvironment) {
         continue;
       }
       const { data } = schema.parse(await open(row.value));
+      const auth = credentialRecovery(data);
+      if (auth?.state === 'paused') {
+        paused++;
+        if (auth.incident) reconnect.push(auth.incident);
+      }
       const external = new Set(data.externalRegistrations);
       let expiry: number | null = null;
       for (const domain of data.domains) {
@@ -73,12 +81,24 @@ export async function readInventoryHealth(env: DomBotEnvironment) {
         ),
       });
     }
-  return summarizeInventory(accounts, interval * 60000, Date.now());
+  const summary = summarizeInventory(accounts, interval * 60000, Date.now());
+  return paused ? { ...summary, paused, reconnect: reconnect.sort() } : summary;
 }
 
 const schema = z.object({
   data: z.object({
     lastSyncedAt: z.number().int().nonnegative().nullable(),
+    authentication: z
+      .discriminatedUnion('state', [
+        z.object({ state: z.literal('retry'), retryAt: z.number() }),
+        z.object({
+          state: z.literal('paused'),
+          incident: z.string().uuid().optional(),
+        }),
+      ])
+      .optional(),
+    lastError: z.string().nullish(),
+    inventoryRetryAt: z.number().optional(),
     inventoryFailures: z.number().int().nonnegative().optional(),
     recovery: z.object({ attempts: z.number() }).optional(),
     externalRegistrations: z.array(z.string()).optional(),

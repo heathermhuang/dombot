@@ -1,5 +1,11 @@
 import { reserveAuthEmail } from './registration';
-import { notificationFailure } from './notification-dispatch';
+import { readWorkspace } from './workspace-observation';
+import { inventoryHealth } from '../shared/inventory-health';
+import {
+  notificationFailure,
+  notificationSender,
+  reserveNotificationEmail,
+} from './notification-dispatch';
 import { renderEmail } from '../shared/email-layout';
 import { recipientStatus } from './verified-recipient';
 
@@ -44,13 +50,40 @@ export async function drainSecurityNotifications(env: HostedEnv) {
       .first<{ email: string; workspace_id: string }>();
     let state = 'suppressed',
       receipt: string | null = null;
+    const reconnect = item.kind === 'registrar-paused';
     if (
       user &&
-      SECURITY_NOTICE_LABELS[item.kind] &&
+      (reconnect
+        ? notificationSender(env)
+        : SECURITY_NOTICE_LABELS[item.kind]) &&
       (await recipientStatus(env, user.workspace_id, user.email)).verified
     ) {
       try {
-        await reserveAuthEmail(env);
+        if (reconnect) {
+          // A reconnect, disable or removal between queue and send cancels the notice.
+          const { value } = await readWorkspace(
+            env,
+            user.workspace_id,
+            'sync-monitor',
+            (raw) =>
+              inventoryHealth.parse((raw as { inventory: unknown }).inventory),
+          );
+          if (
+            !value.reconnect?.some(
+              (incident) =>
+                item.id === 'registrar:' + user.workspace_id + ':' + incident,
+            )
+          ) {
+            await env.CONTROL_DB.prepare(
+              "UPDATE notification_security_outbox SET state='suppressed' WHERE id=? AND state='sending'",
+            )
+              .bind(item.id)
+              .run();
+            continue;
+          }
+          if (!(await reserveNotificationEmail(env)))
+            throw Error('No notification allowance');
+        } else await reserveAuthEmail(env);
       } catch {
         await env.CONTROL_DB.prepare(
           "UPDATE notification_security_outbox SET state=?,due_at=? WHERE id=? AND state='sending'",
@@ -67,29 +100,65 @@ export async function drainSecurityNotifications(env: HostedEnv) {
         const result = await env.EMAIL.send({
           from: { email: env.EMAIL_FROM, name: 'domains.domains' },
           to: user.email,
-          ...renderEmail({
-            subject: SECURITY_NOTICE_LABELS[item.kind] + ' · domains.domains',
-            preheader: 'A security setting on your account changed.',
-            heading: SECURITY_NOTICE_LABELS[item.kind],
-            details: [
-              [
-                'Changed at',
-                new Date(item.created_at)
-                  .toISOString()
-                  .slice(0, 16)
-                  .replace('T', ' ') + ' UTC',
-              ],
-            ],
-            action: {
-              label: 'Review account security',
-              url: `${env.CANONICAL_ORIGIN}/account`,
-            },
-            note: 'If this wasn’t you, contact support.',
-            reference: item.id,
-            reason: 'You received this because a security setting changed.',
-          }),
+          ...renderEmail(
+            reconnect
+              ? {
+                  subject: 'Reconnect your registrar in Domains.Domains',
+                  preheader:
+                    'Check expiry dates directly with your registrar and restore your connection.',
+                  heading: 'Automatic sync paused',
+                  intro:
+                    'A registrar rejected your saved credentials twice. We paused automatic updates for the affected connection. Your saved domains remain visible, but their dates may be out of date.',
+                  sections: [
+                    {
+                      label: 'Check renewals',
+                      body: 'Sign in to the registrar directly to confirm expiry dates, auto-renewal and payments.',
+                    },
+                    {
+                      label: 'Restore the connection',
+                      body: 'Open Settings → Registrars. Update the affected connection and save. If access has already been restored, choose Sync now on that account.',
+                    },
+                  ],
+                  action: {
+                    label: 'Review connections',
+                    url:
+                      env.CANONICAL_ORIGIN +
+                      '/w/' +
+                      user.workspace_id +
+                      '/#/settings?tab=registrars',
+                  },
+                  note: 'Never email your password, API key or token.',
+                  reason:
+                    'This service notice concerns an existing registrar connection.',
+                }
+              : {
+                  subject:
+                    SECURITY_NOTICE_LABELS[item.kind] + ' · domains.domains',
+                  preheader: 'A security setting on your account changed.',
+                  heading: SECURITY_NOTICE_LABELS[item.kind],
+                  details: [
+                    [
+                      'Changed at',
+                      new Date(item.created_at)
+                        .toISOString()
+                        .slice(0, 16)
+                        .replace('T', ' ') + ' UTC',
+                    ],
+                  ],
+                  action: {
+                    label: 'Review account security',
+                    url: `${env.CANONICAL_ORIGIN}/account`,
+                  },
+                  note: 'If this wasn’t you, contact support.',
+                  reference: item.id,
+                  reason:
+                    'You received this because a security setting changed.',
+                },
+          ),
           headers: {
-            'X-Notification-ID': item.id,
+            'X-Notification-ID': reconnect
+              ? item.id.split(':').at(-1)!
+              : item.id,
             'X-Auto-Response-Suppress': 'All',
           },
         });

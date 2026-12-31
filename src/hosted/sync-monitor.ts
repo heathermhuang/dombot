@@ -142,6 +142,12 @@ function inventoryIncident(health: InventoryHealth) {
   const { warning, critical, expiring, failing } = health;
   const details: string[] = [];
   const accounts = (n: number) => `${n} registrar account${n === 1 ? '' : 's'}`;
+  if (health.paused)
+    details.push(
+      'Reconnect required on ' +
+        accounts(health.paused) +
+        '. Automatic sync paused',
+    );
   if (critical) details.push(`Critical sync delay on ${accounts(critical)}`);
   if (expiring)
     details.push(
@@ -220,6 +226,23 @@ async function observe(
         probe.failure ? JSON.stringify(probe.failure) : null,
       ),
     ];
+    // Commit the owner notice with the new observation. Coalesce accounts
+    // paused on the same scan, and never requeue an unchanged episode.
+    const incident = result.inventory?.reconnect?.find(
+      (id) => !previous?.reconnect?.includes(id),
+    );
+    if (incident)
+      updates.push(
+        env.CONTROL_DB.prepare(
+          "INSERT OR IGNORE INTO notification_security_outbox(id,user_id,kind,created_at,due_at) SELECT ?,id,'registrar-paused',?,? FROM users WHERE workspace_id=? AND NOT EXISTS(SELECT 1 FROM production_import_qa_runs WHERE workspace_id=?)",
+        ).bind(
+          'registrar:' + row.workspace_id + ':' + incident,
+          now,
+          now,
+          row.workspace_id,
+          row.workspace_id,
+        ),
+      );
     const prior = previous ? inventoryIncident(previous) : null;
     const current = result.inventory
       ? inventoryIncident(result.inventory)

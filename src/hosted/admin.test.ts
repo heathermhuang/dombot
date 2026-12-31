@@ -13,6 +13,7 @@ import {
   adminSnapshotSchema,
   summarizeAdmin,
   failureCode,
+  failedInRun,
 } from './admin-metrics';
 import { aggregateAdmin, isAdmin } from './admin';
 import gatewayWorker from './gateway';
@@ -859,4 +860,20 @@ it('suppresses small samples and deduplicates material weekly changes', async ()
       "DELETE FROM users WHERE id LIKE 'weekly%'; DELETE FROM workspaces WHERE id LIKE 'weekly%';",
     );
   }
+});
+
+it('keeps the rejection on the account without reporting failed operations during a hold', () => {
+  const account = {
+    configured: true,
+    enabled: true,
+    sync: {
+      authentication: { state: 'paused' },
+      lastError: 'HTTP 401',
+      lastErrorAt: 300,
+    },
+  } as RegistrarMeta;
+  expect(failedInRun(account, 299)).toBe(true);
+  expect(failedInRun(account, 301)).toBe(false);
+  account.sync.authentication = { state: 'retry', retryAt: 500 };
+  expect(failedInRun(account, 350)).toBe(false);
 });

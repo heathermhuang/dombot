@@ -700,3 +700,70 @@ it('confirms a missing alarm on a later pass and never reports a failed read as 
       .run();
   }
 });
+
+import { drainSecurityNotifications } from './notification-security';
+import { recipientEmailHash } from './verified-recipient';
+it('notifies a verified owner once per new pause and cancels resolved notices before delivery', async () => {
+  const incident = crypto.randomUUID();
+  const health = summarizeInventory(
+    [{ lastSyncedAt: 1, expiry: 1, failures: 2 }],
+    86400000,
+    Date.now(),
+  );
+  Object.assign(env, {
+    NOTIFICATION_SECURITY_ENABLED: 'true',
+    NOTIFICATION_POLICY_ENABLED: 'true',
+    NOTIFICATION_MAIL_ENABLED: 'true',
+    CANONICAL_ORIGIN: 'https://domains.domains',
+    EMAIL_CAMPAIGN_ID: 'test',
+    EMAIL_CAMPAIGN_LIMIT: '1000',
+    EMAIL_CAMPAIGN_DAILY_LIMIT: '100',
+    NOTIFICATION_MAIL_DAILY_LIMIT: '10',
+    NOTIFICATION_MAIL_MONTHLY_LIMIT: '100',
+    NOTIFICATION_MAIL_HEADROOM: '20',
+  });
+  await db
+    .prepare(
+      'INSERT OR REPLACE INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
+    )
+    .bind(workspace, recipientEmailHash(env, SYNC_ALERT_RECIPIENT), Date.now())
+    .run();
+  const observe = (reconnect: string[]) =>
+    fetch.mockImplementation(async () =>
+      Response.json({
+        diagnostics: null,
+        inventory: { ...health, paused: 1, reconnect },
+      }),
+    );
+  observe([]);
+  await monitorDynadotSync(env);
+  await drainSecurityNotifications(env);
+  expect(send).not.toHaveBeenCalled();
+  observe([incident]);
+  await monitorDynadotSync(env);
+  await monitorDynadotSync(env);
+  await Promise.all([
+    drainSecurityNotifications(env),
+    drainSecurityNotifications(env),
+  ]);
+  expect(send).toHaveBeenCalledTimes(1);
+  const mail = send.mock.calls[0][0];
+  expect(mail.to).toBe(SYNC_ALERT_RECIPIENT);
+  expect(mail.text).toContain('Automatic sync paused');
+  expect(mail.text).toContain('#/settings?tab=registrars');
+  expect(mail.text).not.toContain(incident);
+  observe([crypto.randomUUID()]);
+  await monitorDynadotSync(env);
+  observe([]);
+  await drainSecurityNotifications(env);
+  expect(send).toHaveBeenCalledTimes(1);
+  const states = await db
+    .prepare(
+      "SELECT state FROM notification_security_outbox WHERE kind='registrar-paused' order by state",
+    )
+    .all();
+  expect(states.results).toEqual([
+    { state: 'accepted' },
+    { state: 'suppressed' },
+  ]);
+});

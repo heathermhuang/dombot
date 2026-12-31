@@ -20,7 +20,12 @@ import {
   signGatewayRequest,
   PROOF_HEADER,
 } from '../shared/gateway-proof';
-import { summarizeAdmin, failureCode, type Operation } from './admin-metrics';
+import {
+  summarizeAdmin,
+  failureCode,
+  failedInRun,
+  type Operation,
+} from './admin-metrics';
 import type {
   Domain,
   DomainEvent,
@@ -174,9 +179,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
             : [];
           const failed = meta.find(
             (m) =>
-              m.configured &&
-              m.enabled &&
-              m.sync.lastError &&
+              failedInRun(m, started) &&
               (!syncRegistrar || m.name === syncRegistrar) &&
               (!syncAccount || m.accountId === syncAccount),
           );
@@ -486,9 +489,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
       const meta = await this.adminRead<RegistrarMeta[]>(
         'getRegistrarMetadata',
       );
-      const failure = meta.find(
-        (m) => m.configured && m.enabled && m.sync.lastError,
-      );
+      const failure = meta.find((m) => failedInRun(m, started));
       failed = Boolean(failure);
       if (failure) code = failureCode(failure.sync.lastError!);
     } catch (error) {
