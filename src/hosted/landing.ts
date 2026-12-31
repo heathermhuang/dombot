@@ -1,4 +1,9 @@
-import { mobileSection, appleUrl, playUrl } from './mobile-downloads';
+import {
+  mobileSection,
+  appleUrl,
+  playUrl,
+  iosStatus,
+} from './mobile-downloads';
 import { landingAStyles } from './landing-a-styles';
 import { landingScriptPath } from './landing-interactions';
 import { landingCountScriptPath, managedCountLabel } from './landing-counts';
@@ -211,7 +216,7 @@ export function landingContent(
       <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
       <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="${demo}">Explore the demo portfolio ${external}</a></div>
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a>${managedCountLabel(managed)}</small>
-      <div class="app-shortcut"><a href="#mobile">See the mobile app ↓</a> · <a href="${playUrl}" rel="noreferrer">Google Play ${external}</a>${apple ? ` · <a href="${appleUrl}" rel="noreferrer">App Store ↗</a>` : ''}</div>
+      <div class="app-shortcut"><a href="#mobile">Mobile app ↓</a><a href="${playUrl}" rel="noreferrer">Google Play ${external}</a>${apple ? `<a href="${appleUrl}" rel="noreferrer">App Store ↗</a>` : iosStatus}</div>
     </div>${portfolioClip}
   </section>
   ${portfolioDemo(agentCatalog)}
