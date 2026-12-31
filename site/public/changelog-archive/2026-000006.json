@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-e0878886c97b8150665d5122f9f6707424dce9c1-137",
+      "date": "2026-12-31",
+      "layer": "saas",
+      "title": "Hosted service update observed: Show the Domains mobile app, verified store badges and notification choices",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/e0878886c97b8150665d5122f9f6707424dce9c1"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-279",
       "date": "2026-12-31",
       "layer": "saas",
