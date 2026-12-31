@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-403",
+      "date": "2026-12-31",
+      "layer": "saas",
+      "title": "Pause rejected registrar connections and guide owners through recovery",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #403 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #403",
+          "url": "https://github.com/heathermhuang/dombot/pull/403"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-3aee8293f869e88a3b269b744ac3a5f4745169f0-134",
       "date": "2026-12-29",
       "layer": "saas",
