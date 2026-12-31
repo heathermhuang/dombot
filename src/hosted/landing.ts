@@ -219,7 +219,7 @@ export function landingContent(
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
     <div class="landing-close"><h2>Bring your domains together.</h2><a href="#mcp">See an AI example ↑</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
-    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/connect-agent">Connect your agent to the public catalog<span data-published-count></span> →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
+    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/catalog">Browse domains</a><a href="/connect-agent">Connect your agent to the public catalog<span data-published-count></span> →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
   </section>
   ${agentCatalog ? `<script src="${landingCountScriptPath}" defer></script>` : ''}
   <script src="${landingScriptPath}" defer></script>`;

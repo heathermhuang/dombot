@@ -7,6 +7,7 @@ import { readSessionCookie } from './account-session';
 import { recipientEmailHash } from './verified-recipient';
 import { bangkokReport, listingCheck } from './landing';
 import { page } from './views';
+import { portfolioSetupPath } from './setup-reminder-store';
 
 type Source = 'banner' | 'flyer' | 'direct';
 const sourceOf = (input?: string): Source =>
@@ -94,7 +95,9 @@ export function summitRoutes() {
       return c.html(
         page(
           'Summit lifetime access',
-          '<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><a class="button" href="/app">Open your portfolio →</a><p><a href="' +
+          '<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><a class="button" href="' +
+            portfolioSetupPath +
+            '">Set up your portfolio →</a><p><a href="/app">Open your portfolio →</a></p><p><a href="' +
             listingCheck +
             '">Check my public listing</a></p></section>',
         ),

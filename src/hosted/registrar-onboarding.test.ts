@@ -2,7 +2,12 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { onboardingScript } from './on-demand-views';
 
-async function submit(result: unknown, ok = true, registrar = 'dynadot') {
+async function submit(
+  result: unknown,
+  ok = true,
+  registrar = 'dynadot',
+  guided = false,
+) {
   let handler!: (event: { preventDefault: () => void }) => Promise<void>;
   let cancel = () => {};
   const timers = new Map<number, () => Promise<void>>();
@@ -17,7 +22,7 @@ async function submit(result: unknown, ok = true, registrar = 'dynadot') {
   const select = { value: registrar, addEventListener: vi.fn() };
   const form = {
     action: '/w/stable/api/connectRegistrarAccount',
-    dataset: { base: '/w/stable' },
+    dataset: { base: '/w/stable', continueSetup: guided ? 'true' : undefined },
     reportValidity: () => true,
     reset: vi.fn(),
     querySelector: (selector: string) =>
@@ -114,6 +119,28 @@ describe('first registrar browser submission', () => {
       'new',
     ]);
     expect(s.assign).toHaveBeenCalledExactlyOnceWith('/w/stable/');
+  });
+  it('returns to the guide only after confirming the new holdings', async () => {
+    const s = await submit(
+      [
+        saved,
+        { result: {} },
+        {
+          result: [
+            {
+              name: 'dynadot',
+              accountId: 'new',
+              enabled: true,
+              sync: { lastSyncedAt: 1, lastError: null, domainCount: 2 },
+            },
+          ],
+        },
+      ],
+      true,
+      'dynadot',
+      true,
+    );
+    expect(s.assign).toHaveBeenCalledExactlyOnceWith('/account/setup');
   });
   it('keeps a saved account on sync failure without repeating creation', async () => {
     const s = await submit(saved);

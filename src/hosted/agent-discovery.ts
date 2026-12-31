@@ -280,6 +280,7 @@ ${
     ? `
 ## Public catalog
 
+- [Browse domains in a browser](/catalog)
 - [Connect your agent](${agentConnectPath}) to search seller-approved listings and check current asking prices.
 - [Buyer help](/help)
 - [API catalog](${apiCatalogPath})

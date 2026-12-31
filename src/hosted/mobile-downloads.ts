@@ -10,7 +10,7 @@ async function refresh(cache: Cache) {
   try {
     const response = await fetch(
       'https://itunes.apple.com/lookup?id=' + appleId + '&country=sg',
-      { redirect: 'error', signal: AbortSignal.timeout(4000) },
+      { redirect: 'manual', signal: AbortSignal.timeout(4000) },
     );
     if (response.ok) {
       const data = await response.json<{

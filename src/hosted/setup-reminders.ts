@@ -32,7 +32,7 @@ const eligibleRecipient = `SELECT u.email ${verifiedWorkspaceRecipient}
   AND u.id=? AND u.email=? AND r.email_hash=?
   AND NOT EXISTS(SELECT 1 FROM production_import_qa_runs q WHERE q.user_id=u.id)`;
 
-async function inventoryState(env: HostedEnv, workspace: string) {
+export async function setupInventoryState(env: HostedEnv, workspace: string) {
   const waiting = await env.CONTROL_DB.prepare(
     `SELECT n.workspace_id FROM pending_workspaces n
      WHERE n.workspace_id=?1 AND n.requested_at IS NULL AND n.activated_at IS NULL
@@ -154,7 +154,7 @@ async function deliver(
     await finalize('pending');
     return;
   }
-  const inventory = await inventoryState(env, candidate.workspace_id);
+  const inventory = await setupInventoryState(env, candidate.workspace_id);
   if (inventory === 'has-domains') {
     await finalize('complete');
     return;

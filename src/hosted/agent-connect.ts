@@ -42,9 +42,9 @@ export function agentConnectPage(origin: string) {
 <div class="agent-connect">
 <h1>Search published domain listings with your AI</h1>
 <p>Connect to the public catalog without an account. Check the current asking price or see how the seller takes inquiries.</p>
-<p><a href="/help/find-a-domain">Look up a domain in your browser</a> · <a href="/account/mcp">Connect your private portfolio</a></p>
+<p><a href="/catalog">Browse domains</a> · <a href="/help/find-a-domain">Look up a domain in your browser</a> · <a href="/account/mcp">Connect your private portfolio</a></p>
 <div class="agent-url"><label for="catalog-url">Public MCP URL</label>${copy('catalog-url', 'public MCP URL', mcp)}</div>
-<p>Try asking “Check bangkok.vc’s current asking price and give me the seller’s inquiry link.”</p>
+<p>Try asking “Check bangkok.vc. Does this domain have a current asking price? Show me how to contact the seller if I need a quote.”</p>
 <h2>Choose your assistant</h2><details><summary id="claude">Claude</summary><p>In Customize → Connectors, choose Add custom connector. Name it Domains.Domains and paste the MCP URL. No sign in to Domains.Domains is required. Team and Enterprise members can ask an owner to add the connector.</p><a class="docs" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude connector instructions</a></details>
 <details><summary id="chatgpt">ChatGPT</summary><p>On ChatGPT web, use a workspace that allows custom MCP servers. Go to Plugins → + → Add custom MCP server. Enter Domains.Domains and the MCP URL, choose <strong>No authentication</strong>, and create and install the plugin. In a new Work chat, select the plugin with @.</p><a class="docs" href="https://developers.openai.com/plugins/quickstart">ChatGPT plugin instructions</a></details>
 <details><summary id="cursor">Cursor</summary><a class="button" href="${e(cursor.href)}">Install in Cursor</a></details>

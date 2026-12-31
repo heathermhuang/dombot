@@ -7,6 +7,7 @@ import { canonicalDomain } from '../shared/publication';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 import { Accounts } from './accounts';
+import { noIndexListingDomains } from './listing-discovery-policy';
 
 const headers = {
   'Cache-Control': 'no-store',
@@ -266,8 +267,8 @@ export async function publicDomainRequest(
     if (
       listingPage &&
       !incoming.searchParams.has('referral') &&
-      !env.PUBLIC_LISTING_NOINDEX_DOMAINS?.split(',').some(
-        (name) => name.trim().toLowerCase() === domain,
+      !noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS).includes(
+        domain,
       )
     )
       outgoing.delete('X-Robots-Tag');

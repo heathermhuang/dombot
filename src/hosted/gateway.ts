@@ -89,6 +89,8 @@ import {
   registrarSetupPath,
   addOneDomainPath,
   importCsvPath,
+  guidedImportPath,
+  portfolioSetupPath,
   setupReminderPath,
   setupReminderSchemaReady,
   signupReminderAvailable,
@@ -331,6 +333,8 @@ const safeNext = (value: unknown) =>
         value === registrarSetupPath ||
         value === addOneDomainPath ||
         value === importCsvPath ||
+        value === guidedImportPath ||
+        value === portfolioSetupPath ||
         value === setupReminderPath ||
         mobileNext(value) ||
         sharedMcpNext(value)
@@ -858,15 +862,16 @@ app.get('/auth/email/retry', async (c) => {
 });
 app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
+  const form = await c.req.parseBody();
+  const next = safeNext(form.next);
   if (!emailReady(c.env)) {
     c.header('Retry-After', '300');
     return c.html(
-      authRetry('Email sign-in is temporarily unavailable.', 300),
+      authRetry('Email sign-in is temporarily unavailable.', 300, next),
       503,
     );
   }
-  const accounts = account(c.env),
-    form = await c.req.parseBody();
+  const accounts = account(c.env);
   const sessionUser =
     form.intent === 'reauth'
       ? await accounts.session(readSessionCookie(c.req.raw))
@@ -887,10 +892,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   const user = sessionUser ?? undefined;
 
   if (user && (await new Passkeys(c.env).list(user)).length)
-    return c.redirect(
-      '/account/reauth?next=' + encodeURIComponent(safeNext(form.next)),
-      303,
-    );
+    return c.redirect('/account/reauth?next=' + encodeURIComponent(next), 303);
   if (
     !(await accounts.rateLimit('email-auth:email:' + email.data, 2)) ||
     !(await accounts.rateLimit(
@@ -908,7 +910,7 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
       authRetry(
         'Please wait before requesting another email. If you already received a link or code, use that one.',
         retry,
-        safeNext(form.next),
+        next,
       ),
       429,
     );
@@ -923,21 +925,17 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
   try {
     const id = await new EmailAuth(c.env).issue(
       user?.email ?? email.data,
-      safeNext(form.next),
+      next,
       user ?? undefined,
       readSessionCookie(c.req.raw),
       waitUntil,
     );
-    const next = safeNext(form.next);
     const ask = await pendingAsk(c.env, next);
     return c.html(ask ? askCode(id, next, ask) : emailCode(id, '', next), 202);
   } catch (error) {
     if (!(error instanceof AuthEmailUnavailable)) throw error;
     if (error.retryAfter > 0) c.header('Retry-After', String(error.retryAfter));
-    return c.html(
-      authRetry(error.message, error.retryAfter, safeNext(form.next)),
-      503,
-    );
+    return c.html(authRetry(error.message, error.retryAfter, next), 503);
   }
 });
 app.get('/auth/email/confirm', async (c) => {
@@ -1957,7 +1955,9 @@ app.get('/account', async (c) => {
   )
     .bind(user.id)
     .first<{ password_hash: string }>();
-  const links: { href: string; label: string }[] = [];
+  const links: { href: string; label: string }[] = [
+    { href: portfolioSetupPath, label: 'Portfolio setup guide' },
+  ];
   links.push({
     href: '/account/health',
     label: 'Portfolio health and import recovery',
@@ -2151,6 +2151,7 @@ app.all('/w/:workspace/*', async (c) => {
               c.env.DOMBOT_MANAGED_PROXY_IP ?? '',
               parkioEnabled(c.env, id),
               c.req.query('setup') === 'registrar',
+              c.req.query('continue') === 'setup',
             ),
       );
     }

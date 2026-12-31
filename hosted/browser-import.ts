@@ -477,6 +477,10 @@ function start(form: HTMLFormElement) {
       portfolio.textContent = form.dataset.continueMcp
         ? 'Continue to AI settings'
         : 'Open my portfolio';
+      if (form.dataset.continueSetup) {
+        portfolio.href = '/account/setup';
+        portfolio.textContent = 'Continue portfolio setup';
+      }
       const details = document.createElement('p');
       const today = context().today;
       const cutoff = new Date(Date.now() + 30 * 86400000)

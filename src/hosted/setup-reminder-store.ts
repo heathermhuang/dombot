@@ -3,6 +3,8 @@ import { hasSqliteTable } from '../shared/sqlite-schema';
 export const registrarSetupPath = '/account/setup/registrar';
 export const addOneDomainPath = '/account/setup/add-domain';
 export const importCsvPath = '/account/setup/import';
+export const portfolioSetupPath = '/account/setup';
+export const guidedImportPath = importCsvPath + '?continue=setup';
 export const setupReminderPath = '/account/setup-reminder';
 export const setupReminderDelay = 48 * 60 * 60 * 1000;
 

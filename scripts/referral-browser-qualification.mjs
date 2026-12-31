@@ -102,6 +102,33 @@ export async function qualifyReferrals(browser, fixture, evidence) {
     const sellerPage = await openPage({ width: 1366, height: 820 }, true);
     const desktop = await openPage({ width: 1366, height: 820 });
     const mobile = await openPage({ width: 390, height: 844 });
+    assert.equal((await mobile.goto(origin + '/catalog')).status(), 200);
+    assert(
+      await mobile.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await mobile
+      .getByRole('searchbox', { name: 'Name or keyword' })
+      .fill(domain);
+    await mobile.getByLabel('Currency').selectOption(initialPrice.currency);
+    await mobile.getByRole('button', { name: 'Search listings' }).click();
+    const catalogResult = mobile.getByRole('link', {
+      name: domain,
+      exact: true,
+    });
+    await catalogResult.waitFor();
+    await mobile
+      .getByText(`${initialPrice.currency} ${initialPrice.amount}`, {
+        exact: true,
+      })
+      .waitFor();
+    await catalogResult.click();
+    assert.equal(new URL(mobile.url()).pathname, '/' + domain);
+    await mobile.getByRole('heading', { name: domain, exact: true }).waitFor();
+    checked(
+      'A browser buyer searched the catalog, saw the current seller price and opened the public listing',
+    );
     const card = sellerPage.locator('article').filter({
       has: sellerPage.getByRole('link', { name: domain, exact: true }),
     });

@@ -25,7 +25,8 @@ const articles = [
     summary: 'Open the public listing for a domain name.',
     content: (origin: string) => `
 <p>Enter the full domain name to open its seller-approved page. If the owner has published terms, the page shows how to contact them or continue to their selected provider.</p>
-<p>If you use an AI assistant, <a href="${origin}${agentConnectPath}">connect it to the public MCP catalog</a> and ask it to use <code>domain_search</code>. Developers can use the <a href="${origin}/api/agent">public agent API</a> for the same catalog.</p>`,
+<p><a href="${origin}/catalog">Browse domains</a> and search by name, keyword, currency or price. For an AI search, <a href="${origin}${agentConnectPath}">connect your AI assistant to the buyer catalog</a> and describe the name or business you have in mind.</p>
+<p>Developers can call <code>domain_search</code> over MCP or search the <a href="${origin}/api/agent/listings">catalog API (JSON)</a>.</p>`,
   },
   {
     path: '/help/confirm-asking-price',

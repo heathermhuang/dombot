@@ -22,6 +22,7 @@ export const reservedPortfolioHandles = new Set([
   'brands',
   'buy',
   'careers',
+  'catalog',
   'changelog',
   'checkout',
   'company',

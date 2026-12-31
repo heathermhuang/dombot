@@ -189,6 +189,7 @@ describe('public portfolio addresses', () => {
   it.each([
     'about',
     'about-us',
+    'catalog',
     'support',
     'pricing',
     'security',
