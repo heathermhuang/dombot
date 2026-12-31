@@ -18,6 +18,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-279",
+      "date": "2026-12-31",
+      "layer": "saas",
+      "title": "Build the browser catalog and Summit portfolio setup journey",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #279 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #279",
+          "url": "https://github.com/heathermhuang/dombot/pull/279"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-403",
       "date": "2026-12-31",
       "layer": "saas",
