@@ -186,7 +186,7 @@ export const landingAStyles = `
 .setup-steps span {color:var(--muted);font-size:14px;line-height:1.45;margin-top:3px;}
 .setup-steps code {display:inline-block;overflow-wrap:anywhere;user-select:all;color:var(--ink);font:600 14px/1.5 var(--mono);margin-top:6px;}
 .listing-check-link {display:inline-flex;align-items:center;min-height:44px;font-size:14px;font-weight:700;text-decoration:underline;text-underline-offset:4px;}
-.app-shortcut {font-size:14px;margin-top:4px;color:var(--muted)}
+.app-shortcut {display:flex;flex-wrap:wrap;align-items:center;column-gap:14px;font-size:14px;margin-top:4px;color:var(--muted)}
 .app-shortcut a,.mobile-help {display:inline-flex;align-items:center;min-height:44px;font-weight:650;text-decoration:underline;text-underline-offset:4px}
 .landing-page .mobile-section {display:grid;grid-template-columns:1fr 1.08fr;align-items:center;gap:clamp(32px,6vw,82px);border-top:1px solid var(--line);padding-block:clamp(36px,5vw,70px);scroll-margin-top:12px}
 .mobile-copy,.mobile-section figure {min-width:0}

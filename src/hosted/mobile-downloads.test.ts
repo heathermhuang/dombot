@@ -56,11 +56,17 @@ it.each([
     const initial = await page('/support');
     expect(initial).toContain(android);
     expect(initial).not.toContain(ios);
+    expect(initial).toContain('Coming soon to iOS');
     await vi.waitFor(() => expect(saved).toBeDefined());
     for (const path of ['/', '/support']) {
       const html = await page(path);
       expect(html).toContain(android);
       expect(html.includes(ios)).toBe(visible);
+      expect(
+        html.match(/<span class="ios-status">Coming soon to iOS<\/span>/g) ??
+          [],
+      ).toHaveLength(visible ? 0 : path === '/' ? 2 : 1);
+      expect(html.includes('Coming soon to iOS')).toBe(!visible);
       expect(html.includes(mobileArtwork.apple.path)).toBe(visible);
       expect(html).toContain(mobileArtwork.play.path);
       expect(html).not.toContain('itunes.apple.com');

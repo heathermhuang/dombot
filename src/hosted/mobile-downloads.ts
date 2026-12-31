@@ -4,6 +4,7 @@ const appleId = 6852303903;
 const bundle = 'domains.domains.mobile';
 export const playUrl =
   'https://play.google.com/store/apps/details?id=' + bundle;
+export const iosStatus = '<span class="ios-status">Coming soon to iOS</span>';
 export const appleUrl = 'https://apps.apple.com/app/id' + appleId;
 const key = 'https://domains.domains/.store-cache/ios-' + appleId;
 
@@ -59,6 +60,7 @@ export function mobileDownloads(apple: boolean): string {
   return `<nav class="mobile-downloads" aria-label="Download Domains – Portfolio Manager">
     ${apple ? `<a href="${appleUrl}" rel="noreferrer"><img width="132" height="44" alt="Download on the App Store" src="${mobileArtwork.apple.path}"></a>` : ''}
     <a href="${playUrl}" rel="noreferrer"><img width="170" height="66" alt="Get it on Google Play" src="${mobileArtwork.play.path}"></a>
+    ${apple ? '' : iosStatus}
   </nav>`;
 }
 
