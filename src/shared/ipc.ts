@@ -459,6 +459,7 @@ export interface ListPriceInput {
  * configured-but-not-connected / connected) and the status-bar pill.
  */
 export interface RegistrarSync {
+  authentication?: import('./credential-recovery').CredentialRecovery;
   recovery?: {
     state: 'deferred' | 'failed' | 'recovered';
     restriction?: import('./dynadot-circuit').DynadotCircuitStatus;

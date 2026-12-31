@@ -58,6 +58,7 @@ export const adminSnapshotSchema = z.object({
         registrar: z.string().max(80),
         accountId: z.string().max(160).default(''),
         enabled: z.boolean(),
+        automaticSyncPaused: z.boolean().optional(),
         domains: count,
         lastSyncedAt: count.nullable(),
         recovery: z
@@ -76,6 +77,20 @@ export const adminSnapshotSchema = z.object({
   operations: z.array(operationSchema).max(100),
 });
 export type AdminSnapshot = z.infer<typeof adminSnapshotSchema>;
+
+// A cached rejection still belongs on the account card. A scheduler wake
+// during backoff or suspension is not another failed provider request.
+export function failedInRun(
+  m: Pick<RegistrarMeta, 'enabled' | 'configured' | 'sync'>,
+  started: number,
+) {
+  return (
+    m.enabled &&
+    m.configured &&
+    !!m.sync.lastError &&
+    (!m.sync.authentication || (m.sync.lastErrorAt ?? 0) >= started)
+  );
+}
 
 // Persist classifications only. Provider messages can contain credentials,
 // domain names, request URLs and private account labels.
@@ -141,6 +156,9 @@ export function summarizeAdmin(
         registrar: m.name,
         accountId: m.accountId ?? m.name,
         enabled: m.enabled,
+        ...(m.sync.authentication?.state === 'paused'
+          ? { automaticSyncPaused: true }
+          : {}),
         domains: m.sync.domainCount,
         lastSyncedAt: m.sync.lastSyncedAt,
         ...(m.sync.recovery ? { recovery: m.sync.recovery } : {}),

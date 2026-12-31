@@ -26,7 +26,10 @@ function renewalRecord(row: RenewalNoticeRow, at: number): EmailRecord {
   const expiry = row.dateKind === 'expiry' ? row.date : row.expiryDate;
   const facts: EmailRecord['facts'] = [
     ['Registrar', review.registrar],
-    ['Expiry date', expiry ?? 'Not recorded'],
+    [
+      row.syncPaused ? 'Cached expiry date' : 'Expiry date',
+      expiry ?? 'Not recorded',
+    ],
   ];
   if (row.dateKind !== 'expiry')
     facts.push([
@@ -44,7 +47,13 @@ function renewalRecord(row: RenewalNoticeRow, at: number): EmailRecord {
       ...(row.account ? [`Account: ${row.account}`] : []),
       review.setup,
       ...(!review.recovery && row.price ? [review.estimate] : []),
-      ...(row.stale ? ['Date needs a fresh registrar check'] : []),
+      ...(row.syncPaused
+        ? [
+            'Automatic sync is paused. Confirm cached dates directly with the registrar.',
+          ]
+        : row.stale
+          ? ['Date needs a fresh registrar check']
+          : []),
       ...(row.imported ? ['User-supplied date (unverified)'] : []),
       ...(row.stale && row.observedAt
         ? [`Last checked: ${review.observed}`]

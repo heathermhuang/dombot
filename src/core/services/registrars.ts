@@ -1,3 +1,9 @@
+import {
+  afterInventoryFailure,
+  authenticationFailed,
+  automaticSyncHeld,
+  credentialRecovery,
+} from '../../shared/credential-recovery';
 import { cappedRenewalFetch } from './capped-renewal';
 import { withEvidence } from './renewal-evidence';
 import {
@@ -37,7 +43,6 @@ import {
   AbortError,
   NotImplementedError,
   OutcomeUnknownError,
-  AuthenticationError,
   RateLimitError,
   RegistrarError,
   RegistrarClient,
@@ -287,6 +292,7 @@ type CachedDomain = Omit<Domain, 'source'>;
  * set the error.
  */
 export interface RegistrarPortfolioEntry {
+  authentication?: RegistrarMeta['sync']['authentication'];
   domains: CachedDomain[];
   externalRegistrations?: string[];
   lastSyncedAt: number | null;
@@ -1543,19 +1549,24 @@ async function performInventorySync(
   }
   if (!publication.active()) return 'discarded';
   if (entry.lastError) {
+    entry.authentication = afterInventoryFailure(
+      credentialRecovery(prev),
+      authenticationFailed(syncError),
+      entry.lastErrorAt!,
+    );
     const failures = Math.min(8, (prev?.inventoryFailures ?? 0) + 1);
     const retryAfter =
       syncError instanceof RateLimitError ? syncError.retryAfter : undefined;
     entry.inventoryFailures = failures;
     entry.inventoryRetryAt =
-      Date.now() +
-      Math.max(
-        syncError instanceof AuthenticationError
-          ? 86400
-          : Math.min(6 * 3600, 300 * 2 ** (failures - 1)),
-        retryAfter != null && Number.isFinite(retryAfter) ? retryAfter : 0,
-      ) *
-        1000;
+      entry.authentication?.state === 'retry'
+        ? entry.authentication.retryAt
+        : Date.now() +
+          Math.max(
+            Math.min(6 * 3600, 300 * 2 ** (failures - 1)),
+            retryAfter != null && Number.isFinite(retryAfter) ? retryAfter : 0,
+          ) *
+            1000;
   }
   const queueCooldown =
     syncError instanceof Error &&
@@ -1739,6 +1750,7 @@ export async function syncDueAccounts(intervalMs: number): Promise<boolean> {
   const now = Date.now();
   const due = getActiveAccounts().filter((account) => {
     const entry = readRegistrarEntry(account.id);
+    if (automaticSyncHeld(credentialRecovery(entry), now)) return false;
     if (account.registrar === 'dynadot' && entry?.recovery) {
       if (dynadotInventorySyncHeld(entry.recovery, 'scheduled', now))
         return false;
@@ -2388,7 +2400,15 @@ export async function getPortfolio(
     await refreshParkioProjection(trigger === 'manual');
     // Only sync enabled registrars — a disabled one keeps its credentials but is
     // deliberately skipped.
-    await syncAccounts(getActiveAccounts(), trigger);
+    await syncAccounts(
+      getActiveAccounts().filter((account) => {
+        const auth = credentialRecovery(readRegistrarEntry(account.id));
+        return trigger === 'scheduled'
+          ? !automaticSyncHeld(auth, Date.now())
+          : auth?.state !== 'paused';
+      }),
+      trigger,
+    );
   }
   return withParkioProjection(assemblePortfolio());
 }
@@ -2904,6 +2924,9 @@ export function getRegistrarMetadata(): RegistrarMeta[] {
         domainCount: sync ? ownedRegistrarRows(sync, account).length : 0,
         trackedSince: account.trackedSince ?? null,
         ...(sync?.recovery ? { recovery: sync.recovery } : {}),
+        ...(credentialRecovery(sync)
+          ? { authentication: credentialRecovery(sync) }
+          : {}),
       },
     };
   });
@@ -3086,7 +3109,8 @@ export async function saveRegistrarCredentials(
     optional.some(
       (field) => (creds[field.name] ?? '') !== (stored[field.name] ?? ''),
     );
-  if (validating) {
+  const reconnecting = !!credentialRecovery(readRegistrarEntry(account.id));
+  if (validating || reconnecting) {
     const { proxy } = route;
     const secrets: Record<string, string | undefined> = { ...stored, ...creds };
     proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
@@ -3095,7 +3119,18 @@ export async function saveRegistrarCredentials(
     const failure = await readRegistrarCandidate(
       binding.scopedFetch,
       route,
-      (options) => checkOptionalSettings(name, provider, creds, options),
+      async (options) => {
+        if (reconnecting) {
+          const result = await new RegistrarClient(provider).testConnection(
+            options,
+          );
+          if (!result.success)
+            return 'Connection check failed. Check your credentials and access. Your saved connection has not changed.';
+        }
+        return validating
+          ? checkOptionalSettings(name, provider, creds, options)
+          : null;
+      },
     );
     if (failure) throw new Error(failure);
   }
@@ -3115,7 +3150,7 @@ export async function saveRegistrarCredentials(
         ['username', 'apiKey'].every(
           (field) => previous[field]?.trim() === clean[field],
         );
-      if (sameNamecheapAccount) return [];
+      if (sameNamecheapAccount && !reconnecting) return [];
       const changes = prepareRegistrarDataRemoval(account.id, 'durable');
       if (
         name === 'dynadot' &&
@@ -3126,7 +3161,7 @@ export async function saveRegistrarCredentials(
       }
       return changes;
     },
-    validating ? route : undefined,
+    validating || reconnecting ? route : undefined,
   );
 }
 

@@ -117,6 +117,7 @@ async function withFixture<T>(
   pauseMutation: (count: number) => Promise<void> = async () => {},
   beforeFollowup: (
     read:
+      | 'godaddy inventory'
       | 'inventory'
       | 'candidate batch'
       | 'registrar enablement'
@@ -249,6 +250,14 @@ async function withFixture<T>(
             return Response.json({ purchasePrice: 18, renewalPrice: 80 });
           }
           if (url.origin === 'https://api.godaddy.com') {
+            if (
+              url.pathname === '/v3/domains/domain-names' &&
+              (await beforeFollowup('godaddy inventory')) === false
+            )
+              return new Response(null, {
+                status: 401,
+                statusText: 'Unauthorized',
+              });
             if (url.pathname === '/v3/domains/domain-names')
               return Response.json({
                 items: [
@@ -4300,3 +4309,56 @@ it.each(['stable', 'credentials', 'route'] as const)(
   },
   30000,
 );
+
+it('keeps last-good GoDaddy data across repeated 401s and a rejected replacement, then recovers on the original connection', async () => {
+  let reject = false;
+  await withFixture(
+    async ({ api }) => {
+      const save = (apiToken: string) =>
+        api('one', 'saveRegistrarCredentials', [
+          'godaddy',
+          { apiToken },
+          'godaddy',
+        ]);
+      const sync = async () =>
+        (await api('one', 'syncRegistrar', ['godaddy', 'godaddy'])).json<{
+          result: { domains: { domainName: string }[]; errors: unknown[] };
+        }>();
+      const meta = async () =>
+        (
+          await (
+            await api('two', 'getRegistrarMetadata', [])
+          ).json<{ result: import('../shared/ipc').RegistrarMeta[] }>()
+        ).result.find((m) => m.name === 'godaddy')!.sync;
+      expect((await save('synthetic')).status).toBe(200);
+      expect((await sync()).result.domains[0].domainName).toBe('fixture.com');
+      const last = (await meta()).lastSyncedAt!;
+      reject = true;
+      for (const state of ['retry', 'paused']) {
+        expect((await sync()).result.domains[0].domainName).toBe('fixture.com');
+        expect(await meta()).toMatchObject({
+          authentication: { state },
+          lastSyncedAt: last,
+        });
+      }
+      expect((await save('invalid-replacement')).status).toBeGreaterThanOrEqual(
+        400,
+      );
+      expect(await meta()).toMatchObject({
+        authentication: { state: 'paused' },
+        lastSyncedAt: last,
+        domainCount: 1,
+      });
+      reject = false;
+      expect((await save('valid-replacement')).status).toBe(200);
+      expect((await sync()).result.errors).toEqual([]);
+      const fresh = await meta();
+      expect(fresh.lastSyncedAt).toBeGreaterThan(last);
+      expect(fresh.authentication).toBeUndefined();
+      expect(fresh.lastError).toBeFalsy();
+    },
+    undefined,
+    undefined,
+    async (read) => (read === 'godaddy inventory' ? !reject : undefined),
+  );
+}, 30000);

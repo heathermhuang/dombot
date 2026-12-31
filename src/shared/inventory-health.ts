@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 const count = z.number().int().nonnegative().safe();
 export const inventoryHealth = z.object({
+  paused: count.optional(),
+  // Random episode IDs only. No domains, labels or provider response text.
+  reconnect: z.array(z.string().uuid()).max(1000).optional(),
   enabled: count,
   overdue: count,
   warning: count,
