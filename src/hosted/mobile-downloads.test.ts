@@ -64,7 +64,7 @@ it.each([
     expect(lookup).toHaveBeenCalledOnce();
     expect(lookup).toHaveBeenCalledWith(
       'https://itunes.apple.com/lookup?id=6852303903&country=sg',
-      expect.objectContaining({ redirect: 'error' }),
+      expect.objectContaining({ redirect: 'manual' }),
     );
   },
 );
