@@ -1,5 +1,10 @@
+import { mobileArtwork } from './mobile-artwork';
+
 const appleId = 6852303903;
 const bundle = 'domains.domains.mobile';
+export const playUrl =
+  'https://play.google.com/store/apps/details?id=' + bundle;
+export const appleUrl = 'https://apps.apple.com/app/id' + appleId;
 const key = 'https://domains.domains/.store-cache/ios-' + appleId;
 
 // The existing Android release is public. Never advertise a TestFlight build.
@@ -51,9 +56,31 @@ export async function appleAvailable(
 }
 
 export function mobileDownloads(apple: boolean): string {
-  return `<nav class="mobile-downloads" aria-label="Download the Domains app">
-    <span>Get the app</span>
-    <a href="https://play.google.com/store/apps/details?id=${bundle}" rel="noreferrer">Google Play <span aria-hidden="true">↗</span></a>
-    ${apple ? `<a href="https://apps.apple.com/app/id${appleId}" rel="noreferrer">App Store <span aria-hidden="true">↗</span></a>` : ''}
+  return `<nav class="mobile-downloads" aria-label="Download Domains – Portfolio Manager">
+    ${apple ? `<a href="${appleUrl}" rel="noreferrer"><img width="132" height="44" alt="Download on the App Store" src="${mobileArtwork.apple.path}"></a>` : ''}
+    <a href="${playUrl}" rel="noreferrer"><img width="170" height="66" alt="Get it on Google Play" src="${mobileArtwork.play.path}"></a>
   </nav>`;
+}
+
+export function mobileSection(apple: boolean): string {
+  return `<section class="container mobile-section" id="mobile" aria-labelledby="mobile-title">
+    <div class="mobile-copy">
+      <h2 id="mobile-title">Your portfolio <em>on your phone.</em></h2>
+      <p>Use your domains.domains account in <strong>Domains – Portfolio Manager</strong>. Try the sample portfolio before signing in.</p>
+      <ul>
+        <li>Check renewal estimates and set reminders.</li>
+        <li>Get alerts and reply to verified buyer inquiries.</li>
+        <li>Ask which domains expire next with read-only MCP access.</li>
+      </ul>
+      ${mobileDownloads(apple)}
+      <a class="mobile-help" href="/support#connect-phone">How to connect your phone →</a>
+    </div>
+    <figure>
+      <div class="mobile-screens">
+        <a href="${mobileArtwork.renewals.path}"><img src="${mobileArtwork.renewals.path}" width="540" height="960" loading="lazy" alt="Enlarge the Renewals screen showing a 30-day cost estimate and upcoming dates"></a>
+        <a href="${mobileArtwork.ask.path}"><img src="${mobileArtwork.ask.path}" width="540" height="960" loading="lazy" alt="Enlarge the Ask screen showing which domains expire in the next 30 days"></a>
+      </div>
+      <figcaption>Android screenshots · Sample portfolio and estimates</figcaption>
+    </figure>
+  </section>`;
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "domains-agent-readiness",
-  "main": "../src/agent-readiness/worker.ts",
+  "main": "../src/hosted/scanner-worker.ts",
   "compatibility_date": "2026-10-30",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "upload_source_maps": true,

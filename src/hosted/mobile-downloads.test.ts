@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { mobileArtwork } from './mobile-artwork';
 import { afterEach, expect, it, vi } from 'vitest';
 import gateway from './gateway';
 
@@ -59,6 +61,8 @@ it.each([
       const html = await page(path);
       expect(html).toContain(android);
       expect(html.includes(ios)).toBe(visible);
+      expect(html.includes(mobileArtwork.apple.path)).toBe(visible);
+      expect(html).toContain(mobileArtwork.play.path);
       expect(html).not.toContain('itunes.apple.com');
     }
     expect(lookup).toHaveBeenCalledOnce();
@@ -68,3 +72,46 @@ it.each([
     );
   },
 );
+
+it('uses sample screenshots, verified store branding and accurate connection help', async () => {
+  const home = await page('/');
+  expect(home).toContain('id="mobile"');
+  expect(home).toContain('Domains – Portfolio Manager');
+  expect(home).toContain('Sample portfolio and estimates');
+  expect(home).toContain('href="/support#connect-phone"');
+  const help = await page('/support');
+  expect(help).toContain('return to the app automatically');
+  expect(help).not.toContain('choose <strong>Return to Domains');
+  expect(help).toContain('/privacy#mobile-alerts');
+  const privacy = await gateway.fetch(new Request(origin + '/privacy'), {
+    LEGAL_OPERATOR_NAME: 'Operator',
+    LEGAL_JURISDICTION: 'Hong Kong',
+  } as HostedEnv);
+  const policy = await privacy.text();
+  for (const text of [
+    'id="mobile-alerts"',
+    'device push token',
+    'Apple Push Notification service',
+    'Firebase Cloud Messaging',
+    'Expo',
+    'quiet hours',
+  ])
+    expect(policy).toContain(text);
+});
+
+it('serves all four immutable local assets with the expected content and cache key', async () => {
+  const home = await page('/');
+  for (const [name, asset] of Object.entries(mobileArtwork)) {
+    const response = await gateway.fetch(new Request(origin + asset.path), {
+      PUBLIC_SITE_ADDRESSES_ENABLED: 'true',
+    } as HostedEnv);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain(asset.type);
+    expect(response.headers.get('Cache-Control')).toContain('immutable');
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(asset.path).toContain(
+      createHash('sha256').update(bytes).digest('hex').slice(0, 12),
+    );
+    expect(home.includes(asset.path)).toBe(name !== 'apple');
+  }
+});
