@@ -188,6 +188,9 @@ agentRoutes.get(agentOpenApiPath, (c) =>
   c.json(agentOpenApi(c.env.CANONICAL_ORIGIN!), 200, readHeaders),
 );
 
+agentRoutes.get(browserCatalogPath + '/', (c) =>
+  c.redirect(browserCatalogPath + new URL(c.req.url).search, 308),
+);
 agentRoutes.get(browserCatalogPath, async (c) => {
   const { q, currency, minPrice, maxPrice, cursor } = c.req.query();
   const parsed = agentSearchSchema.safeParse({

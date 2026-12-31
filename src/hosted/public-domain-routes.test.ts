@@ -903,6 +903,7 @@ describe('public agent catalog', () => {
   };
 
   it('lets browser buyers search current terms and open the approved listing', async () => {
+    env.PUBLIC_SITE_ADDRESSES_ENABLED = 'true';
     expect((await fetchGateway('/catalog')).status).toBe(404);
     env.AGENT_CATALOG_ENABLED = 'true';
     env.PUBLIC_LISTING_NOINDEX_DOMAINS = ' Working.IO ';
@@ -914,6 +915,9 @@ describe('public agent catalog', () => {
     });
     await refreshAgentCatalog(env);
 
+    const slash = await fetchGateway('/catalog/?currency=USD');
+    expect(slash.status).toBe(308);
+    expect(slash.headers.get('Location')).toBe('/catalog?currency=USD');
     const browse = await fetchGateway('/catalog');
     const html = await browse.text();
     expect(browse.status).toBe(200);
