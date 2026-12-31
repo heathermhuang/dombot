@@ -16,6 +16,7 @@ import {
 } from './readiness-store';
 import { portfolioReadinessRoutes } from './readiness-routes';
 import { parseAgentReadySetup } from '../agent-readiness/setup-link';
+import { appleAvailable } from './mobile-downloads';
 import { mobileNext, mobileRoutes } from './mobile';
 import { drainMobilePush, wakeMobileBuyers } from './mobile-push';
 import {
@@ -681,7 +682,8 @@ app.get('/', async (c) => {
     );
   }
 
-  let html = home(hasPortfolio, registrationOpen, catalog, managed);
+  const apple = await appleAvailable((work) => retainWork(c, work));
+  let html = home(hasPortfolio, registrationOpen, catalog, managed, apple);
   if (catalog)
     html = html.replace(
       '</head>',
@@ -807,7 +809,9 @@ app.get('/terms', (c) =>
   c.html(legalPage('terms', c.env), legalReady(c.env) ? 200 : 503),
 );
 app.get('/security', (c) => c.html(hostedSecurity()));
-app.get('/support', (c) => c.html(supportPage()));
+app.get('/support', async (c) =>
+  c.html(supportPage(await appleAvailable((work) => retainWork(c, work)))),
+);
 app.get('/support/', (c) => c.redirect('/support', 308));
 app.get('/privacy', (c) =>
   c.html(legalPage('privacy', c.env), legalReady(c.env) ? 200 : 503),

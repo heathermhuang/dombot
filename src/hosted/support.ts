@@ -1,12 +1,14 @@
+import { mobileDownloads } from './mobile-downloads';
 import { page } from './views';
 
-export function supportPage(): string {
+export function supportPage(apple = false): string {
   return page(
     'Domains support',
     `<article class="legal support">
       <h1>Domains support</h1>
       <p class="lead">Need help with the app or your portfolio? Email <a href="mailto:domains@domains.domains">domains@domains.domains</a>.</p>
       <p>Tell us what you tried, what happened and which device or browser you used. For the app, include the build number if you know it. Hide personal details in screenshots. Never send passwords, sign-in codes or registrar API keys.</p>
+      ${mobileDownloads(apple)}
       <h2>Common questions</h2>
       <details>
         <summary>How do I connect my phone?</summary>
