@@ -153,7 +153,7 @@ describe('migrateLegacyCredentials', () => {
     expect(await store.list('registrar-credentials')).toEqual({});
   });
 
-  it('imports a plaintext legacy blob and renames it', async () => {
+  it('removes the legacy blob only after a verified import', async () => {
     const legacy = path.join(dir, 'credentials.dat');
     fs.writeFileSync(
       legacy,
@@ -165,7 +165,7 @@ describe('migrateLegacyCredentials', () => {
       dynadot: { apiKey: 'k' },
     });
     expect(fs.existsSync(legacy)).toBe(false);
-    expect(fs.existsSync(`${legacy}.pre-v1.bak`)).toBe(true);
+    expect(fs.existsSync(`${legacy}.pre-v1.bak`)).toBe(false);
   });
 
   it('decrypts an encrypted legacy blob through the reader', async () => {
@@ -192,7 +192,7 @@ describe('migrateLegacyCredentials', () => {
   });
 });
 
-it('migrates a legacy pairing to its existing durable key once', async () => {
+it('retires a legacy bearer file without importing any authority', async () => {
   const file = path.join(dir, 'mcp-tokens.json');
   const token = 'synthetic-legacy-pairing';
   fs.writeFileSync(
@@ -208,17 +208,141 @@ it('migrates a legacy pairing to its existing durable key once', async () => {
     ]),
   );
   const store = new FsDocStore(dir);
-  expect(await migrateLegacyMcpTokens(dir, store)).toBe(1);
-  expect(await store.list('mcp')).toEqual({
-    ['token:' + createHash('sha256').update(token).digest('hex')]: {
-      clientId: 'fixture-client',
-      clientName: 'Fixture Client',
-      expiresAt: 4_000_000_000,
-      scopes: ['portfolio'],
-      pairedAt: 45,
-    },
-  });
-  expect(fs.existsSync(file)).toBe(false);
-  expect(fs.existsSync(file + '.pre-v1.bak')).toBe(true);
   expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
+  expect(await store.list('mcp')).toEqual({});
+  expect(fs.existsSync(file)).toBe(false);
+  expect(fs.existsSync(file + '.pre-v1.bak')).toBe(false);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
+});
+
+it('keeps a recovery source when readback fails and never restores stale backups', async () => {
+  const legacy = path.join(dir, 'credentials.dat');
+  const value = { apiKey: crypto.randomUUID() };
+  fs.writeFileSync(legacy, JSON.stringify({ fixture: value }));
+  const broken = new MemoryDocStore();
+  broken.put = async () => {};
+  expect(
+    await migrateLegacyCredentials(dir, broken, { decrypt: () => null }),
+  ).toBe(false);
+  expect(fs.existsSync(legacy)).toBe(true);
+  const backup = legacy + '.pre-v1.bak';
+  fs.renameSync(legacy, backup);
+  const store = new MemoryDocStore();
+  const check = () =>
+    migrateLegacyCredentials(dir, store, { decrypt: () => null });
+  await check();
+  expect(fs.existsSync(backup)).toBe(true);
+  expect(await store.get('registrar-credentials', 'fixture')).toBeNull();
+  await store.put('registrar-credentials', 'fixture', value);
+  await check();
+  expect(fs.existsSync(backup)).toBe(false);
+});
+
+it('seals unmatched old backup bytes without restoring a revoked pairing', async () => {
+  const file = path.join(dir, 'mcp-tokens.json.pre-v1.bak');
+  const raw = Buffer.from(
+    JSON.stringify([{ token: crypto.randomUUID(), clientId: 'fixture' }]),
+  );
+  fs.writeFileSync(file, raw);
+  const store = new MemoryDocStore();
+  const vault = new Map<string, string>();
+  const cipher = {
+    alg: 'fixture',
+    async seal(value: string) {
+      const id = crypto.randomUUID();
+      vault.set(id, value);
+      return id;
+    },
+    async open(id: string) {
+      return vault.get(id)!;
+    },
+  };
+  await migrateLegacyMcpTokens(dir, store, cipher);
+  expect(fs.existsSync(file)).toBe(false);
+  expect(await store.list('mcp')).toEqual({});
+  const envelope = JSON.parse(fs.readFileSync(file + '.sealed', 'utf8'));
+  expect(
+    Buffer.from(await cipher.open(envelope.ct), 'base64').equals(raw),
+  ).toBe(true);
+});
+
+it('revokes partially imported legacy pairings and never activates later rows', async () => {
+  const file = path.join(dir, 'mcp-tokens.json');
+  const list = ['first', 'second'].map((clientId) => ({
+    clientId,
+    token: crypto.randomUUID(),
+    scopes: ['portfolio:read'],
+  }));
+  fs.writeFileSync(file, JSON.stringify(list));
+  const store = new FsDocStore(dir);
+  const firstKey =
+    'token:' + createHash('sha256').update(list[0].token).digest('hex');
+  const expiry = Math.floor(Date.now() / 1000) + 90;
+  await store.put('mcp', firstKey, {
+    clientId: 'first',
+    clientName: 'first',
+    pairedAt: 0,
+    scopes: ['portfolio:read'],
+    expiresAt: expiry,
+  });
+  await store.put('mcp', 'other', { untouched: true });
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(1);
+  expect(await store.get('mcp', firstKey)).toBeNull();
+  expect(await store.list('mcp')).toEqual({ other: { untouched: true } });
+  expect(fs.existsSync(file)).toBe(false);
+  await store.delete('mcp', firstKey);
+  await migrateLegacyMcpTokens(dir, store);
+  expect(await store.get('mcp', firstKey)).toBeNull();
+});
+
+it('does not revive a revoked pairing after interruption between commit and retirement', async () => {
+  const file = path.join(dir, 'mcp-tokens.json');
+  const token = crypto.randomUUID();
+  fs.writeFileSync(file, JSON.stringify([{ token, clientId: 'fixture' }]));
+  const store = new FsDocStore(dir);
+  const key = 'token:' + createHash('sha256').update(token).digest('hex');
+  await store.put('mcp', key, { clientId: 'fixture' });
+  const remove = store.delete.bind(store);
+  store.delete = async (ns, k) => {
+    await remove(ns, k);
+    throw Error('simulated interruption');
+  };
+  await expect(migrateLegacyMcpTokens(dir, store)).rejects.toThrow(
+    'simulated interruption',
+  );
+  store.delete = remove;
+  expect(fs.existsSync(file)).toBe(true);
+  expect(await migrateLegacyMcpTokens(dir, store)).toBe(0);
+  expect(await store.get('mcp', key)).toBeNull();
+});
+
+it('expires sealed legacy recovery after seven days only when readable', async () => {
+  const { expireLegacyRecovery } = await import('./migrate');
+  const blob = path.join(dir, 'credentials.dat.sealed');
+  fs.writeFileSync(blob, JSON.stringify({ alg: 'test', ct: 'fixture' }));
+  const cipher = {
+    alg: 'test',
+    async seal() {
+      return '';
+    },
+    async open() {
+      return 'fixture';
+    },
+  };
+  const now = Date.now();
+  await expireLegacyRecovery(dir, cipher, now);
+  expect(fs.existsSync(blob)).toBe(true);
+  await expireLegacyRecovery(
+    dir,
+    {
+      ...cipher,
+      async open() {
+        throw Error('locked');
+      },
+    },
+    now + 8 * 86400000,
+  );
+  expect(fs.existsSync(blob)).toBe(true);
+  await expireLegacyRecovery(dir, cipher, now + 8 * 86400000);
+  expect(fs.existsSync(blob)).toBe(false);
 });

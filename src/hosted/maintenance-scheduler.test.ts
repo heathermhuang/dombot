@@ -175,6 +175,17 @@ it('does not activate on portfolio reads, discovery or assets; unknown writes re
   ).toBe(true);
 });
 
+it('skips reconciliation for the inquiry due read and retains it for delivery writes', async () => {
+  const internal = (action: string, method: string) =>
+    mayChangeMaintenance(
+      new Request('https://test/sales-internal/' + action, { method }),
+    );
+  expect(await internal('due', 'GET')).toBe(false);
+  expect(await internal('due', 'POST')).toBe(true);
+  for (const action of ['lease', 'claim', 'ack'])
+    expect(await internal(action, 'POST')).toBe(true);
+});
+
 it('keeps recovery armed while an independent connector write is in flight', async () => {
   const marker = await scheduler.beginConcurrent();
   expect((await scheduler.reconcile()).state).toBe('unknown');

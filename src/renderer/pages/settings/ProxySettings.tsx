@@ -66,6 +66,8 @@ export default function ProxySettings() {
   // Same validation the server runs, so a typo is caught before any request.
   const validate = (): { url: string; egressIp: string } | null => {
     try {
+      if (url === '••••' && saved?.url === url && isPublicIpv4(egressIp.trim()))
+        return { url, egressIp: egressIp.trim() };
       const route = parseProxy({ url, egressIp });
       if (!route) throw new Error('Enter both the proxy URL and its address.');
       return { url: url.trim(), egressIp: egressIp.trim() };

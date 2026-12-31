@@ -32,7 +32,7 @@ describe('responsive landing product previews', () => {
       expect(image.mobile.path).toContain('-mobile-');
       expect(image.path).toMatch(/^\/product\//);
     }
-    expect(html).toContain('Sample data · No registrar calls');
+    expect(html).toContain('Send the Afternic listing');
     expect(html).toContain('https://domains.domains/mcp');
     expect(html).toContain('Get in touch');
     expect(html).not.toContain('<form');
@@ -63,4 +63,32 @@ describe('responsive landing product previews', () => {
       expect([...request.headers]).toEqual([]);
     }
   });
+});
+
+it('restores legacy PNG bookmarks and mobile icons without reflecting queries', async () => {
+  for (const path of [
+    '/favicon.ico',
+    '/apple-touch-icon.png',
+    '/content/images/WjoTPb_domains_domains_white.png',
+    '/product/domains-650a06636f75.png',
+  ]) {
+    const env = {
+      LANDING_ASSETS: {
+        fetch: async (r: Request) => {
+          expect(new URL(r.url).pathname).toBe(productImages.domains.file);
+          expect(new URL(r.url).search).toBe('');
+          return new Response(new Uint8Array([137, 80, 78, 71]));
+        },
+      },
+    } as unknown as HostedEnv;
+    const res = await gateway.fetch(
+      new Request('https://domains.domains' + path + '?private=x'),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect([...new Uint8Array(await res.arrayBuffer()).slice(0, 4)]).toEqual([
+      137, 80, 78, 71,
+    ]);
+  }
 });

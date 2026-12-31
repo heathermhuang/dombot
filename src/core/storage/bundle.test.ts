@@ -24,6 +24,10 @@ import {
   getRegistrarClient,
   getRegistrarMetadata,
 } from '../services/registrars';
+import {
+  getDomainSpellings,
+  setDomainSpellings,
+} from '../services/domain-spellings';
 import { listAccounts } from '../services/accounts';
 import { EncryptedDocStore, aesGcmCipher } from './encrypted';
 import { sealBundle } from '../../shared/bundle-seal.mjs';
@@ -58,7 +62,7 @@ describe('buildBundle', () => {
     );
     expect(b.namespaces.meta).toBeUndefined();
     expect(b.namespaces.auth).toBeUndefined();
-    expect(b.version).toBe(19);
+    expect(b.version).toBe(22);
     expect(b.namespaces['registrar-credentials'].godaddy).toEqual({
       apiToken: 'k',
     });
@@ -66,6 +70,23 @@ describe('buildBundle', () => {
 });
 
 describe('export → import', () => {
+  it('retains spelling from upstream v10 and hosted v20, and still imports v19', async () => {
+    await seed();
+    const prior = { ...buildBundle(APP), version: 19 };
+    setDomainSpellings([
+      { domainName: 'example.com', spelling: 'Example.COM' },
+    ]);
+    await flushWrites();
+    const current = buildBundle(APP);
+    for (const version of [10, 20]) {
+      await importBundle(JSON.stringify(prior));
+      expect(getDomainSpellings()).toEqual({});
+      await importBundle(JSON.stringify({ ...current, version }));
+      expect(getDomainSpellings()).toEqual({ 'example.com': 'Example.COM' });
+      expect(getFolders().folders[0].name).toBe('Keepers');
+    }
+  });
+
   it('imports a desktop Name.com account into encrypted web storage without losing its identity or credentials', async () => {
     const accountId = '11111111-2222-4333-8444-555555555555';
     const account = { id: accountId, registrar: 'namecom', label: 'Personal' };
@@ -269,7 +290,7 @@ describe('export → import', () => {
     const v4 = { ...buildBundle(APP), version: 4 };
     await importBundle(JSON.stringify(v4));
     expect(getFolders().folders.map((f) => f.name)).toEqual(['Keepers']);
-    expect(buildBundle(APP).version).toBe(19);
+    expect(buildBundle(APP).version).toBe(22);
     expect(() =>
       parseBundle(JSON.stringify({ ...v4, version: BUNDLE_VERSION + 1 })),
     ).toThrow(/newer Domains\.Domains/);
@@ -310,7 +331,7 @@ describe('export → import', () => {
     };
     await importBundle(JSON.stringify(bundle));
     const restored = buildBundle(APP);
-    expect(restored.version).toBe(19);
+    expect(restored.version).toBe(22);
     expect(restored.namespaces['market-accounts']).toEqual(
       bundle.namespaces['market-accounts'],
     );
@@ -402,4 +423,34 @@ describe('export → import', () => {
     expect(await store.list('imported-domains')).toEqual({ 'a.com': entry });
     expect(await store.list('manual-domains')).toEqual({});
   });
+});
+
+it('upgrades version 21 confidential registrations and exports only to verifier-aware readers', async () => {
+  const { registerClient, authenticateClient } = await import('../mcp/oauth');
+  await hydrateStores();
+  const issued = await registerClient({
+    redirect_uris: ['http://localhost/callback'],
+  });
+  const id = issued.client_id;
+  const data = buildBundle(APP);
+  expect(data.version).toBe(22);
+  const legacy = {
+    ...data,
+    version: 21,
+    namespaces: {
+      ...data.namespaces,
+      mcp: { ['client:' + id]: { ...issued, registeredAt: Date.now() } },
+    },
+  };
+  await importBundle(JSON.stringify(legacy));
+  await flushWrites();
+  const exported = exportBundle(APP);
+  expect(exported.includes(issued.client_secret!)).toBe(false);
+  expect(JSON.parse(exported).version).toBe(22);
+  await importBundle(exported);
+  await flushWrites();
+  expect(Boolean(await authenticateClient(id, undefined))).toBe(false);
+  expect(Boolean(await authenticateClient(id, issued.client_secret))).toBe(
+    true,
+  );
 });

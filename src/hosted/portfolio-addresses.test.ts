@@ -209,6 +209,20 @@ describe('public portfolio addresses', () => {
   ])('rejects a reserved or invalid address %s', (handle) => {
     expect(publicHandleSchema.safeParse(handle).success).toBe(false);
   });
+  it('shows public exits for missing handles with an empty HEAD response', async () => {
+    const path = '/unclaimed-test-name';
+    const response = await publicAddressRequest(request(path), env);
+    expect(response?.status).toBe(404);
+    expect(await response?.text()).toContain(
+      'href="https://domains.domains/help"',
+    );
+    const head = await publicAddressRequest(
+      request(path, { method: 'HEAD' }),
+      env,
+    );
+    expect(head?.status).toBe(404);
+    expect(head?.body).toBeNull();
+  });
   it('serves only the published row using the short canonical URL, without owner credentials', async () => {
     await claimAddress(env, ids[0], { handle: 'alice' });
     await publish();

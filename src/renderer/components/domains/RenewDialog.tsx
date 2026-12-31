@@ -1,3 +1,4 @@
+import { webAuthMode } from '../../lib/platform';
 import { useState } from 'react';
 import type { Domain, RenewalPricing } from '../../../shared/ipc';
 import { useAppStore } from '../../store/app';
@@ -17,6 +18,7 @@ import {
   DEFAULT_NUMBER_FORMAT,
   formatMoneyNumber,
 } from '../../../shared/money';
+import { DomainName } from './DomainName';
 
 const MAX_YEARS = 10;
 /** What the user types to confirm — renewals charge the registrar account. */
@@ -69,17 +71,39 @@ export function RenewDialog({
       settings?.numberFormat ?? DEFAULT_NUMBER_FORMAT,
     );
   const [years, setYears] = useState(1);
+  // Repeated submissions in this confirmation share a single intent.
+  const [operationId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
 
   const fixedTerm = FIXED_TERM[domain.registrar];
   const perYear = pricing?.renewal ?? null;
   const estimate = perYear === null ? null : perYear * years;
   const newExpiry = plusYears(domain.expirationDate, years);
+  const managed = webAuthMode() === 'gateway';
+  const supported =
+    domain.registrar === 'porkbun' &&
+    domain.domainName.endsWith('.com') &&
+    years === 1;
+  const [maximum, setMaximum] = useState(() =>
+    pricing?.currency === 'USD' && pricing.renewal != null
+      ? pricing.renewal.toFixed(2)
+      : '',
+  );
+  const maxPriceMinor = Math.round(Number(maximum) * 100);
+  const validMaximum =
+    /^\d{1,7}(?:\.\d{1,2})?$/.test(maximum) &&
+    maxPriceMinor > 0 &&
+    maxPriceMinor <= 100_000_000;
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || (managed && (!supported || !validMaximum))) return;
     setBusy(true);
-    const op = { kind: 'renew' as const, years };
+    const op = {
+      kind: 'renew' as const,
+      years,
+      operationId,
+      ...(managed ? { currency: 'USD' as const, maxPriceMinor } : {}),
+    };
     try {
       const result = await applyDomainOp(targetOf(domain), op);
       if (reportOpResult(op, result)) onClose();
@@ -94,14 +118,17 @@ export function RenewDialog({
       description={
         <>
           Renew{' '}
-          <span className="font-mono text-foreground">{domain.domainName}</span>{' '}
+          <span className="font-mono text-foreground">
+            <DomainName name={domain.domainName} />
+          </span>{' '}
           at its registrar. This charges your registrar account.
         </>
       }
       actionLabel={`Renew for ${years} year${years === 1 ? '' : 's'}`}
       busyLabel="Renewing…"
       busy={busy}
-      typeToConfirm={CONFIRM_WORD}
+      disabled={managed && (!supported || !validMaximum)}
+      typeToConfirm={managed && !supported ? undefined : CONFIRM_WORD}
       onConfirm={() => void submit()}
       onClose={onClose}
     >
@@ -149,10 +176,40 @@ export function RenewDialog({
           )}
         </dd>
       </dl>
-      <InlineWarning>
-        The cost is Domains.Domains’s estimate. Your registrar charges its own
-        price, which can differ for premium names.
-      </InlineWarning>
+      {managed ? (
+        supported ? (
+          <Field>
+            <FieldLabel htmlFor="renew-limit">Maximum charge in USD</FieldLabel>
+            <input
+              className="rounded-md border px-3 py-2"
+              id="renew-limit"
+              inputMode="decimal"
+              value={maximum}
+              onChange={(e) => setMaximum(e.target.value)}
+              disabled={busy}
+            />
+            {!validMaximum && (
+              <p role="alert">
+                Enter a positive dollar amount with up to two decimal places.
+              </p>
+            )}
+            <p>
+              The registrar must accept this limit. You’ll approve the exact
+              domain and limit separately.
+            </p>
+          </Field>
+        ) : (
+          <InlineWarning>
+            Only one-year Porkbun .com renewals support a binding charge limit.
+            Renew this name at your registrar.
+          </InlineWarning>
+        )
+      ) : (
+        <InlineWarning>
+          The cost is Domains.Domains’s estimate. Your registrar charges its own
+          price, which can differ for premium names.
+        </InlineWarning>
+      )}
     </ConfirmDialog>
   );
 }

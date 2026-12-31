@@ -77,6 +77,8 @@ async function call(
     headers: { 'Content-Type': 'application/json', Origin: 'http://localhost' },
     body,
   });
+  if (path === '/api/owner-transaction')
+    request.headers.set('x-dombot-owner-transaction', '1');
   request.headers.set(
     PROOF_HEADER,
     await signGatewayRequest(key, workspace, owner, request),
@@ -168,8 +170,8 @@ describe('new tenant schema bootstrap', () => {
       .bind('bulk-jobs', 'job', stored, 1000)
       .run();
     const response = await call(
-      '/api/getBulkJob',
-      JSON.stringify({ args: [] }),
+      '/api/owner-transaction',
+      JSON.stringify({ method: 'getBulkJob', args: [] }),
       'qualification',
     );
     expect(response.status, await response.clone().text()).toBe(200);
@@ -296,4 +298,58 @@ describe('new tenant schema bootstrap', () => {
       await db.prepare('SELECT count(*) n FROM d1_migrations').first('n'),
     ).toBe(0);
   });
+});
+
+it('prevents legacy tenant readers from recovering grants, codes or pending approvals across rollback', async () => {
+  const db = await create();
+  await db.exec(
+    readFileSync('migrations/0001_docs.sql', 'utf8')
+      .replace(/^--.*$/gm, '')
+      .replace(/\n/g, ' '),
+  );
+  const retained = [
+    'client:fixture',
+    'g1:token:current',
+    'g2:code:approved',
+    'g2:pending:now',
+  ];
+  for (const key of [
+    ...retained,
+    'token:legacy',
+    'code:legacy',
+    'pending:legacy',
+  ]) {
+    await db
+      .prepare(
+        "INSERT INTO docs(ns,key,value,updated_at) VALUES('mcp',?,'{}',1)",
+      )
+      .bind(key)
+      .run();
+  }
+  await db
+    .prepare(
+      "INSERT INTO docs(ns,key,value,updated_at) VALUES('other','token:unrelated','{}',1)",
+    )
+    .run();
+  for (const file of readdirSync('migrations').filter((x) =>
+    x.startsWith('0020_'),
+  )) {
+    const migration = readFileSync('migrations/' + file, 'utf8')
+      .replace(/^--.*$/gm, '')
+      .replace(/\n/g, ' ');
+    await db.exec(migration);
+    await db.exec(migration);
+  }
+  expect(
+    (
+      await db
+        .prepare("SELECT key FROM docs WHERE ns='mcp'")
+        .all<{ key: string }>()
+    ).results
+      .map((x) => x.key)
+      .sort(),
+  ).toEqual(retained.sort());
+  expect(
+    await db.prepare("SELECT count(*) n FROM docs WHERE ns='other'").first('n'),
+  ).toBe(1);
 });

@@ -1,3 +1,17 @@
+import { transactionPolicy } from '../shared/transaction-policy';
+import {
+  startBulk,
+  startMarketBulk,
+  approvedBulkContinuation,
+  retireUnapprovedMarketJob,
+  isBulkRunning,
+  resetBulkMemory,
+} from '../core/services/bulk-jobs';
+import { tianhuLookup } from './tianhu';
+import {
+  configureTianhu,
+  refreshComparisons,
+} from '../core/services/renewal-evidence';
 import { publishSelfHostedRegistrar } from './registrar-publication';
 import { acquireRenewalPricingLease } from './renewal-pricing-lease';
 import { configureNamecomTransferEvidence } from '../core/services/namecom-transfer-evidence';
@@ -18,7 +32,16 @@ import {
   reserveLoginAttempt,
 } from './login-rate-limit';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
-import { delegatedMcpAuth } from '../shared/gateway-proof';
+import {
+  managesMcpAuthority,
+  replacesMcpAuthority,
+  MCP_GENERATION_RECEIPT,
+} from '../shared/mcp-lifecycle';
+import { configureMcpGeneration } from '../core/mcp/oauth';
+import {
+  delegatedMcpAuth,
+  verifyGatewayRequest,
+} from '../shared/gateway-proof';
 import {
   ApiValidationError,
   deleteDomainsMethod,
@@ -37,19 +60,26 @@ import { enableRateFetch } from '../core/services/exchange-rates';
 import { configureSyncDiagnostics } from '../core/services/sync-diagnostics';
 import {
   configureIncrementalRenewalPricing,
+  enrolledDynadotPricing,
   connectRegistrarAccount,
+  getPortfolioPricing,
   getRenewalPricingStatus,
   getCachedPortfolio,
   getRegistrarMetadata,
 } from '../core/services/registrars';
-import { resetBulkMemory } from '../core/services/bulk-jobs';
 import { getSettings } from '../core/services/settings';
 import { BundleError } from '../core/storage/bundle';
 import {
+  Namespace,
   configureStore,
   flushWrites,
   hydrateStores,
 } from '../core/storage/namespace';
+import {
+  registrarCredentialsMethod,
+  marketCredentialsMethod,
+} from '../core/api';
+import { sealForExport, validExportKey } from '../shared/bundle-seal.mjs';
 import { APP_VERSION, webApi } from './api';
 import {
   buildAuthConfig,
@@ -94,10 +124,21 @@ import {
   createVerifiedSaleObserver,
   salesControlState,
   changedSalesDomains,
+  reconcileScheduledSales,
 } from './sales-observation';
 import { SalesInquiryStore } from './sales-inquiry-store';
 import { reconcileSalesOutcomes } from './sales-reconciliation';
 import { retireRootRequest, withRootLease } from './root-retirement';
+import {
+  marketListings,
+  configureExplicitPublication,
+} from '../core/services/markets/sync';
+import { toAscii } from '../shared/domain-name';
+import type { ListingTrafficHistory } from '../shared/markets';
+import {
+  dynadotLanderTrafficConfig,
+  readDynadotLanderTraffic,
+} from './dynadot-lander-traffic';
 
 // The Cloudflare Worker host: the same core (services, API table, storage
 // façade) as the desktop app behind an HTTP transport. See
@@ -110,6 +151,32 @@ import { retireRootRequest, withRootLease } from './root-retirement';
 // response goes out. Requests that touch state run one at a time within the
 // isolate (src/worker/lock.ts), so that cycle can't interleave with another
 // request's.
+
+// A small set of known conflicts has actionable UI guidance. Never
+// interpolate a thrown message, provider value or account label.
+function publicApiFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('These credentials are already connected as '))
+    return 'These credentials are already connected. Edit the existing account instead.';
+  if (message.startsWith('Another account is already named '))
+    return 'Another account is already named that. Choose a different name.';
+  if (message.startsWith('Unknown account "'))
+    return 'Unknown account. Choose an account in Settings.';
+  if (message.endsWith(' market account already uses that registrar account.'))
+    return 'A market account already uses that registrar account.';
+  switch (message) {
+    case 'The registrar connection changed while reading. Refresh the portfolio.':
+    case 'The registrar account is disabled or its status could not be verified. No operation was sent.':
+    case 'The market account or registrar connection changed during validation. Try again.':
+    case 'The connection route changed during validation. Try again.':
+    case 'This account uses the fixed IP proxy, but no proxy is configured. Add one in Settings → Proxy.':
+    case 'Account changed while loading detail; refresh the portfolio.':
+    case 'The registrar connection changed. No operation was sent. Refresh the portfolio.':
+      return message;
+    default:
+      return 'The request could not be completed.';
+  }
+}
 
 interface Boot {
   auth: AuthConfig;
@@ -201,8 +268,10 @@ async function bootOnce(env: Env): Promise<Boot> {
       env.DOMBOT_AUTH === 'gateway' ? env.DOMBOT_WORKSPACE_ID : undefined,
       Reflect.get(env, 'DOMBOT_NAMECOM_TRANSFER_EVIDENCE'),
     );
+    configureTianhu(tianhuLookup(env));
     configureIncrementalRenewalPricing(true);
     configureSyncDiagnostics(env.DOMBOT_AUTH === 'gateway');
+    configureExplicitPublication(env.DOMBOT_AUTH === 'gateway');
     configureConsentIp(async () => {
       if (!requestIp) throw new Error('This request has no client IP address.');
       return requestIp;
@@ -239,12 +308,19 @@ async function runRenewalPricing<T>(env: Env, run: () => Promise<T>) {
   }
 }
 
+// This lower bound is local to the tenant and cannot travel in backups.
+// Persist before credential writes so a delayed, previously signed request
+// cannot use the replacement credentials even after coordinator restart.
+const mcpGeneration = new Namespace<number>('mcp-generation', { local: true });
+
 /** Fresh view of the store for this request. */
 async function hydrate(env: Env, oauthOnly = false): Promise<void> {
   // OAuth emits approval revisions in meta so existing browser tabs can
   // discover a new pairing request without reloading.
   await hydrateStores(
-    oauthOnly ? new Set(['settings', 'mcp', 'meta']) : undefined,
+    oauthOnly
+      ? new Set(['settings', 'mcp', 'meta', 'mcp-generation'])
+      : undefined,
   );
   configureParkioProjection([]);
   if (!oauthOnly && (await hasParkio(env.DB))) {
@@ -268,8 +344,18 @@ async function hydrate(env: Env, oauthOnly = false): Promise<void> {
   resetBulkMemory();
 }
 
-type Vars = { auth: AuthConfig };
+type Vars = {
+  auth: AuthConfig;
+  dynadotTrafficNames?: ReadonlySet<string>;
+};
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
+
+// Hydration and middleware may fail before the method-level catch runs.
+// Avoid Hono's default logging of arbitrary exception objects.
+app.onError((_error, c) => {
+  console.error('[worker] request failed');
+  return c.json({ error: 'The request could not be completed.' }, 500);
+});
 
 function retainRequestWork(c: Context, work: Promise<unknown>): void {
   let context: Pick<ExecutionContext, 'waitUntil'>;
@@ -305,12 +391,9 @@ app.use('*', async (c, next) => {
       retainRequestWork(c, initialize);
       b = await initialize;
     }
-  } catch (err) {
-    // Misconfigured instance: say exactly what's missing, to the operator
-    // only (this page is reachable before any auth exists).
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[worker] boot failed:', message);
-    return c.text(`Domains.Domains isn't configured yet.\n\n${message}\n`, 503);
+  } catch {
+    console.error('[worker] boot failed');
+    return c.text("Domains.Domains isn't configured yet.", 503);
   }
   c.set('auth', b.auth);
   await next();
@@ -336,7 +419,42 @@ const stateful: MiddlewareHandler<{ Bindings: Env; Variables: Vars }> = (
             ? c.req.path.startsWith(path.slice(0, -1))
             : path === c.req.path,
         );
+      let generation: number | undefined;
+      const method = c.req.param('method') ?? '';
+      if (
+        c.env.DOMBOT_AUTH === 'gateway' &&
+        c.req.method !== 'OPTIONS' &&
+        (oauthOnly ||
+          c.req.path === '/mcp' ||
+          managesMcpAuthority(method) ||
+          replacesMcpAuthority(method))
+      ) {
+        const proof = await verifyGatewayRequest(
+          c.env.DOMBOT_GATEWAY_SECRET ?? '',
+          c.env.DOMBOT_WORKSPACE_ID ?? '',
+          c.req.raw,
+        );
+        generation = proof?.mcp?.generation ?? proof?.mcpGeneration;
+        if (!generation) {
+          c.res = c.json({ error: 'Missing current MCP authority' }, 401);
+          return;
+        }
+      }
       await hydrate(c.env, oauthOnly);
+      if (generation !== undefined) {
+        const current = mcpGeneration.get('minimum') ?? 0;
+        if (!Number.isSafeInteger(current) || generation < current) {
+          c.res = c.json({ error: 'Expired MCP authority' }, 401);
+          return;
+        }
+        if (generation > current) {
+          await mcpGeneration.set('minimum', generation);
+          await flushWrites();
+        }
+        if (replacesMcpAuthority(method))
+          c.header(MCP_GENERATION_RECEIPT, String(generation));
+        configureMcpGeneration(generation);
+      }
       const beforeNotificationSync =
         Reflect.get(c.env, 'DOMBOT_NOTIFICATION_V1') === 'true' && !oauthOnly
           ? JSON.stringify(
@@ -382,14 +500,14 @@ const stateful: MiddlewareHandler<{ Bindings: Env; Variables: Vars }> = (
             createVerifiedSaleObserver(c.env),
             changedSalesDomains(beforeSales, salesControlState(c.env)),
           );
-      } catch (err) {
+      } catch {
         // The handler already answered, but its data didn't land; the next
         // hydrate will show the pre-request state. Say so instead of 200.
-        const message = err instanceof Error ? err.message : String(err);
-        console.error('[worker] persist failed:', message);
-        c.res = c.json({ error: `Could not save changes: ${message}` }, 500);
+        console.error('[worker] persist failed');
+        c.res = c.json({ error: 'Could not save changes.' }, 500);
       }
     } finally {
+      configureMcpGeneration(undefined);
       requestIp = null;
     }
   });
@@ -516,19 +634,84 @@ app.post(
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
     await next();
   },
+  async (c, next) => {
+    await next();
+    // The owner-only handler resolves the eligible names under the state lock.
+    // Fetch the external report after that lock is released.
+    const names = c.get('dynadotTrafficNames');
+    if (!c.res.ok || !names?.size) return;
+    const config = dynadotLanderTrafficConfig(c.env.DOMBOT_DYNADOT_LANDER_GA4);
+    if (!config) return;
+    const payload = await c.res
+      .clone()
+      .json<{ result: ListingTrafficHistory }>();
+    const dynadotLanderTraffic = await readDynadotLanderTraffic(
+      config,
+      names,
+      payload.result.through,
+    );
+    if (dynadotLanderTraffic) {
+      c.res = c.json({ result: { ...payload.result, dynadotLanderTraffic } });
+    }
+  },
   stateful,
   async (c) => {
-    const name = c.req.param('method') as ApiMethodName;
-    let entry = Object.prototype.hasOwnProperty.call(webApi, name)
-      ? webApi[name]
-      : undefined;
-    if (!entry) return c.json({ error: `Unknown method ${name}` }, 404);
-
+    const route = c.req.param('method');
+    const wrapped = route === 'owner-transaction';
     const body = (await c.req.json().catch(() => null)) as {
+      method?: unknown;
       args?: unknown;
     } | null;
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
+    const name = (wrapped ? body?.method : route) as ApiMethodName;
+    if (typeof name !== 'string' || !Object.hasOwn(webApi, name))
+      return c.json({ error: 'Unknown method' }, 404);
+    let entry = webApi[name];
+    if (
+      wrapped &&
+      (c.env.DOMBOT_AUTH !== 'gateway' ||
+        c.req.header('x-dombot-owner-transaction') !== '1' ||
+        new URL(c.req.url).pathname !== '/api/owner-transaction')
+    )
+      return c.json({ error: 'Trusted gateway required' }, 403);
+    if (c.env.DOMBOT_AUTH === 'gateway') {
+      // This path is excluded by the gateway's public method grammar. Only a
+      // signed owner request, rewritten after admission, can reach it.
+      const policy = transactionPolicy(name, args);
+      if (
+        (wrapped &&
+          (name === 'startMarketBulk' || name === 'advanceMarketBulk')) ||
+        name === 'cancelMarketBulk'
+      )
+        await retireUnapprovedMarketJob();
+      if (
+        policy === 'deny' ||
+        wrapped !== (policy !== 'routine') ||
+        (policy === 'continue' && !approvedBulkContinuation(name))
+      )
+        return c.json({ error: 'Review and approve this action again.' }, 403);
+      if (wrapped && name === 'startBulk') {
+        const checked: ApiMethod<'startBulk'> = {
+          ...webApi.startBulk,
+          handler: (targets, op) => startBulk(targets, op, true),
+        };
+        entry = checked;
+      }
+      if (wrapped && name === 'startMarketBulk') {
+        const checked: ApiMethod<'startMarketBulk'> = {
+          ...webApi.startMarketBulk,
+          handler: (targets, op) => startMarketBulk(targets, op, true),
+        };
+        entry = checked;
+      }
+    }
     try {
+      if (c.env.DOMBOT_AUTH === 'gateway') {
+        if (name === 'getRegistrarCredentials')
+          entry = registrarCredentialsMethod(true);
+        if (name === 'getMarketCredentials')
+          entry = marketCredentialsMethod(true);
+      }
       if (name === 'deleteDomains') {
         const sendReceipt =
           c.env.DOMBOT_AUTH === 'gateway' &&
@@ -571,6 +754,33 @@ app.post(
         };
         entry = checked;
       }
+      if (
+        name === 'getListingTrafficHistory' &&
+        c.env.DOMBOT_DYNADOT_LANDER_GA4
+      ) {
+        const historyMethod = webApi.getListingTrafficHistory;
+        const checked: ApiMethod<'getListingTrafficHistory'> = {
+          ...historyMethod,
+          handler: (names) => {
+            const requested = new Set(names.map(toAscii));
+            c.set(
+              'dynadotTrafficNames',
+              new Set(
+                marketListings()
+                  .filter(
+                    (listing) =>
+                      listing.market === 'dynadot' &&
+                      listing.forSale &&
+                      requested.has(listing.name),
+                  )
+                  .map((listing) => listing.name),
+              ),
+            );
+            return historyMethod.handler(names);
+          },
+        };
+        entry = checked;
+      }
       if (name === 'exportData' || name === 'importData') {
         const cipher = await tenantDataCipher(
           parseRootSecret(c.env.DOMBOT_SECRET),
@@ -581,7 +791,16 @@ app.post(
           (await hasSales(c.env.DB)) ? await SalesStore.from(c.env) : undefined,
           (await hasParkio(c.env.DB)) ? await parkioStore(c.env) : undefined,
           await NotificationStore.from(c.env),
+          c.env.DOMBOT_AUTH === 'gateway',
         )[name];
+      }
+      // The signed gateway service appends notification data and seals
+      // the final result itself. Standalone responses are sealed here.
+      if (name === 'exportData' && c.env.DOMBOT_AUTH !== 'gateway') {
+        if (args.length !== 1 || !validExportKey(args[0]))
+          return c.json({ error: 'Backup protection is required.' }, 400);
+        const plain = await invoke(name, entry as ApiMethod<'exportData'>, []);
+        return c.json({ result: await sealForExport(plain, args[0]) });
       }
       const method = entry;
       const run = () => invoke(name, method, args);
@@ -607,9 +826,10 @@ app.post(
       if (err instanceof ApiValidationError || err instanceof BundleError) {
         return c.json({ error: err.message }, 400);
       }
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[api] ${name} failed:`, message);
-      return c.json({ error: message }, 500);
+      // Only the method name has passed the fixed API table lookup.
+      // Exceptions may contain provider URLs or credential material.
+      console.error(`[api] ${name} failed`);
+      return c.json({ error: publicApiFailure(err) }, 500);
     }
   },
 );
@@ -622,11 +842,21 @@ app.all('/api/*', (c) => c.json({ error: 'Method not allowed' }, 405));
 // the user turns it on in Settings → MCP. Behind Cloudflare Access these
 // paths must be excluded from the Access policy (docs/self-hosting.md).
 for (const path of MCP_PUBLIC_PATHS) {
-  app.all(path, (c) =>
+  app.all(path, async (c) =>
     createMcpRoutes({
+      managedTools:
+        c.env.DOMBOT_AUTH === 'gateway'
+          ? ((
+              await verifyGatewayRequest(
+                c.env.DOMBOT_GATEWAY_SECRET ?? '',
+                c.env.DOMBOT_WORKSPACE_ID ?? '',
+                c.req.raw,
+              )
+            )?.mcpTools ?? [])
+          : undefined,
       version: APP_VERSION,
       basePath: c.env.DOMBOT_PUBLIC_BASE_PATH,
-      enforceScopes: c.env.DOMBOT_AUTH === 'gateway',
+      enforceScopes: true,
       verifyStaticToken: (_token, request) => delegatedMcpAuth(request, c.env),
     }).fetch(c.req.raw),
   );
@@ -656,19 +886,29 @@ export default {
     ctx?: Parameters<typeof app.fetch>[2],
   ) {
     const work = (async () => {
-      if (new URL(request.url).pathname === '/auth/retire-root')
+      if (new URL(request.url).pathname === '/auth/retire-root') {
+        const body = await request
+          .clone()
+          .json<{ protection?: unknown }>()
+          .catch(() => null);
+        if (!validExportKey(body?.protection))
+          return Response.json(
+            { error: 'Backup protection is required.' },
+            { status: 400 },
+          );
         return retireRootRequest(request, env, async () => {
           const url = new URL('/api/exportData', request.url);
           return app.fetch(
             new Request(url, {
               method: 'POST',
               headers: request.headers,
-              body: JSON.stringify({ args: [] }),
+              body: JSON.stringify({ args: [body!.protection] }),
             }),
             env,
             ctx,
           );
         });
+      }
       return withRootLease(
         env,
         async () =>
@@ -679,11 +919,8 @@ export default {
             : app.fetch(request, env, ctx),
         request,
       );
-    })().catch((error: unknown) => {
-      console.error(
-        '[worker] root admission failed:',
-        error instanceof Error ? error.message : 'Unknown error',
-      );
+    })().catch(() => {
+      console.error('[worker] root admission failed');
       return Response.json(
         {
           error:
@@ -725,25 +962,22 @@ export default {
         }
         const beforeSales = salesControlState(env);
         const minutes = getSettings().autoSyncIntervalMinutes;
-        if (minutes <= 0) {
-          console.log('[cron] auto-sync disabled in settings');
-          return;
-        }
-        const ran = await syncAll(minutes * 60_000);
-        // Hosted continuation shares the browser quota at the gateway. Avoid
-        // an additional unmetered native step once that service is enabled.
-        if (Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true')
-          await runRenewalPricing(env, stepRenewalPricing);
-        if (await hasSales(env.DB))
-          await (
-            await SalesStore.from(env)
-          ).reconcile(
-            createVerifiedSaleObserver(env),
-            changedSalesDomains(beforeSales, salesControlState(env)),
+        const ran = minutes > 0 && (await syncAll(minutes * 60_000));
+        if (minutes > 0)
+          await refreshComparisons(getPortfolioPricing, ran).catch(() =>
+            console.warn('Comparison refresh deferred'),
           );
-        console.log(
-          ran ? '[cron] portfolio synced' : '[cron] cache fresh; skipped',
-        );
+        if (await hasSales(env.DB))
+          await reconcileScheduledSales(
+            await SalesStore.from(env),
+            env,
+            beforeSales,
+          );
+        if (
+          minutes > 0 &&
+          Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true'
+        )
+          await runRenewalPricing(env, stepRenewalPricing);
         await flushWrites();
         capturePublicationInputs();
         if (ran) {
@@ -758,6 +992,35 @@ export default {
     });
   },
 } satisfies ExportedHandler<Env>;
+
+export async function enrolledPrices(
+  env: Env,
+  step: boolean,
+): Promise<unknown> {
+  const scope = Reflect.get(env, 'DYNADOT_PORTAL_SCOPE');
+  const workspace = env.DOMBOT_WORKSPACE_ID;
+  if (
+    env.DOMBOT_AUTH !== 'gateway' ||
+    !workspace ||
+    !env.DOMBOT_PROXY_SCHEDULER ||
+    typeof scope !== 'string' ||
+    !scope ||
+    Reflect.get(env, 'DOMBOT_CENTRAL_PRICING') !== 'true'
+  )
+    throw Error('Enrolled pricing unavailable');
+  return withRequestLock(async () => {
+    await bootOnce(env);
+    await hydrateStores();
+    try {
+      if (getSettings().autoSyncIntervalMinutes <= 0 || isBulkRunning())
+        return { handled: false };
+      const result = await enrolledDynadotPricing(workspace, scope, step);
+      return { ...result, progress: getRenewalPricingStatus() };
+    } finally {
+      await flushWrites();
+    }
+  });
+}
 
 /** Host-only cached inventory read. It shares the engine lock so holdings,
  * ownership and renewal prices belong to one hydrated state. */

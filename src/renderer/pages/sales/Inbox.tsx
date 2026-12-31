@@ -35,12 +35,7 @@ export default function Inbox() {
     <SalesShell>
       <div className="sales-heading">
         <div>
-          <p className="sales-kicker">SALES / INBOX</p>
           <h1>Inquiry inbox</h1>
-          <p className="small">
-            Email verification establishes access to the conversation, without
-            verifying identity or funds.
-          </p>
         </div>
       </div>
       <div className="sales-toolbar">
@@ -103,42 +98,59 @@ export default function Inbox() {
           ))}
           {!data.data?.items.length && !data.loading && !data.error && (
             <p className="sales-empty">
-              No inquiries in this view. A published lander gives buyers a
-              direct way to contact you.
+              {status
+                ? 'No inquiries match this filter.'
+                : 'No buyer inquiries yet.'}{' '}
+              {status ? (
+                <button
+                  onClick={() => {
+                    setStatus('');
+                    setCursors(['']);
+                  }}
+                >
+                  Show all inquiries
+                </button>
+              ) : (
+                <Link className="link" to="/public-listings">
+                  Manage sales pages
+                </Link>
+              )}
             </p>
           )}
-          <div className="sales-toolbar">
-            <button
-              disabled={data.loading || !cursor}
-              onClick={() => navigatePage('first')}
-            >
-              First
-            </button>
-            <button
-              disabled={data.loading || cursors.length === 1}
-              onClick={() => navigatePage('previous')}
-            >
-              Previous
-            </button>
-            <span>Page {cursors.length}</span>
-            <button
-              disabled={data.loading || !data.data?.cursor}
-              onClick={() => navigatePage('next')}
-            >
-              Next
-            </button>
-          </div>
+          {(cursors.length > 1 || data.data?.cursor) && (
+            <div className="sales-toolbar">
+              <button
+                disabled={data.loading || !cursor}
+                onClick={() => navigatePage('first')}
+              >
+                First
+              </button>
+              <button
+                disabled={data.loading || cursors.length === 1}
+                onClick={() => navigatePage('previous')}
+              >
+                Previous
+              </button>
+              <span>Page {cursors.length}</span>
+              <button
+                disabled={data.loading || !data.data?.cursor}
+                onClick={() => navigatePage('next')}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </aside>
         {id ? (
           <Conversation key={id} id={id} onChange={() => void data.reload()} />
-        ) : (
-          <section>
+        ) : data.data?.items.length ? (
+          <section className="sales-inbox-prompt">
             <h2>Select an inquiry</h2>
             <p>
               Replies, delivery records, and private notes stay together here.
             </p>
           </section>
-        )}
+        ) : null}
       </div>
     </SalesShell>
   );

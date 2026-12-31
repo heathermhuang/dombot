@@ -2,9 +2,9 @@ import { canonicalDomain } from '../shared/publication';
 import { isPublicIpv4 } from '../shared/proxy';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 
-const types = { A: 1, AAAA: 28, TXT: 16, HTTPS: 65, SVCB: 64 };
+const types = { A: 1, AAAA: 28, CNAME: 5, TXT: 16, NS: 2, HTTPS: 65, SVCB: 64 };
 type DnsType = keyof typeof types;
-type DnsAnswer = { type: number; data: string };
+type DnsAnswer = { type: number; data: string; name?: string; TTL?: number };
 export type ProbeFetch = typeof fetch;
 
 export function scanDomain(raw: string) {
@@ -22,12 +22,32 @@ export function scanDomain(raw: string) {
   return domain;
 }
 
-export async function lookup(
+export type ListingTarget = {
+  domain: string;
+  source: 'website' | 'hosted';
+};
+
+export const hostedOrigin = 'https://domains.domains';
+
+export function listingTarget(raw: string): ListingTarget {
+  const hosted = /^https:\/\/domains\.domains\/([^/]+)\/?$/i.exec(raw);
+  return hosted
+    ? { domain: scanDomain(hosted[1]), source: 'hosted' }
+    : { domain: scanDomain(raw), source: 'website' };
+}
+
+export function listingAddress({ domain, source }: ListingTarget) {
+  return source === 'hosted'
+    ? hostedOrigin + '/' + domain
+    : 'https://' + domain;
+}
+
+export async function lookupPublicDns(
   name: string,
   type: DnsType,
   send: ProbeFetch = fetch,
   signal = AbortSignal.timeout(4000),
-): Promise<DnsAnswer[]> {
+) {
   const url = new URL('https://cloudflare-dns.com/dns-query');
   url.searchParams.set('name', name);
   url.searchParams.set('type', type);
@@ -43,12 +63,31 @@ export async function lookup(
   const data = JSON.parse(await readBoundedUtf8(response.body, 32768)) as {
     Status?: number;
     Answer?: DnsAnswer[];
+    AD?: boolean;
+    CD?: boolean;
+    TC?: boolean;
   };
-  if (data.Status !== 0 && data.Status !== 3)
+  if (data.TC || (data.Status !== 0 && data.Status !== 3))
     throw new Error('Public DNS returned an error');
-  return (data.Answer ?? []).filter(
-    (item) => item.type === types[type] && typeof item.data === 'string',
-  );
+  return {
+    authenticated: data.AD === true && data.CD !== true,
+    answers:
+      data.Status === 3
+        ? []
+        : (data.Answer ?? []).filter(
+            (item) =>
+              item?.type === types[type] && typeof item.data === 'string',
+          ),
+  };
+}
+
+export async function lookup(
+  name: string,
+  type: DnsType,
+  send?: ProbeFetch,
+  signal?: AbortSignal,
+) {
+  return (await lookupPublicDns(name, type, send, signal)).answers;
 }
 
 export function mcpDiscoveryUrl(raw: string): string | null {
@@ -73,15 +112,6 @@ export function mcpDiscoveryUrl(raw: string): string | null {
   }
 }
 
-function hasForSaleVersion(txt: string): boolean {
-  // RFC 10023 permits a version-only indicator. Its TXT record is a single
-  // character string, unlike the concatenated strings allowed for MCP.
-  const value = txt.startsWith('"')
-    ? /^"((?:[^"\\]|\\.)*)"$/.exec(txt)?.[1]
-    : txt;
-  return value?.startsWith('v=FORSALE1;') ?? false;
-}
-
 type Page = { text: string; url: URL; type: string; links: string };
 function publicV6(ip: string) {
   // Admit global unicast only. Exclude IETF special assignments, documentation and 6to4.
@@ -96,6 +126,12 @@ async function readPage(
   send: ProbeFetch,
   signal: AbortSignal,
   dns: Map<string, Promise<boolean>>,
+  options?: {
+    accept?: string;
+    allowRedirect?: (url: URL) => boolean;
+    stoppedRedirect?: (url: URL) => void;
+    observe?: (response: Response, url: URL) => void;
+  },
 ): Promise<Page | null> {
   let url = initial;
   for (let redirects = 0; redirects <= 2; redirects++) {
@@ -119,7 +155,9 @@ async function readPage(
     if (!(await dns.get(hostname))) return null;
     const response = await send(url.href, {
       headers: {
-        Accept: 'text/html, text/plain, text/markdown, application/json',
+        Accept:
+          options?.accept ??
+          'text/html, text/plain, text/markdown, application/json',
       },
       redirect: 'manual',
       signal,
@@ -127,16 +165,24 @@ async function readPage(
     const location = response.headers.get('Location');
     if ([301, 302, 303, 307, 308].includes(response.status) && location) {
       await response.body?.cancel();
-      url = new URL(location, url);
+      const target = new URL(location, url);
+      if (options?.allowRedirect && !options.allowRedirect(target)) {
+        options.observe?.(response, url);
+        options.stoppedRedirect?.(target);
+        return null;
+      }
+      url = target;
       continue;
     }
+    options?.observe?.(response, url);
     const type = response.headers.get('Content-Type') ?? '';
-    if (
-      !response.ok ||
-      !/^(?:text\/(?:html|plain|markdown)|application\/(?:json|[^;]+\+json))(?:;|$)/i.test(
+    const conventional =
+      /^(?:text\/(?:html|plain|markdown)|application\/(?:json|[^;]+\+json))(?:;|$)/i.test(
         type,
-      )
-    ) {
+      );
+    const xml =
+      options?.observe && /^(?:application|text)\/xml(?:;|$)/i.test(type);
+    if (!response.ok || (!conventional && !xml)) {
       await response.body?.cancel();
       return null;
     }
@@ -148,6 +194,53 @@ async function readPage(
     };
   }
   return null;
+}
+
+export function readinessProbe(
+  send: ProbeFetch = fetch,
+  options?: { sameOriginOnly?: boolean },
+) {
+  const dns = new Map<string, Promise<boolean>>();
+  const signal = AbortSignal.timeout(7500);
+  return async (
+    address: string,
+    accept?: string,
+    allowRedirect?: (target: URL) => boolean,
+  ) => {
+    const initial = new URL(address);
+    const observation = {
+      status: null as number | null,
+      url: null as URL | null,
+      challenge: false,
+      indexPolicy: '',
+      mediaType: '',
+      stoppedRedirect: null as URL | null,
+    };
+    let page: Page | null = null;
+    try {
+      page = await readPage(initial, send, signal, dns, {
+        accept,
+        allowRedirect: options?.sameOriginOnly
+          ? (target) => target.origin === initial.origin
+          : allowRedirect,
+        stoppedRedirect(target) {
+          observation.stoppedRedirect = target;
+        },
+        observe(response, url) {
+          observation.status = response.status;
+          observation.indexPolicy = response.headers.get('x-robots-tag') ?? '';
+          observation.mediaType =
+            response.headers.get('content-type')?.split(';', 1)[0] ?? '';
+          observation.url = url;
+          observation.challenge =
+            response.headers.get('cf-mitigated') === 'challenge';
+        },
+      });
+    } catch {
+      // A timeout, TLS error, or oversized response is incomplete evidence.
+    }
+    return { ...observation, page };
+  };
 }
 
 function objects(input: unknown, depth = 0): Record<string, unknown>[] {
@@ -167,18 +260,20 @@ function objects(input: unknown, depth = 0): Record<string, unknown>[] {
     ].flatMap((key) => objects(item[key], depth + 1)),
   ];
 }
-function structuredPrice(input: unknown) {
-  return objects(input).some((item) => {
+function structuredAskingPrice(input: unknown) {
+  for (const item of objects(input)) {
     const amount = item.price ?? item.amount;
     const currency = item.priceCurrency ?? item.currency;
-    return (
+    if (
       (typeof amount === 'string' || typeof amount === 'number') &&
       /^\d{1,16}(?:\.\d{1,8})?$/.test(String(amount)) &&
       Number(amount) > 0 &&
       typeof currency === 'string' &&
       /^[A-Z]{3}$/.test(currency)
-    );
-  });
+    )
+      return { amount: String(amount), currency };
+  }
+  return null;
 }
 function parseJson(value: string): unknown {
   try {
@@ -215,6 +310,91 @@ function pricingUrl(page: Page): URL | null {
     return null;
   }
 }
+
+function structuredPayloads(text: string) {
+  return [
+    ...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi),
+  ]
+    .filter(
+      (match) =>
+        attr('<script ' + match[1], 'type').toLowerCase() ===
+        'application/ld+json',
+    )
+    .map((match) => parseJson(match[2]));
+}
+
+export function structuredPageData(text: string): Record<string, unknown>[] {
+  return structuredPayloads(text).flatMap((item) => objects(item));
+}
+
+function pageFacts(page: Page) {
+  const payloads = structuredPayloads(page.text);
+  const structuredSale = payloads
+    .flatMap((item) => objects(item))
+    .some(
+      (item) => item.additionalType === 'DomainName' && item.forSale === true,
+    );
+  const markup = page.text
+    .replace(
+      /<(script|style|template)\b[^>]*>[\s\S]*?<\/\1(?=[\s/>])[^>]*>/gi,
+      ' ',
+    )
+    .replace(/<!--[^]*?-->/g, ' ');
+  const visible = markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  const offer =
+    structuredSale ||
+    /(?:domain (?:name )?(?:is )?for sale|buy this domain|domain inquiries|make an offer on this domain)/i.test(
+      visible,
+    );
+  const action =
+    /<(?:form|a)\b[^>]*(?:action|href)\s*=\s*["'][^"']*(?:\/inquiries|\/offers|\/checkout|\/provider|\/broker)(?:[/?#"']|$)/i.test(
+      markup,
+    );
+  const price = offer
+    ? (payloads.map(structuredAskingPrice).find((amount) => amount !== null) ??
+      null)
+    : null;
+  return { offer, action, price };
+}
+
+export function listingPageProbe(send: ProbeFetch = fetch) {
+  const dns = new Map<string, Promise<boolean>>();
+  const signal = AbortSignal.timeout(7000);
+  const pages = new Map<string, Promise<BuyerPage>>();
+  async function inspect(address: string): Promise<BuyerPage> {
+    try {
+      const page = await readPage(new URL(address), send, signal, dns, {
+        accept: 'text/html',
+      });
+      if (page && /^text\/html(?:;|$)/i.test(page.type))
+        return { address, finalAddress: page.url.href, ...pageFacts(page) };
+    } catch {
+      // Unreachable pages don't establish whether the domain is for sale.
+    }
+    return {
+      address,
+      finalAddress: null,
+      offer: false,
+      action: false,
+      price: null,
+    };
+  }
+  return (address: string) => {
+    const url = new URL(address).href;
+    let pending = pages.get(url);
+    if (!pending) {
+      pending = inspect(url);
+      pages.set(url, pending);
+    }
+    return pending;
+  };
+}
+
+export type BuyerPage = ReturnType<typeof pageFacts> & {
+  address: string;
+  finalAddress: string | null;
+};
 
 export const readinessChecks = [
   {
@@ -257,7 +437,7 @@ export const readinessChecks = [
     id: 'dns',
     label: 'Machine-parseable DNS discovery',
     points: 5,
-    fix: 'Publish an RFC 10023 sale signal, MCP TXT record, HTTPS record, or agent service binding.',
+    fix: 'Publish an agent discovery record, such as a DNS-AID service binding at _index._agents.',
   },
 ] as const;
 type CheckId = (typeof readinessChecks)[number]['id'];
@@ -281,19 +461,31 @@ export function scoreReadiness(evidence: Evidence, unknown: CheckId[] = []) {
   };
 }
 
-export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
+export async function scanReadiness(
+  domain: string,
+  send: ProbeFetch = fetch,
+  source: ListingTarget['source'] = 'website',
+) {
   const dns = new Map<string, Promise<boolean>>();
   const signal = AbortSignal.timeout(8000);
-  const home = new URL('https://' + scanDomain(domain));
+  const name = scanDomain(domain);
+  const home = new URL(listingAddress({ domain: name, source }));
+  const discoveryPage = new URL(
+    source === 'hosted' ? home.pathname + '/llms.txt' : '/llms.txt',
+    home,
+  );
   const inspect = (url: URL) => readPage(url, send, signal, dns);
-  const [landing, llms, txt, https, aid, saleTxt] = await Promise.allSettled([
-    inspect(home),
-    inspect(new URL('/llms.txt', home)),
-    lookup('_mcp.' + home.hostname, 'TXT', send, signal),
-    lookup(home.hostname, 'HTTPS', send, signal),
-    lookup('_agent.' + home.hostname, 'SVCB', send, signal),
-    lookup('_for-sale.' + home.hostname, 'TXT', send, signal),
-  ]);
+  const indexName = '_index._agents.' + name;
+  const [landing, llms, txt, https, aid, indexSvcb, indexHttps] =
+    await Promise.allSettled([
+      readPage(home, send, signal, dns, { accept: 'text/html' }),
+      inspect(discoveryPage),
+      lookup('_mcp.' + name, 'TXT', send, signal),
+      lookup(name, 'HTTPS', send, signal),
+      lookup('_agent.' + name, 'SVCB', send, signal),
+      lookup(indexName, 'SVCB', send, signal),
+      lookup(indexName, 'HTTPS', send, signal),
+    ]);
   const evidence: Evidence = {};
   const unknown: CheckId[] = [];
   const discovery =
@@ -302,21 +494,17 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
       : null;
   if (discovery) evidence.mcp = 'A valid _mcp discovery record was found.';
   else if (txt.status === 'rejected') unknown.push('mcp');
-  const httpsRecord =
-    https.status === 'fulfilled' &&
-    https.value.some((item) => /^\d+\s+\S+/.test(item.data));
-  const svcRecord =
-    aid.status === 'fulfilled' &&
-    aid.value.some((item) => /^\d+\s+\S+/.test(item.data));
-  if (
-    saleTxt.status === 'fulfilled' &&
-    saleTxt.value.some((item) => hasForSaleVersion(item.data))
-  )
-    evidence.dns = 'Found an RFC 10023 _for-sale TXT record.';
-  else if (discovery || httpsRecord || svcRecord)
+  const hasBinding = (result: PromiseSettledResult<DnsAnswer[]>) =>
+    result.status === 'fulfilled' &&
+    result.value.some((record) => /^\d+\s+\S+/.test(record.data));
+  if ([indexSvcb, indexHttps].some(hasBinding))
+    evidence.dns = 'A DNS-AID service binding was found at ' + indexName + '.';
+  else if (discovery || [https, aid].some(hasBinding))
     evidence.dns = 'A parseable public discovery record was found.';
   else if (
-    [txt, https, aid, saleTxt].some((result) => result.status === 'rejected')
+    [txt, https, aid, indexSvcb, indexHttps].some(
+      (result) => result.status === 'rejected',
+    )
   )
     unknown.push('dns');
 
@@ -349,46 +537,14 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
   if (!evidence.llms && llms.status === 'rejected') unknown.push('llms');
 
   if (page) {
-    const payloads = [
-      ...page.text.matchAll(
-        /<script\b([^>]*)>([\s\S]*?)<\/script(?=[\s/>])[^>]*>/gi,
-      ),
-    ]
-      .filter(
-        (match) =>
-          attr('<script ' + match[1], 'type').toLowerCase() ===
-          'application/ld+json',
-      )
-      .map((match) => parseJson(match[2]));
-    const structuredSale = payloads
-      .flatMap((data) => objects(data))
-      .some(
-        (item) => item.additionalType === 'DomainName' && item.forSale === true,
-      );
-    const visible = page.text
-      .replace(
-        /<(script|style|template)\b[^>]*>[\s\S]*?<\/\1(?=[\s/>])[^>]*>/gi,
-        ' ',
-      )
-      .replace(/<!--[^]*?-->|<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ');
-    if (
-      structuredSale ||
-      /(?:domain (?:name )?(?:is )?for sale|buy this domain|domain inquiries|make an offer on this domain)/i.test(
-        visible,
-      )
-    )
+    const landingFacts = pageFacts(page);
+    if (landingFacts.offer)
       evidence.lander =
         'The public landing page advertises a domain transaction.';
-    if (evidence.lander && payloads.some(structuredPrice))
+    if (landingFacts.price)
       evidence.structuredPrice =
         'The lander publishes a structured asking amount and currency.';
-    if (
-      evidence.lander &&
-      /<(?:form|a)\b[^>]*(?:action|href)\s*=\s*["'][^"']*(?:\/inquiries|\/offers|\/checkout|\/provider|\/broker)(?:[/?#"']|$)/i.test(
-        page.text,
-      )
-    )
+    if (landingFacts.offer && landingFacts.action)
       evidence.completion =
         'The lander advertises a transaction or inquiry route.';
     const endpoint = pricingUrl(page);
@@ -398,7 +554,7 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
         if (
           result &&
           /^application\/(?:[^;]+\+)?json/i.test(result.type) &&
-          structuredPrice(parseJson(result.text))
+          structuredAskingPrice(parseJson(result.text))
         ) {
           evidence.anonymousPrice =
             'The advertised JSON endpoint returned a price without credentials.';
@@ -412,5 +568,5 @@ export async function scanReadiness(domain: string, send: ProbeFetch = fetch) {
   } else {
     unknown.push('lander', 'structuredPrice', 'anonymousPrice', 'completion');
   }
-  return { domain: home.hostname, ...scoreReadiness(evidence, unknown) };
+  return { domain: name, ...scoreReadiness(evidence, unknown) };
 }

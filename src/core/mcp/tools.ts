@@ -1,3 +1,4 @@
+import { GODADDY_QUOTE_NOTE } from '../../shared/ipc';
 import { jsonToolResult } from '../../shared/mcp-json';
 import { mergeDomainDetail } from '../../shared/creation-date';
 import { parkioSourceStatus } from '../services/parkio-projection';
@@ -33,6 +34,11 @@ import {
 import { accountById } from '../services/accounts';
 import { getImportedDomains } from '../services/imported-domains';
 import { getListPrices, setListPrices } from '../services/list-prices';
+import {
+  domainSpelling,
+  setDomainSpellings,
+} from '../services/domain-spellings';
+import { pushSpellings } from '../services/markets/writes';
 import {
   getPurchases,
   holdings,
@@ -822,9 +828,11 @@ const resolvesParam = z
 export function registerTools(
   server: McpServer,
   scopes?: readonly string[],
+  managedTools?: readonly string[],
 ): void {
   const allow = (name: string) =>
-    scopes === undefined || permitsTool(name, scopes);
+    (!managedTools || managedTools.includes(name)) &&
+    (scopes === undefined || permitsTool(name, scopes));
   // ── Portfolio / account (no scope params) ──────────────────────────────────
 
   if (allow('registrar_list'))
@@ -1306,6 +1314,7 @@ export function registerTools(
           if (cached?.parkio)
             return jsonToolResult({
               ...cached,
+              capitalization: domainSpelling(toAscii(domain)),
               registrar: null,
               accountId: null,
               inAccount: false,
@@ -1342,6 +1351,37 @@ export function registerTools(
           registrar: r,
           accountId: account.id,
           accountLabel: account.label,
+          capitalization: domainSpelling(key),
+        });
+      },
+    );
+
+  if (allow('domain_capitalization_set'))
+    server.registerTool(
+      'domain_capitalization_set',
+      {
+        title: 'Set a domain’s capitalization',
+        description:
+          'For a single domain: set how Domains.Domains shows the name, e.g. "Example.com" for example.com. Only which letters are capitals can change. null or the plain lowercase name clears it. Works for synced, imported, and Archive names. Sent as the display name to markets that show one (Afternic, SellerHub) where the name is listed; registrars are never changed. Returns any market listing that refused it.',
+        inputSchema: {
+          domain,
+          capitalization: z
+            .string()
+            .max(300)
+            .nullable()
+            .describe('The name with the capitals you want; null clears it.'),
+        },
+        annotations: { readOnlyHint: false, idempotentHint: true },
+      },
+      async ({ domain, capitalization }) => {
+        const key = assertInPortfolio(domain);
+        setDomainSpellings([{ domainName: key, spelling: capitalization }]);
+        // Even when unchanged: setting it again retries a market that refused.
+        const marketErrors = await pushSpellings([key]);
+        return localWrite({
+          domain: key,
+          capitalization: domainSpelling(key),
+          marketErrors,
         });
       },
     );
@@ -2131,7 +2171,13 @@ export function registerTools(
           accountId,
           registrar: optionalRegistrar,
           domain,
-          locked: z.boolean().describe('true to lock, false to unlock'),
+          locked: managedTools
+            ? z
+                .literal(true)
+                .describe(
+                  'Lock only. Unlocking requires individual owner approval.',
+                )
+            : z.boolean().describe('true to lock, false to unlock'),
         },
         annotations: { readOnlyHint: false, idempotentHint: true },
       },
@@ -2354,10 +2400,15 @@ export function registerTools(
       async ({ accountId, registrar, domain }) => {
         const r = resolveRegistrar(domain, registrar, accountId);
         const account = resolveDomainAccount(r, domain, accountId);
-        return jsonToolResult(await getRenewalPriceLive(r, domain, account.id));
+        const price = await getRenewalPriceLive(r, domain, account.id);
+        return jsonToolResult(
+          r === 'godaddy' && price.source === 'api'
+            ? { ...price, note: GODADDY_QUOTE_NOTE }
+            : price,
+        );
       },
     );
 
   // ── Markets (docs/markets.md) ──────────────────────────────────────────────
-  registerMarketTools(server, scopes);
+  registerMarketTools(server, scopes, managedTools);
 }

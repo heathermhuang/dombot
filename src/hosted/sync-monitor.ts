@@ -1,10 +1,19 @@
+import { dispatchOpsSafely } from './ops-telegram';
 import { renderEmail } from '../shared/email-layout';
+import {
+  observeRegistrarSchedule,
+  registrarScheduleScope,
+} from './registrar-schedule-watch';
 import { onDemandSchemaReady } from './on-demand';
 import {
   readWorkspace,
   ObservationFailure,
   type ProbeReport,
 } from './workspace-observation';
+import {
+  inventoryHealth,
+  type InventoryHealth,
+} from '../shared/inventory-health';
 import { z } from 'zod';
 import {
   syncDiagnosticsSchema,
@@ -16,10 +25,17 @@ import {
 export const SYNC_ALERT_RECIPIENT = 'heathermhuang@gmail.com';
 const MAX_USERS = 25;
 const responseSchema = z.union([
-  z.object({ unchanged: z.literal(true) }),
-  z.object({ diagnostics: syncDiagnosticsSchema.nullable() }),
+  z.object({
+    unchanged: z.literal(true),
+    inventory: inventoryHealth.optional(),
+  }),
+  z.object({
+    diagnostics: syncDiagnosticsSchema.nullable(),
+    inventory: inventoryHealth.optional(),
+  }),
 ]);
 type Check = {
+  probe_json: string | null;
   workspace_id: string;
   revision: string | null;
   seq: number;
@@ -119,11 +135,40 @@ export async function ingestSyncEvent(
       ),
     );
   await env.CONTROL_DB.batch(statements);
+  if (failure || recovery) await dispatchOpsSafely(env);
 }
 
-async function observe(env: HostedEnv, row: Check): Promise<void> {
+function inventoryIncident(health: InventoryHealth) {
+  const { warning, critical, expiring, failing } = health;
+  const details: string[] = [];
+  const accounts = (n: number) => `${n} registrar account${n === 1 ? '' : 's'}`;
+  if (health.paused)
+    details.push(
+      'Reconnect required on ' +
+        accounts(health.paused) +
+        '. Automatic sync paused',
+    );
+  if (critical) details.push(`Critical sync delay on ${accounts(critical)}`);
+  if (expiring)
+    details.push(
+      `${accounts(expiring)} overdue for sync with cached domain expiry within 7 days or already past`,
+    );
+  if (failing) details.push(`Repeated sync failures on ${accounts(failing)}`);
+  // Leave ordinary delays in the dashboard while a higher-priority alert is open.
+  if (!details.length && warning)
+    details.push(`Sync behind schedule on ${accounts(warning)}`);
+  return details.length ? details.join('. ') : null;
+}
+
+async function observe(
+  env: HostedEnv,
+  row: Check,
+  watchSchedule: boolean,
+): Promise<void> {
   const now = Date.now();
   let probe: ProbeReport | undefined;
+  const stored = row.probe_json ? JSON.parse(row.probe_json) : null;
+  const previous = inventoryHealth.safeParse(stored?.inventory).data;
   try {
     const observed = await readWorkspace(
       env,
@@ -148,6 +193,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
           { from: seq + 1, through: snapshot.prunedThrough },
           now,
         ).run();
+        await dispatchOpsSafely(env);
         seq = snapshot.prunedThrough;
       }
       const fresh = snapshot.events.filter((e) => e.seq > seq).slice(0, 50);
@@ -158,6 +204,16 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
       revision = seq === snapshot.seq ? snapshot.revision : null;
     } else if ('diagnostics' in result && !result.diagnostics && seq > 0)
       throw Error('Diagnostics missing');
+    const inventory = result.inventory ?? previous;
+    const schedule =
+      watchSchedule && inventory?.enabled
+        ? await observeRegistrarSchedule(
+            env,
+            row.workspace_id,
+            stored?.schedule,
+            now,
+          )
+        : undefined;
     const updates = [
       env.CONTROL_DB.prepare(
         'INSERT INTO sync_monitor_checks(workspace_id,revision,seq,checked_at,probe_json,last_failure_json) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET revision=excluded.revision,seq=excluded.seq,checked_at=excluded.checked_at,errors=0,error_since=NULL,error_alerted=0,probe_json=excluded.probe_json,last_failure_json=COALESCE(excluded.last_failure_json,sync_monitor_checks.last_failure_json)',
@@ -166,10 +222,56 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         revision,
         seq,
         Date.now(),
-        JSON.stringify(probe),
+        JSON.stringify({ ...probe, inventory, schedule: schedule?.snapshot }),
         probe.failure ? JSON.stringify(probe.failure) : null,
       ),
     ];
+    // Commit the owner notice with the new observation. Coalesce accounts
+    // paused on the same scan, and never requeue an unchanged episode.
+    const incident = result.inventory?.reconnect?.find(
+      (id) => !previous?.reconnect?.includes(id),
+    );
+    if (incident)
+      updates.push(
+        env.CONTROL_DB.prepare(
+          "INSERT OR IGNORE INTO notification_security_outbox(id,user_id,kind,created_at,due_at) SELECT ?,id,'registrar-paused',?,? FROM users WHERE workspace_id=? AND NOT EXISTS(SELECT 1 FROM production_import_qa_runs WHERE workspace_id=?)",
+        ).bind(
+          'registrar:' + row.workspace_id + ':' + incident,
+          now,
+          now,
+          row.workspace_id,
+          row.workspace_id,
+        ),
+      );
+    const prior = previous ? inventoryIncident(previous) : null;
+    const current = result.inventory
+      ? inventoryIncident(result.inventory)
+      : prior;
+    const changed = env.OPS_TELEGRAM_QUEUE && prior !== current;
+    if (changed) {
+      updates.push(
+        env.CONTROL_DB.prepare(
+          "INSERT OR IGNORE INTO ops_telegram_events(id,kind,detail,at) VALUES(?,'inventory',?,?)",
+        ).bind(
+          'inventory:' + row.workspace_id + ':' + now,
+          'Portfolio ' +
+            row.workspace_id.slice(0, 8) +
+            ' · ' +
+            (current ?? 'Inventory alert cleared'),
+          now,
+        ),
+      );
+    }
+    if (schedule?.detail)
+      updates.push(
+        env.CONTROL_DB.prepare(
+          "INSERT OR IGNORE INTO ops_telegram_events(id,kind,detail,at) VALUES(?,'registrar-schedule',?,?)",
+        ).bind(
+          `registrar-schedule:${row.workspace_id}:${now}`,
+          schedule.detail,
+          now,
+        ),
+      );
     if (row.error_alerted)
       updates.push(
         insertAlert(
@@ -182,6 +284,8 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     await env.CONTROL_DB.batch(updates);
+    if (row.error_alerted || changed || schedule?.detail)
+      await dispatchOpsSafely(env);
   } catch (error) {
     const errors = row.errors + 1,
       since = row.error_since ?? now;
@@ -213,7 +317,11 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         errors,
         since,
         errors >= 2 ? 1 : 0,
-        JSON.stringify(failedProbe),
+        JSON.stringify({
+          ...failedProbe,
+          inventory: previous,
+          schedule: stored?.schedule,
+        }),
         JSON.stringify(failedProbe.failure),
       ),
     ];
@@ -229,6 +337,7 @@ async function observe(env: HostedEnv, row: Check): Promise<void> {
         ),
       );
     await env.CONTROL_DB.batch(updates);
+    if (errors === 2) await dispatchOpsSafely(env);
     if (errors > 2)
       await env.CONTROL_DB.prepare(
         "UPDATE sync_monitor_alerts SET diagnostic=? WHERE id=? AND kind='unavailable'",
@@ -393,15 +502,29 @@ export async function monitorDynadotSync(env: HostedEnv): Promise<void> {
   try {
     const rows = (
       await env.CONTROL_DB.prepare(
-        `SELECT u.workspace_id,c.revision,COALESCE(c.seq,0) seq,COALESCE(c.errors,0) errors,c.error_since,COALESCE(c.error_alerted,0) error_alerted FROM users u JOIN workspaces w ON w.id=u.workspace_id LEFT JOIN sync_monitor_checks c ON c.workspace_id=u.workspace_id WHERE w.enabled=1 ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''} GROUP BY u.workspace_id ORDER BY COALESCE(c.checked_at,0),u.workspace_id LIMIT ?`,
+        `SELECT u.workspace_id,c.probe_json,c.revision,COALESCE(c.seq,0) seq,COALESCE(c.errors,0) errors,c.error_since,COALESCE(c.error_alerted,0) error_alerted FROM users u JOIN workspaces w ON w.id=u.workspace_id LEFT JOIN sync_monitor_checks c ON c.workspace_id=u.workspace_id WHERE w.enabled=1 ${onDemandSchemaReady(env) ? 'AND NOT EXISTS(SELECT 1 FROM pending_workspaces p WHERE p.workspace_id=w.id AND p.activated_at IS NULL)' : ''} GROUP BY u.workspace_id ORDER BY COALESCE(c.checked_at,0),u.workspace_id LIMIT ?`,
       )
         .bind(MAX_USERS)
         .all<Check>()
     ).results;
+    const scheduleScope = registrarScheduleScope(
+      env.REGISTRAR_SCHEDULE_WATCH_WORKSPACES,
+    );
     // Stop starting work before the next cron; leave older checkpoints first
     // in line next time. A slow fleet cannot create overlapping collectors.
     for (let i = 0; i < rows.length && Date.now() - now < 90_000; i += 4)
-      await Promise.all(rows.slice(i, i + 4).map((row) => observe(env, row)));
+      await Promise.all(
+        rows
+          .slice(i, i + 4)
+          .map((row) =>
+            observe(
+              env,
+              row,
+              Boolean(env.OPS_TELEGRAM_QUEUE) &&
+                scheduleScope.has(row.workspace_id),
+            ),
+          ),
+      );
     await deliverSyncAlerts(env);
     await env.CONTROL_DB.batch([
       env.CONTROL_DB.prepare(

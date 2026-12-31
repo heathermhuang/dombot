@@ -1,3 +1,5 @@
+import { confirmedImport } from './import-receipt';
+import { importProgress } from './import-progress';
 import {
   readTable,
   guessSetup,
@@ -9,8 +11,9 @@ import {
 import { FIELD_INFO, type ImportField } from '../src/shared/import-columns';
 import { RATE_CURRENCIES } from '../src/shared/currencies';
 import type { ImportRow } from '../src/shared/ipc';
+import { typedSpelling } from '../src/shared/domain-spelling';
+import { submitFirstImport, importBatchSize } from './submit-first-import';
 import { assertDomainName } from '../src/shared/domain-name';
-import { portfolioSetupPath } from '../src/hosted/setup-reminder-store';
 
 const form = document.querySelector<HTMLFormElement>('[data-first-import]');
 if (form) start(form);
@@ -22,15 +25,33 @@ async function saveImport(
   rows: ImportRow[],
   importId: string,
 ) {
-  const response = await fetch(form.action, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ args: [rows, { importId }] }),
+  const response = await submitFirstImport(form.action, rows, importId, () => {
+    form.querySelector<HTMLElement>('[role=status]')!.textContent =
+      'Your portfolio is still being prepared. We’ll retry automatically.';
   });
-  const result = await response.json();
+  if (response.status === 428 || response.status === 401) {
+    const link = document.createElement('a');
+    link.href = '/account/reauth?next=%2Faccount';
+    link.textContent = 'Confirm your identity in a new tab';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    form.querySelector('[data-reauth]')?.remove();
+    link.dataset.reauth = 'true';
+    form.append(link);
+    throw Error('Confirm your identity, then return here and retry.');
+  }
+  const result = await response.json().catch(() => null);
+  if (!result || (!result.error && !Object.hasOwn(result, 'result')))
+    throw Error('Save unconfirmed. Check your portfolio before retrying.');
+  if (response.status === 503 && response.headers.has('X-Setup-Reference'))
+    throw Error(
+      'Setup is still pending. Retry in a moment. Support reference ' +
+        response.headers.get('X-Setup-Reference') +
+        '.',
+    );
   if (!response.ok || result.error)
     throw Error(result.error || 'Import could not complete. Please retry.');
+  confirmedImport(result.result, rows, importId);
 }
 
 function addOne(form: HTMLFormElement) {
@@ -57,14 +78,32 @@ function addOne(form: HTMLFormElement) {
     button.disabled = input.disabled = true;
     status.textContent = 'Saving your domain…';
     try {
-      await saveImport(form, [{ line: 1, domain }], importId);
-      location.assign(form.dataset.base + '/');
-    } catch {
+      const spelling = typedSpelling(domain, input.value);
+      await saveImport(
+        form,
+        [{ line: 1, domain, spelling: spelling ?? undefined }],
+        importId,
+      );
+      const destination = form.dataset.continueMcp
+        ? '/#/settings?tab=mcp'
+        : '/#/?q=' + encodeURIComponent(domain);
+      const target = form.dataset.base + destination;
+      // The workspace URL serves both the empty form and the provisioned app.
+      // A fragment-only navigation would leave the disabled form on screen.
+      if (location.pathname === form.dataset.base + '/' && !location.search) {
+        history.replaceState(null, '', target);
+        location.reload();
+      } else location.assign(target);
+    } catch (error) {
       status.textContent =
-        'Your domain could not be saved. Try again in a moment.';
+        error instanceof Error
+          ? error.message
+          : 'Save unconfirmed. Check your portfolio before retrying.';
       button.disabled = input.disabled = false;
     }
   });
+  // Enable submission only after we can stop native form POSTs and validate.
+  button.disabled = false;
 }
 
 function start(form: HTMLFormElement) {
@@ -94,7 +133,12 @@ function start(form: HTMLFormElement) {
     registrars: JSON.parse(form.dataset.registrars ?? '[]'),
     today: new Date().toISOString().slice(0, 10),
   });
+  let checkpoint:
+    ReturnType<typeof importProgress<ImportRow, void>> | undefined;
   const invalidate = () => {
+    checkpoint = undefined;
+    review.disabled = false;
+    submit.textContent = 'Save domains';
     revision++;
     rows = [];
     importId = '';
@@ -105,6 +149,7 @@ function start(form: HTMLFormElement) {
   };
   function load() {
     invalidate();
+    review.disabled = false;
     table = readTable(text.value);
     setup = guessSetup(table, context());
     dateOrder.value = setup.dateOrder;
@@ -133,29 +178,137 @@ function start(form: HTMLFormElement) {
       mapping.append(label);
     });
   }
-  text.addEventListener('input', load);
-  file.addEventListener('change', async () => {
+  // Recovery is opt-in and scoped to this tab and immutable workspace. Never submit restored text.
+  const keep = find<HTMLInputElement>('[data-keep-draft]');
+  const key = 'portfolio-import:' + form.dataset.base;
+  type Resume = { fingerprint: string; importId: string; confirmed: number };
+  let resume: Resume | undefined;
+  let fingerprint = '';
+  const checkSaved = document.createElement('a');
+  checkSaved.href = '/account/health';
+  checkSaved.target = '_blank';
+  checkSaved.rel = 'noopener';
+  checkSaved.textContent = 'Check saved domains in a new tab';
+  checkSaved.hidden = true;
+  status.after(checkSaved);
+  function clearDraft() {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  function remember() {
+    clearDraft();
+    if (!keep.checked || !text.value) return;
+    try {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          value: text.value,
+          until: Date.now() + 1800000,
+          currency: currency.value,
+          dateOrder: dateOrder.value,
+          columns: setup?.columns,
+          resume,
+        }),
+      );
+    } catch {
+      keep.checked = false;
+      status.textContent =
+        'This tab cannot store the draft. Keep the original file and leave this page open.';
+    }
+  }
+  keep.addEventListener('change', remember);
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    if (text.value || file.files?.length) {
+      // Keep current input private even if a prior draft opted in.
+      keep.checked = false;
+    } else if (
+      draft &&
+      typeof draft.value === 'string' &&
+      draft.until > Date.now()
+    ) {
+      text.value = draft.value;
+      keep.checked = true;
+      if (RATE_CURRENCIES.some((c) => c === draft.currency))
+        currency.value = draft.currency;
+      load();
+      if (draft.dateOrder === 'mdy' || draft.dateOrder === 'dmy')
+        dateOrder.value = draft.dateOrder;
+      const loaded = setup as ImportSetup | null;
+      if (
+        loaded &&
+        Array.isArray(draft.columns) &&
+        draft.columns.length === loaded.columns.length &&
+        draft.columns.every(
+          (c: unknown) =>
+            c === null ||
+            (typeof c === 'string' && Object.hasOwn(FIELD_INFO, c)),
+        )
+      ) {
+        loaded.columns = draft.columns;
+        mapping
+          .querySelectorAll('select')
+          .forEach((select, i) => (select.value = loaded.columns[i] ?? ''));
+      }
+      resume = draft.resume;
+      checkSaved.hidden = false;
+      status.textContent =
+        'Restored your list. Check saved domains, columns and currency before reviewing again.';
+    } else clearDraft();
+  } catch {
+    clearDraft();
+  }
+  text.addEventListener('input', () => {
+    resume = undefined;
+    file.value = '';
+    load();
+    remember();
+  });
+  async function loadFile() {
     const selected = file.files?.[0];
-    invalidate();
-    const current = revision;
     if (!selected) return;
+    invalidate();
+    review.disabled = true;
+    const current = revision;
+    const restore = () => {
+      if (current !== revision) return;
+      review.disabled = false;
+      file.value = '';
+      status.textContent = text.value
+        ? 'The new file was not loaded. The previous list is still shown.'
+        : 'Choose a readable CSV or paste a list.';
+    };
     if (selected.size > 8 * 1024 * 1024) {
-      status.textContent = 'Choose a file smaller than 8 MB.';
+      restore();
+      status.textContent += ' Choose a file smaller than 8 MB.';
       return;
     }
     try {
       const value = await selected.text();
       if (current !== revision) return;
+      resume = undefined;
       text.value = value;
       load();
+      remember();
     } catch {
-      status.textContent =
-        'The file could not be read. Try again or paste its contents.';
+      restore();
     }
-  });
-  currency.addEventListener('change', invalidate);
-  dateOrder.addEventListener('change', invalidate);
-  review.addEventListener('click', () => {
+  }
+  file.addEventListener('change', loadFile);
+  // File selection and paste can finish before this deferred module loads.
+  // A current selection wins over a restored tab draft, but never auto-saves.
+  if (file.files?.length) void loadFile();
+  else if (text.value && !setup) load();
+  for (const option of [currency, dateOrder, mapping])
+    option.addEventListener('change', () => {
+      if (option !== mapping) invalidate();
+      remember();
+    });
+  if (!file.files?.length) review.disabled = false;
+  review.addEventListener('click', async () => {
     invalidate();
     if (!table || !setup || !table.rows.length) {
       status.textContent = 'Choose a file or paste at least one domain.';
@@ -188,15 +341,44 @@ function start(form: HTMLFormElement) {
           'No valid domains were found. Check your list and column matching.';
         return;
       }
+      const current = revision;
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(JSON.stringify(built.rows)),
+      );
+      if (current !== revision) return;
+      fingerprint = Array.from(new Uint8Array(digest), (x) =>
+        x.toString(16).padStart(2, '0'),
+      ).join('');
+      const chunkSize = importBatchSize(built.rows);
+      const saved =
+        resume?.fingerprint === fingerprint &&
+        typeof resume.importId === 'string' &&
+        /^[a-f0-9-]{36}$/.test(resume.importId) &&
+        Number.isSafeInteger(resume.confirmed) &&
+        resume.confirmed >= 0 &&
+        resume.confirmed < built.rows.length &&
+        resume.confirmed % chunkSize === 0
+          ? resume
+          : null;
       rows = built.rows;
-      importId = crypto.randomUUID();
+      importId = saved?.importId ?? crypto.randomUUID();
+      checkpoint = importProgress(
+        rows,
+        importId,
+        chunkSize,
+        saved?.confirmed ?? 0,
+      );
       const body = find<HTMLTableSectionElement>('[data-import-rows]');
       body.replaceChildren();
-      for (const row of rows.slice(0, 100)) {
+      for (const row of rows.slice(
+        checkpoint.confirmed,
+        checkpoint.confirmed + 100,
+      )) {
         const tr = document.createElement('tr'),
           domain = document.createElement('td'),
           details = document.createElement('td');
-        domain.textContent = row.domain;
+        domain.textContent = row.spelling ?? row.domain;
         const values = [
           row.registration?.registrar &&
             `Registrar: ${row.registration.registrar}`,
@@ -230,10 +412,17 @@ function start(form: HTMLFormElement) {
       }
       find<HTMLElement>('[data-import-summary]').textContent =
         `${rows.length.toLocaleString('en-US')} domain${rows.length === 1 ? '' : 's'} ready to save. ${built.merged} duplicate rows merged; ${built.skipped} blank or non-domain rows skipped.${rows.length > 100 ? ' Showing the first 100 domains.' : ''}`;
+      if (saved) {
+        find<HTMLElement>('[data-import-summary]').textContent =
+          `${saved.confirmed} rows already confirmed. ${rows.length - saved.confirmed} unconfirmed. Showing up to 100 of those rows.`;
+        submit.textContent = 'Resume import';
+        checkSaved.hidden = false;
+      }
       preview.hidden = false;
       submit.disabled = false;
-      status.textContent =
-        'Review complete. Save domains to finish your import.';
+      status.textContent = saved
+        ? 'Check saved domains before resuming. An interrupted request may have finished.'
+        : 'Review complete. Save domains to finish your import.';
     } catch (error) {
       status.textContent =
         error instanceof Error
@@ -253,28 +442,77 @@ function start(form: HTMLFormElement) {
         HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
       >('input,textarea,select'),
     );
+    resume = { fingerprint, importId, confirmed: checkpoint!.confirmed };
+    remember();
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener('beforeunload', guard);
     inputs.forEach((input) => (input.disabled = true));
     status.textContent = 'Saving your domains…';
     try {
-      for (let offset = 0; offset < rows.length; offset += 2000) {
-        status.textContent = `Saving domains ${offset + 1}–${Math.min(offset + 2000, rows.length)} of ${rows.length}…`;
-        await saveImport(form, rows.slice(offset, offset + 2000), importId);
+      await checkpoint!.resume(async (chunk, id, offset) => {
+        status.textContent = `Saving domains ${offset + 1}–${offset + chunk.length} of ${rows.length}…`;
+        await saveImport(form, chunk, id);
+        resume = {
+          fingerprint,
+          importId: id,
+          confirmed: offset + chunk.length,
+        };
+        if (resume.confirmed < rows.length) remember();
+      });
+      clearDraft();
+      const receipt = document.createElement('section');
+      const heading = document.createElement('h1');
+      heading.textContent = 'Import complete';
+      heading.tabIndex = -1;
+      const summary = document.createElement('p');
+      summary.textContent = `${rows.length.toLocaleString()} domain ${rows.length === 1 ? 'row' : 'rows'} processed.`;
+      const portfolio = document.createElement('a');
+      portfolio.className = 'button';
+      portfolio.href =
+        form.dataset.base +
+        (form.dataset.continueMcp ? '/#/settings?tab=mcp' : '/');
+      portfolio.textContent = form.dataset.continueMcp
+        ? 'Continue to AI settings'
+        : 'Open my portfolio';
+      if (form.dataset.continueSetup) {
+        portfolio.href = '/account/setup';
+        portfolio.textContent = 'Continue portfolio setup';
       }
-      location.assign(
-        form.hasAttribute('data-continue-setup')
-          ? portfolioSetupPath
-          : form.dataset.base + '/',
+      const details = document.createElement('p');
+      const today = context().today;
+      const cutoff = new Date(Date.now() + 30 * 86400000)
+        .toISOString()
+        .slice(0, 10);
+      const expiries = rows.flatMap((row) =>
+        row.registration?.expirationDate
+          ? [row.registration.expirationDate]
+          : [],
       );
+      details.textContent = `From your file, ${expiries.filter((d) => d < today).length} past expiry, ${expiries.filter((d) => d >= today && d <= cutoff).length} due within 30 days and ${rows.length - expiries.length} without an expiry date. Connect a registrar to check current dates and renewal costs.`;
+      const health = document.createElement('a');
+      health.href = '/account/health';
+      health.textContent = 'Review expiry dates and renewal prices';
+      const next = document.createElement('p');
+      next.append(health);
+      receipt.append(heading, summary, details, portfolio, next);
+      const container = form.closest('.import-start') ?? form;
+      container.replaceChildren(receipt);
+      heading.focus();
     } catch (error) {
       status.textContent =
-        error instanceof Error
-          ? error.message +
-            ' Your list is still here; retrying keeps any saved rows.'
-          : 'Import could not complete. Your list is still here; please retry.';
+        (error instanceof Error ? error.message : 'Import interrupted.') +
+        ` ${checkpoint?.confirmed ?? 0} rows confirmed. Your list is still here. Check your portfolio before retrying unconfirmed rows.`;
+      checkSaved.hidden = false;
+      submit.textContent = 'Resume import';
       busy = false;
       submit.disabled = false;
       review.disabled = false;
       inputs.forEach((input) => (input.disabled = false));
+    } finally {
+      window.removeEventListener('beforeunload', guard);
     }
   });
 }

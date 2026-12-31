@@ -43,6 +43,7 @@ import { getListPrices } from '../core/services/list-prices';
 import { getCachedPortfolio } from '../core/services/registrars';
 import { getImportedDomains } from '../core/services/imported-domains';
 import { SalesStore } from './sales-store';
+import { ForSaleDns } from './for-sale-dns';
 import { SalesInquiryStore } from './sales-inquiry-store';
 import {
   observeSale,
@@ -56,7 +57,11 @@ import { isOwnerSite } from '../shared/owner-site';
 
 type SalesEnv = {
   Bindings: Env;
-  Variables: { auth: AuthConfig; salesRecipientVerified?: boolean };
+  Variables: {
+    auth: AuthConfig;
+    salesRecipientVerified?: boolean;
+    dnsWriteApproved?: boolean;
+  };
 };
 const revision = z.string().uuid();
 // Inventory grants draft selection, never publication authority.
@@ -95,6 +100,7 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       if (proof?.sales?.purpose !== 'sales-owner')
         return c.json({ error: 'Sales owner admission required' }, 403);
       c.set('salesRecipientVerified', proof.sales.recipientVerified);
+      c.set('dnsWriteApproved', proof.sales.dnsWriteApproved === true);
     }
     if (c.req.method !== 'GET' && !sameOrigin(c.req.raw))
       return c.json({ error: 'Bad origin' }, 403);
@@ -366,6 +372,40 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       await prepareMarketPage(db, saved, input.accountId, input.revision),
     );
   });
+  const forSaleDns = async (env: Env) =>
+    new ForSaleDns(
+      await SalesStore.from(env),
+      env.DOMBOT_SALES_ORIGIN,
+      env.DOMBOT_SALES_V1 === 'true'
+        ? env.DOMBOT_FOR_SALE_DNS_PROVIDERS
+        : undefined,
+    );
+  app.get('/listings/:id/for-sale-dns', async (c) =>
+    c.json(
+      await (await forSaleDns(c.env)).check(revision.parse(c.req.param('id'))),
+    ),
+  );
+  app.post('/listings/:id/for-sale-dns', async (c) => {
+    if (c.env.DOMBOT_AUTH === 'gateway' && !c.get('dnsWriteApproved'))
+      return c.json(
+        {
+          error: 'Confirm your identity before changing domain setup.',
+          reauth: '/account/reauth',
+        },
+        428,
+      );
+    const { token } = z
+      .object({
+        token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      })
+      .strict()
+      .parse(await c.req.json());
+    return c.json(
+      await (
+        await forSaleDns(c.env)
+      ).add(revision.parse(c.req.param('id')), token),
+    );
+  });
   app.get('/listings/:id', async (c) => {
     const db = await SalesStore.from(c.env),
       saved = await db.get(c.req.param('id')),
@@ -497,18 +537,27 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
     return c.json({ ok: true });
   });
   app.post('/reviews', async (c) => {
-    const v = z
-      .object({
-        items: z
-          .array(z.object({ id: revision, revision }).strict())
-          .min(1)
-          .max(100),
-      })
-      .strict()
+    const value = z
+      .union([
+        z
+          .object({
+            items: z
+              .array(z.object({ id: revision, revision }).strict())
+              .min(1)
+              .max(100),
+          })
+          .strict(),
+        z.object({ previousReviewId: revision }).strict(),
+      ])
       .parse(await c.req.json());
-    const review = await (
-      await SalesStore.from(c.env)
-    ).prepare(v.items, createVerifiedSaleObserver(c.env));
+    const db = await SalesStore.from(c.env);
+    const items =
+      'items' in value
+        ? value.items
+        : await db.currentReviewSelection(
+            (await db.review(value.previousReviewId)).items,
+          );
+    const review = await db.prepare(items, createVerifiedSaleObserver(c.env));
     await requireRecipient(
       c.env,
       c.get('salesRecipientVerified'),
@@ -518,21 +567,38 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
   });
   app.post('/bulk-reviews', async (c) => {
     const value = z
-      .object({
-        items: z
-          .array(z.object({ id: revision, revision }).strict())
-          .min(1)
-          .max(500),
-        requestKey: revision,
-      })
-      .strict()
+      .union([
+        z
+          .object({
+            items: z
+              .array(z.object({ id: revision, revision }).strict())
+              .min(1)
+              .max(500),
+            requestKey: revision,
+          })
+          .strict(),
+        z.object({ previousJobId: revision, requestKey: revision }).strict(),
+      ])
       .parse(await c.req.json());
     const db = await SalesStore.from(c.env),
-      reviews = [],
+      jobs = new SalesJobs(db);
+    let items: { id: string; revision: string }[];
+    if ('items' in value) items = value.items;
+    else {
+      const prior = await jobs.review(value.previousJobId);
+      if (prior.status !== 'awaiting-review')
+        throw new SalesError(
+          'JOB_STARTED',
+          'This publication has already started. Open its results in Sales pages.',
+          409,
+        );
+      items = await db.currentReviewSelection(prior.items);
+    }
+    const reviews = [],
       observe = createVerifiedSaleObserver(c.env);
-    for (let offset = 0; offset < value.items.length; offset += 100) {
+    for (let offset = 0; offset < items.length; offset += 100) {
       const review = await db.prepare(
-        value.items.slice(offset, offset + 100),
+        items.slice(offset, offset + 100),
         observe,
       );
       await requireRecipient(
@@ -543,8 +609,8 @@ export function createSalesRoutes(stateful: MiddlewareHandler<SalesEnv>) {
       reviews.push(review.id);
     }
     return c.json(
-      await new SalesJobs(db).create(
-        value.items,
+      await jobs.create(
+        items,
         { kind: 'publish', reviewIds: reviews },
         value.requestKey,
       ),

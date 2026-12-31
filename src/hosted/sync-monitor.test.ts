@@ -454,3 +454,316 @@ it('retains a brief first probe failure even when retry and later checks succeed
   expect(JSON.stringify(next)).not.toContain('private upstream payload');
   expect(send).not.toHaveBeenCalled();
 });
+
+import { watchCollector } from './inventory-watchdog';
+import { summarizeInventory } from '../shared/inventory-health';
+it('warns at 26h, escalates at 36h, flags stale imminent expiries and clears once', async () => {
+  const now = Date.now(),
+    hour = 3600000;
+  const sample = (age: number, days = 15, failures = 0) =>
+    summarizeInventory(
+      [
+        {
+          lastSyncedAt: now - age * hour,
+          expiry: now + days * 24 * hour,
+          failures,
+        },
+      ],
+      24 * hour,
+      now,
+    );
+  expect(sample(24, 7)).toMatchObject({ overdue: 1, expiring: 1, warning: 0 });
+  expect(sample(1, 1, 2)).toMatchObject({
+    overdue: 0,
+    failing: 1,
+    expiring: 0,
+  });
+  const wake = vi.fn();
+  Object.assign(env, { OPS_TELEGRAM_QUEUE: { sendBatch: wake } });
+  for (const age of [18, 26, 26, 36, 36, 0, 0]) {
+    fetch.mockImplementation(async () =>
+      Response.json({ diagnostics: null, inventory: sample(age) }),
+    );
+    await monitorDynadotSync(env);
+  }
+  const rows = await db
+    .prepare(
+      "SELECT detail FROM ops_telegram_events WHERE kind='inventory' ORDER BY at",
+    )
+    .all<{ detail: string }>();
+  expect(rows.results).toHaveLength(3);
+  expect(rows.results[0].detail).toContain(
+    'Sync behind schedule on 1 registrar account',
+  );
+  expect(rows.results[1].detail).toContain(
+    'Critical sync delay on 1 registrar account',
+  );
+  expect(rows.results[2].detail).toContain('cleared');
+  expect(wake).toHaveBeenCalled();
+});
+it('keeps the cached-expiry alert quiet when only the ordinary delay warning changes', async () => {
+  const base = {
+    enabled: 2,
+    overdue: 1,
+    warning: 0,
+    critical: 0,
+    expiring: 1,
+    failing: 0,
+    oldest: Date.now() - 86400000,
+  };
+  const wake = vi.fn();
+  Object.assign(env, { OPS_TELEGRAM_QUEUE: { sendBatch: wake } });
+  const before = await db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM ops_telegram_events WHERE kind='inventory'",
+    )
+    .first<number>('n');
+  for (const inventory of [base, { ...base, warning: 1 }]) {
+    fetch.mockResolvedValueOnce(
+      Response.json({ diagnostics: null, inventory }),
+    );
+    await monitorDynadotSync(env);
+  }
+  const rows = await db
+    .prepare(
+      "SELECT detail FROM ops_telegram_events WHERE kind='inventory' ORDER BY at DESC",
+    )
+    .all<{ detail: string }>();
+  expect(rows.results).toHaveLength((before ?? 0) + 1);
+  expect(rows.results[0].detail).toContain(
+    '1 registrar account overdue for sync with cached domain expiry',
+  );
+  const stored = await db
+    .prepare('SELECT probe_json FROM sync_monitor_checks WHERE workspace_id=?')
+    .bind(workspace)
+    .first<string>('probe_json');
+  expect(JSON.parse(stored ?? '{}').inventory.warning).toBe(1);
+});
+it('uses a separate scheduled producer when the collector stops and deduplicates recovery', async () => {
+  const now = Date.now(),
+    send = vi.fn();
+  const watchdog = {
+    CONTROL_DB: db,
+    OPS_TELEGRAM_QUEUE: { send } as unknown as Queue<{ id: string }>,
+  };
+  await db
+    .prepare('INSERT OR IGNORE INTO ops_telegram_settings(id) VALUES(1)')
+    .run();
+  await watchCollector(watchdog, now);
+  await watchCollector(watchdog, now + 1);
+  expect(send).toHaveBeenCalled();
+  await db
+    .prepare('UPDATE sync_monitor_control SET completed_at=?')
+    .bind(now + 2)
+    .run();
+  await watchCollector(watchdog, now + 3);
+  await watchCollector(watchdog, now + 4);
+  expect(
+    await db
+      .prepare(
+        "SELECT count(*) n FROM ops_telegram_events WHERE kind='watchdog'",
+      )
+      .first('n'),
+  ).toBe(2);
+});
+
+it('reports a confirmed scheduler pause before inventory becomes overdue and reports recovery once', async () => {
+  const clock = vi.spyOn(Date, 'now');
+  let now = new Date().getTime();
+  let paused = true;
+  let healthReads = 0;
+  clock.mockImplementation(() => now);
+  const inventory = summarizeInventory(
+    [{ lastSyncedAt: now, expiry: null, failures: 0 }],
+    86400000,
+    now,
+  );
+  Object.assign(env, {
+    REGISTRAR_SCHEDULE_WATCH_WORKSPACES: JSON.stringify([workspace]),
+    OPS_TELEGRAM_QUEUE: { sendBatch: vi.fn() },
+  });
+  fetch.mockImplementation(async (request: Request) => {
+    if (new URL(request.url).pathname.endsWith('/health')) {
+      healthReads++;
+      expect(request.method).toBe('GET');
+      return Response.json({
+        workspace,
+        alarmAt: paused ? null : now + 300000,
+        maintenance: { paused, inspection: { state: 'work' } },
+      });
+    }
+    return Response.json({ diagnostics: null, inventory });
+  });
+  const alerts = async () =>
+    (
+      await db
+        .prepare(
+          "SELECT detail FROM ops_telegram_events WHERE kind='registrar-schedule' ORDER BY at",
+        )
+        .all<{ detail: string }>()
+    ).results.map((row) => row.detail);
+  try {
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs are paused',
+    ]);
+    now += 120000;
+    await monitorDynadotSync(env);
+    expect(healthReads).toBe(1);
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toHaveLength(1);
+    paused = false;
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs are paused',
+      'Portfolio 11111111 · Scheduled registrar jobs can run again',
+    ]);
+    now += 600000;
+    env.REGISTRAR_SCHEDULE_WATCH_WORKSPACES = '[]';
+    await monitorDynadotSync(env);
+    expect(healthReads).toBe(3);
+    expect(await alerts()).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+    await db
+      .prepare(
+        "DELETE FROM ops_telegram_events WHERE kind='registrar-schedule'",
+      )
+      .run();
+  }
+});
+
+it('confirms a missing alarm on a later pass and never reports a failed read as healthy', async () => {
+  const clock = vi.spyOn(Date, 'now');
+  let now = new Date().getTime();
+  clock.mockImplementation(() => now);
+  const inventory = summarizeInventory(
+    [{ lastSyncedAt: now, expiry: null, failures: 0 }],
+    86400000,
+    now,
+  );
+  let unavailable = false;
+  Object.assign(env, {
+    REGISTRAR_SCHEDULE_WATCH_WORKSPACES: JSON.stringify([workspace]),
+    OPS_TELEGRAM_QUEUE: { sendBatch: vi.fn() },
+  });
+  fetch.mockImplementation(async (request: Request) => {
+    if (!new URL(request.url).pathname.endsWith('/health'))
+      return Response.json({ diagnostics: null, inventory });
+    return unavailable
+      ? new Response(null, { status: 503 })
+      : Response.json({
+          workspace,
+          alarmAt: null,
+          maintenance: { paused: false, inspection: { state: 'work' } },
+        });
+  });
+  const alerts = async () =>
+    (
+      await db
+        .prepare(
+          "SELECT detail FROM ops_telegram_events WHERE kind='registrar-schedule' ORDER BY at",
+        )
+        .all<{ detail: string }>()
+    ).results.map((row) => row.detail);
+  try {
+    await monitorDynadotSync(env);
+    expect(await alerts()).toHaveLength(0);
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs have no current alarm',
+    ]);
+    unavailable = true;
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toHaveLength(1);
+    now += 600000;
+    await monitorDynadotSync(env);
+    expect(await alerts()).toEqual([
+      'Portfolio 11111111 · Scheduled registrar jobs have no current alarm',
+      'Portfolio 11111111 · Scheduled registrar jobs could not be verified',
+    ]);
+    const report = await db
+      .prepare('SELECT errors,probe_json FROM sync_monitor_checks')
+      .first<{ errors: number; probe_json: string }>();
+    expect(report?.errors).toBe(0);
+    expect(JSON.parse(report!.probe_json).inventory.overdue).toBe(0);
+  } finally {
+    clock.mockRestore();
+    await db
+      .prepare(
+        "DELETE FROM ops_telegram_events WHERE kind='registrar-schedule'",
+      )
+      .run();
+  }
+});
+
+import { drainSecurityNotifications } from './notification-security';
+import { recipientEmailHash } from './verified-recipient';
+it('notifies a verified owner once per new pause and cancels resolved notices before delivery', async () => {
+  const incident = crypto.randomUUID();
+  const health = summarizeInventory(
+    [{ lastSyncedAt: 1, expiry: 1, failures: 2 }],
+    86400000,
+    Date.now(),
+  );
+  Object.assign(env, {
+    NOTIFICATION_SECURITY_ENABLED: 'true',
+    NOTIFICATION_POLICY_ENABLED: 'true',
+    NOTIFICATION_MAIL_ENABLED: 'true',
+    CANONICAL_ORIGIN: 'https://domains.domains',
+    EMAIL_CAMPAIGN_ID: 'test',
+    EMAIL_CAMPAIGN_LIMIT: '1000',
+    EMAIL_CAMPAIGN_DAILY_LIMIT: '100',
+    NOTIFICATION_MAIL_DAILY_LIMIT: '10',
+    NOTIFICATION_MAIL_MONTHLY_LIMIT: '100',
+    NOTIFICATION_MAIL_HEADROOM: '20',
+  });
+  await db
+    .prepare(
+      'INSERT OR REPLACE INTO sales_verified_recipients(workspace_id,email_hash,verified_at) VALUES(?,?,?)',
+    )
+    .bind(workspace, recipientEmailHash(env, SYNC_ALERT_RECIPIENT), Date.now())
+    .run();
+  const observe = (reconnect: string[]) =>
+    fetch.mockImplementation(async () =>
+      Response.json({
+        diagnostics: null,
+        inventory: { ...health, paused: 1, reconnect },
+      }),
+    );
+  observe([]);
+  await monitorDynadotSync(env);
+  await drainSecurityNotifications(env);
+  expect(send).not.toHaveBeenCalled();
+  observe([incident]);
+  await monitorDynadotSync(env);
+  await monitorDynadotSync(env);
+  await Promise.all([
+    drainSecurityNotifications(env),
+    drainSecurityNotifications(env),
+  ]);
+  expect(send).toHaveBeenCalledTimes(1);
+  const mail = send.mock.calls[0][0];
+  expect(mail.to).toBe(SYNC_ALERT_RECIPIENT);
+  expect(mail.text).toContain('Automatic sync paused');
+  expect(mail.text).toContain('#/settings?tab=registrars');
+  expect(mail.text).not.toContain(incident);
+  observe([crypto.randomUUID()]);
+  await monitorDynadotSync(env);
+  observe([]);
+  await drainSecurityNotifications(env);
+  expect(send).toHaveBeenCalledTimes(1);
+  const states = await db
+    .prepare(
+      "SELECT state FROM notification_security_outbox WHERE kind='registrar-paused' order by state",
+    )
+    .all();
+  expect(states.results).toEqual([
+    { state: 'accepted' },
+    { state: 'suppressed' },
+  ]);
+});

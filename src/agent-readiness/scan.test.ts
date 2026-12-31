@@ -1,5 +1,11 @@
+import { availableBudget } from './test-fixtures/scan-budget';
 import { describe, expect, it, vi } from 'vitest';
-import { mcpDiscoveryUrl, scanDomain, scanReadiness } from './scan';
+import {
+  listingPageProbe,
+  mcpDiscoveryUrl,
+  scanDomain,
+  scanReadiness,
+} from './scan';
 import scanner from './worker';
 
 const origin = 'https://scan.domains.domains';
@@ -38,33 +44,81 @@ function mockPublicSite() {
 }
 
 describe('public portfolio scanner', () => {
-  it('explains unverified signals without prescribing a fix for unavailable evidence', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        throw new Error('source unavailable');
-      }),
+  it('requests browser HTML when confirming a seller inquiry route', async () => {
+    const address = `https://${website}/`;
+    const send = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'cloudflare-dns.com') {
+        return dns(
+          url.searchParams.get('type') === 'A'
+            ? [{ type: 1, data: '8.8.4.4' }]
+            : [],
+        );
+      }
+      if (new Headers(init?.headers).get('Accept')?.includes('text/markdown')) {
+        return new Response('# Domain for sale', {
+          headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+        });
+      }
+      return new Response(
+        '<title>Domain inquiries</title><form action="/inquiries"></form>',
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    });
+
+    expect(await listingPageProbe(send)(address)).toMatchObject({
+      finalAddress: address,
+      action: true,
+      offer: true,
+      price: null,
+    });
+    expect(send).toHaveBeenCalledWith(
+      address,
+      expect.objectContaining({ headers: { Accept: 'text/html' } }),
     );
-    try {
-      const response = await scanner.fetch(
-        new Request(origin, {
-          method: 'POST',
-          headers: { Origin: origin },
-          body: new URLSearchParams({ domains: website }),
-        }),
-        { SCAN_LIMIT: { limit: async () => ({ success: true }) } },
-      );
-      const html = await response.text();
-      expect(html).toContain('Unverified');
-      expect(html).toContain('could not be confirmed from public evidence');
-      expect(html).not.toContain('Portfolio score 0/100');
-      expect(html).toContain(
-        'href="https://domains.domains/account/agent-listings"',
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
+
+  it('publishes one readiness search on the public home page', async () => {
+    const limiter = { limit: vi.fn(async () => ({ success: true })) };
+    for (const path of ['/verify']) {
+      const alias = await scanner.fetch(new Request(origin + path), {
+        SCAN_LIMIT: limiter,
+      });
+      expect(alias.status).toBe(302);
+      expect(alias.headers.get('Location')).toBe(origin + '/');
+    }
+    const landing = await scanner.fetch(new Request(origin), {
+      SCAN_LIMIT: limiter,
+    });
+    const html = await landing.text();
+    expect(html).toContain('See what an agent can read on your website.');
+    expect(html.match(/id="readiness-form"/g)).toHaveLength(1);
+    for (const label of [
+      'Buyer lookup',
+      'Seller verification',
+      'Check buyer page',
+    ]) {
+      expect(html).not.toContain(label);
+    }
+    expect(limiter.limit).not.toHaveBeenCalled();
+  });
+
+  it('retains the submitted domain list when a browser scan reaches its rate limit', async () => {
+    const response = await scanner.fetch(
+      new Request(origin, {
+        method: 'POST',
+        headers: { Origin: origin },
+        body: new URLSearchParams({ domains: website }),
+      }),
+      { SCAN_LIMIT: { limit: async () => ({ success: false }) } },
+    );
+    expect(response.status).toBe(429);
+    const html = await response.text();
+    expect(html).toContain('Scan limit reached. Try again in a minute.');
+    expect(html).toContain('value="' + website + '"');
+    expect(html).not.toContain(' aria-invalid="true"');
+  });
+
   it('scores the advertised price, discovery and offer path without fetching a write endpoint', async () => {
     const send = mockPublicSite();
     const result = await scanReadiness(website, send);
@@ -84,40 +138,48 @@ describe('public portfolio scanner', () => {
     ).toBe(true);
   });
 
-  it.each([
-    ['"v=FORSALE1;furi=https://seller.example.com/listing"', 'pass'],
-    ['v=FORSALE1;', 'pass'],
-    ['"v=FORSALE1;" "ftxt=two strings"', 'missing'],
-    ['"v=FORSALE2;"', 'missing'],
-    ['"ftxt=For sale"', 'missing'],
-    [null, 'unverified'],
-  ])(
-    'checks RFC 10023 sale DNS independently of MCP (%s)',
-    async (data, status) => {
-      const send = vi.fn<typeof fetch>(async (input) => {
+  it.each(['SVCB', 'HTTPS'])(
+    'scores negotiated HTML and a DNS-AID %s index without claiming an MCP record',
+    async (indexType) => {
+      const site = mockPublicSite();
+      const send: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
-        if (url.hostname !== 'cloudflare-dns.com')
-          return new Response(null, { status: 404 });
-        if (url.searchParams.get('name') !== '_for-sale.' + website)
-          return dns([]);
-        if (data === null) throw new Error('Public DNS unavailable');
-        return dns([{ type: 16, data }]);
-      });
-      const result = await scanReadiness(website, send);
-      expect(result.checks.find((check) => check.id === 'dns')).toMatchObject({
-        status,
-        ...(status === 'pass'
-          ? { detail: 'Found an RFC 10023 _for-sale TXT record.' }
-          : {}),
-      });
-      expect(result.checks.find((check) => check.id === 'mcp')?.status).toBe(
-        'missing',
-      );
-      expect(result.score).toBe(status === 'pass' ? 5 : 0);
-      const hosts = send.mock.calls.map(
-        ([url]) => new URL(String(url)).hostname,
-      );
-      expect(hosts).not.toContain('seller.example.com');
+        if (url.hostname === 'cloudflare-dns.com') {
+          const name = url.searchParams.get('name');
+          if (name === '_mcp.' + website) return dns([]);
+          if (
+            name === '_index._agents.' + website &&
+            url.searchParams.get('type') === indexType
+          )
+            return dns([
+              {
+                type: indexType === 'SVCB' ? 64 : 65,
+                data: '1 ' + website + '. alpn=h2 port=443',
+              },
+            ]);
+        } else if (
+          url.pathname === '/' &&
+          new Headers(init?.headers).get('Accept') !== 'text/html'
+        ) {
+          return new Response('# Listing', {
+            headers: {
+              'Content-Type': 'text/markdown',
+              Link: '</listing.json>; rel="alternate"; type="application/json"',
+            },
+          });
+        }
+        return site(input, init);
+      };
+      const response = await scanReadiness(website, send);
+      expect(response.score).toBe(85);
+      expect(
+        response.checks
+          .filter((check) => check.status !== 'pass')
+          .map((check) => check.id),
+      ).toEqual(['mcp']);
+      expect(
+        response.checks.find((check) => check.id === 'dns')?.detail,
+      ).toContain('_index._agents.');
     },
   );
 
@@ -181,9 +243,10 @@ describe('public portfolio scanner', () => {
     const landing = await scanner.fetch(new Request(origin), {
       SCAN_LIMIT: limiter,
     });
-    expect(await landing.text()).toContain(
-      'What can a buyer’s AI <em>see?</em>',
-    );
+    const entry = await landing.text();
+    expect(entry).toContain('See what an agent can read on your website.');
+    expect(entry).toContain('View a live report for domains.domains');
+    expect(limiter.limit).not.toHaveBeenCalled();
     vi.stubGlobal('fetch', mockPublicSite());
     try {
       const response = await scanner.fetch(
@@ -191,7 +254,7 @@ describe('public portfolio scanner', () => {
           method: 'POST',
           body: JSON.stringify({ domains: [website, 'second.example.com'] }),
         }),
-        { SCAN_LIMIT: limiter },
+        { MARKET_BROWSER_DB: availableBudget, SCAN_LIMIT: limiter },
       );
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
@@ -207,13 +270,14 @@ describe('public portfolio scanner', () => {
           headers: { Origin: origin },
           body: new URLSearchParams({ domains: website }),
         }),
-        { SCAN_LIMIT: limiter },
+        { MARKET_BROWSER_DB: availableBudget, SCAN_LIMIT: limiter },
       );
       const body = await html.text();
-      expect(body).toContain('Your listing results');
-      expect(body).toContain('Connect an AI to the buyer catalog');
-      expect(body).toContain('7 of 7 signals found');
-      expect(body).toContain('https://domains.domains/#readiness');
+      expect(body).toContain('What buyers see');
+      expect(body).toContain('Buyers have a page they can use');
+      expect(body).toContain('What agents can read');
+      expect(body).not.toContain('Technical evidence');
+      expect(body).not.toContain('See a real report for 015.io');
     } finally {
       vi.unstubAllGlobals();
     }

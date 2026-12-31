@@ -1,3 +1,4 @@
+import { portalBatch, portalPath } from '../shared/dynadot-portal';
 import { publicSite } from './public-site';
 import { publicDomainEligibility } from './public-domain-reader';
 import {
@@ -33,6 +34,30 @@ export default {
       );
     }
     const platformPath = new URL(request.url).pathname;
+    if (platformPath === portalPath) {
+      if (!Reflect.get(env, 'DYNADOT_PORTAL_SCOPE'))
+        return new Response(null, { status: 404 });
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const proof = await verifyGatewayRequest(
+        env.DOMBOT_GATEWAY_SECRET ?? '',
+        env.DOMBOT_WORKSPACE_ID ?? '',
+        request,
+      );
+      if (!proof || proof.owner !== null || proof.sales || proof.mcp)
+        return new Response(null, { status: 403 });
+      const raw = await request.text();
+      if (raw.length > 4096) return new Response(null, { status: 413 });
+      try {
+        const data = portalBatch.safeParse(JSON.parse(raw));
+        if (!data.success) return new Response(null, { status: 400 });
+        const receipt = await coordinator(env).refreshDynadotPortal(data.data);
+        return receipt
+          ? Response.json(receipt, { headers: { 'Cache-Control': 'no-store' } })
+          : new Response(null, { status: 409 });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (
       [
         '/platform-internal/public-domain',
@@ -72,6 +97,7 @@ export default {
         '/platform-internal/admin-snapshot',
         '/platform-internal/sync-monitor',
         '/platform-internal/admin-inventory',
+        '/platform-internal/managed-domain-membership',
         '/platform-internal/renewal-pricing',
       ].includes(platformPath)
     ) {
@@ -88,11 +114,13 @@ export default {
         platformPath === '/platform-internal/admin-snapshot' ||
         platformPath === '/platform-internal/sync-monitor' ||
         platformPath === '/platform-internal/admin-inventory' ||
+        platformPath === '/platform-internal/managed-domain-membership' ||
         platformPath === '/platform-internal/renewal-pricing'
       ) {
         if (
           request.method !==
           (platformPath.endsWith('/admin-inventory') ||
+          platformPath.endsWith('/managed-domain-membership') ||
           platformPath.endsWith('/renewal-pricing')
             ? 'POST'
             : 'GET')
@@ -105,6 +133,19 @@ export default {
         );
         if (!proof || proof.owner !== null || proof.sales || proof.mcp)
           return new Response('Forbidden', { status: 403 });
+        if (platformPath.endsWith('/managed-domain-membership')) {
+          const body = await request
+            .json<{ key?: unknown }>()
+            .catch(() => null);
+          if (typeof body?.key !== 'string' || !/^[a-f0-9]{64}$/.test(body.key))
+            return new Response('Invalid scan key', { status: 400 });
+          return Response.json(
+            await coordinator(env).managedDomainMembership(body.key),
+            {
+              headers: { 'Cache-Control': 'no-store' },
+            },
+          );
+        }
         if (platformPath.endsWith('/renewal-pricing')) {
           const text = await request.text();
           if (text.length > 64)

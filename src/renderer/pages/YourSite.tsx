@@ -1,3 +1,6 @@
+import { FeaturedDomains } from '../components/owner-site/FeaturedDomains';
+import { Button } from '../components/ui/button';
+import { ProfileChanges } from '../components/owner-site/ProfileChanges';
 import { PortfolioDomainPanel } from '../components/owner-site/PortfolioDomainPanel';
 import {
   PortfolioAddressProvider,
@@ -21,6 +24,7 @@ import {
   emptyOwnerSite,
   isOwnerSite,
   editableOwnerSiteSchema,
+  selectedSite,
   previewOwnerSite,
   type PublishedOwnerSite,
 } from '../../shared/owner-site';
@@ -34,7 +38,27 @@ import {
   issueFocusTarget,
   focusIssueField,
 } from '../lib/owner-site-validation-focus';
-import { PublishingWorkspace } from '../components/owner-site/PublishingWorkspace';
+import {
+  PublishingWorkspace,
+  prepareFullProfileReview,
+} from '../components/owner-site/PublishingWorkspace';
+
+async function loadLinkedReview() {
+  await siteEditor.refreshReview();
+  const saved = siteEditor.getSnapshot().state!;
+  if (
+    !saved.compositeEnabled ||
+    saved.draft.version !== 3 ||
+    !selectedSite(saved.draft).salesLinks.length
+  )
+    return null;
+  try {
+    if (sessionStorage.getItem('publishing-pending-receipt')) return null;
+  } catch {
+    // The recovery token is required before committing a linked publication.
+  }
+  return prepareFullProfileReview(saved);
+}
 
 function YourSiteContent({ inventory = false }: { inventory?: boolean }) {
   const location = useLocation();
@@ -209,6 +233,12 @@ function CreateSite({ onCreated }: { onCreated: () => void }) {
     </section>
   );
 }
+const profileSections = {
+  profile: 'Profile details',
+  collections: 'Collections',
+  domains: 'Featured domains',
+  settings: 'Web address',
+} as const;
 function SiteAuthor() {
   const { state: addressState } = usePortfolioAddress();
   const publicLink = (handle: string) =>
@@ -217,7 +247,9 @@ function SiteAuthor() {
   const [params, setParams] = useSearchParams();
   const requestedView = params.get('view');
   const view =
-    requestedView === 'preview' || requestedView === 'review'
+    requestedView === 'preview' ||
+    requestedView === 'review' ||
+    requestedView === 'destinations'
       ? requestedView
       : 'edit';
   const requestedSection = params.get('section');
@@ -236,6 +268,7 @@ function SiteAuthor() {
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set('section', value);
+      next.delete('record');
       return next;
     });
   const [focusRequest, setFocusRequest] = useState<ReturnType<
@@ -265,9 +298,12 @@ function SiteAuthor() {
     });
     return () => observer.disconnect();
   }, [focusRequest, view, section]);
+  const [linkedReview, setLinkedReview] = useState<Awaited<
+    ReturnType<typeof prepareFullProfileReview>
+  > | null>(null);
   const initialReview = useRef(requestedView === 'review');
   const [actionError, setActionError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(requestedView === 'review');
   const [receipt, setReceipt] = useState('');
   const [removalNotice, setRemovalNotice] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -285,12 +321,23 @@ function SiteAuthor() {
     }
   };
   useEffect(() => {
+    let active = true;
     void siteEditor
       .load()
-      .then(() => {
-        if (initialReview.current) return siteEditor.refreshReview();
+      .then(async () => {
+        if (!active || !initialReview.current) return;
+        const prepared = await loadLinkedReview();
+        if (active) setLinkedReview(prepared);
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (active) setActionError((e as Error).message);
+      })
+      .finally(() => {
+        if (active && initialReview.current) setBusy(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
   useEffect(() => {
     const before = (e: BeforeUnloadEvent) => {
@@ -330,20 +377,44 @@ function SiteAuthor() {
         )}
       </section>
     );
+  if (view === 'destinations')
+    return (
+      <section className="os-editor">
+        <Link to="?view=edit&section=domains">← Featured domains</Link>
+        <PublishingWorkspace draft={draft} state={state} />
+      </section>
+    );
   const issues = editableOwnerSiteSchema.safeParse(draft);
   const update = (value: typeof draft) => {
     setReceipt('');
     siteEditor.update(value);
   };
+  const verificationGroups =
+    view === 'review' && projection.site
+      ? Object.entries(
+          state.review
+            .filter(
+              (r) =>
+                projection.site!.domainPresentations.some(
+                  (d) => d.domain === r.domain && d.ownership === 'current',
+                ) && r.ownership !== 'owned',
+            )
+            .reduce<Record<string, string[]>>((groups, r) => {
+              const key = `${r.accountLabels.join(', ') || 'Imported or unmatched'} · ${r.ownership}`;
+              (groups[key] ??= []).push(r.domain);
+              return groups;
+            }, {}),
+        )
+      : [];
   const live = state.publishedSnapshot;
 
   return (
     <section className="os-editor" ref={editorRef}>
-      <header className="os-header">
+      <header className="os-workspace-head">
         <div>
-          <span className="os-eyebrow">Public profile</span>
-          <h1>{draft.profile.name}</h1>
+          <h1>Public profile</h1>
           <p role="status">
+            {draft.profile.name} ·{' '}
             {status === 'saved'
               ? 'Draft saved'
               : status === 'saving'
@@ -353,27 +424,96 @@ function SiteAuthor() {
                   : status === 'error'
                     ? 'Draft needs attention'
                     : 'Loading…'}{' '}
-            · {live ? 'Profile published' : 'Not published'}
+            · {live ? 'Published' : 'Not published'}
           </p>
         </div>
-        <div className="os-actions">
-          {live ? (
-            <a href={publicLink(draft.handle)} target="_blank" rel="noreferrer">
-              View published site ↗
-            </a>
-          ) : (
-            <span>
-              Future address: {publicLink(draft.handle)} · not published
+        <nav className="os-workspace-actions" aria-label="Site editor">
+          {view !== 'edit' && (
+            <Button size="sm" variant="outline" onClick={() => setView('edit')}>
+              Back to editing
+            </Button>
+          )}
+          {view === 'edit' && status !== 'saved' && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void run(() => siteEditor.flush())}
+              disabled={busy || !state.enabled || status === 'saving'}
+            >
+              Save draft
+            </Button>
+          )}
+          {view !== 'preview' &&
+            !(
+              view === 'review' &&
+              linkedReview?.revision === state.revision &&
+              linkedReview != null
+            ) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setView('preview')}
+              >
+                Preview draft
+              </Button>
+            )}
+          {view !== 'review' && (
+            <Button
+              size="sm"
+              disabled={busy || !state.enabled || !projection.site}
+              onClick={() =>
+                void run(async () => {
+                  await siteEditor.flush();
+                  setLinkedReview(await loadLinkedReview());
+                  setView('review');
+                })
+              }
+            >
+              Review changes
+            </Button>
+          )}
+          {!live && (
+            <span className="small">
+              Draft address: {publicLink(draft.handle)}
             </span>
           )}
-          <button
-            onClick={() => void run(() => siteEditor.flush())}
-            disabled={busy || !state.enabled}
-          >
-            Save draft
-          </button>
-        </div>
+          {live && (
+            <a href={publicLink(live.handle)} target="_blank" rel="noreferrer">
+              View published profile ↗
+            </a>
+          )}
+        </nav>
       </header>
+      {view === 'edit' && (
+        <nav className="os-section-nav" aria-label="Publishing workspace">
+          <div className="os-section-links">
+            {Object.entries(profileSections).map(([id, label]) => (
+              <Button
+                key={id}
+                size="sm"
+                variant={section === id ? 'secondary' : 'ghost'}
+                aria-pressed={section === id}
+                onClick={() => setSection(id)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <label className="os-section-picker">
+            Edit section
+            <select
+              value={section}
+              onChange={(e) => setSection(e.target.value)}
+            >
+              {Object.entries(profileSections).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </nav>
+      )}
       {!state.enabled && (
         <p role="status">
           Site editing is disabled for this account. Your published site remains
@@ -431,6 +571,20 @@ function SiteAuthor() {
                     const next = new URLSearchParams(previous);
                     next.set('view', 'edit');
                     next.set('section', target.section);
+                    if (target.field.startsWith('catalogue'))
+                      next.set('destination', 'catalogue');
+                    const domainIndex = target.field.match(
+                      /^domainPresentations\.(\d+)/,
+                    )?.[1];
+                    if (
+                      domainIndex !== undefined &&
+                      draft.domainPresentations[Number(domainIndex)]
+                    )
+                      next.set(
+                        'record',
+                        draft.domainPresentations[Number(domainIndex)].domain,
+                      );
+                    else next.delete('record');
                     return next;
                   });
                 }}
@@ -469,60 +623,13 @@ function SiteAuthor() {
       )}
       {projection.error && <p role="alert">{projection.error}</p>}
       {removalNotice && <p role="status">{removalNotice}</p>}
-      {receipt && (
+      {receipt && live && (
         <p role="status">
           Published {receipt}.{' '}
-          <a href={publicLink(draft.handle)} target="_blank" rel="noreferrer">
+          <a href={publicLink(live.handle)} target="_blank" rel="noreferrer">
             View your public profile ↗
           </a>
         </p>
-      )}
-      <nav className="os-tabs" aria-label="Site editor">
-        <button aria-pressed={view === 'edit'} onClick={() => setView('edit')}>
-          Edit site
-        </button>
-        <button
-          aria-pressed={view === 'preview'}
-          onClick={() => setView('preview')}
-        >
-          Preview
-        </button>
-        <button
-          aria-pressed={view === 'review'}
-          disabled={busy || !state.enabled || !projection.site}
-          className={view === 'edit' ? 'os-primary' : undefined}
-          onClick={() =>
-            void run(async () => {
-              await siteEditor.flush();
-              await siteEditor.refreshReview();
-              setView('review');
-            })
-          }
-        >
-          Review changes
-        </button>
-      </nav>
-      {view === 'edit' && (
-        <nav className="os-tabs" aria-label="Publishing workspace">
-          {(['profile', 'collections', 'domains', 'settings'] as const).map(
-            (s) => (
-              <button
-                key={s}
-                aria-pressed={section === s}
-                onClick={() => setSection(s)}
-              >
-                {
-                  {
-                    profile: 'Profile',
-                    collections: 'Collections',
-                    domains: 'Domain pages',
-                    settings: 'Settings',
-                  }[s]
-                }
-              </button>
-            ),
-          )}
-        </nav>
       )}
       {view === 'edit' && section === 'settings' && (
         <section data-field="settings" tabIndex={-1}>
@@ -554,37 +661,32 @@ function SiteAuthor() {
           )}
         </section>
       )}
-      {view === 'edit' && section === 'domains' && (
-        <PublishingWorkspace draft={draft} state={state} />
-      )}
       {view === 'edit' && section !== 'settings' && (
         <fieldset disabled={!state.enabled || busy}>
-          {section === 'profile' && (
+          {section === 'profile' ? (
             <ProfileEditor
               draft={draft}
               lockedHandle={!!state.revision}
               showAddress={false}
               onChange={update}
             />
-          )}
-          {section !== 'profile' && (
-            <SectionsEditor
-              section={section === 'domains' ? 'domains' : 'collections'}
-              focusField={focusRequest?.field}
+          ) : section === 'domains' ? (
+            <FeaturedDomains
               draft={draft}
+              live={live}
               review={state.review}
               onChange={update}
+              focusField={focusRequest?.field}
             />
+          ) : (
+            <SectionsEditor draft={draft} onChange={update} />
           )}
         </fieldset>
       )}
       {view === 'preview' && (
         <section>
           <h2>Private preview</h2>
-          <p>
-            Only selected content appears. External links and contact actions
-            are disabled.
-          </p>
+
           {projection.site ? (
             <SitePreview site={projection.site} />
           ) : (
@@ -592,62 +694,46 @@ function SiteAuthor() {
           )}
         </section>
       )}
-      {view === 'review' && projection.site && (
-        <section aria-label="Selected-domain verification">
-          <h2>Selected-domain verification</h2>
-          {Object.entries(
-            state.review
-              .filter(
-                (r) =>
-                  projection.site!.domainPresentations.some(
-                    (d) => d.domain === r.domain && d.ownership === 'current',
-                  ) && r.ownership !== 'owned',
-              )
-              .reduce<Record<string, string[]>>((groups, r) => {
-                const key = `${r.accountLabels.join(', ') || 'Imported or unmatched'} · ${r.ownership}`;
-                (groups[key] ??= []).push(r.domain);
-                return groups;
-              }, {}),
-          ).map(([reason, names]) => (
-            <details key={reason} open>
-              <summary>
+      {view === 'review' && verificationGroups.length > 0 && (
+        <section aria-label="Ownership checks">
+          <h2>Ownership needs attention</h2>
+          {verificationGroups.map(([reason, names]) => (
+            <div key={reason}>
+              <p>
                 {reason} · {names.length}
-              </summary>
+              </p>
               <p>{names.join(', ')}</p>
-              <Link to="/">Open private inventory to resolve control</Link>
-            </details>
+              <Link to="/">Open inventory</Link>
+            </div>
           ))}
         </section>
       )}
       {view === 'review' && (
         <section>
-          <h2>Review exactly what becomes public</h2>
-          <p>
-            Check your identity, email, external links, project claims, selected
-            names, availability and prices. Previously owned is your assertion;
-            it does not mean sold.
-          </p>
-          {changes.length ? (
-            changes.map((change) => (
-              <article className="os-change" key={change.key}>
-                <h3>{change.label}</h3>
-                <div>
-                  <section>
-                    <h4>Currently public</h4>
-                    <p>{change.before || 'Not included'}</p>
-                  </section>
-                  <section>
-                    <h4>After publication</h4>
-                    <p>{change.after || 'Not included'}</p>
-                  </section>
-                </div>
-              </article>
-            ))
-          ) : (
-            <p>No public changes.</p>
-          )}
-          {draft.version === 3 && draft.salesLinks.length ? (
-            <PublishingWorkspace draft={draft} state={state} fullPage />
+          <h2>Review profile changes</h2>
+
+          {!(
+            projection.site?.version === 3 &&
+            projection.site.salesLinks.length &&
+            linkedReview?.revision === state.revision
+          ) && <ProfileChanges changes={changes} />}
+          {projection.site?.version === 3 &&
+          projection.site.salesLinks.length ? (
+            busy ? (
+              <p role="status">Preparing review…</p>
+            ) : (
+              <PublishingWorkspace
+                key={linkedReview?.manifest.id ?? state.revision}
+                draft={draft}
+                state={state}
+                prepared={
+                  linkedReview?.revision === state.revision
+                    ? linkedReview
+                    : null
+                }
+                fullPage
+              />
+            )
           ) : (
             <button
               className="os-primary"
@@ -664,21 +750,12 @@ function SiteAuthor() {
               Publish changes
             </button>
           )}
-          <p>
-            This replaces the published profile at {publicLink(draft.handle)}.
-            Draft edits alone never publish.
-          </p>
         </section>
       )}
       <footer className="os-footer">
         <Link to="/settings?tab=import-export">Back up your portfolio…</Link>
         {live && (
-          <>
-            <a href={publicLink(live.handle)} target="_blank" rel="noreferrer">
-              View live profile ↗
-            </a>
-            <button onClick={() => setConfirmRemove(true)}>Unpublish…</button>
-          </>
+          <button onClick={() => setConfirmRemove(true)}>Unpublish…</button>
         )}
         {confirmRemove && (
           <div>

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ProfileChanges } from './ProfileChanges';
+import { useEffect, useRef, useState } from 'react';
 import { InventoryPicker } from './InventoryPicker';
 import { publicationRequest } from '../../lib/publication-client';
 import { salesRequest } from '../../lib/sales-client';
@@ -20,6 +21,14 @@ import type { SalesReview } from '../../../shared/sales-review';
 import type { PublicationReceipt } from '../../../shared/publication-change-set';
 import { salePriceLabel, saleModeLabel } from '../../../shared/hosted-sales';
 import { siteChanges } from '../../../shared/owner-site-review';
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
+import { Button } from '../ui/button';
 import { SitePreview } from './SitePreview';
 
 type Review = {
@@ -29,12 +38,39 @@ type Review = {
   salesReviewId: string | null;
   nextPublicRevision: string;
 };
+export async function prepareFullProfileReview(state: EditableSiteState) {
+  const manifest = await publicationRequest<Review>(
+    '/change-sets/review',
+    'POST',
+    {
+      requestKey: crypto.randomUUID(),
+      draftRevision: state.revision,
+      operation: {
+        kind: 'publish',
+        fullPage: true,
+        domains: selectedSite(state.draft).domainPresentations.map(
+          (d) => d.domain,
+        ),
+        collectionIds: [],
+        catalogue: false,
+        sales: [],
+        shopListingIds: [],
+      },
+    },
+  );
+  const terms = manifest.salesReviewId
+    ? await salesRequest<SalesReview>(`/reviews/${manifest.salesReviewId}`)
+    : null;
+  return { manifest, terms, revision: state.revision };
+}
 export function PublishingWorkspace({
   draft,
   state,
   fullPage = false,
+  prepared,
 }: {
   fullPage?: boolean;
+  prepared?: Awaited<ReturnType<typeof prepareFullProfileReview>> | null;
   draft: OwnerSiteDraft;
   state: EditableSiteState;
 }) {
@@ -45,8 +81,8 @@ export function PublishingWorkspace({
     [shop, setShop] = useState(false),
     [action, setAction] = useState('display');
   const [presence, setPresence] = useState<PresencePage | null>(null),
-    [review, setReview] = useState<Review | null>(null),
-    [terms, setTerms] = useState<SalesReview | null>(null),
+    [review, setReview] = useState<Review | null>(prepared?.manifest ?? null),
+    [terms, setTerms] = useState<SalesReview | null>(prepared?.terms ?? null),
     [receipt, setReceipt] = useState<PublicationReceipt | null>(null),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
@@ -54,15 +90,18 @@ export function PublishingWorkspace({
   useEffect(() => {
     if (error) errorFocus.current?.focus();
   }, [error]);
-  const pending = useRef<{ id: string; requestKey: string } | null>(null);
-  useEffect(() => {
+  const [pending, setPending] = useState<{
+    id: string;
+    requestKey: string;
+  } | null>(() => {
     try {
-      const saved = sessionStorage.getItem('publishing-pending-receipt');
-      if (saved) pending.current = JSON.parse(saved);
+      return JSON.parse(
+        sessionStorage.getItem('publishing-pending-receipt') ?? 'null',
+      );
     } catch {
-      /* Recovery remains available with a review ID. */
+      return null;
     }
-  }, []);
+  });
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -87,12 +126,12 @@ export function PublishingWorkspace({
     setReceipt(null);
     setReview(null);
     setTerms(null);
-    if ((!selected.length && !fullPage) || selected.length > 100)
+    if (!selected.length || selected.length > 100)
       throw new Error('Review between 1 and 100 exact names.');
     // Flush this editor before binding the revision; another tab still causes a conflict.
     await siteEditor.flush();
     if (!withdraw) {
-      if (!fullPage && !catalogue && !collection && !domainPages)
+      if (!catalogue && !collection && !domainPages)
         throw new Error('Choose a public destination first.');
       if (action === 'linked' && draft.version !== 3)
         throw new Error(
@@ -174,12 +213,8 @@ export function PublishingWorkspace({
           draftRevision: saved.revision,
           operation: {
             kind: 'publish',
-            fullPage,
-            domains: fullPage
-              ? selectedSite(next).domainPresentations.map((d) => d.domain)
-              : catalogue || collection
-                ? selected
-                : [],
+            fullPage: false,
+            domains: catalogue || collection ? selected : [],
             collectionIds: collection ? [collection] : [],
             catalogue,
             sales: listings.map((l) => ({
@@ -213,190 +248,223 @@ export function PublishingWorkspace({
     } else await siteEditor.discardAndReload();
   };
   const recover = async () => {
-    if (!pending.current)
-      throw new Error('No unresolved commit is saved in this tab.');
+    if (!pending) throw new Error('No unresolved commit is saved in this tab.');
     const value = await publicationRequest<PublicationReceipt | null>(
-      `/change-sets/${pending.current.id}/receipt?requestKey=${pending.current.requestKey}`,
+      `/change-sets/${pending.id}/receipt?requestKey=${pending.requestKey}`,
     );
     if (!value)
       throw new Error(
         'No committed receipt is recorded. Reopen the exact review before retrying; do not create a new operation for an uncertain result.',
       );
     setReceipt(value);
-    pending.current = null;
+    setPending(null);
     sessionStorage.removeItem('publishing-pending-receipt');
     await refreshAfterCommit();
   };
   return (
     <section>
-      <h2>Domain pages and public presence</h2>
-      <p>
-        Choose names from your inventory, inspect their public surfaces, then
-        review exact destinations. Saving drafts never publishes.
-      </p>
-      <p>
-        <Link to="/sales/listings">Domain inquiry pages</Link> ·{' '}
-        <Link to="/sales/inbox">Inquiry inbox</Link> ·{' '}
-        <Link to="/sales/shop">Shop settings</Link>
-      </p>
-      <fieldset disabled={busy || !!review} hidden={fullPage}>
-        <InventoryPicker
-          selected={selected}
-          onChange={(names) => {
-            setSelected(names);
-            setPresence(null);
-          }}
-          limit={100}
-        />
-        <button type="button" onClick={() => void run(inspect)}>
-          Inspect public presence
-        </button>
-        {presence?.items.map((r) => (
-          <article className="os-section" key={r.domain}>
-            <h3>{r.domain}</h3>
-            <p>
-              Control: {r.inventory.status}
-              {r.inventory.observedAt
-                ? ` · observed ${new Date(r.inventory.observedAt).toLocaleString()}`
-                : ''}
-            </p>
-            <p>
-              {r.profile.state === 'known'
-                ? `Profile: ${r.profile.value.publishedSelected ? 'Published' : 'Not published'}; draft ${r.profile.value.draftSelected ? 'selected' : 'not selected'}. ${r.profile.value.collections.map((c) => c.title).join(', ')}`
-                : r.profile.reason}
-            </p>
-            <p>
-              {r.sales.state === 'known'
-                ? `Domain page: ${r.sales.value.publishedRevision ? 'Published' : 'Not published'} · ${r.sales.value.mode ?? 'No public mode'} · ${salePriceLabel(r.sales.value.price)}${r.sales.value.suppression ? ` · ${r.sales.value.suppression}` : ''}`
-                : r.sales.reason}
-            </p>
-            <p>
-              {r.shop.state === 'known'
-                ? `Shop: ${r.shop.value.publishedSelected ? 'Published member' : 'Not a published member'}; draft ${r.shop.value.draftSelected ? 'selected' : 'not selected'}`
-                : r.shop.reason}
-            </p>
-          </article>
-        ))}
-        <h3>Where should these appear?</h3>
-        <label className="os-check">
-          <input
-            type="checkbox"
-            checked={catalogue}
-            onChange={(e) => setCatalogue(e.target.checked)}
-          />
-          Selected-domain catalogue
-        </label>
-        <label>
-          Collection
-          <select
-            value={collection}
-            onChange={(e) => setCollection(e.target.value)}
-          >
-            <option value="">No additional collection</option>
-            {draft.collections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title || 'Untitled'}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="os-check">
-          <input
-            type="checkbox"
-            checked={domainPages}
-            onChange={(e) => {
-              setDomainPages(e.target.checked);
-              if (!e.target.checked) setShop(false);
+      {!fullPage && (
+        <>
+          <h2>Publish to multiple destinations</h2>
+          <p>Select holdings and review where each will appear.</p>
+        </>
+      )}
+      {!fullPage && (
+        <fieldset disabled={busy || !!review}>
+          <InventoryPicker
+            selected={selected}
+            onChange={(names) => {
+              setSelected(names);
+              setPresence(null);
             }}
+            limit={100}
           />
-          Standalone domain inquiry pages
-        </label>
-        <label className="os-check">
-          <input
-            type="checkbox"
-            disabled={!domainPages}
-            checked={shop}
-            onChange={(e) => setShop(e.target.checked)}
-          />
-          Also add these exact domain pages to my existing published shop
-        </label>
-        <label>
-          Profile visitor action
-          <select value={action} onChange={(e) => setAction(e.target.value)}>
-            <option value="display">Display only</option>
-            <option value="email">Email my public contact address</option>
-            <option value="linked" disabled={draft.version !== 3}>
-              Use reviewed domain inquiry pages (v3)
-            </option>
-          </select>
-        </label>
-        <p>
-          Descriptions and public prices come from saved domain details.
-          Configure inquiry modes and deliberate price overrides in Domain
-          inquiry pages before review. Private floors, costs and notes are
-          excluded.
-        </p>
-        <button
-          type="button"
-          disabled={!state.compositeEnabled}
-          onClick={() => void run(() => prepare())}
-        >
-          Prepare saved drafts and review exact publication
-        </button>
-        <p>
-          {state.compositeEnabled
-            ? 'Only the reviewed domains and destinations are committed. Other saved edits stay pending.'
-            : 'New combined publication is disabled. Inspection and withdrawal remain available.'}
-        </p>
-        <button type="button" onClick={() => void run(() => prepare(true))}>
-          Review withdrawal from all public pages
-        </button>
-      </fieldset>
-      {fullPage && !review && (
+          <button type="button" onClick={() => void run(inspect)}>
+            Where domains appear
+          </button>
+          {presence?.items.map((r) => (
+            <article className="os-section" key={r.domain}>
+              <h3>{r.domain}</h3>
+              <p>
+                Control: {r.inventory.status}
+                {r.inventory.observedAt
+                  ? ` · observed ${new Date(r.inventory.observedAt).toLocaleString()}`
+                  : ''}
+              </p>
+              <p>
+                {r.profile.state === 'known'
+                  ? `Profile: ${r.profile.value.publishedSelected ? 'Published' : 'Not published'}; draft ${r.profile.value.draftSelected ? 'selected' : 'not selected'}. ${r.profile.value.collections.map((c) => c.title).join(', ')}`
+                  : r.profile.reason}
+              </p>
+              <p>
+                {r.sales.state === 'known'
+                  ? `Domain page: ${r.sales.value.publishedRevision ? 'Published' : 'Not published'} · ${r.sales.value.mode ?? 'No public mode'} · ${salePriceLabel(r.sales.value.price)}${r.sales.value.suppression ? ` · ${r.sales.value.suppression}` : ''}`
+                  : r.sales.reason}
+              </p>
+              <p>
+                {r.shop.state === 'known'
+                  ? `Shop: ${r.shop.value.publishedSelected ? 'Published member' : 'Not a published member'}; draft ${r.shop.value.draftSelected ? 'selected' : 'not selected'}`
+                  : r.shop.reason}
+              </p>
+            </article>
+          ))}
+          <h3>Where should these appear?</h3>
+          <label className="os-check">
+            <input
+              type="checkbox"
+              checked={catalogue}
+              onChange={(e) => setCatalogue(e.target.checked)}
+            />
+            Selected-domain catalogue
+          </label>
+          <label>
+            Collection
+            <select
+              value={collection}
+              onChange={(e) => setCollection(e.target.value)}
+            >
+              <option value="">No additional collection</option>
+              {draft.collections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title || 'Untitled'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="os-check">
+            <input
+              type="checkbox"
+              checked={domainPages}
+              onChange={(e) => {
+                setDomainPages(e.target.checked);
+                if (!e.target.checked) setShop(false);
+              }}
+            />
+            Standalone domain inquiry pages
+          </label>
+          <label className="os-check">
+            <input
+              type="checkbox"
+              disabled={!domainPages}
+              checked={shop}
+              onChange={(e) => setShop(e.target.checked)}
+            />
+            Also add these exact domain pages to my existing published shop
+          </label>
+          <label>
+            Profile visitor action
+            <select value={action} onChange={(e) => setAction(e.target.value)}>
+              <option value="display">Display only</option>
+              <option value="email">Email my public contact address</option>
+              <option value="linked" disabled={draft.version !== 3}>
+                Use reviewed domain inquiry pages (v3)
+              </option>
+            </select>
+          </label>
+          <p>
+            Descriptions and public prices come from saved domain details.
+            Configure inquiry modes and deliberate price overrides in Domain
+            inquiry pages before review. Private floors, costs and notes are
+            excluded.
+          </p>
+          <button
+            type="button"
+            disabled={!state.compositeEnabled}
+            onClick={() => void run(() => prepare())}
+          >
+            Prepare saved drafts and review exact publication
+          </button>
+          <p>
+            {state.compositeEnabled
+              ? 'Only the reviewed domains and destinations are committed. Other saved edits stay pending.'
+              : 'New combined publication is disabled. Inspection and withdrawal remain available.'}
+          </p>
+          <button type="button" onClick={() => void run(() => prepare(true))}>
+            Review withdrawal from all public pages
+          </button>
+        </fieldset>
+      )}
+      {fullPage && !review && !pending && (
         <button
           disabled={busy || !state.compositeEnabled}
-          onClick={() => void run(() => prepare())}
+          onClick={() =>
+            void run(async () => {
+              await siteEditor.flush();
+              const current = await prepareFullProfileReview(
+                siteEditor.getSnapshot().state!,
+              );
+              setReview(current.manifest);
+              setTerms(current.terms);
+            })
+          }
         >
-          Prepare full-page review
+          Review linked pages
         </button>
       )}
       {review && (
         <section>
-          <h2>Review exact public changes</h2>
-          <p>
-            Operation {review.id}. Selected names: {selected.join(', ')}.
-          </p>
+          {!fullPage && (
+            <>
+              <h2>Review changes</h2>
+              <p>Selected domains: {selected.join(', ')}</p>
+            </>
+          )}
           {review.after && isOwnerSite(review.after) && (
             <>
-              <SitePreview
-                site={review.after}
-                stagedSales={terms?.items.map((i) => i.after)}
+              <ProfileChanges
+                changes={siteChanges(
+                  editableSite(review.after),
+                  state.publishedSnapshot,
+                )}
               />
-              {siteChanges(
-                editableSite(review.after),
-                state.publishedSnapshot,
-              ).map((c) => (
-                <article className="os-change" key={c.key}>
-                  <h3>{c.label}</h3>
-                  <p>Currently public: {c.before || 'Not included'}</p>
-                  <p>After: {c.after || 'Not included'}</p>
-                </article>
-              ))}
+              <Dialog>
+                <DialogTrigger asChild>
+                  <Button variant="outline" size="sm">
+                    Preview reviewed profile
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="max-h-[85vh] overflow-auto sm:max-w-4xl">
+                  <DialogHeader>
+                    <DialogTitle>Reviewed profile preview</DialogTitle>
+                  </DialogHeader>
+                  <SitePreview
+                    site={review.after}
+                    stagedSales={terms?.items.map((i) => i.after)}
+                  />
+                </DialogContent>
+              </Dialog>
             </>
           )}
           {review.after &&
             isOwnerSite(review.after) &&
             review.after.version === 3 &&
-            review.after.salesLinks.map((l) => (
-              <p key={l.presentationId}>
-                Reviewed domain page {l.listingId} · {saleModeLabel(l.mode)} ·{' '}
-                {salePriceLabel(l.publicPrice)} · minimum offer{' '}
-                {l.publicMinimumOffer
-                  ? salePriceLabel(l.publicMinimumOffer)
-                  : 'None'}{' '}
-                · revision {l.publishedRevision}
-              </p>
-            ))}
+            review.after.salesLinks.length > 0 && (
+              <section className="space-y-2">
+                <h3>Linked sales terms ({review.after.salesLinks.length})</h3>
+                {review.after.salesLinks.map((l) => (
+                  <article className="os-change" key={l.presentationId}>
+                    <h3>
+                      {(review.after &&
+                        isOwnerSite(review.after) &&
+                        review.after.domainPresentations.find(
+                          (d) => d.id === l.presentationId,
+                        )?.domain) ||
+                        'Sales page'}
+                    </h3>
+                    <p>
+                      {saleModeLabel(l.mode)} · {salePriceLabel(l.publicPrice)}
+                      {l.publicMinimumOffer
+                        ? ' · Minimum offer ' +
+                          salePriceLabel(l.publicMinimumOffer)
+                        : ''}
+                    </p>
+                    <Link to={`/sales/listings/${l.listingId}`}>
+                      Open linked sales page
+                    </Link>
+                  </article>
+                ))}
+              </section>
+            )}
           {!review.after && (
             <p>
               The public profile becomes unpublished if its last legacy domain
@@ -427,13 +495,14 @@ export function PublishingWorkspace({
             disabled={busy || (!!review.salesReviewId && !terms)}
             onClick={() =>
               void run(async () => {
-                pending.current = {
+                const request = {
                   id: review.id,
                   requestKey: review.request.requestKey,
                 };
+                setPending(request);
                 sessionStorage.setItem(
                   'publishing-pending-receipt',
-                  JSON.stringify(pending.current),
+                  JSON.stringify(request),
                 );
                 setReceipt(
                   await publicationRequest(
@@ -444,13 +513,13 @@ export function PublishingWorkspace({
                 );
                 setReview(null);
                 setTerms(null);
-                pending.current = null;
+                setPending(null);
                 sessionStorage.removeItem('publishing-pending-receipt');
                 await refreshAfterCommit();
               })
             }
           >
-            Commit this exact reviewed operation
+            {fullPage ? 'Publish reviewed changes' : 'Apply reviewed changes'}
           </button>
           <button
             type="button"
@@ -464,9 +533,11 @@ export function PublishingWorkspace({
           </button>
         </section>
       )}
-      <button type="button" disabled={busy} onClick={() => void run(recover)}>
-        Recover pending commit receipt
-      </button>
+      {pending && (
+        <button type="button" disabled={busy} onClick={() => void run(recover)}>
+          Check publication result
+        </button>
+      )}
       {busy && <p role="status">Preparing or checking the exact operation…</p>}
       {error && (
         <p role="alert" tabIndex={-1} ref={errorFocus}>

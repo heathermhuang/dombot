@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { watchCollector } from './inventory-watchdog';
 import { z } from 'zod';
 import { ArtifactReadTimeout } from './provisioning-artifact';
 import { QA_CLEANUP_MAX_ATTEMPTS } from './production-import-qa-contract';
@@ -272,7 +273,10 @@ export class Provisioner extends WorkerEntrypoint<ProvisioningEnv> {
 /** Only renderer assets are served over HTTP; provisioning is service-binding RPC. */
 export default {
   scheduled(_event: ScheduledController, env: ProvisioningEnv) {
-    return cleanupExpiredProductionImportQa(env);
+    return Promise.all([
+      cleanupExpiredProductionImportQa(env),
+      watchCollector(env),
+    ]).then(() => undefined);
   },
   fetch(request: Request, env: ProvisioningEnv) {
     const path = new URL(request.url).pathname;

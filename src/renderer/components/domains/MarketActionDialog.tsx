@@ -1,3 +1,4 @@
+import { webAuthMode } from '../../lib/platform';
 import { useMemo, useState } from 'react';
 import { CircleAlert, CircleCheck } from 'lucide-react';
 import { toAscii } from '../../../shared/domain-name';
@@ -74,15 +75,40 @@ export const FIELD_LABEL: Record<string, string> = {
   'leaseToOwn.maxPayments': 'lease-to-own payments',
 };
 
-export function MarketActionDialog({
-  action,
-  domains,
-  onClose,
-}: {
+type ListingProps = {
   action: ListingAction;
   domains: Domain[];
   onClose: () => void;
-}) {
+};
+export function MarketActionDialog(props: ListingProps) {
+  if (props.action === 'list' && webAuthMode() === 'gateway') {
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) props.onClose();
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Automatic price publication is unavailable
+            </DialogTitle>
+            <DialogDescription>
+              Review prices in the marketplace before publishing. No DNS or
+              listing changes have been made.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={props.onClose}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  return <ListingEditor {...props} />;
+}
+function ListingEditor({ action, domains, onClose }: ListingProps) {
   const accounts = useAppStore((s) => s.marketAccounts) ?? [];
   const catalog = useAppStore((s) => s.marketCatalog);
   const listings = useAppStore((s) => s.marketListings);

@@ -1,7 +1,8 @@
 import { isDomainKey, toAscii } from '../../shared/domain-name';
 import type { DocStore } from './doc-store';
 import './legacy-records';
-import { RENEWAL_PRICES_NAMESPACE } from './names';
+import { upgradeClientRecord } from '../mcp/storage-contract';
+import { MCP_NAMESPACE, RENEWAL_PRICES_NAMESPACE } from './names';
 import { toRenewalPrice, type RenewalPrice } from '../../shared/renewal-prices';
 
 // Storage schema migrations (docs/storage-model.md). Each host calls
@@ -10,7 +11,7 @@ import { toRenewalPrice, type RenewalPrice } from '../../shared/renewal-prices';
 // one table of renames and one set of re-keying rules.
 
 /** The storage schema this build writes. Stored at `meta/schemaVersion`. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** v0 → v1: old namespace name → new. */
 export const RENAMED_NAMESPACES: Readonly<Record<string, string>> = {
@@ -197,6 +198,18 @@ export async function runMigrations(
   if (version < 5) {
     await migration5(raw, store);
     await store.put('meta', 'schemaVersion', 5);
+  }
+  if (version < 6) {
+    for (const [key, raw] of Object.entries(await store.list(MCP_NAMESPACE))) {
+      const next = await upgradeClientRecord(key, raw);
+      if (!next) continue;
+      if (store.update)
+        await store.update(MCP_NAMESPACE, key, (current) =>
+          upgradeClientRecord(key, current),
+        );
+      else await store.put(MCP_NAMESPACE, key, next);
+    }
+    await store.put('meta', 'schemaVersion', 6);
   }
 }
 

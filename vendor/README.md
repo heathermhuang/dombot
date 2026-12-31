@@ -1,4 +1,13 @@
-# Current hosted registrar dependency, 14 November 2026
+# Hosted registrar SDK 1.3.0-hosted.2
+
+Apply the two cumulative patches listed in `registrar-client-1.3.0-hosted.2.json`
+to its upstream revision. Set the package and both root lock versions to
+`1.3.0-hosted.2`. Run `npm ci --ignore-scripts`, `npm run lint`, `TZ=UTC npm test`,
+`npm run build` and `npm pack --ignore-scripts`. The 741 offline tests cover the
+retained safety changes and GoDaddy's read-only renewal quotes. The patch
+also normalizes formatting and redundant regexp escapes in the retained code.
+
+# Previous hosted registrar dependency, 14 November 2026
 
 The current engine pins `@aoxborrow/registrar-client@1.3.0-hosted.1`.
 The adjacent JSON pins upstream SDK 1.3.0, archive integrity and cumulative

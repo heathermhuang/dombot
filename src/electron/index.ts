@@ -33,6 +33,9 @@ import {
   setBulkAutoDrive,
 } from '../core/services/bulk-jobs';
 
+// Do not let a launching client override the owner's scheduled sync interval.
+if (app.isPackaged) delete process.env.DOMBOT_SYNC_INTERVAL_MINUTES;
+
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
   app.quit();
@@ -102,6 +105,7 @@ function hardenRenderer(): void {
   });
 }
 
+const renderers = new WeakSet<Electron.WebContents>();
 const rendererFile = path.join(
   __dirname,
   `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
@@ -142,6 +146,8 @@ const createWindow = (route?: string) => {
       sandbox: true,
     },
   });
+
+  renderers.add(mainWindow.webContents);
 
   // Fully remove the menu on Windows/Linux so Alt can't toggle it back into
   // view. No-op on macOS, which uses the application menu bar instead.
@@ -213,7 +219,7 @@ function runApp(): void {
     setBulkAutoDrive(true);
     await abandonInterruptedBulk();
     forwardCoreEventsToWindows();
-    registerIpcHandlers();
+    registerIpcHandlers(renderers, isAllowedNavigation);
     setAppMenu(createWindow);
     createWindow();
 

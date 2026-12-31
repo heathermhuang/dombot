@@ -26,7 +26,7 @@ import { runWrangler } from './wrangler.mjs';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
-import { sealBundle } from '../src/shared/bundle-seal.mjs';
+import { prepareExport, openBundle } from '../src/shared/bundle-seal.mjs';
 import {
   ROOT_GENERATION_HEADER,
   rootGeneration,
@@ -133,7 +133,8 @@ if (status.mode !== 'password' || status.rootRetirement !== true) {
 
 // 1–2. Export, sealed, to disk.
 await login();
-const plain = await api('exportData', []);
+const sealed = await api('exportData', [await prepareExport(passphrase)]);
+const plain = await openBundle(sealed, passphrase);
 if ([2, 3].includes(JSON.parse(plain).publicationDraft?.version)) {
   const state = await request(`${url}/publishing/site`, {
     headers: { cookie },
@@ -144,7 +145,7 @@ if ([2, 3].includes(JSON.parse(plain).publicationDraft?.version)) {
     );
 }
 const file = `dombot-data-${new Date().toISOString().replaceAll(':', '-')}-pre-rotation.json`;
-writeFileSync(file, await sealBundle(plain, passphrase), { mode: 0o600 });
+writeFileSync(file, sealed, { mode: 0o600 });
 console.log(`Exported to ./${file} (sealed with your passphrase).`);
 
 // Freeze admission across isolates, then take the final export only after
@@ -153,6 +154,7 @@ const nextRootBytes = randomBytes(32);
 const next = nextRootBytes.toString('base64');
 const nextGeneration = await rootGeneration(nextRootBytes);
 let finalBundle;
+const protection = await prepareExport(passphrase);
 for (let attempt = 0; attempt < 60; attempt++) {
   const res = await request(`${url}/auth/retire-root`, {
     method: 'POST',
@@ -162,7 +164,7 @@ for (let attempt = 0; attempt < 60; attempt++) {
       cookie,
       [ROOT_GENERATION_HEADER]: generation,
     },
-    body: JSON.stringify({ password, nextRoot: nextGeneration }),
+    body: JSON.stringify({ password, nextRoot: nextGeneration, protection }),
   });
   if (![200, 202].includes(res.status))
     throw new Error(
@@ -183,7 +185,8 @@ if (!finalBundle)
   throw new Error(
     `Old-root requests have not drained. No secret was installed. Preserve ./${file}; do not clear unknown request leases.`,
   );
-writeFileSync(file, await sealBundle(finalBundle, passphrase), { mode: 0o600 });
+const restored = await openBundle(finalBundle, passphrase);
+writeFileSync(file, finalBundle, { mode: 0o600 });
 // Keep the recovery key privately on disk before an externally ambiguous update.
 mkdirSync('.wrangler', { recursive: true, mode: 0o700 });
 const keyFile = `.wrangler/rotation-root-${nextGeneration}.txt`;
@@ -213,7 +216,7 @@ if (!live)
     `New runtime propagation is unresolved. Preserve ./${file} and ${keyFile}; no import was attempted.`,
   );
 await login();
-const imported = await api('importData', [finalBundle]);
+const imported = await api('importData', [restored]);
 console.log(
   `Imported ${imported.entries} item(s) across ${imported.namespaces} section(s).`,
 );

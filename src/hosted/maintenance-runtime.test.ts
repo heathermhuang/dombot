@@ -19,7 +19,15 @@ async function signed(
   });
   request.headers.set(
     'x-dombot-gateway-proof',
-    await signGatewayRequest(key, id, owner, request),
+    await signGatewayRequest(
+      key,
+      id,
+      owner,
+      request,
+      undefined,
+      undefined,
+      path === '/api/saveRegistrarCredentials' ? 2 : undefined,
+    ),
   );
   const response = await tenant.fetch(request);
   return response;
@@ -160,14 +168,12 @@ it('keeps empty browsing asleep, wakes for actual due work, completes it, then s
   expect((await health()).alarmAt).toBeNull();
 }, 20000);
 it('starts maintenance when a browser writes registrar credentials and preserves operator pause', async () => {
-  expect(
-    (
-      await signed('/api/saveRegistrarCredentials', 'POST', [
-        'porkbun',
-        { apiKey: 'test-only-key', secretApiKey: 'test-only-secret' },
-      ])
-    ).status,
-  ).toBe(200);
+  const written = await signed('/api/saveRegistrarCredentials', 'POST', [
+    'porkbun',
+    { apiKey: 'test-only-key', secretApiKey: 'test-only-secret' },
+  ]);
+  expect(written.status).toBe(200);
+  expect(written.headers.get('X-DomBot-Mcp-Generation')).toBe('2');
   expect((await health()).maintenance.inspection.state).toBe('work');
   expect((await health()).alarmAt).not.toBeNull();
   await signed('/platform-internal/pause', 'POST', undefined, null);

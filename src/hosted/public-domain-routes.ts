@@ -1,3 +1,5 @@
+import { isPublicSiteAsset } from '../shared/public-publishing-links';
+import { page } from './views';
 import { captureInquiryRequest } from '../shared/inquiry-identity';
 import { PublicDomainDirectory } from './public-domain-directory';
 import { z } from 'zod';
@@ -13,13 +15,6 @@ const headers = {
   'Referrer-Policy': 'no-referrer',
   'X-Robots-Tag': 'noindex, nofollow',
 };
-const unavailable = (status = 404) =>
-  new Response(
-    status === 503
-      ? 'Domain page temporarily unavailable'
-      : 'Domain page unavailable',
-    { status, headers },
-  );
 const eligibility = z
   .object({
     revision: z.string().uuid().nullable(),
@@ -67,17 +62,7 @@ export async function publicDomainRequest(
   if (!env.CANONICAL_ORIGIN) return null;
   const incoming = new URL(request.url);
   if (incoming.origin !== new URL(env.CANONICAL_ORIGIN).origin) return null;
-  if (
-    [
-      '/robots.txt',
-      '/sitemap.xml',
-      '/favicon.ico',
-      '/manifest.webmanifest',
-      '/sw.js',
-      '/service-worker.js',
-    ].includes(incoming.pathname)
-  )
-    return null;
+  if (isPublicSiteAsset(incoming.pathname)) return null;
   const legacy = incoming.pathname.match(
     /^\/w\/([a-f0-9-]{36})\/d\/([^/]+)(\/(?:inquiries|provider))?\/?$/,
   );
@@ -88,6 +73,41 @@ export async function publicDomainRequest(
   const raw = legacy?.[2] ?? short![1];
   const suffix = legacy?.[3] ?? short?.[2] ?? '';
   const inquiry = suffix === '/inquiries';
+  function unavailable(status = 404) {
+    const title =
+      status === 503
+        ? 'Domain page temporarily unavailable'
+        : 'Domain page unavailable';
+    if (
+      request.method === 'GET' &&
+      request.headers.get('Accept')?.includes('text/html')
+    ) {
+      const content =
+        status === 503
+          ? '<p>We couldn’t check this page. Try again in a few minutes.</p>'
+          : '<p>There is no public listing available here. Check the spelling or look up another domain.</p>';
+      return new Response(
+        page(
+          title,
+          '<h1>' +
+            title +
+            '</h1>' +
+            content +
+            '<p><a href="/help/find-a-domain">Look up a domain</a></p>',
+          undefined,
+          { href: '/help', label: 'Buyer help' },
+        ),
+        {
+          status,
+          headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' },
+        },
+      );
+    }
+    return new Response(request.method === 'HEAD' ? null : title, {
+      status,
+      headers,
+    });
+  }
   let domain: string;
   try {
     domain = canonicalDomain(decodeURIComponent(raw));
@@ -99,12 +119,19 @@ export async function publicDomainRequest(
     !(request.method === 'POST' && inquiry)
   )
     return new Response('Method not allowed', { status: 405, headers });
-  if (inquiry && request.method !== 'POST') return unavailable();
+  const formLink =
+    inquiry &&
+    ['GET', 'HEAD'].includes(request.method) &&
+    request.headers.get('accept')?.includes('text/html');
+  if (inquiry && request.method !== 'POST' && !formLink) return unavailable();
   if (
     request.method === 'POST' &&
     request.headers.get('origin') !== incoming.origin
   )
-    return new Response('Bad origin', { status: 403, headers });
+    return new Response(
+      'Open the listing on this site to send a new inquiry. Cross-site submissions are blocked.',
+      { status: 403, headers },
+    );
 
   try {
     if (
@@ -153,13 +180,21 @@ export async function publicDomainRequest(
       return unavailable(503);
     }
     const result = eligibility.parse(await checked.json());
-    if (!result.revision && route.state === 'active')
-      await directory.withdraw(route);
+    // A missing eligible revision can reflect expired control awaiting a fresh
+    // observation. Deny this request without permanently withdrawing the route.
     if (
       result.revision !== route.revision ||
       result.listing !== route.listing_id
     )
       return unavailable();
+    if (formLink)
+      return new Response(null, {
+        status: 303,
+        headers: {
+          ...headers,
+          Location: '/' + domain + '#inquiry-confirmation',
+        },
+      });
     await directory.settle(route, result.revision);
     const canonicalPath = `/${domain}${suffix}`;
     if (legacy || incoming.pathname !== canonicalPath)

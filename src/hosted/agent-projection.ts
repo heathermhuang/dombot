@@ -1,7 +1,6 @@
+import { agentListing as projectAgentListing } from '../shared/agent-listing';
 import { z } from 'zod';
 import {
-  listingPriceIsCurrent,
-  listingPriceValidUntil,
   publishedSaleSchema,
   saleMinorUnits,
   saleMoneySchema,
@@ -22,88 +21,14 @@ export const catalogHeaders = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-export function agentUrls(origin: string, domain: string) {
-  return {
-    listing: new URL('/' + domain, origin).href,
-    detail: new URL('/api/agent/listings/' + domain, origin).href,
-    discovery: new URL('/' + domain + '/llms.txt', origin).href,
-    mcp: new URL('/mcp/catalog', origin).href,
-  };
-}
-
 export function agentListing(
   probe: ListingProbe,
   origin: string,
   now = Date.now(),
 ) {
-  const sale = probe.sale;
-  if (!sale) return null;
-  const urls = agentUrls(origin, sale.domain);
-  const priceValidUntil = listingPriceValidUntil(sale);
-  const confirmed = listingPriceIsCurrent(sale, now);
-  const price = confirmed ? sale.publicPrice : null;
-  const minimumOffer = confirmed ? sale.publicMinimumOffer : null;
-  const intent =
-    sale.mode === 'buy-now' && price && sale.destination
-      ? 'buy-now'
-      : sale.mode === 'offer' || (confirmed && sale.providerIntent === 'offer')
-        ? 'make-offer'
-        : 'broker-contact';
-  const route =
-    intent === 'buy-now' || (sale.destination && sale.mode === 'external')
-      ? {
-          type: 'provider-handoff' as const,
-          method: 'GET' as const,
-          url: urls.detail + '/provider',
-          provider: sale.destination!.provider,
-          humanApprovalRequired: true as const,
-        }
-      : probe.intake && (sale.mode === 'inquiry' || sale.mode === 'offer')
-        ? {
-            type:
-              sale.mode === 'offer'
-                ? ('offer' as const)
-                : ('broker-brief' as const),
-            method: 'POST' as const,
-            url: urls.detail + '/inquiries',
-            browserUrl: urls.listing + '?from=agent',
-            humanApprovalRequired: true as const,
-            buyerVerificationRequired: true as const,
-          }
-        : null;
-
-  return {
-    domain: sale.domain,
-    description: sale.description,
-    categories: sale.categories,
-    forSale: true as const,
-    availability: 'published' as const,
-    askingPrice: price,
-    minimumOffer,
-    offerCurrency:
-      sale.mode === 'offer'
-        ? (sale.publicPrice?.currency ??
-          sale.publicMinimumOffer?.currency ??
-          'USD')
-        : null,
-    priceStatus: price
-      ? 'confirmed'
-      : confirmed
-        ? 'request-price'
-        : 'needs-reconfirmation',
-    lastVerified: new Date(sale.publishedAt).toISOString(),
-    priceValidUntil: price ? new Date(priceValidUntil).toISOString() : null,
-    revision: sale.revision,
-    terms: intent,
-    route,
-    urls,
-    dnsRecord: {
-      name: '_mcp.' + sale.domain,
-      type: 'TXT',
-      value:
-        'v=mcp1; url=' + urls.mcp + '; proto=mcp; transport=streamable-http',
-    },
-  };
+  return probe.sale
+    ? projectAgentListing(probe.sale, probe.intake, origin, now)
+    : null;
 }
 
 const optionalPrice = z

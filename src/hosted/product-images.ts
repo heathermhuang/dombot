@@ -45,6 +45,10 @@ export const productImageVariants = Object.values(productImages).map(
 // Existing open pages can still request their lazy-loaded, immutable previews.
 export const previousProductImages = [
   {
+    path: '/product/domains-650a06636f75.png',
+    file: productImages.domains.file,
+  },
+  {
     path: '/product/hosted-sales-2b927a790d41.png',
     file: '/portfolio-sales.png',
   },

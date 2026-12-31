@@ -80,6 +80,7 @@ export function PortfolioAddressPanel() {
   if (loadError)
     return (
       <section className="os-address">
+        <h2>Profile address</h2>
         <p role="alert">{loadError}</p>
         <button type="button" onClick={reload}>
           Retry address information

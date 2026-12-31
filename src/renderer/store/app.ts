@@ -16,13 +16,12 @@ import {
 } from './portfolio-detail';
 import {
   acceptsBulkSnapshot,
-  appendBulkResult,
+  applyBulkSnapshot,
+  mergeResult,
   countSingleMutation,
-  projectMutating,
   withKnownBulkTargets,
 } from './portfolio-writes';
 import {
-  confirmPortfolioPatch,
   settlePortfolioPatch,
   stagePortfolioPatch,
   type PortfolioDetailState,
@@ -32,6 +31,8 @@ import type {
   ImportedDomainFields,
   ListPrice,
   ListPriceInput,
+  DomainSpellingInput,
+  DomainSpellingsResult,
   AppInfo,
   AppSettings,
   BulkJob,
@@ -310,6 +311,17 @@ interface AppState extends ReturnType<typeof projectPortfolio> {
   /** Set or clear (all amounts blank) asking prices in one write. */
   saveListPrices: (inputs: ListPriceInput[]) => Promise<void>;
 
+  /** Your capitalization of names, keyed by normalized domain name. */
+  domainSpellings: Record<string, string>;
+  loadDomainSpellings: () => Promise<void>;
+  /**
+   * Set or clear capitalizations, and send them to the markets that show
+   * one. Returns the market listings that refused it.
+   */
+  saveDomainSpellings: (
+    inputs: DomainSpellingInput[],
+  ) => Promise<DomainSpellingsResult['marketErrors']>;
+
   /**
    * Public registration for names on History, keyed by domain name; null for
    * a name that couldn't be looked up.
@@ -340,7 +352,7 @@ interface AppState extends ReturnType<typeof projectPortfolio> {
   startBulk: (targets: DomainTarget[], op: DomainOp) => Promise<BulkJob>;
   cancelBulk: () => Promise<void>;
   /** Re-read the current/last job from main (launch, or after navigating). */
-  attachBulk: () => Promise<void>;
+  attachBulk: (live?: boolean) => Promise<void>;
   /** Event handlers wired once in App: overlay each item's patch on its row. */
   applyBulkProgress: (p: BulkProgress) => void;
   applyBulkFinished: (job: BulkJob) => void;
@@ -468,6 +480,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().loadFolders(),
       get().loadPurchases(),
       get().loadListPrices(),
+      get().loadDomainSpellings(),
       get().loadPricing(),
       get().loadRegistrars(),
       get().loadMarkets(),
@@ -819,6 +832,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   saveListPrices: async (inputs) => {
     set({ listPrices: await window.api.setListPrices(inputs) });
   },
+  domainSpellings: {},
+  loadDomainSpellings: async () => {
+    set({ domainSpellings: await window.api.getDomainSpellings() });
+  },
+  saveDomainSpellings: async (inputs) => {
+    const { spellings, marketErrors } =
+      await window.api.setDomainSpellings(inputs);
+    set({ domainSpellings: spellings });
+    return marketErrors;
+  },
   registrationLookups: {},
   loadRegistrationLookups: async (domainNames) => {
     if (domainNames.length === 0) return;
@@ -874,6 +897,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().loadFolders(),
       get().loadPricing(),
       get().loadListPrices(),
+      get().loadDomainSpellings(),
       get().loadImportedDomains(),
     ]);
   },
@@ -895,9 +919,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     const observed = get().bulk;
     const job = await window.api.startBulk(targets, op);
     set((state) => {
-      if (!acceptsBulkSnapshot(observed, state.bulk, job)) return state;
-      const bulk = withKnownBulkTargets(job, targets);
-      return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
+      const current = state.bulk;
+      if (acceptsBulkSnapshot(observed, current, job)) {
+        return applyBulkSnapshot(state, withKnownBulkTargets(job, targets));
+      }
+      // A newer snapshot from an older host may still need the start targets.
+      if (current?.id === job.id && !current.outstandingTargets) {
+        return applyBulkSnapshot(state, withKnownBulkTargets(current, targets));
+      }
+      return state;
     });
     return job;
   },
@@ -905,52 +935,48 @@ export const useAppStore = create<AppState>((set, get) => ({
     const job = get().bulk;
     if (job && job.status === 'running') await window.api.cancelBulk(job.id);
   },
-  attachBulk: async () => {
+  attachBulk: async (live = false) => {
     const observed = get().bulk;
     const job = await window.api.getBulkJob();
-    set((state) => {
-      if (!acceptsBulkSnapshot(observed, state.bulk, job)) return state;
-      const known = job && state.bulk?.id === job.id ? state.bulk : null;
-      const bulk =
-        job &&
-        withKnownBulkTargets(
-          job,
-          known?.outstandingTargets,
-          known?.results.length,
-        );
-      return { bulk, mutating: projectMutating(state.singleMutations, bulk) };
-    });
+    set((state) =>
+      acceptsBulkSnapshot(observed, state.bulk, job)
+        ? applyBulkSnapshot(state, job, live)
+        : state,
+    );
   },
   applyBulkProgress: ({ jobId, done, result }) => {
     let needsSnapshot = false;
     set((state) => {
-      const current = state.bulk?.id === jobId ? state.bulk : null;
-      // A recent snapshot can already include a still-queued progress event.
-      if (
-        current &&
-        (current.status !== 'running' || done <= current.results.length)
-      )
+      const current = state.bulk;
+      if (current?.id === jobId && current.status !== 'running') return state;
+      if (current?.id !== jobId || done > current.results.length + 1) {
+        needsSnapshot = true;
         return state;
-      const key = domainKey(result.target);
-      const next: Partial<AppState> = {};
-      if (result.status === 'ok' && result.patch) {
-        Object.assign(next, confirmPortfolioPatch(state, key, result.patch));
       }
-      if (current) {
-        if (done > current.results.length + 1) {
-          needsSnapshot = true;
-          return next;
-        }
-        next.bulk = appendBulkResult(current, result);
-        next.mutating = projectMutating(state.singleMutations, next.bulk);
+      if (done <= current.results.length) {
+        // Already recorded, maybe from a redacted snapshot: keep its counts
+        // and patch, but take an auth code this event carries.
+        const held = current.results[done - 1];
+        const merged = held && mergeResult(held, result);
+        if (!merged || merged === held) return state;
+        const results = [...current.results];
+        results[done - 1] = merged;
+        return { bulk: { ...current, results } };
       }
-      return next;
+      const counts = { ...current.counts };
+      counts[result.status] = (counts[result.status] ?? 0) + 1;
+      return applyBulkSnapshot(state, {
+        ...current,
+        counts,
+        results: [...current.results, result],
+        outstandingTargets: undefined,
+      });
     });
     if (needsSnapshot && !bulkProgressRefresh) {
       bulkProgressRefresh = get()
-        .attachBulk()
+        .attachBulk(true)
         .catch(() => {
-          /* A later progress or completion event can reconcile. */
+          // A later progress or completion event can reconcile.
         })
         .finally(() => {
           bulkProgressRefresh = null;
@@ -959,13 +985,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   applyBulkFinished: (job) =>
     set((state) => {
-      if (state.bulk?.status === 'running' && state.bulk.id !== job.id)
+      const current = state.bulk;
+      if (
+        current &&
+        current.id !== job.id &&
+        job.startedAt <= current.startedAt
+      )
         return state;
-      if (!acceptsBulkSnapshot(state.bulk, state.bulk, job)) return state;
-      return {
-        bulk: job,
-        mutating: projectMutating(state.singleMutations, job),
-      };
+      return acceptsBulkSnapshot(current, current, job)
+        ? applyBulkSnapshot(state, job, true)
+        : state;
     }),
   rememberNameservers: async (nameservers) => {
     const key = (set: string[]) => [...set].sort().join('\n');

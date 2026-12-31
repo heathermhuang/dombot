@@ -25,3 +25,22 @@ The dashboard uses the existing sole-admin allowlist and five-minute fresh authe
 Regression checks cover real inventory-sync recording and all triggers, failure followed by recovery before polling, repeated-cause suppression, changed causes, sequence retention/gaps, corrupt ciphertext, concurrent delivery claims, bounded uncertain retries, fleet-wide cooldown, outage fan-out suppression, disabled monitoring and non-admin access. For production acceptance, enqueue one explicitly labelled synthetic test alert in the control outbox, observe ordinary cron delivery and verify the expected mailbox receipt. Do not break a real registrar or occupy its outgoing-IP queue to test alerts.
 
 To stop collection and sending, set only `SYNC_MONITOR_ENABLED=false`, preserving all other gateway bindings. The additive control tables and encrypted diagnostics can remain for investigation. Reverting engine code stops new capture without changing credentials, portfolio cache or existing diagnostic records.
+
+## Inventory coverage across registrars
+
+The scheduled refresh selects each enabled registrar account using its own last successful inventory observation. A targeted ownership check cannot move another account’s deadline. A transient failure keeps the previous inventory and backs off from five minutes to six hours. Authentication failures wait a day. Dynadot recovery and provider cooldowns retain their own admission rules.
+
+The signed monitor also reads account and inventory records by namespace. It checks for the presence of saved credentials without returning their values. Only counts and the oldest successful observation are returned alongside the existing Dynadot diagnostics. Disabled accounts and disabled schedules are excluded. A failed probe is unknown. The private dashboard shows overdue accounts separately from successful probes.
+
+For a daily schedule the private operations queue reports warnings after 26 hours and critical incidents after 36 hours. A stale account with a cached domain expiry within seven days or already past, or repeated sync failures, also raises an incident. The alert counts registrar accounts. Ordinary delay counts remain in the dashboard and do not repeat an open expiry, critical delay or repeated failure alert. Telegram identifies observation failures and recoveries as monitoring notices for the affected portfolio. The separate provisioner cron watches the collector checkpoint and enqueues an alert after 12 minutes without progress. Bind its optional OPS_TELEGRAM_QUEUE producer to the same private operations queue as the gateway. It needs no Telegram token. The queue consumer still requires a private chat receipt. The watchdog depends on the control database, queue and consumer remaining available.
+
+An unsupported renewal API quote remains recorded with its cause. It is counted separately from failed reads. The saved price keeps its original observation date, and portal observations still need a signed-in operator session.
+
+During a partial restart after a maintenance hold, set `RENEWAL_PRICING_WORKSPACES` to a JSON array of the workspace UUIDs approved for scheduled renewal pricing. The existing `RENEWAL_PRICING_ENABLED` switch must also be on. An empty array keeps the runner idle. Omitting the allowlist restores fleet-wide selection under the normal eligibility rules. The scope applies to enrollment and existing continuation checkpoints.
+
+For a custom fixed-IP proxy, track the subscription expiry separately from domain
+expiry and review renewal notices before the lease ends. Verify a replacement with
+the existing proxy test and confirm its outgoing IP is allowed by the registrar
+before changing the shared profile. Keep the prior cached inventory until each
+normal scheduled sync succeeds. An HTTP 407 from the custom proxy requires a valid
+proxy connection, and the gateway's schedule watch cannot repair that connection.

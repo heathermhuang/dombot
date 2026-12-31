@@ -40,6 +40,8 @@ export interface SaleObservation {
   marketOffer?: MarketPublicOffer | null;
   transactionState?: 'pending' | 'completed' | null;
   controlSource?: 'registrar' | 'operator-dns' | 'dns';
+  registrarAccountId?: string;
+  awaitingRegistrarRefresh?: boolean;
   price: ListPrice | null;
   ownershipFingerprint: string;
   controlExpiresAt: number;
@@ -66,6 +68,23 @@ type SalePublicationContext =
   | { kind: 'job'; jobId: string }
   | { kind: 'lander'; approval: LanderPublicationApproval }
   | { kind: 'change-set'; parent: D1ReadGuard };
+
+type ListingRow = {
+  id: string;
+  sealed: string;
+  revision: string;
+  operational_revision: string;
+  availability: string;
+  control_expires_at: number;
+  payload: string | null;
+  draft_revision: string | null;
+  has_previous: number;
+  last_inquiry_at: number | null;
+};
+
+const listingColumns = `d.id, d.sealed, d.revision, d.operational_revision, d.availability, d.control_expires_at,
+  p.payload, p.draft_revision, coalesce(length(p.previous_payload)>0,0) AS has_previous,
+  (SELECT max(updated_at) FROM sales_leads l WHERE l.listing_id=d.id) AS last_inquiry_at`;
 
 export class SalesStore {
   constructor(
@@ -171,24 +190,17 @@ export class SalesStore {
   async get(id: string): Promise<SavedSale> {
     const row = await this.db
       .prepare(
-        'SELECT d.*,p.payload,p.draft_revision,p.previous_payload,(SELECT max(updated_at) FROM sales_leads l WHERE l.listing_id=d.id) AS last_inquiry_at FROM sale_drafts d LEFT JOIN published_sales p ON p.id=d.id WHERE d.id=?',
+        `SELECT ${listingColumns} FROM sale_drafts d LEFT JOIN published_sales p ON p.id=d.id WHERE d.id=?`,
       )
       .bind(id)
-      .first<{
-        sealed: string;
-        revision: string;
-        operational_revision: string;
-        availability: string;
-        control_expires_at: number;
-        payload: string | null;
-        draft_revision: string | null;
-        previous_payload: string | null;
-        last_inquiry_at: number | null;
-      }>();
+      .first<ListingRow>();
     if (!row) throw new SalesError('MISSING', 'Sales listing not found.', 404);
+    return this.decodeListing(row);
+  }
+  private async decodeListing(row: ListingRow): Promise<SavedSale> {
     return {
       publishedDraftRevision: row.draft_revision,
-      hasPreviousPublication: !!row.previous_payload,
+      hasPreviousPublication: !!row.has_previous,
       lastInquiryAt: row.last_inquiry_at,
       draft: await this.open(row.sealed, saleDraftSchema),
       revision: row.revision,
@@ -226,7 +238,7 @@ export class SalesStore {
     const like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
     const { results } = await this.db
       .prepare(
-        `SELECT d.id FROM sale_drafts d LEFT JOIN published_sales p ON p.id=d.id WHERE d.id>?
+        `SELECT ${listingColumns} FROM sale_drafts d LEFT JOIN published_sales p ON p.id=d.id WHERE d.id>?
       AND (?='' OR d.domain_hash IN (SELECT value FROM json_each(?)) OR p.domain LIKE ? ESCAPE '\\')
       AND (?='' OR d.mode=?) AND (?='All' OR (?='Drafts' AND p.id IS NULL) OR (?='Published' AND p.id IS NOT NULL AND d.availability='available' AND d.control_expires_at>?) OR (?='Paused' AND p.id IS NOT NULL AND d.availability='paused') OR (?='Needs attention' AND (d.availability IN ('sold','ownership-uncertain','control-lost') OR (p.id IS NOT NULL AND d.control_expires_at<=?) OR d.id IN (SELECT value FROM json_each(?))))) ORDER BY d.id LIMIT ?`,
       )
@@ -247,10 +259,10 @@ export class SalesStore {
         JSON.stringify(filter.staleIds ?? []),
         size + 1,
       )
-      .all<{ id: string }>();
+      .all<ListingRow>();
     const page = results.slice(0, size);
     return {
-      items: await Promise.all(page.map((v) => this.get(v.id))),
+      items: await Promise.all(page.map((row) => this.decodeListing(row))),
       cursor: results.length > size ? page.at(-1)!.id : null,
     };
   }
@@ -363,6 +375,12 @@ export class SalesStore {
   }
   async saveShop(draft: SaleShop, expected: string | null): Promise<string> {
     draft = shopDraftSchema.parse(draft);
+    if (expected) {
+      const current = await this.shop();
+      if (current.revision !== expected) throw conflict();
+      if (JSON.stringify(current.draft) === JSON.stringify(draft))
+        return expected;
+    }
     const revision = crypto.randomUUID();
     const q = expected
       ? this.db
@@ -377,6 +395,25 @@ export class SalesStore {
           .bind(revision, await this.seal(draft));
     if (!(await q.first())) throw conflict();
     return revision;
+  }
+  async currentReviewSelection(previous: SalesReview['items']) {
+    const ids = previous.map((item) => item.id);
+    const { results } = await this.db
+      .prepare(
+        'SELECT id, revision FROM sale_drafts WHERE id IN (SELECT value FROM json_each(?))',
+      )
+      .bind(JSON.stringify(ids))
+      .all<{ id: string; revision: string }>();
+    const byId = new Map(results.map((row) => [row.id, row]));
+    return previous.map((item) => {
+      const row = byId.get(item.id);
+      if (!row)
+        throw conflict(
+          item.after.domain +
+            ' is no longer in the portfolio. Update your selection.',
+        );
+      return row;
+    });
   }
   async prepare(
     ids: { id: string; revision: string }[],
@@ -915,6 +952,17 @@ export class SalesStore {
     await this.atomic(statements);
   }
 
+  async dueControlDomains(deadline: number): Promise<string[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT p.domain FROM published_sales p JOIN sale_drafts d ON d.id=p.id
+       WHERE d.availability IN (${PUBLIC_SALE_AVAILABILITY_SQL}) AND d.control_expires_at<=?`,
+      )
+      .bind(deadline)
+      .all<{ domain: string }>();
+    return rows.results.map((row) => row.domain);
+  }
+
   /** Suppression follows inventory/history; a healthy observation never republishes. */
   async reconcile(observe: SaleObserver, domains: string[]): Promise<void> {
     for (let offset = 0; offset < domains.length; offset += 100) {
@@ -947,7 +995,8 @@ export class SalesStore {
         let state = row.availability;
         if (o.transactionState === 'completed') state = 'sold';
         else if (o.transactionState === 'pending') state = 'sale-pending';
-        else if (!o.available) state = 'ownership-uncertain';
+        else if (!o.available && !o.awaitingRegistrarRefresh)
+          state = 'ownership-uncertain';
         else if (approved.priceSource?.kind === 'market') {
           if (
             o.marketOffer &&
@@ -965,6 +1014,14 @@ export class SalesStore {
           approved.priceSource.fingerprint !== sourcePriceFingerprint(o.price)
         )
           state = 'source-stale';
+        // Failed inventory reads retain the last successful timestamp. Keep
+        // the approved state retryable, but never extend its previous proof.
+        const expiresAt =
+          !o.available && o.awaitingRegistrarRefresh
+            ? Math.min(row.control_expires_at, o.controlExpiresAt)
+            : o.controlExpiresAt;
+        if (state === row.availability && expiresAt === row.control_expires_at)
+          continue;
         // Observation may await provider evidence. A newer publication or
         // control renewal owns its state even when the availability matches.
         await this.db
@@ -977,7 +1034,7 @@ export class SalesStore {
           )
           .bind(
             state,
-            o.controlExpiresAt,
+            expiresAt,
             state,
             crypto.randomUUID(),
             row.id,

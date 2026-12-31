@@ -345,3 +345,76 @@ describe('redirectUriMatches', () => {
     expect(redirectUriMatches('x', 'x')).toBe(true);
   });
 });
+
+it.each([true, false])(
+  'binds token redemption to explicit redirect selection (%s)',
+  async (explicit) => {
+    const { client_id } = await register();
+    const verifier = crypto.randomUUID().repeat(2);
+    const q = new URLSearchParams({
+      client_id,
+      response_type: 'code',
+      code_challenge: await challengeFor(verifier),
+      code_challenge_method: 'S256',
+      ...(explicit ? { redirect_uri: REDIRECT } : {}),
+    });
+    expect((await req('/authorize?' + q)).status).toBe(200);
+    const [pending] = listPendingApprovals();
+    const code = new URL(resolvePending(pending.id, true)!).searchParams.get(
+      'code',
+    )!;
+    const redeem = (redirect?: string) =>
+      req(
+        '/token',
+        form({
+          client_id,
+          code,
+          code_verifier: verifier,
+          grant_type: 'authorization_code',
+          ...(redirect ? { redirect_uri: redirect } : {}),
+        }),
+      );
+    if (explicit) expect((await redeem()).status).toBe(400);
+    expect((await redeem(explicit ? REDIRECT : undefined)).status).toBe(200);
+  },
+);
+
+it('restricts managed discovery and registration to approved non-transaction tools', async () => {
+  app = createMcpRoutes({
+    version: 'controlled',
+    enforceScopes: true,
+    managedTools: [
+      'folder_list',
+      'folder_create',
+      'domain_dns_set',
+      'market_sale_auth_code_set',
+      'domain_renew',
+    ],
+    verifyStaticToken: (token) => ({
+      token,
+      clientId: 'test',
+      scopes: ['portfolio:read', 'domains:write'],
+      resource: new URL(ORIGIN + '/mcp'),
+    }),
+  });
+  const metadata = await req('/.well-known/oauth-authorization-server');
+  expect(await metadata.json()).toMatchObject({
+    scopes_supported: ['portfolio:read', 'domains:write'],
+  });
+  const result = await req('/mcp', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test',
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  const body = (await result.json()) as {
+    result: { tools: { name: string }[] };
+  };
+  expect(body.result.tools.map((t) => t.name).sort()).toEqual([
+    'folder_create',
+    'folder_list',
+  ]);
+});

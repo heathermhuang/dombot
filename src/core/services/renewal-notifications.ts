@@ -2,6 +2,8 @@ import { resolveRegistrar } from '../../shared/registrar-mapping';
 import { withParkioProjection } from './parkio-projection';
 import { PARKIO_INTERVAL } from '../../shared/parkio';
 import { marketSales } from './markets/sync';
+import { cachedRegistrationLookup } from './registration-lookup';
+import { isFreshRegistrationObservation } from '../../shared/registration-observation';
 import { currencyInfo } from '../../shared/money';
 import {
   getCachedPortfolio,
@@ -44,10 +46,20 @@ export function renewalNotificationRows(now = Date.now()): RenewalNoticeRow[] {
   );
   const pricing = getPortfolioPricing();
   const interval = getSettings().autoSyncIntervalMinutes * 60_000;
+  const registration = Object.fromEntries(
+    input.flatMap((domain) => {
+      if (domain.source !== 'imported') return [];
+      const name = toAscii(domain.domainName);
+      const lookup = cachedRegistrationLookup(name);
+      return lookup && isFreshRegistrationObservation(lookup.checkedAt, now)
+        ? [[name, lookup] as const]
+        : [];
+    }),
+  );
   return ownedAndRenewing(
     input,
     listEvents(),
-    {},
+    registration,
     now,
     marketSales(),
   ).renewing.flatMap((original) => {
@@ -120,9 +132,15 @@ export function renewalNotificationRows(now = Date.now()): RenewalNoticeRow[] {
         autoRenew: d.autoRenewUnknown ? null : d.autoRenew,
         observedAt: at,
         stale,
+        ...(stale &&
+        account?.sync.authentication?.state === 'paused' &&
+        !imported &&
+        !d.parkio
+          ? { syncPaused: true }
+          : {}),
         imported,
         price: knownPrice
-          ? `${price.currency} ${price.renewal!.toFixed(currency!.decimals)}${['tld', 'base'].includes(price.source) ? ' (TLD estimate; premium renewals may differ)' : price.source === 'manual' ? ' (manual estimate)' : ' (last known quote)'}`
+          ? `${price.currency} ${price.renewal!.toFixed(currency!.decimals)}${['tld', 'base'].includes(price.source) ? ' (TLD estimate; premium renewals may differ)' : price.source === 'manual' ? ' (manual estimate)' : price.source === 'paid' ? ' (last paid)' : price.source === 'notice' ? ' (upcoming notice)' : price.source === 'external' ? ' (external estimate)' : ' (last known quote)'}${price.conflict ? ' · Review price difference' : ''}`
           : null,
         failure:
           expiredStatus && Number.isFinite(expiry)

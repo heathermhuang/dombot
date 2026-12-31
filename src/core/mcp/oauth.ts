@@ -1,3 +1,9 @@
+import { sha256Hex, timingSafeEqualStrings } from '../../shared/sha256';
+import {
+  hasCurrentConsent,
+  mcpGrantLifetimeSeconds,
+  MCP_CONSENT_VERSION,
+} from '../../shared/mcp-tool-scopes';
 import { encodeHex } from '../../shared/hex';
 import { verifyPkce } from '../../shared/pkce';
 import { MCP_NAMESPACE } from '../storage/names';
@@ -5,8 +11,9 @@ import {
   isMcpTokenExpired,
   mcpTokenExpiry,
   mcpTokenKey,
+  mcpGenerationPrefix,
   MCP_TOKEN_PREFIX,
-  TOKEN_TTL_SEC,
+  effectiveMcpExpiry,
   type StoredToken,
 } from './storage-contract';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
@@ -21,8 +28,7 @@ import { Namespace } from '../storage/namespace';
 // authorize request, the in-app approval, and the token exchange may each land
 // on a different isolate) run the same code. Clients self-register (dynamic
 // registration); the human approves each new connection in the DomBot UI; the
-// issued access token stays valid until revoked, so a paired client survives
-// restarts.
+// issued access token survives restarts until expiry or revocation.
 //
 // Access tokens are stored by SHA-256 hash: the store never holds a usable
 // bearer token, only enough to recognize one. WebCrypto only — no node:crypto —
@@ -43,24 +49,42 @@ export interface AuthorizationParams {
   state?: string;
   scopes: string[];
   redirectUri: string;
+  redirectDefaulted?: boolean;
   codeChallenge: string;
   resource?: string;
 }
 
-interface StoredClient extends OAuthClientInformationFull {
+// Schema 5 treats a missing client_secret as public and only accepts
+// exact string equality otherwise. Keep a non-string verifier here so an
+// older process fails closed during rollback. Never expose it to the client.
+interface StoredClient extends Omit<
+  OAuthClientInformationFull,
+  'client_secret'
+> {
   registeredAt: number;
+  client_secret?: { sha256: string };
+}
+
+function clientMetadata(client: StoredClient): OAuthClientInformationFull {
+  const { client_secret, registeredAt, ...info } = client;
+  void client_secret;
+  void registeredAt;
+  return info;
 }
 
 interface StoredAuthCode {
+  consentVersion?: number;
   resource?: string;
   clientId: string;
   codeChallenge: string;
   redirectUri: string;
+  redirectDefaulted?: boolean;
   scopes: string[];
   expiresAt: number;
 }
 
 export interface PendingApproval {
+  consentVersion?: number;
   id: string;
   clientId: string;
   clientName: string;
@@ -76,8 +100,15 @@ type Record_ = StoredClient | StoredAuthCode | StoredToken | PendingApproval;
 const store = new Namespace<Record_>(MCP_NAMESPACE);
 
 const CLIENT = 'client:';
-const CODE = 'code:';
-const PENDING = 'pending:';
+// Set and reset only inside the Worker's serialized request lock. The
+// desktop and self-hosted servers retain the unprefixed storage contract.
+let prefix = '';
+export function configureMcpGeneration(generation?: number) {
+  prefix = mcpGenerationPrefix(generation);
+}
+const codeKey = () => prefix + 'code:';
+const pendingKey = () => prefix + 'pending:';
+const tokenKey = () => prefix + MCP_TOKEN_PREFIX;
 
 function entries<T extends Record_>(prefix: string): [string, T][] {
   return Object.entries(store.all())
@@ -97,6 +128,30 @@ function displayCode(): string {
   return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 }
 
+function hasLocalConsent(
+  record: Pick<StoredToken, 'resource' | 'scopes'>,
+  version?: number,
+) {
+  if (!hasCurrentConsent(record.scopes, version)) return false;
+  if (version === MCP_CONSENT_VERSION) return true;
+  // Only managed workspace resources can carry a pre-policy reader forward.
+  return (
+    version === undefined &&
+    !!record.resource &&
+    /^https?:\/\/[^/]+\/w\/[a-f0-9-]{36}\/mcp$/.test(record.resource) &&
+    record.scopes.length === 1 &&
+    record.scopes[0] === 'portfolio:read'
+  );
+}
+
+function activeToken(record: StoredToken) {
+  return (
+    hasLocalConsent(record, record.consentVersion) &&
+    !record.scopes.includes('domains:spend') &&
+    !isMcpTokenExpired(effectiveMcpExpiry(record))
+  );
+}
+
 function nowSec(): number {
   return Math.floor(Date.now() / 1000);
 }
@@ -105,17 +160,18 @@ function nowSec(): number {
 
 /** Drops expired codes, stale approvals, and registrations that never paired. */
 export function pruneStale(now = Date.now()): void {
-  for (const [code, rec] of entries<StoredAuthCode>(CODE)) {
-    if (rec.expiresAt < now) void store.delete(CODE + code);
+  for (const [code, rec] of entries<StoredAuthCode>(codeKey())) {
+    if (rec.expiresAt < now) void store.delete(codeKey() + code);
   }
-  for (const [id, p] of entries<PendingApproval>(PENDING)) {
-    if (now - p.createdAt > PENDING_TTL_MS) void store.delete(PENDING + id);
+  for (const [id, p] of entries<PendingApproval>(pendingKey())) {
+    if (now - p.createdAt > PENDING_TTL_MS)
+      void store.delete(pendingKey() + id);
   }
   const paired = new Set(
-    entries<StoredToken>(MCP_TOKEN_PREFIX).map(([, t]) => t.clientId),
+    entries<StoredToken>(tokenKey()).map(([, t]) => t.clientId),
   );
   const pendingClients = new Set(
-    entries<PendingApproval>(PENDING).map(([, p]) => p.clientId),
+    entries<PendingApproval>(pendingKey()).map(([, p]) => p.clientId),
   );
   const unpaired = entries<StoredClient>(CLIENT)
     .filter(([id]) => !paired.has(id) && !pendingClients.has(id))
@@ -131,49 +187,55 @@ export function pruneStale(now = Date.now()): void {
 // ── clients (dynamic registration) ───────────────────────────────────────────
 
 export function getClient(id: string): OAuthClientInformationFull | undefined {
-  return store.get(CLIENT + id) as StoredClient | undefined;
+  const client = store.get(CLIENT + id) as StoredClient | undefined;
+  return client && clientMetadata(client);
 }
 
 /** Registers a client (RFC 7591). Public clients get no secret. */
-export function registerClient(
+export async function registerClient(
   metadata: Omit<OAuthClientInformationFull, 'client_id'>,
-): OAuthClientInformationFull {
+): Promise<OAuthClientInformationFull> {
+  const secret =
+    metadata.token_endpoint_auth_method === 'none' ? undefined : randomHex(32);
+  const secretHash = secret ? await sha256Hex(secret) : undefined;
   pruneStale();
-  const isPublic = metadata.token_endpoint_auth_method === 'none';
-  const issuedAt = nowSec();
-  const full: StoredClient = {
+  const info: OAuthClientInformationFull = {
     ...metadata,
     client_id: crypto.randomUUID(),
-    client_id_issued_at: issuedAt,
-    client_secret: isPublic ? undefined : randomHex(32),
-    client_secret_expires_at: isPublic ? undefined : 0,
+    client_id_issued_at: nowSec(),
+    client_secret_expires_at: secret ? mcpTokenExpiry() : undefined,
+  };
+  const stored: StoredClient = {
+    ...info,
     registeredAt: Date.now(),
+    client_secret: secretHash ? { sha256: secretHash } : undefined,
   };
-  void store.set(CLIENT + full.client_id, full);
-  const info: OAuthClientInformationFull & { registeredAt?: number } = {
-    ...full,
-  };
-  delete info.registeredAt;
-  return info;
+  await store.set(CLIENT + info.client_id, stored);
+  return { ...info, client_secret: secret };
 }
 
-/** Client authentication for /token and /revoke: secret required if issued. */
-export function authenticateClient(
+/** Only explicitly public clients may authenticate without a verifier. */
+export async function authenticateClient(
   clientId: string,
   clientSecret: string | undefined,
-): OAuthClientInformationFull | null {
-  const client = getClient(clientId);
+): Promise<OAuthClientInformationFull | null> {
+  const client = store.get(CLIENT + clientId) as StoredClient | undefined;
   if (!client) return null;
-  if (client.client_secret) {
-    if (!clientSecret || clientSecret !== client.client_secret) return null;
-    if (
-      client.client_secret_expires_at &&
-      client.client_secret_expires_at < nowSec()
-    ) {
-      return null;
-    }
-  }
-  return client;
+  if (client.token_endpoint_auth_method === 'none' && !client.client_secret)
+    return clientMetadata(client);
+  const hash = client.client_secret?.sha256;
+  if (
+    !clientSecret ||
+    typeof hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(hash) ||
+    !Number.isSafeInteger(client.client_secret_expires_at) ||
+    !client.client_secret_expires_at ||
+    client.client_secret_expires_at <= nowSec()
+  )
+    return null;
+  return (await timingSafeEqualStrings(hash, await sha256Hex(clientSecret)))
+    ? clientMetadata(client)
+    : null;
 }
 
 // ── approval flow ────────────────────────────────────────────────────────────
@@ -184,21 +246,39 @@ export function createPendingApproval(
   params: AuthorizationParams,
 ): PendingApproval {
   pruneStale();
-  const open = entries<PendingApproval>(PENDING).sort(
+  const open = entries<PendingApproval>(pendingKey()).sort(
     (a, b) => a[1].createdAt - b[1].createdAt,
   );
   for (const [id, existing] of open) {
-    if (existing.clientId === client.client_id) void store.delete(PENDING + id);
+    if (existing.clientId === client.client_id)
+      void store.delete(pendingKey() + id);
   }
+  // Protect two pending rows for clients with active grants. Priority never
+  // grants consent or replaces the owner's approval.
+  const trusted = new Set(
+    entries<StoredToken>(tokenKey())
+      .filter(([, token]) => activeToken(token))
+      .map(([, token]) => token.clientId),
+  );
   const remaining = open.filter(([, e]) => e.clientId !== client.client_id);
+  const reserved = new Set(
+    remaining
+      .filter(([, e]) => trusted.has(e.clientId))
+      .slice(-2)
+      .map(([id]) => id),
+  );
+  remaining.sort(
+    ([a], [b]) => Number(reserved.has(a)) - Number(reserved.has(b)),
+  );
   for (const [id] of remaining.slice(
     0,
     Math.max(0, remaining.length + 1 - MAX_PENDING_APPROVALS),
   )) {
-    void store.delete(PENDING + id);
+    void store.delete(pendingKey() + id);
   }
   const p: PendingApproval = {
     id: crypto.randomUUID(),
+    consentVersion: MCP_CONSENT_VERSION,
     clientId: client.client_id,
     clientName: client.client_name ?? client.client_id,
     displayCode: displayCode(),
@@ -206,7 +286,7 @@ export function createPendingApproval(
     status: 'pending',
     createdAt: Date.now(),
   };
-  void store.set(PENDING + p.id, p);
+  void store.set(pendingKey() + p.id, p);
   broadcastApprovalsChanged();
   return p;
 }
@@ -214,7 +294,7 @@ export function createPendingApproval(
 /** Pending approvals awaiting a decision, for display in the app. */
 export function listPendingApprovals(): McpPendingApproval[] {
   pruneStale();
-  return entries<PendingApproval>(PENDING)
+  return entries<PendingApproval>(pendingKey())
     .map(([, p]) => p)
     .filter((p) => p.status === 'pending')
     .sort((a, b) => a.createdAt - b.createdAt)
@@ -235,7 +315,7 @@ export function getApprovalStatus(id: string): {
   status: PendingApproval['status'] | 'unknown';
   redirect?: string;
 } {
-  const p = store.get(PENDING + id) as PendingApproval | undefined;
+  const p = store.get(pendingKey() + id) as PendingApproval | undefined;
   if (!p || Date.now() - p.createdAt > PENDING_TTL_MS)
     return { status: 'unknown' };
   return { status: p.status, redirect: p.redirect };
@@ -247,8 +327,9 @@ export function getApprovalStatus(id: string): {
  * The waiting page picks the redirect up via getApprovalStatus().
  */
 export function resolvePending(id: string, approve: boolean): string | null {
-  const p = store.get(PENDING + id) as PendingApproval | undefined;
-  if (!p) return null;
+  const p = store.get(pendingKey() + id) as PendingApproval | undefined;
+  if (!p || (approve && !hasLocalConsent(p.params, p.consentVersion)))
+    return null;
   if (p.status !== 'pending') return p.redirect ?? null;
 
   const redirect = new URL(p.params.redirectUri);
@@ -256,14 +337,16 @@ export function resolvePending(id: string, approve: boolean): string | null {
   if (approve) {
     const code = randomHex(24);
     const rec: StoredAuthCode = {
+      consentVersion: p.consentVersion,
       clientId: p.clientId,
       codeChallenge: p.params.codeChallenge,
       redirectUri: p.params.redirectUri,
+      redirectDefaulted: p.params.redirectDefaulted,
       scopes: p.params.scopes,
       resource: p.params.resource,
       expiresAt: Date.now() + CODE_TTL_MS,
     };
-    void store.set(CODE + code, rec);
+    void store.set(codeKey() + code, rec);
     redirect.searchParams.set('code', code);
     next.status = 'approved';
   } else {
@@ -272,7 +355,7 @@ export function resolvePending(id: string, approve: boolean): string | null {
   }
   if (p.params.state) redirect.searchParams.set('state', p.params.state);
   next.redirect = redirect.toString();
-  void store.set(PENDING + id, next);
+  void store.set(pendingKey() + id, next);
   broadcastApprovalsChanged();
   return next.redirect;
 }
@@ -303,14 +386,24 @@ export async function exchangeAuthorizationCode(
   expires_in: number;
   scope?: string;
 }> {
-  const rec = store.get(CODE + code) as StoredAuthCode | undefined;
-  if (!rec || rec.clientId !== client.client_id || rec.expiresAt < Date.now()) {
+  const rec = store.get(codeKey() + code) as StoredAuthCode | undefined;
+  if (
+    !rec ||
+    !hasLocalConsent(rec, rec.consentVersion) ||
+    rec.scopes.includes('domains:spend') ||
+    rec.clientId !== client.client_id ||
+    rec.expiresAt < Date.now()
+  ) {
     throw new OAuthGrantError(
       'invalid_grant',
       'Invalid or expired authorization code',
     );
   }
-  if (redirectUri !== undefined && redirectUri !== rec.redirectUri) {
+  if (
+    redirectUri === undefined
+      ? !rec.redirectDefaulted
+      : redirectUri !== rec.redirectUri
+  ) {
     throw new OAuthGrantError('invalid_grant', 'redirect_uri mismatch');
   }
   if (!(await verifyPkce(codeVerifier, rec.codeChallenge))) {
@@ -320,11 +413,13 @@ export async function exchangeAuthorizationCode(
     );
   }
   // PKCE verification yields; consume in the backing store, not stale memory.
-  const consumed = (await store.take(CODE + code)) as
+  const consumed = (await store.take(codeKey() + code)) as
     StoredAuthCode | undefined;
   if (
     !consumed ||
     consumed.clientId !== rec.clientId ||
+    consumed.consentVersion !== rec.consentVersion ||
+    JSON.stringify(consumed.scopes) !== JSON.stringify(rec.scopes) ||
     consumed.codeChallenge !== rec.codeChallenge ||
     consumed.expiresAt < Date.now()
   ) {
@@ -335,15 +430,17 @@ export async function exchangeAuthorizationCode(
   }
 
   const accessToken = randomHex(32);
+  const lifetime = mcpGrantLifetimeSeconds(rec.scopes);
   const token: StoredToken = {
+    consentVersion: rec.consentVersion,
     clientId: client.client_id,
     clientName: client.client_name ?? client.client_id,
     scopes: rec.scopes,
     resource: rec.resource,
     pairedAt: Date.now(),
-    expiresAt: mcpTokenExpiry(),
+    expiresAt: nowSec() + lifetime,
   };
-  void store.set(await mcpTokenKey(accessToken), token);
+  void store.set(prefix + (await mcpTokenKey(accessToken)), token);
   // Also covers "the paired-client list changed" so an open settings page
   // refreshes without a reload.
   broadcastApprovalsChanged();
@@ -351,7 +448,7 @@ export async function exchangeAuthorizationCode(
   return {
     access_token: accessToken,
     token_type: 'bearer',
-    expires_in: TOKEN_TTL_SEC,
+    expires_in: lifetime,
     scope: rec.scopes.join(' ') || undefined,
   };
 }
@@ -360,13 +457,14 @@ export async function exchangeAuthorizationCode(
 export async function verifyAccessToken(
   token: string,
 ): Promise<AuthInfo | null> {
-  const rec = store.get(await mcpTokenKey(token)) as StoredToken | undefined;
-  if (!rec || isMcpTokenExpired(rec.expiresAt)) return null;
+  const rec = store.get(prefix + (await mcpTokenKey(token))) as
+    StoredToken | undefined;
+  if (!rec || !activeToken(rec)) return null;
   return {
     token,
     clientId: rec.clientId,
     scopes: rec.scopes,
-    expiresAt: rec.expiresAt,
+    expiresAt: effectiveMcpExpiry(rec),
     extra: { clientName: rec.clientName, pairedAt: rec.pairedAt },
     ...(rec.resource ? { resource: new URL(rec.resource) } : {}),
   };
@@ -377,7 +475,7 @@ export async function revokeToken(
   client: OAuthClientInformationFull,
   token: string,
 ): Promise<void> {
-  const key = await mcpTokenKey(token);
+  const key = prefix + (await mcpTokenKey(token));
   const rec = store.get(key) as StoredToken | undefined;
   if (rec && rec.clientId === client.client_id) {
     await store.delete(key);
@@ -390,7 +488,8 @@ export async function revokeToken(
 /** Distinct paired clients (by client id), most recent first. */
 export function listMcpClients(): McpClient[] {
   const byClient = new Map<string, McpClient>();
-  for (const [, t] of entries<StoredToken>(MCP_TOKEN_PREFIX)) {
+  for (const [, t] of entries<StoredToken>(tokenKey())) {
+    if (!activeToken(t)) continue;
     const existing = byClient.get(t.clientId);
     if (!existing || t.pairedAt > existing.pairedAt) {
       byClient.set(t.clientId, {
@@ -405,13 +504,15 @@ export function listMcpClients(): McpClient[] {
 
 /** Whether any client is paired (an upgrade hint for the MCP default). */
 export function hasPairedClients(): boolean {
-  return entries<StoredToken>(MCP_TOKEN_PREFIX).length > 0;
+  return entries<StoredToken>(tokenKey()).some(([, token]) =>
+    activeToken(token),
+  );
 }
 
 /** Revokes every token issued to a client, un-pairing it. */
 export async function revokeMcpClient(clientId: string): Promise<void> {
-  for (const [hash, t] of entries<StoredToken>(MCP_TOKEN_PREFIX)) {
-    if (t.clientId === clientId) await store.delete(MCP_TOKEN_PREFIX + hash);
+  for (const [hash, t] of entries<StoredToken>(tokenKey())) {
+    if (t.clientId === clientId) await store.delete(tokenKey() + hash);
   }
   await store.delete(CLIENT + clientId);
   broadcastApprovalsChanged();

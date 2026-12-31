@@ -309,3 +309,51 @@ it('uses only a matching per-name premium renewal from Namecheap', async () => {
   expect(await getRegistrarRenewalQuote(target)).toBeNull();
   expect(genericPricing).not.toHaveBeenCalled();
 });
+
+it('preserves GoDaddy account and observation age after an unavailable current quote', async () => {
+  const a = await createAccount('godaddy', 'A', { apiToken: 'synthetic-a' });
+  const b = await createAccount('godaddy', 'B', { apiToken: 'synthetic-b' });
+  for (const account of [a, b]) {
+    writeEntry('portfolio', account.id, {
+      domains: [{ ...domain(account.id), registrar: 'godaddy' }],
+      lastSyncedAt: now,
+      lastError: null,
+    });
+    writeEntry('detail', account.id + ':owned.io', {
+      renewalQuote: { renewal: account === a ? 85 : 999, currency: 'USD' },
+      renewalQuoteFetchedAt: now - 172800000,
+    });
+  }
+  await flushWrites();
+  const before = await store.loadAll();
+  const provider = createRegistrar('godaddy', { apiToken: 'synthetic-a' });
+  const read = vi
+    .spyOn(provider, 'getRenewalQuote')
+    .mockRejectedValueOnce({ status: 422 })
+    .mockResolvedValueOnce({
+      domain: 'owned.io',
+      period: 1,
+      currency: 'JPY',
+      renewal: 1159,
+    });
+  configureRegistrarFactory(() => provider);
+  const lookup = () => getRenewalPriceLive('godaddy', 'owned.io', a.id);
+  expect(await lookup()).toMatchObject({
+    accountId: a.id,
+    renewal: 85,
+    observedAt: now - 172800000,
+    inventoryAt: now,
+    priceAge: 'stale',
+    quoteSource: 'saved',
+  });
+  expect(await lookup()).toMatchObject({
+    accountId: a.id,
+    renewal: 1159,
+    currency: 'JPY',
+    observedAt: now,
+    quoteSource: 'live',
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+  await flushWrites();
+  expect(await store.loadAll()).toEqual(before);
+});

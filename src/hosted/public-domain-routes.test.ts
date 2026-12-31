@@ -1,3 +1,4 @@
+import { claimHostname } from './hostname-claims';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { execFileSync } from 'node:child_process';
@@ -330,7 +331,7 @@ beforeEach(async () => {
   delete env.DISPATCHER;
   calls.mockClear();
   await control.exec(
-    'DELETE FROM agent_referral_receipts; DELETE FROM agent_referral_optins; DELETE FROM agent_catalog_events; DELETE FROM agent_catalog_search; DELETE FROM agent_catalog_index; DELETE FROM public_domain_route_transfers; DELETE FROM public_domain_route_conflicts; DELETE FROM public_domain_route_backfill; DELETE FROM public_domain_routes; DELETE FROM sales_domain_controls; DELETE FROM closure_requests; DELETE FROM users; DELETE FROM platform_workspaces; DELETE FROM rate_limits; DELETE FROM workspaces;',
+    'DELETE FROM public_hostname_claims; DELETE FROM sales_hostnames; DELETE FROM agent_referral_receipts; DELETE FROM agent_referral_optins; DELETE FROM agent_catalog_events; DELETE FROM agent_catalog_search; DELETE FROM agent_catalog_index; DELETE FROM public_domain_route_transfers; DELETE FROM public_domain_route_conflicts; DELETE FROM public_domain_route_backfill; DELETE FROM public_domain_routes; DELETE FROM sales_domain_controls; DELETE FROM closure_requests; DELETE FROM users; DELETE FROM platform_workspaces; DELETE FROM rate_limits; DELETE FROM workspaces;',
   );
   for (const id of ids)
     await control
@@ -339,7 +340,7 @@ beforeEach(async () => {
       .run();
   for (const db of dbs)
     await db.exec(
-      'DELETE FROM sales_events; DELETE FROM sales_journey_receipts; DELETE FROM sales_journey_daily; DELETE FROM sales_reviews; DELETE FROM sales_leads; DELETE FROM published_sales; DELETE FROM sale_drafts;',
+      'DELETE FROM sales_host_bindings; DELETE FROM sales_events; DELETE FROM sales_journey_receipts; DELETE FROM sales_journey_daily; DELETE FROM sales_reviews; DELETE FROM sales_leads; DELETE FROM published_sales; DELETE FROM sale_drafts;',
     );
 });
 
@@ -366,6 +367,7 @@ describe('canonical public domain routing', () => {
       'href="#listing-action"><span class="listing-action-shortcut-label">Ask about this domain',
     );
     expect(html).toContain('id="listing-action" tabindex="-1"');
+    expect(html).toContain('<p class="price">Request price</p>');
     expect(html).toContain('href="https://domains.domains/source"');
     expect(html).not.toContain('github.com/aoxborrow/dombot');
     expect(response.headers.get('X-Robots-Tag')).toBeNull();
@@ -385,6 +387,28 @@ describe('canonical public domain routing', () => {
     expect(result.status).toBe(200);
     expect(result.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
   });
+
+  it('serves the same publication again after an expired control observation is refreshed', async () => {
+    await publish();
+    expect((await route()).status).toBe(200);
+    const directory = new PublicDomainDirectory(control);
+    const active = (await directory.get('working.io'))!;
+    expect(active.state).toBe('active');
+
+    await dbs[0].exec('UPDATE sale_drafts SET control_expires_at=1');
+    expect((await route()).status).toBe(404);
+    expect(await directory.get('working.io')).toEqual(active);
+
+    await dbs[0]
+      .prepare('UPDATE sale_drafts SET control_expires_at=?')
+      .bind(Date.now() + 60_000)
+      .run();
+    expect((await route()).status).toBe(200);
+    const recovered = (await directory.get('working.io'))!;
+    expect(recovered.generation).toBe(active.generation);
+    expect(recovered.revision).toBe(active.revision);
+  });
+
   it('preserves only unmapped legacy paths during an explicit release bridge', async () => {
     env.PUBLIC_DOMAIN_DIRECTORY_READY = 'false';
     const legacy = `/w/${ids[0]}/d/working.io`;
@@ -694,6 +718,23 @@ describe('canonical public domain routing', () => {
       }),
     ).rejects.toThrow(/conflicting/);
   });
+  it('offers a clean public form for inquiry links without submitting a message', async () => {
+    await publish();
+    const link = await route('/working.io/inquiries?email=discard', 'GET', {
+      Accept: 'text/html',
+    });
+    expect(link.status).toBe(303);
+    expect(link.headers.get('Location')).toBe(
+      '/working.io#inquiry-confirmation',
+    );
+    expect(
+      (await route('/missing.io/inquiries', 'GET', { Accept: 'text/html' }))
+        .status,
+    ).toBe(404);
+    expect(calls.mock.calls.every(([, req]) => req.method === 'GET')).toBe(
+      true,
+    );
+  });
   it('checks origin before inquiry discovery, redirects old POSTs with their method, and never probes with a mutation', async () => {
     await publish();
     expect(
@@ -876,6 +917,7 @@ describe('public agent catalog', () => {
     const browse = await fetchGateway('/catalog');
     const html = await browse.text();
     expect(browse.status).toBe(200);
+    expect(browse.headers.get('Cache-Control')).toContain('no-transform');
     expect(browse.headers.get('Content-Type')).toContain('text/html');
     expect(html).toContain('Browse domains');
     expect(html).toContain(
@@ -912,6 +954,68 @@ describe('public agent catalog', () => {
     expect(direct.headers.get('X-Robots-Tag')).toContain('noindex');
   });
 
+  it('counts live public listings without contributing buyer search events', async () => {
+    env.AGENT_CATALOG_ENABLED = 'true';
+    const count = () => fetchGateway('/api/agent/published-count');
+    const html = await (await fetchGateway('/')).text();
+    expect(html).toContain('13 supported registrars');
+    expect(html).toContain('catalog<span data-published-count>');
+    expect(await (await count()).json()).toEqual({
+      count: 0,
+      nextCursor: null,
+    });
+    const id = await publish(2, 'working.io', offerDraft);
+    expect(await (await count()).json()).toEqual({
+      count: 1,
+      nextCursor: null,
+    });
+    expect(
+      await control
+        .prepare('SELECT COUNT(*) AS n FROM agent_catalog_events')
+        .first('n'),
+    ).toBe(0);
+    broken = 2;
+    expect((await count()).status).toBe(503);
+    broken = -1;
+    await dbs[2]
+      .prepare('DELETE FROM published_sales WHERE id=?')
+      .bind(id)
+      .run();
+    expect(await (await count()).json()).toEqual({
+      count: 0,
+      nextCursor: null,
+    });
+    env.AGENT_CATALOG_ENABLED = 'false';
+    expect((await count()).status).toBe(404);
+    expect(await (await fetchGateway('/')).text()).not.toContain(
+      'data-published-count',
+    );
+  });
+
+  it('takes an exact-name buyer lookup to the public listing and recovers from invalid and unavailable names', async () => {
+    const response = await gateway.fetch(
+      new Request(origin + '/help/find-a-domain?domain=Example.com'),
+      env,
+    );
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('Location')!, origin).pathname).toBe(
+      '/example.com',
+    );
+    const invalid = await gateway.fetch(
+      new Request(origin + '/help/find-a-domain?domain=%2F%2Fevil.example'),
+      env,
+    );
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain('aria-invalid="true"');
+    const unavailable = await gateway.fetch(
+      new Request(origin + '/absent.example', {
+        headers: { Accept: 'text/html' },
+      }),
+      env,
+    );
+    expect(unavailable.status).toBe(404);
+    expect(await unavailable.text()).toContain('Look up a domain');
+  });
   it('renders only the allowlisted buyer help pages in the sitemap with portfolio routing enabled', async () => {
     const productionEnv = { ...env, PUBLIC_SITE_ADDRESSES_ENABLED: 'true' };
     const get = (path: string) =>
@@ -947,6 +1051,16 @@ describe('public agent catalog', () => {
       'User-agent: Cloudflare-AI-Search\nDisallow: /\nAllow: /help$',
     );
     expect(policy).toContain(`Sitemap: ${origin}/sitemap-help.xml`);
+    expect(policy).toContain(`Sitemap: ${origin}/sitemap.xml`);
+    const root = await get('/sitemap.xml');
+    expect(root.headers.get('Content-Type')).toContain('application/xml');
+    expect(root.headers.get('X-Robots-Tag')).toBeNull();
+    const xml = await root.text();
+    expect(xml).toContain(`<loc>${origin}/</loc>`);
+    expect(xml).not.toContain('/account');
+    const guide = await get('/llms.txt');
+    expect(guide.headers.get('Content-Type')).toContain('text/plain');
+    expect(await guide.text()).toContain(`${origin}/api/agent/openapi.json`);
   });
 
   it('discovers anonymous help retrieval and rolls back without hiding the catalog', async () => {
@@ -994,6 +1108,9 @@ describe('public agent catalog', () => {
       const result = await fetchGateway(endpoint + suffix, init);
       expect(result.status).toBe(200);
       expect(result.headers.get('Content-Type')).toContain('text/markdown');
+      expect(result.headers.get('Accept-Query')).toBe(
+        'text/plain, application/json',
+      );
       expect(await result.text()).toContain(
         `](${origin}/help/confirm-asking-price)`,
       );
@@ -1087,7 +1204,9 @@ describe('public agent catalog', () => {
       productionEnv,
     );
     expect(setup.status).toBe(200);
-    expect(await setup.text()).toContain('Connect your agent');
+    expect(await setup.text()).toContain(
+      'Search published domain listings with your AI',
+    );
     const script = await gateway.fetch(
       new Request(origin + '/connect-agent/copy-v1.js'),
       productionEnv,
@@ -1112,7 +1231,9 @@ describe('public agent catalog', () => {
     expect(direct.headers.get('Link')).toContain(
       '<' + apiPath + '>; rel="api-catalog"',
     );
-    expect(await direct.text()).toContain('# Is your domain agent ready?');
+    expect(await direct.text()).toContain(
+      '# Ask your AI about your domain portfolio.',
+    );
 
     const browser = await fetchGateway('/', {
       headers: { Accept: 'text/html, text/markdown;q=0' },
@@ -1181,6 +1302,73 @@ describe('public agent catalog', () => {
     expect(skill.digest).toEqual(
       'sha256:' + createHash('sha256').update(bytes).digest('hex'),
     );
+  });
+
+  it('serves signed-out Poppy and A2A discovery and searches only published listings', async () => {
+    const cardPath = '/.well-known/agent-card.json';
+    expect((await fetchGateway(cardPath)).status).toBe(404);
+    env.AGENT_CATALOG_ENABLED = 'true';
+    env.PUBLIC_SITE_ADDRESSES_ENABLED = 'true';
+    await publish(2, 'working.io', offerDraft);
+    const card = await (await fetchGateway(cardPath)).json();
+    expect(card).toMatchObject({
+      supportedInterfaces: [
+        { url: origin + '/api/agent/a2a', protocolVersion: '1.0' },
+      ],
+    });
+    const manifest = (await (
+      await fetchGateway('/.well-known/poppy.json')
+    ).json()) as { supported_versions: Record<string, string> };
+    const current = await (
+      await fetchGateway(new URL(manifest.supported_versions['1.0']).pathname)
+    ).json();
+    expect(current).toMatchObject({
+      protocol_version: '1.0',
+      auth: { disabled: true },
+      apis: [{ url: origin + '/mcp/catalog' }],
+    });
+    const send = (query: string) =>
+      fetchGateway('/api/agent/a2a', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'SendMessage',
+          params: {
+            message: {
+              role: 'ROLE_USER',
+              messageId: 'test',
+              parts: [{ text: query }],
+            },
+          },
+        }),
+      });
+    expect(await (await send('working.io')).json()).toMatchObject({
+      id: 1,
+      result: {
+        message: {
+          role: 'ROLE_AGENT',
+          parts: [
+            { text: expect.any(String) },
+            { data: { listings: [{ domain: 'working.io' }] } },
+          ],
+        },
+      },
+    });
+    expect(await (await send('missing.example')).json()).toMatchObject({
+      result: {
+        message: {
+          parts: [
+            { text: expect.stringContaining('No matching listing') },
+            { data: { listings: [] } },
+          ],
+        },
+      },
+    });
+    expect(await (await send('x'.repeat(121))).json()).toMatchObject({
+      error: { code: -32602 },
+    });
   });
 
   it('registers browser tools that call only the existing public catalog', async () => {
@@ -1445,7 +1633,12 @@ describe('public agent catalog', () => {
     const activity = await agentOwnerPage(env, ids[2], '', '');
     expect(activity).toContain('API · SyntheticAgent');
     expect(activity).toContain('fintech');
-    expect(await agentOwnerPage(env, ids[1], '', '')).not.toContain('fintech');
+    expect(activity).toContain(
+      'https://scan.domains.domains/verify?domain=working.io',
+    );
+    const otherOwner = await agentOwnerPage(env, ids[1], '', '');
+    expect(otherOwner).not.toContain('fintech');
+    expect(otherOwner).not.toContain('/verify?domain=working.io');
     expect((await fetchGateway('/account/agent-listings')).status).toBe(303);
 
     await dbs[2]
@@ -1508,6 +1701,96 @@ describe('public agent catalog', () => {
     expect(
       await (await fetchGateway('/api/agent/listings?currency=USD')).json(),
     ).toMatchObject({ listings: [] });
+  });
+
+  it('serves matching approved terms on the canonical and custom lander formats without recording a human page view', async () => {
+    env.AGENT_CATALOG_ENABLED = 'true';
+    const listingId = await publish(2, 'working.io', offerDraft);
+    const host = 'www.working.io';
+    const revision = (await readPublicSale(dbs[2], 'working.io'))!.revision;
+    await control
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,2,'active','hash','{}',?,?)",
+      )
+      .bind(
+        host,
+        ids[2],
+        listingId,
+        'working.io',
+        Date.now(),
+        Date.now() + 3600000,
+      )
+      .run();
+    await claimHostname(
+      control,
+      host,
+      'sales',
+      ids[2],
+      ids[2] + ':' + listingId + ':2',
+    );
+    await dbs[2]
+      .prepare(
+        'INSERT INTO sales_host_bindings(hostname,listing_id,epoch,enabled) VALUES(?,?,2,1)',
+      )
+      .bind(host, listingId)
+      .run();
+    const landerEnv = {
+      ...env,
+      SALES_CUSTOM_HOSTS_ENABLED: 'true',
+      SALES_EDGE_KEYS: JSON.stringify({ [ids[2]]: keys[2] }),
+    };
+    const native = (path: string, init?: RequestInit) =>
+      landerEdge.fetch(new Request('https://' + host + path, init), landerEnv);
+    const detail = await (await fetchGateway(listingPath)).json();
+    const facts = await (await native('/listing.json')).json();
+    expect(facts).toMatchObject({
+      domain: 'working.io',
+      revision,
+      terms: detail.terms,
+      askingPrice: detail.askingPrice,
+      priceStatus: detail.priceStatus,
+      buyerHandoff: {
+        label: 'Make an offer',
+        url: 'https://' + host + '/#listing-action',
+        humanApprovalRequired: true,
+      },
+    });
+    const header = { Accept: 'text/markdown' };
+    const canonical = await fetchGateway('/working.io', { headers: header });
+    expect(canonical.status).toBe(200);
+    expect(canonical.headers.get('Content-Type')).toContain('text/markdown');
+    expect(canonical.headers.get('Vary')).toContain('Accept');
+    const nativeMd = await native('/', { headers: header });
+    expect(nativeMd.headers.get('Content-Type')).toContain('text/markdown');
+    for (const response of [canonical, nativeMd, await native('/llms.txt')]) {
+      const markdown = await response.text();
+      expect(markdown).toContain('USD 1,200.99');
+      expect(markdown).toContain('#listing-action');
+      expect(markdown).not.toContain('<form');
+    }
+    expect(
+      await dbs[2]
+        .prepare(
+          "SELECT count(*) AS n FROM sales_journey_daily WHERE event='page-rendered'",
+        )
+        .first(),
+    ).toEqual({ n: 0 });
+    await dbs[2]
+      .prepare(
+        "UPDATE published_sales SET payload=json_set(payload,'$.publishedAt',?) WHERE id=?",
+      )
+      .bind(Date.now() - 31 * 86400_000, listingId)
+      .run();
+    expect(await (await native('/listing.json')).json()).toMatchObject({
+      askingPrice: null,
+      priceStatus: 'needs-reconfirmation',
+    });
+    expect(await (await native('/llms.txt')).text()).not.toContain(
+      'USD 1,200.99',
+    );
+    expect(
+      await (await fetchGateway('/working.io', { headers: header })).text(),
+    ).toContain('Previous terms need reconfirmation');
   });
 
   it('advertises fixed prices only while current and keeps the provider handoff qualified', async () => {
@@ -1599,7 +1882,13 @@ describe('public agent catalog', () => {
     });
     const tools = await send('tools/list', {});
     expect(await tools.json()).toMatchObject({
-      result: { tools: [{ name: 'domain_search' }, { name: 'domain_price' }] },
+      result: {
+        tools: [
+          { name: 'domain_search' },
+          { name: 'domain_price' },
+          { name: 'domain_sale_signal', annotations: { readOnlyHint: true } },
+        ],
+      },
     });
     const result = await send('tools/call', {
       name: 'domain_price',
@@ -1619,6 +1908,62 @@ describe('public agent catalog', () => {
       content: [{ type: 'text', text: '{"error":"Listing unavailable."}' }],
       isError: true,
     });
+
+    const invalidSignal = await send('tools/call', {
+      name: 'domain_sale_signal',
+      arguments: { domain: 'https://example.com/offers' },
+    });
+    expect((await invalidSignal.json()).result).toMatchObject({
+      isError: true,
+      content: [
+        { type: 'text', text: '{"error":"Enter a public domain name."}' },
+      ],
+    });
+
+    const external = 'outside.example.com';
+    const dnsFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        Status: 0,
+        Answer: [
+          {
+            name: '_for-sale.' + external + '.',
+            type: 16,
+            TTL: 300,
+            data: '"v=FORSALE1;furi=https://seller.example.com/external"',
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', dnsFetch);
+    try {
+      const dns = await send('tools/call', {
+        name: 'domain_sale_signal',
+        arguments: { domain: external },
+      });
+      expect(
+        JSON.parse((await dns.json()).result.content[0].text),
+      ).toMatchObject({
+        domain: external,
+        status: 'published',
+        contacts: [
+          { kind: 'website', uri: 'https://seller.example.com/external' },
+        ],
+      });
+      expect(dnsFetch).toHaveBeenCalledTimes(1);
+      for (let i = 1; i <= 12; i++) {
+        const check = await send('tools/call', {
+          name: 'domain_sale_signal',
+          arguments: { domain: i + '.example.com' },
+        });
+        if (i === 12) expect((await check.json()).result.isError).toBe(true);
+      }
+      expect(dnsFetch).toHaveBeenCalledTimes(12);
+      expect(
+        (await fetchGateway('/api/agent/listings/' + external)).status,
+      ).toBe(404);
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     const tenant = await mf.getWorker('tenant2');
     expect(
@@ -1789,6 +2134,25 @@ describe('public agent catalog', () => {
       );
     });
     syntheticIntake = dispatch;
+    // Opening an inquiry URL is a read. It must not consume the ten
+    // submission slots for this buyer or record a lead.
+    for (let i = 0; i < 11; i++) {
+      const link = await fetchGateway(
+        listingPath + '/inquiries?email=discard',
+        { headers: { Accept: 'text/html', 'cf-connecting-ip': '203.0.113.1' } },
+      );
+      expect(link.status).toBe(303);
+      expect(link.headers.get('location')).toBe(
+        origin + '/working.io?from=agent#inquiry-confirmation',
+      );
+    }
+    const read = await fetchGateway(listingPath + '/inquiries');
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({
+      method: 'POST',
+      buyerVerificationRequired: true,
+    });
+    expect(dispatch).not.toHaveBeenCalled();
     expect((await post(data, 'https://other.example.com')).status).toBe(403);
     expect(
       (await post({ ...data, observedRevision: crypto.randomUUID() })).status,

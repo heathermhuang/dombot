@@ -1,3 +1,4 @@
+import { forgetEvidence } from './renewal-evidence';
 import { parkioProjection } from './parkio-projection';
 import { forgetRenewalDecisions } from './renewal-decisions';
 import { assertDomainName, toAscii } from '../../shared/domain-name';
@@ -21,6 +22,7 @@ import {
 import { assignFolder } from './folders';
 import { setManualPrice } from './pricing';
 import { deleteListPrices } from './list-prices';
+import { deleteDomainSpellings } from './domain-spellings';
 import { removeImportedDomains, takeOverImported } from './imported-domains';
 import { Namespace } from '../storage/namespace';
 import { serialByKey } from './serial-by-key';
@@ -364,8 +366,10 @@ export function deleteDomains(
       domain,
     );
     assignFolder(domain, null);
+    forgetEvidence(domain);
     setManualPrice(domain, null);
     deleteListPrices([domain]);
+    deleteDomainSpellings([domain]);
     removeImportedDomains([domain]);
   }
   return removable;

@@ -1,4 +1,17 @@
 import { canonicalDomain } from './publication';
+/** Reserved dot-containing document and asset paths on the public host. */
+export function isPublicSiteAsset(path: string): boolean {
+  return [
+    '/robots.txt',
+    '/sitemap.xml',
+    '/favicon.ico',
+    '/manifest.webmanifest',
+    '/sw.js',
+    '/service-worker.js',
+    '/sitemap-help.xml',
+    '/auth.md',
+  ].includes(path);
+}
 /** Origin is configured by the operator, never derived from Host/return URLs. */
 export function canonicalPublicUrl(
   origin: string | undefined,

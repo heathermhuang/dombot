@@ -1,4 +1,30 @@
-import { readSessionCookie, sessionCookie } from './account-session';
+import { admitTransaction, transactionRoutes } from './owner-transactions';
+import { tianhuInternal } from './tianhu';
+import { checkPortfolioSignals } from './portfolio-signals';
+import { healthPage, readHealth } from './portfolio-health';
+import { activityAction, observeActivity, retainWork } from './activity';
+import { legacyAsset } from './legacy-asset';
+import {
+  workspaceThemeIntegrity,
+  workspaceThemePath,
+  workspaceThemeScript,
+} from './workspace-theme';
+import {
+  invalidateReadinessListing,
+  refreshReadinessMonitors,
+  trackDnsResponse,
+} from './readiness-store';
+import { portfolioReadinessRoutes } from './readiness-routes';
+import { parseAgentReadySetup } from '../agent-readiness/setup-link';
+import { appleAvailable } from './mobile-downloads';
+import { mobileNext, mobileRoutes } from './mobile';
+import { drainMobilePush, wakeMobileBuyers } from './mobile-push';
+import {
+  finishReauthentication,
+  readSessionCookie,
+  sessionCookie,
+  newSessionExpiresAt,
+} from './account-session';
 import { offMarketIntake } from './off-market-intake';
 import {
   bindReferralOffer,
@@ -8,6 +34,12 @@ import {
   verifyReferral,
 } from './agent-referrals';
 import { agentConnectPath } from './agent-connect';
+import { botKeyDirectoryPath, webBotSigner } from './web-bot-auth';
+import {
+  authMdPath,
+  identityClaimPath,
+  identityPath,
+} from './agent-auth-discovery';
 import {
   discoveryDocument,
   discoveryLinks,
@@ -25,6 +57,8 @@ import {
   buyerHelpCrawlerPolicy,
   buyerHelpPage,
   buyerHelpPaths,
+  buyerLookupPath,
+  buyerLookupTarget,
   buyerHelpSitemap,
   buyerHelpSitemapPath,
 } from './buyer-help';
@@ -34,7 +68,12 @@ import {
   readAgentListing,
   refreshAgentCatalog,
 } from './agent-catalog';
-import { agentDiscovery, agentRoutes, trackBrowserOffer } from './agent-routes';
+import {
+  agentDiscovery,
+  agentListingMarkdown,
+  agentRoutes,
+  trackBrowserOffer,
+} from './agent-routes';
 import { addAgentMetadata, agentOwnerPage } from './agent-views';
 import { saleDomainSchema } from '../shared/hosted-sales';
 import {
@@ -47,6 +86,7 @@ import { emailBudgetExpiryStatements } from './email-campaign';
 import { drainSetupReminders } from './setup-reminders';
 import { setupReminderRoutes } from './setup-reminder-routes';
 import {
+  registrarSetupPath,
   addOneDomainPath,
   importCsvPath,
   guidedImportPath,
@@ -82,7 +122,11 @@ import {
 } from './public-domain-directory';
 import { pendingWorkspace, activateWorkspace, accountLimit } from './on-demand';
 import { validFirstImport } from './first-import';
-import { importStart, importStartScriptPath } from './import-start-views';
+import {
+  addOneDomainStart,
+  importStart,
+  importStartScriptPath,
+} from './import-start-views';
 import { publicDomainRequest } from './public-domain-routes';
 import {
   portfolioStart,
@@ -93,6 +137,11 @@ import {
 } from './on-demand-views';
 import { summitReturn, summitRoutes } from './summit-campaign';
 import { landingMcpScript, landingMcpScriptPath } from './landing-mcp';
+import {
+  managedDomainTotal,
+  refreshManagedDomainCount,
+} from './managed-domain-count';
+import { landingCountScript, landingCountScriptPath } from './landing-counts';
 import { landingScript, landingScriptPath } from './landing-interactions';
 import { portfolioDomainRequest } from './portfolio-domain-routes';
 import { portfolioDomainPublicRequest } from './portfolio-domain-public';
@@ -102,14 +151,17 @@ import {
   claimAddress,
   publicAddressRequest,
 } from './portfolio-addresses';
+import { consumeOps, repairOps, wakeOps } from './ops-telegram';
+import { signupCountry } from './ops-telegram-signup';
 import { monitorDynadotSync } from './sync-monitor';
+import { receiveRelayCertificate } from './relay-certificate';
 import { continueRenewalPricing, reservePricingStep } from './renewal-pricing';
 import { canonicalDomain } from '../shared/publication';
 import { adminRoutes, isAdmin } from './admin';
 import { parkioPilotRoutes } from './parkio-pilot';
 export { ParkioPilot } from './parkio-pilot';
 export { ParkioLogin } from './parkio-login';
-import { receiveSalesReply } from './sales-relay';
+import { receiveAccountEmail, receiveCapture } from './renewal-inbox';
 import {
   domainControlRequest,
   refreshDomainControls,
@@ -129,10 +181,13 @@ import {
   authRetrySeconds,
   AuthEmailUnavailable,
 } from './auth-policy';
+import { askConfirmation, askCode, pendingAsk } from './mobile-ask-views';
 import { Passkeys, passkeyNameSchema } from './passkeys';
 import { PARKIO_SETTINGS_PATH } from '../shared/parkio-status';
 import {
   authScript,
+  renewalCaptureZip,
+  compareScript,
   importStartScript,
   parkioMobileScript,
   parkioNativeScript,
@@ -148,6 +203,12 @@ import {
   withAuthScript,
 } from './auth-views';
 import { Accounts } from './accounts';
+import { opaqueToken, tokenHash } from './crypto';
+import {
+  managesMcpAuthority,
+  replacesMcpAuthority,
+  MCP_GENERATION_RECEIPT,
+} from '../shared/mcp-lifecycle';
 import {
   brandFontBytes,
   brandFontHeaders,
@@ -164,6 +225,7 @@ import { changelogPage } from './changelog';
 import { loadChangelog } from './changelog-feed';
 import { requestAccess, closeWorkspace } from './lifecycle';
 import { legalPage, legalReady, legalVersion } from './legal';
+import { supportPage } from './support';
 import {
   Registration,
   registrationReady,
@@ -173,7 +235,8 @@ import {
   issueRecovery,
 } from './registration';
 import { signupFinish, recoveryStart, checkEmail } from './registration-views';
-import { mcpPolicyDenial } from './mcp-policy';
+import { sealForExport, validExportKey } from '../shared/bundle-seal.mjs';
+import { mcpPolicyDenial, workspaceMcpTools } from './mcp-policy';
 import {
   sharedMcpRoutes,
   sharedMcpNext,
@@ -186,6 +249,7 @@ import {
   hostedSecurity,
   home,
   page,
+  workspacePage,
   recoveryForm,
 } from './views';
 import {
@@ -199,6 +263,7 @@ import { salesPublicPath } from '../shared/sales-admission';
 import { drainSales, drainSalesWorkspace } from './sales-notifications';
 import { recipientStatus, recordVerifiedRecipient } from './verified-recipient';
 import { salesHostRequest } from './sales-host-routes';
+import { salesCopyRequest } from './sales-copy-ai';
 import { refreshSalesHostnames } from './sales-hostnames';
 import {
   consumeDeletionReceipt,
@@ -213,9 +278,20 @@ import {
   legacySalesFormScript,
   legacySalesFormScriptPath,
 } from './sales-form-compat';
-type GatewayVariables = { user: Awaited<ReturnType<Accounts['session']>> };
+type GatewayVariables = {
+  signupCountry?: string;
+  user: Awaited<ReturnType<Accounts['session']>>;
+};
 type GatewayEnv = { Bindings: HostedEnv; Variables: GatewayVariables };
 const app = new Hono<GatewayEnv>();
+// Capture edge-owned metadata before the body limiter can replace a streamed Request.
+for (const path of ['/auth/email/confirm', '/signup/verify', '/session/join']) {
+  app.use(path, async (c, next) => {
+    c.set('signupCountry', signupCountry(c.env, c.req.raw));
+    await next();
+  });
+}
+
 for (const [path, script] of [
   [salesFormScriptPath, salesFormScript],
   [preOfferChoiceSalesFormScriptPath, preOfferChoiceSalesFormScript],
@@ -237,26 +313,33 @@ const account = (env: HostedEnv) =>
 const sameOrigin = (r: Request) =>
   r.headers.get('origin') === new URL(r.url).origin;
 const safeNext = (value: unknown) =>
-  typeof value === 'string' &&
+  parseAgentReadySetup(value)?.next ??
+  (typeof value === 'string' &&
   /^\/w\/[a-f0-9-]{36}\//.test(value) &&
   !/[\r\n\\]/.test(value)
     ? value
     : value === '/admin' ||
+        value === '/admin/analytics' ||
         value === '/connectors/parkio' ||
         value === '/admin/parkio-pilot' ||
         value === '/account' ||
+        value === '/account/health' ||
+        value === '/account/renewal-capture' ||
         value === '/account/close' ||
         value === '/account/agent-listings' ||
         value === '/account/mcp' ||
+        value === '/account/mcp?import=1' ||
         summitReturn(value) ||
+        value === registrarSetupPath ||
         value === addOneDomainPath ||
         value === importCsvPath ||
         value === guidedImportPath ||
         value === portfolioSetupPath ||
         value === setupReminderPath ||
+        mobileNext(value) ||
         sharedMcpNext(value)
       ? value
-      : '/app';
+      : '/app');
 const mcpPath = (path: string) =>
   [
     '/mcp',
@@ -293,6 +376,8 @@ app.use('*', async (c, next) => {
   await next();
 });
 app.use('*', async (c, next) => {
+  const tianhuPath = c.req.path.match(/^\/internal\/tianhu\/([a-f0-9-]{36})$/);
+  if (tianhuPath) return tianhuInternal(c.req.raw, c.env, tianhuPath[1]);
   const directoryPath = c.req.path.match(
     /^\/internal\/public-directory\/([a-f0-9-]{36})$/,
   );
@@ -309,6 +394,10 @@ app.use('*', async (c, next) => {
   if (redirect) return redirect;
   let request = c.req.raw;
   const url = new URL(request.url);
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const asset = legacyAsset(url.pathname, request.method);
+    if (asset) return asset;
+  }
   const agentEnabled = agentCatalogEnabled(c.env);
   const referralTicket = url.searchParams.get('referral');
   const referralDomain =
@@ -341,10 +430,23 @@ app.use('*', async (c, next) => {
     /^\/[^/]+\/inquiries$/.test(url.pathname)
       ? request.clone()
       : null;
+  const negotiatesListing =
+    agentEnabled &&
+    !referral &&
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    /^\/[^/]+\.[^/]+$/.test(url.pathname);
+  const markdownListing =
+    negotiatesListing &&
+    prefersMarkdown(request.headers.get('Accept') ?? undefined);
+  const publicRequest = markdownListing
+    ? new Request(request, { method: 'HEAD' })
+    : request;
   const domainResponse =
-    url.pathname === buyerHelpSitemapPath
+    url.pathname === buyerHelpSitemapPath ||
+    url.pathname === authMdPath ||
+    url.pathname === '/llms.txt'
       ? null
-      : await publicDomainRequest(request, c.env);
+      : await publicDomainRequest(publicRequest, c.env);
   if (offerRequest && domainResponse?.status === 202) {
     const analytics = trackBrowserOffer(
       c.env,
@@ -368,6 +470,7 @@ app.use('*', async (c, next) => {
       return domainResponse;
     const listing = new Response(domainResponse.body, domainResponse);
     listing.headers.append('Cache-Control', 'no-transform');
+    if (negotiatesListing) listing.headers.append('Vary', 'Accept');
     if (
       agentEnabled &&
       (request.method === 'GET' || request.method === 'HEAD') &&
@@ -381,6 +484,39 @@ app.use('*', async (c, next) => {
         const live = await readAgentListing(c.env, domain.data).catch(
           () => null,
         );
+        if (markdownListing) {
+          const ready =
+            live &&
+            live.listing.revision ===
+              listing.headers.get('X-Domains-Sales-Revision');
+          const responseHeaders = new Headers(listing.headers);
+          responseHeaders.delete('Content-Length');
+          responseHeaders.set('Content-Type', 'text/markdown; charset=utf-8');
+          if (ready) {
+            responseHeaders.append(
+              'Link',
+              '<' +
+                live.listing.urls.detail +
+                '>; rel="alternate"; type="application/json"',
+            );
+            responseHeaders.append(
+              'Link',
+              '<' +
+                live.listing.urls.discovery +
+                '>; rel="llms-txt"; type="text/plain"',
+            );
+          }
+          return new Response(
+            request.method === 'HEAD'
+              ? null
+              : ready
+                ? agentListingMarkdown(live.listing)
+                : '# ' +
+                  domain.data +
+                  '\n\nOpen the buyer page to check current terms.\n',
+            { status: ready ? 200 : 503, headers: responseHeaders },
+          );
+        }
         if (live)
           return addAgentMetadata(
             listing,
@@ -407,6 +543,8 @@ app.use('*', async (c, next) => {
       '/changelog',
       '/terms',
       '/privacy',
+      '/support',
+      '/support/',
       '/security',
       '/source',
     ].includes(c.req.path);
@@ -423,13 +561,31 @@ app.use('*', async (c, next) => {
     c.req.path !== '/domains' &&
     c.req.path !== '/changelog' &&
     c.req.path !== buyerHelpSitemapPath &&
+    c.req.path !== '/sitemap.xml' &&
+    c.req.path !== '/llms.txt' &&
     !buyerHelpPaths.includes(c.req.path) &&
     !/^\/w\/[a-f0-9-]+\/p\//.test(c.req.path)
   )
     c.header('X-Robots-Tag', 'noindex, nofollow');
+  const pagePath = c.req.path.replace(/\/$/, '');
+  const themeOnly =
+    [
+      '/admin',
+      '/admin/analytics',
+      '/admin/sync-monitor',
+      '/admin/summit',
+      '/connectors/parkio',
+      '/oauth/consent',
+    ].includes(pagePath) ||
+    /^\/admin\/users\/[^/]+(?:\/domains)?$/.test(pagePath);
   c.header(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" +
+    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'" +
+      // Both consent forms can complete via the registered mobile callback.
+      (c.req.path === '/mobile/v1/authorize' || c.req.path === '/oauth/consent'
+        ? ' domains.domains.mobile:'
+        : '') +
+      "; base-uri 'none'; frame-ancestors 'none'" +
       (c.req.path === '/'
         ? "; img-src 'self'; script-src 'self'" +
           (agentEnabled && url.origin === c.env.CANONICAL_ORIGIN
@@ -441,9 +597,12 @@ app.use('*', async (c, next) => {
       c.req.path.startsWith('/account') ||
       c.req.path.startsWith('/login') ||
       c.req.path === '/signup' ||
+      /^\/w\/[a-f0-9-]{36}\/sales\/lander\/dns-setup$/.test(c.req.path) ||
       c.req.path === agentConnectPath
         ? "; script-src 'self'; connect-src 'self'"
-        : ''),
+        : themeOnly
+          ? `; script-src '${workspaceThemeIntegrity}'`
+          : ''),
   );
   await next();
 });
@@ -456,6 +615,7 @@ app.onError((_error, c) =>
 for (const [path, script] of [
   [landingMcpScriptPath, landingMcpScript],
   [landingScriptPath, landingScript],
+  [landingCountScriptPath, landingCountScript],
   [landingWebMcpPath, landingWebMcpScript],
 ])
   app.get(path, (c) =>
@@ -493,7 +653,7 @@ app.get('/registrars/:logo', async (c) => {
   return c.body(response.body);
 });
 app.route('/', summitRoutes());
-app.get('/', (c) => {
+app.get('/', async (c) => {
   const origin = new URL(c.req.url).origin;
   const catalog =
     agentCatalogEnabled(c.env) && origin === c.env.CANONICAL_ORIGIN;
@@ -502,12 +662,23 @@ app.get('/', (c) => {
     portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
   );
   const registrationOpen = registrationReady(c.env);
+  const managed =
+    origin === c.env.CANONICAL_ORIGIN
+      ? await managedDomainTotal(c.env.CONTROL_DB).catch(() => null)
+      : null;
 
   c.header('Vary', 'Accept', { append: true });
   if (catalog) c.header('Link', discoveryLinks, { append: true });
   if (prefersMarkdown(c.req.header('Accept'))) {
     return c.body(
-      homepageMarkdown(c.env, origin, registrationOpen, catalog, hasPortfolio),
+      homepageMarkdown(
+        c.env,
+        origin,
+        registrationOpen,
+        catalog,
+        hasPortfolio,
+        managed,
+      ),
       200,
       {
         'Content-Type': 'text/markdown; charset=utf-8',
@@ -515,13 +686,20 @@ app.get('/', (c) => {
     );
   }
 
-  let html = home(hasPortfolio, registrationOpen, catalog);
+  const apple = await appleAvailable((work) => retainWork(c, work));
+  let html = home(hasPortfolio, registrationOpen, catalog, managed, apple);
   if (catalog)
     html = html.replace(
       '</head>',
       `<script src="${landingWebMcpPath}" defer></script></head>`,
     );
   return c.html(addHelpSearchDiscovery(html, c.env, origin));
+});
+app.get(botKeyDirectoryPath, (c) => {
+  const url = new URL(c.req.url);
+  if (url.origin !== c.env.CANONICAL_ORIGIN || !c.env.WEB_BOT_AUTH_SIGNING_KEY)
+    return c.notFound();
+  return webBotSigner(c.env.WEB_BOT_AUTH_SIGNING_KEY).directory(url.host);
 });
 for (const path of discoveryPaths) {
   app.get(path, (c) => {
@@ -534,8 +712,14 @@ for (const path of discoveryPaths) {
 for (const path of buyerHelpPaths) {
   app.get(path, (c) => {
     const origin = new URL(c.req.url).origin;
+    const value = path === buyerLookupPath ? c.req.query('domain') : undefined;
+    if (value !== undefined) {
+      const target = buyerLookupTarget(value);
+      if (target) return c.redirect(target, 303);
+    }
     return c.html(
-      addHelpSearchDiscovery(buyerHelpPage(path, origin), c.env, origin),
+      addHelpSearchDiscovery(buyerHelpPage(path, origin, value), c.env, origin),
+      value === undefined ? 200 : 400,
     );
   });
 }
@@ -588,9 +772,38 @@ app.get('/domains', (c) => {
 app.get('/robots.txt', (c) =>
   c.text(
     'User-agent: *\nAllow: /\nDisallow: /login\nDisallow: /join\nDisallow: /account\nDisallow: /session\nDisallow: /app\n' +
-      buyerHelpCrawlerPolicy(new URL(c.req.url).origin),
+      buyerHelpCrawlerPolicy(new URL(c.req.url).origin) +
+      `Sitemap: ${new URL(c.req.url).origin}/sitemap.xml\n`,
   ),
 );
+app.get('/sitemap.xml', (c) => {
+  const origin = new URL(c.req.url).origin;
+  const paths = ['/', '/changelog', ...buyerHelpPaths];
+  return c.body(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.map((path) => `<url><loc>${origin}${path}</loc></url>`).join('\n')}\n</urlset>\n`,
+    200,
+    { 'Content-Type': 'application/xml; charset=utf-8' },
+  );
+});
+app.get('/llms.txt', (c) => {
+  const origin = new URL(c.req.url).origin;
+  return c.text(`# Domains.Domains
+
+> Manage domain portfolios and search seller-published listings. Confirm current terms on the listing before making an inquiry.
+
+## Public listings
+
+- [Buyer help](${origin}/help)
+- [Connect an AI assistant](${origin}/connect-agent)
+- [Public catalog API](${origin}/api/agent)
+- [OpenAPI definition](${origin}/api/agent/openapi.json)
+
+## Portfolio access
+
+- [Owner authorization](${origin}/auth.md)
+- [Product updates](${origin}/changelog)
+`);
+});
 app.get(buyerHelpSitemapPath, (c) =>
   c.body(buyerHelpSitemap(new URL(c.req.url).origin), 200, {
     'Content-Type': 'application/xml; charset=utf-8',
@@ -600,14 +813,27 @@ app.get('/terms', (c) =>
   c.html(legalPage('terms', c.env), legalReady(c.env) ? 200 : 503),
 );
 app.get('/security', (c) => c.html(hostedSecurity()));
+app.get('/support', async (c) =>
+  c.html(supportPage(await appleAvailable((work) => retainWork(c, work)))),
+);
+app.get('/support/', (c) => c.redirect('/support', 308));
 app.get('/privacy', (c) =>
   c.html(legalPage('privacy', c.env), legalReady(c.env) ? 200 : 503),
 );
 app.get(onboardingScriptPath, (c) =>
   c.body(onboardingScript, 200, { 'Content-Type': 'text/javascript' }),
 );
+app.get('/auth/compare-costs.js', (c) =>
+  c.body(compareScript, 200, { 'Content-Type': 'text/javascript' }),
+);
 app.get(importStartScriptPath, (c) =>
   c.body(importStartScript, 200, { 'Content-Type': 'text/javascript' }),
+);
+app.get(workspaceThemePath, (c) =>
+  c.body(workspaceThemeScript, 200, {
+    'Content-Type': 'application/javascript; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
+  }),
 );
 app.get('/auth/browser.js', (c) => {
   c.header('Content-Type', 'text/javascript; charset=utf-8');
@@ -650,6 +876,11 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
     form.intent === 'reauth'
       ? await accounts.session(readSessionCookie(c.req.raw))
       : null;
+  if (form.intent === 'reauth' && !sessionUser)
+    return c.redirect(
+      '/login?next=' + encodeURIComponent(safeNext(form.next)),
+      303,
+    );
   const email = z
     .string()
     .trim()
@@ -658,11 +889,8 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
     .transform((x) => x.toLowerCase())
     .safeParse(sessionUser?.email ?? form.email);
   if (!email.success) return c.text('Enter a valid email address.', 400);
-  const user =
-    form.intent === 'reauth'
-      ? await accounts.session(readSessionCookie(c.req.raw))
-      : undefined;
-  if (form.intent === 'reauth' && !user) return c.redirect('/login', 303);
+  const user = sessionUser ?? undefined;
+
   if (user && (await new Passkeys(c.env).list(user)).length)
     return c.redirect('/account/reauth?next=' + encodeURIComponent(next), 303);
   if (
@@ -702,7 +930,8 @@ app.post('/auth/email/request', bodyLimit({ maxSize: 4096 }), async (c) => {
       readSessionCookie(c.req.raw),
       waitUntil,
     );
-    return c.html(emailCode(id, '', next), 202);
+    const ask = await pendingAsk(c.env, next);
+    return c.html(ask ? askCode(id, next, ask) : emailCode(id, '', next), 202);
   } catch (error) {
     if (!(error instanceof AuthEmailUnavailable)) throw error;
     if (error.retryAfter > 0) c.header('Retry-After', String(error.retryAfter));
@@ -726,7 +955,7 @@ app.get('/auth/email/confirm', async (c) => {
           safeNext(proof.next_path),
         ),
       )
-    : c.html(authUnavailable(), 400);
+    : c.html(authUnavailable(safeNext(c.req.query('next'))), 400);
 });
 app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   if (!sameOrigin(c.req.raw)) return c.text('Bad origin', 403);
@@ -756,6 +985,7 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
             form.accept === 'yes' && form.legalVersion === legalVersion,
             readSessionCookie(c.req.raw),
             form.setupReminder === 'yes',
+            c.get('signupCountry'),
           )
         : null;
   } catch (error) {
@@ -774,10 +1004,24 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
       200,
     );
   }
+  if (!result && !link) {
+    const next = safeNext(form.next);
+    const ask = await pendingAsk(c.env, next);
+    if (ask)
+      return c.html(
+        askCode(
+          id,
+          next,
+          ask,
+          'Check the code and try again, or request a new one.',
+        ),
+        400,
+      );
+  }
   if (!result)
     return c.html(
       link
-        ? authUnavailable()
+        ? authUnavailable(safeNext(form.next))
         : emailCode(
             id,
             'We couldn’t confirm that code. Check the six digits and try again, or request a new link if it has expired or is unavailable.',
@@ -785,9 +1029,13 @@ app.post('/auth/email/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
           ),
       400,
     );
+  if (result.signup && c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
   c.header('Set-Cookie', sessionCookie(c.req.url, result.token));
   return c.redirect(safeNext(result.next), 303);
 });
+app.post('/internal/ops/relay-certificate', bodyLimit({ maxSize: 1024 }), (c) =>
+  receiveRelayCertificate(c.req.raw, c.env),
+);
 app.post('/internal/notifications/:workspace/wake', async (c) => {
   if (c.env.NOTIFICATION_POLICY_ENABLED !== 'true')
     return c.json({ ok: false }, 404);
@@ -807,16 +1055,32 @@ app.post('/internal/notifications/:workspace/wake', async (c) => {
   return c.json({ ok: true }, 202);
 });
 
+app.route('/mobile/v1', mobileRoutes());
+app.route('/', transactionRoutes());
 app.route('/', notificationPreferenceRoutes());
 
 app.get('/account/reauth', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
-  if (!user) return c.redirect('/login', 303);
+  if (!user)
+    return c.redirect(
+      '/login?next=' + encodeURIComponent(safeNext(c.req.query('next'))),
+      303,
+    );
   const credential = await c.env.CONTROL_DB.prepare(
     'SELECT password_hash FROM users WHERE id=?1',
   )
     .bind(user.id)
     .first<{ password_hash: string }>();
+  const next = safeNext(c.req.query('next'));
+  const ask = await pendingAsk(c.env, next);
+  if (ask)
+    return c.html(
+      askConfirmation(next, ask, {
+        email: user.email,
+        passkey: (await new Passkeys(c.env).list(user)).length > 0,
+        password: !!credential?.password_hash.startsWith('scrypt-v1:'),
+      }),
+    );
   return c.html(
     reauthPage(
       safeNext(c.req.query('next')),
@@ -824,6 +1088,7 @@ app.get('/account/reauth', async (c) => {
       user.email,
       credential?.password_hash.startsWith('scrypt-v1:') ?? false,
       c.req.query('reason') === 'domain-setup' ? 'domain-setup' : undefined,
+      user.workspace_id,
     ),
   );
 });
@@ -832,26 +1097,53 @@ app.post('/auth/password/confirm', bodyLimit({ maxSize: 4096 }), async (c) => {
   const accounts = account(c.env),
     old = readSessionCookie(c.req.raw),
     user = await accounts.session(old);
-  if (!user) return c.redirect('/login', 303);
+  const form = await c.req.parseBody();
+  const resume = '/login?next=' + encodeURIComponent(safeNext(form.next));
+  if (!user || !old) return c.redirect(resume, 303);
   if ((await new Passkeys(c.env).list(user)).length)
     return c.text('Confirm with an existing passkey.', 403);
   if (!(await accounts.rateLimit('stepup:' + user.id, 6)))
     return c.text('Too many attempts.', 429);
-  const form = await c.req.parseBody();
   const verified =
     typeof form.password === 'string' && form.password.length <= 256
       ? await accounts.login(user.email, form.password)
       : null;
+  if (!verified && (await pendingAsk(c.env, safeNext(form.next))))
+    return c.html(
+      page(
+        'Confirm Ask',
+        '<section class="account phone-approval"><h1>Check your password</h1><p>Your phone is still connected.</p><a class="button" href="/account/reauth?next=' +
+          encodeURIComponent(safeNext(form.next)) +
+          '">Try again</a></section>',
+      ),
+      401,
+    );
   if (!verified)
     return c.text(
       'Password not recognized. Try again or use a confirmation email.',
       401,
     );
-  // Mint only while the original session is still active, then revoke it.
-  if (!(await accounts.session(old))) return c.redirect('/login', 303);
-  const token = await accounts.newSession(verified);
-  if (!token) return c.redirect('/login', 303);
-  await accounts.logout(old);
+  const token = opaqueToken(),
+    previous = await tokenHash(old),
+    replacement = await tokenHash(token),
+    now = Date.now();
+  const [issued] = await c.env.CONTROL_DB.batch([
+    c.env.CONTROL_DB.prepare(
+      `INSERT INTO sessions(token_hash,user_id,expires_at,authenticated_at,auth_method)
+      SELECT ?1,u.id,?2,?3,'password' FROM sessions s JOIN users u ON u.id=s.user_id JOIN workspaces w ON w.id=u.workspace_id
+      WHERE s.token_hash=?4 AND s.expires_at>?3 AND w.enabled=1 AND u.id=?5 AND u.password_hash=?6 AND NOT EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id)
+      RETURNING user_id`,
+    ).bind(
+      replacement,
+      newSessionExpiresAt(now),
+      now,
+      previous,
+      verified.id,
+      verified.credentialHash,
+    ),
+    ...finishReauthentication(c.env, previous, replacement, now),
+  ]);
+  if (issued.results.length !== 1) return c.redirect(resume, 303);
   c.header('Set-Cookie', sessionCookie(c.req.url, token));
   return c.redirect(safeNext(form.next), 303);
 });
@@ -1124,7 +1416,13 @@ app.post('/signup/verify', bodyLimit({ maxSize: 4096 }), async (c) => {
     form.data.setupReminder === 'yes' && (await signupReminderAvailable(c.env));
   let user;
   try {
-    user = await registration.claim(form.data.code, form.data.password, remind);
+    user = await registration.claim(
+      form.data.code,
+      form.data.password,
+      remind,
+      c.get('signupCountry'),
+    );
+    if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
   } catch {
     return c.html(
       page(
@@ -1190,9 +1488,11 @@ app.get('/account/close', async (c) => {
   if (!(await new Passkeys(c.env).fresh(user)))
     return c.redirect('/account/reauth?next=%2Faccount%2Fclose', 303);
   return c.html(
-    page(
+    workspacePage(
       'Close your account',
-      `<form action="/account/close" method="post"><h1>Close your account.</h1><p>Export your backup in Settings first. Closing disables browser, API, paired-agent and public-collection access immediately. Your registrar accounts and domain registrations are not changed.</p><p>We retain your portfolio data for 30 days so support can help recover an accidental closure. Physical erasure is then handled by the operator. Your account identity is never assigned to another person.</p><label>Type CLOSE MY ACCOUNT<input name="confirmation" required></label><button type="submit">Close my account</button><p><a href="/account">Keep my account</a></p></form>`,
+      `<form action="/account/close" method="post"><h1>Close your account.</h1><p>Before closing your account, <a href="/w/${user.workspace_id}/#/settings?tab=import-export">export your backup</a>. Closing disables browser, API, paired-agent and public-collection access immediately. Your registrar accounts and domain registrations are not changed.</p><p>We retain your portfolio data for 30 days so support can help recover an accidental closure. Physical erasure is then handled by the operator. Your account identity is never assigned to another person.</p><label>Type CLOSE MY ACCOUNT<input name="confirmation" required></label><button class="danger-button" type="submit">Close my account</button><p><a href="/account">Keep my account</a></p></form>`,
+      user.workspace_id,
+      'account',
     ),
   );
 });
@@ -1211,10 +1511,7 @@ app.post('/account/close', bodyLimit({ maxSize: 4096 }), async (c) => {
     (form.password !== undefined &&
       (typeof form.password !== 'string' || form.password.length > 256))
   )
-    return c.text(
-      'Enter your current password and the exact confirmation.',
-      400,
-    );
+    return c.text('Type CLOSE MY ACCOUNT exactly to confirm.', 400);
   const verified =
     typeof form.password === 'string'
       ? await accounts.login(user.email, form.password)
@@ -1332,6 +1629,9 @@ app.route(
 app.get('/login', async (c) => {
   if (await account(c.env).session(readSessionCookie(c.req.raw)))
     return c.redirect(safeNext(c.req.query('next')), 303);
+  const next = safeNext(c.req.query('next'));
+  const ask = await pendingAsk(c.env, next);
+  if (ask) return c.html(askConfirmation(next, ask));
   return c.html(
     emailStart(
       safeNext(c.req.query('next')),
@@ -1470,7 +1770,13 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   let user;
   if (kind === 'join') {
     try {
-      user = await accounts.claimInvite(email, password, code ?? '');
+      user = await accounts.claimInvite(
+        email,
+        password,
+        code ?? '',
+        c.get('signupCountry'),
+      );
+      if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
     } catch {
       return c.html(
         accountForm(
@@ -1510,20 +1816,56 @@ app.post('/session/:kind', bodyLimit({ maxSize: 16_384 }), async (c) => {
   c.header('Set-Cookie', sessionCookie(c.req.url, token));
   return c.redirect(safeNext(parsed.data.next), 303);
 });
+// The first-domain watch is only a hint. Never ask an owner to replay
+// an import unless the current tenant confirms there are no holdings.
+async function outstandingImport(
+  env: HostedEnv,
+  user: { id: string; workspace_id: string },
+) {
+  if (!env.OPS_TELEGRAM_QUEUE) return false;
+  return !!(await env.CONTROL_DB.prepare(
+    "SELECT 1 FROM pending_workspaces p JOIN ops_telegram_domain_watch d ON d.user_id=? JOIN users u ON u.id=d.user_id AND u.workspace_id=p.workspace_id WHERE p.workspace_id=? AND p.reason='import' AND p.activated_at IS NOT NULL",
+  )
+    .bind(user.id, user.workspace_id)
+    .first()
+    .catch(() => null));
+}
 app.get('/app', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (user && (await outstandingImport(c.env, user)))
+    return c.redirect('/account/health', 303);
   return user
     ? c.redirect(`/w/${user.workspace_id}/`, 303)
     : c.redirect('/login', 303);
 });
 app.get('/account/mcp', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
-  if (!user) return c.redirect('/login?next=%2Faccount%2Fmcp', 303);
-  if (await pendingWorkspace(c.env, user.workspace_id))
-    return c.redirect(portfolioSetupPath, 303);
+  const importing = c.req.query('import') === '1';
+  if (!user) {
+    const next = importing ? '/account/mcp?import=1' : '/account/mcp';
+    return c.redirect('/login?next=' + encodeURIComponent(next), 303);
+  }
+  if (await pendingWorkspace(c.env, user.workspace_id)) {
+    return c.html(
+      importing
+        ? importStart(user.workspace_id, true)
+        : addOneDomainStart(user.workspace_id, '', true),
+    );
+  }
+  if (!(await workspaceFor(c.env, user.workspace_id)))
+    return c.html(
+      page(
+        'Private portfolio unavailable',
+        '<section class="account"><h1>Your private portfolio is unavailable.</h1><p>AI setup needs an active portfolio. <a href="/account/mcp">Try again</a> or <a href="mailto:domains@domains.domains">contact support</a>.</p></section>',
+        undefined,
+        { href: '/account', label: 'Account security' },
+      ),
+      503,
+    );
   return c.redirect(`/w/${user.workspace_id}/#/settings?tab=mcp`, 303);
 });
 app.route('/', setupReminderRoutes());
+app.route('/account/readiness', portfolioReadinessRoutes());
 
 app.get('/session', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
@@ -1536,6 +1878,74 @@ app.get('/session', async (c) => {
     : c.json({ error: 'Not signed in' }, 401);
 });
 
+app.post('/api/renewal-capture', (c) => receiveCapture(c.req.raw, c.env));
+app.get('/downloads/renewal-capture.zip', (c) =>
+  c.body(
+    Uint8Array.from(atob(renewalCaptureZip), (ch) => ch.charCodeAt(0)),
+    200,
+    {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': 'attachment; filename="renewal-capture.zip"',
+      'Cache-Control': 'no-store',
+    },
+  ),
+);
+app.get('/account/renewal-capture', async (c) => {
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (!user) return c.redirect('/login?next=%2Faccount%2Frenewal-capture', 303);
+  return c.html(
+    workspacePage(
+      'Renewal capture',
+      `<section class="account"><h1>Capture annual fees</h1><p>Collect renewal fees when you visit your registrar. The helper never signs you in or places an order.</p>
+ <ol><li>In <a href="/w/${user.workspace_id}/#/renewals">Renewals</a>, open Renewal records and create a private forwarding address. Keep it private. Anyone with it can submit suggestions.</li>
+ <li><a href="/downloads/renewal-capture.zip">Download the Chrome extension</a>, unzip it, open chrome://extensions, enable Developer mode and choose Load unpacked. Select the extracted folder.</li>
+ <li>On your registrar’s domain list, open Renewal capture. Enter your private address, selected names and the exact table headings. Confirm the currency and one-year term. Enable access only on a trusted registrar page.</li>
+ <li>Review matches in Renewals before saving. A browser suggestion cannot override a current API quote or manual price.</li></ol>
+ <p>Requires a visible table with one domain and one annual fee per row. Multi-year fees, combined totals and unsupported layouts need manual review. The helper stores this site’s settings, selected names and last fees locally. It sends only matching names, fees, currency, term, time and your private address to Domains.Domains. Disconnect from the extension on the same site to clear the local settings. Disable the address in Renewals to revoke delivery.</p>
+ <p>Prefer email? Forward itemized renewal messages to the same address. A rule in your email provider can automate forwarding. Check your provider’s forwarding permissions before enabling it.</p></section>`,
+      user.workspace_id,
+      'setup',
+    ),
+  );
+});
+app.get('/account/health', async (c) => {
+  const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (!user) return c.redirect('/login?next=%2Faccount%2Fhealth', 303);
+  const id = user.workspace_id;
+  if (await pendingWorkspace(c.env, id))
+    return c.redirect('/w/' + id + '/', 303);
+  if (!(await account(c.env).rateLimit('health:' + user.id, 60)))
+    return c.text('Please try again shortly.', 429);
+  const offset = Math.min(
+    1000000,
+    Math.max(0, Number.parseInt(c.req.query('offset') ?? '0', 10) || 0),
+  );
+  const info = await readHealth(
+    c.env,
+    id,
+    c.req.query('q') ?? '',
+    offset,
+  ).catch(() => null);
+  if (
+    info &&
+    info.owned === 0 &&
+    info.archived === 0 &&
+    !info.unobservedAccounts &&
+    !info.failedAccounts &&
+    !info.staleAccounts &&
+    (await outstandingImport(c.env, user))
+  )
+    return c.html(importStart(id, false, true));
+  const limited = info?.owned
+    ? await c.env.CONTROL_DB.prepare(
+        "SELECT 1 FROM renewal_pricing_checks WHERE workspace_id=? AND outcome='unsupported' AND checked_at>unixepoch()*1000-7200000",
+      )
+        .bind(id)
+        .first()
+        .catch(() => null)
+    : null;
+  return c.html(healthPage(id, info, !!limited), info ? 200 : 503);
+});
 app.get('/account', async (c) => {
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
   if (!user) return c.redirect('/login', 303);
@@ -1545,37 +1955,36 @@ app.get('/account', async (c) => {
   )
     .bind(user.id)
     .first<{ password_hash: string }>();
-  let html = accountSecurity(user);
-  html = html.replace(
-    '<section class="session-actions"',
-    '<p><a href="/account/setup">Portfolio setup guide →</a></p><section class="session-actions"',
-  );
+  const links: { href: string; label: string }[] = [
+    { href: portfolioSetupPath, label: 'Portfolio setup guide' },
+  ];
+  links.push({
+    href: '/account/health',
+    label: 'Portfolio health and import recovery',
+  });
+  links.push({
+    href: '/account/renewal-capture',
+    label: 'Capture annual renewal fees',
+  });
   if (await setupReminderSchemaReady(c.env))
-    html = html.replace(
-      '<section class="session-actions"',
-      '<p><a href="/account/setup-reminder">Portfolio setup reminder →</a></p><section class="session-actions"',
-    );
+    links.push({
+      href: '/account/setup-reminder',
+      label: 'Portfolio setup reminder',
+    });
   if (agentCatalogEnabled(c.env))
-    html = html.replace(
-      '<section class="session-actions"',
-      '<p><a href="/account/agent-listings">Agent listings and activity →</a></p><section class="session-actions"',
-    );
+    links.push({
+      href: '/account/agent-listings',
+      label: 'Agent listings and activity',
+    });
   if (isAdmin(c.env, user))
-    html = html.replace(
-      '<section class="session-actions"',
-      '<p><a href="/admin">System administration →</a></p><section class="session-actions"',
-    );
-  if (!credential?.password_hash.startsWith('scrypt-v1:'))
-    html = html.replace(
-      /<form action="\/account\/password"[\s\S]*?<\/form>/,
-      '<p>You sign in with email or a passkey. No password is required.</p>',
-    );
+    links.push({ href: '/admin', label: 'System administration' });
   return c.html(
     withAuthScript(
-      html.replace(
-        '<section class="session-actions"',
-        passkeyPanel(keys) + '<section class="session-actions"',
-      ),
+      accountSecurity(user, '', {
+        password: credential?.password_hash.startsWith('scrypt-v1:') ?? false,
+        passkeys: passkeyPanel(keys),
+        links,
+      }),
     ),
   );
 });
@@ -1677,6 +2086,10 @@ app.post('/account/password', bodyLimit({ maxSize: 16384 }), async (c) => {
 
 // RFC 8414 and RFC 9728 issuer-path discovery forms.
 const sharedMcp = sharedMcpRoutes();
+app.on(['POST', 'OPTIONS'], '/', (c) => {
+  if (new URL(c.req.url).origin !== c.env.CANONICAL_ORIGIN) return c.notFound();
+  return sharedMcp.fetch(c.req.raw, c.env);
+});
 for (const path of [
   '/mcp',
   '/authorize',
@@ -1684,6 +2097,9 @@ for (const path of [
   '/token',
   '/revoke',
   '/oauth/consent',
+  authMdPath,
+  identityPath,
+  identityClaimPath,
   '/.well-known/oauth-authorization-server',
   '/.well-known/oauth-authorization-server/mcp',
   '/.well-known/oauth-protected-resource',
@@ -1703,6 +2119,12 @@ app.get('/.well-known/:kind/w/:workspace/*', (c) => {
   );
 });
 
+// Allow an in-flight same-origin import to finish if the tab closes while
+// setup is running. Use the original request once, with all owner checks intact.
+app.use('/w/:workspace/api/importDomains', async (c, next) => {
+  if (c.req.method !== 'POST' || !sameOrigin(c.req.raw)) return next();
+  return retainWork(c, next());
+});
 app.all('/w/:workspace/*', async (c) => {
   const id = c.req.param('workspace');
   let configured = await workspaceFor(c.env, id);
@@ -1728,6 +2150,7 @@ app.all('/w/:workspace/*', async (c) => {
               '',
               c.env.DOMBOT_MANAGED_PROXY_IP ?? '',
               parkioEnabled(c.env, id),
+              c.req.query('setup') === 'registrar',
               c.req.query('continue') === 'setup',
             ),
       );
@@ -1804,6 +2227,7 @@ app.all('/w/:workspace/*', async (c) => {
         operationId: setupReference,
         code: 'setup_unavailable',
       });
+      if (importing) await observeActivity(c, user.id, 'setup_error');
       c.header('X-Setup-Reference', setupReference);
       c.header('Retry-After', '30');
       return c.json(
@@ -1834,6 +2258,19 @@ app.all('/w/:workspace/*', async (c) => {
   )
     return c.json({ error: 'Bad origin' }, 403);
   const path = url.pathname.slice(base.length) || '/';
+  // Hono decodes route literals before matching. Do not sign a mutation as a
+  // different route from the one classified here. Method names under the
+  // canonical API prefix are already decoded and validated below.
+  const routedPath = c.req.path.slice(base.length);
+  if (
+    c.req.method === 'POST' &&
+    url.pathname !== c.req.path &&
+    (/^\/(sales|publishing|mcp)(?:\/|$)/.test(routedPath) ||
+      (routedPath.startsWith('/api/') &&
+        !url.pathname.startsWith(base + '/api/')))
+  )
+    return c.json({ error: 'Use the canonical action path.' }, 403);
+
   const publicRequest =
     mcpPath(path) ||
     /^\/p\/[a-z0-9-]+(?:\/c\/[a-z0-9-]+)?$/.test(path) ||
@@ -1865,6 +2302,19 @@ app.all('/w/:workspace/*', async (c) => {
   )
     return c.json({ error: 'Too many authorization requests' }, 429);
   const user = await account(c.env).session(readSessionCookie(c.req.raw));
+  if (
+    (path === '/register' || path === '/authorize') &&
+    user?.workspace_id !== id &&
+    !(await account(c.env).rateLimit(
+      'workspace-oauth:' + id + ':' + path,
+      path === '/register' ? 50 : 100,
+    ))
+  ) {
+    return c.json(
+      { error: 'Workspace pairing capacity reached. Try again later.' },
+      429,
+    );
+  }
   if (!publicRequest && (!user || user.workspace_id !== id)) {
     if (
       !user &&
@@ -1883,6 +2333,28 @@ app.all('/w/:workspace/*', async (c) => {
       user ? 403 : 401,
     );
   }
+  if (
+    path === '/' &&
+    c.req.method === 'GET' &&
+    user?.workspace_id === id &&
+    c.req.header('Sec-Fetch-Dest') === 'document' &&
+    !url.search &&
+    (await outstandingImport(c.env, user))
+  ) {
+    const state = await readHealth(c.env, id, '', 0).catch(() => null);
+    if (
+      state &&
+      state.owned === 0 &&
+      state.archived === 0 &&
+      !state.unobservedAccounts &&
+      !state.failedAccounts &&
+      !state.staleAccounts
+    )
+      return c.redirect('/account/health', 303);
+  }
+  // The old pre-allocation URL must still reach the editor after setup.
+  if (path === '/import' && c.req.method === 'GET' && user?.workspace_id === id)
+    return c.redirect(importCsvPath, 303);
   if (path.startsWith('/connectors/parkio/') && c.req.method !== 'GET') {
     if (!user) return c.json({ error: 'Not signed in' }, 401);
     if (
@@ -1904,6 +2376,21 @@ app.all('/w/:workspace/*', async (c) => {
     )
       return c.json({ error: 'Provider refresh limit reached' }, 429);
   }
+  let apiMethod = '';
+  if (path.startsWith('/api/')) {
+    try {
+      apiMethod = decodeURIComponent(path.slice(5));
+    } catch {
+      return c.json({ error: 'Invalid API path' }, 400);
+    }
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(apiMethod))
+      return c.json({ error: 'Invalid API path' }, 400);
+  }
+  const transaction =
+    !publicRequest && user && user.workspace_id === id
+      ? await admitTransaction(c.env, c.req.raw, user, path, apiMethod)
+      : null;
+  if (transaction instanceof Response) return transaction;
   if (path === '/site-domains' || path.startsWith('/site-domains/')) {
     if (!user || user.workspace_id !== id)
       return c.json({ error: 'Not signed in' }, 401);
@@ -1956,6 +2443,23 @@ app.all('/w/:workspace/*', async (c) => {
     user?.workspace_id === id
   )
     return c.json(await recipientStatus(c.env, id, user.email));
+  const salesCopy = path.match(
+    /^\/sales\/listings\/([a-f0-9-]{36})\/copy-draft$/,
+  );
+  if (salesCopy) {
+    if (!user || user.workspace_id !== id)
+      return c.json({ error: 'Not signed in' }, 401);
+    if (c.req.method !== 'POST')
+      return c.json({ error: 'Method not allowed' }, 405);
+    if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
+    return salesCopyRequest(
+      c.env,
+      id,
+      configured.binding,
+      user.id,
+      salesCopy[1],
+    );
+  }
   if (
     path.startsWith('/sales/lander/') ||
     path === '/sales/hosts' ||
@@ -1967,7 +2471,7 @@ app.all('/w/:workspace/*', async (c) => {
       return c.json({ error: 'Not signed in' }, 401);
     if (c.req.method !== 'GET') {
       if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
-      if (!(await new Passkeys(c.env).fresh(user))) {
+      if (!transaction && !(await new Passkeys(c.env).fresh(user))) {
         if (path === '/sales/lander/dns-setup')
           return c.redirect(
             '/account/reauth?next=' + encodeURIComponent(base + path),
@@ -2004,7 +2508,28 @@ app.all('/w/:workspace/*', async (c) => {
       ? domainControlRequest(c.env, id, user.id, c.req.raw)
       : salesHostRequest(c.env, id, user.id, path, c.req.raw);
   }
+  const saleDnsWrite =
+    c.req.method === 'POST' &&
+    /^\/sales\/listings\/[a-f0-9-]{36}\/for-sale-dns$/.test(path);
+  if (saleDnsWrite) {
+    if (!user || user.workspace_id !== id || !sameOrigin(c.req.raw))
+      return c.json({ error: 'Domain setup admission required.' }, 403);
+    if (!transaction && !(await new Passkeys(c.env).fresh(user)))
+      return c.json(
+        {
+          error: 'Confirm your identity before changing domain setup.',
+          reauth: '/account/reauth',
+        },
+        428,
+      );
+    if (!(await account(c.env).rateLimit(`sales-host:${id}`, 10)))
+      return c.json(
+        { error: 'Domain setup request limit reached. Try later.' },
+        429,
+      );
+  }
   const sensitive = new Set([
+    'setDomainSpellings',
     'writeMarketListings',
     'pushMarketPrices',
     'deleteMarketListings',
@@ -2037,22 +2562,36 @@ app.all('/w/:workspace/*', async (c) => {
     'deleteDomains',
     'resolveApproval',
   ]);
-  let apiMethod = '';
-  try {
-    if (path.startsWith('/api/')) {
-      apiMethod = decodeURIComponent(path.slice(5));
-      // Decode once for the same method identity the tenant router uses.
-      // Reject alternate path separators instead of relying on router strictness.
-      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(apiMethod))
-        return c.json({ error: 'Invalid API path' }, 400);
-    }
-  } catch {
-    return c.json({ error: 'Invalid API path' }, 400);
+  if (apiMethod === 'renewalEvidence') {
+    if (!user || user.workspace_id !== id || !sameOrigin(c.req.raw))
+      return c.json({ error: 'Owner session required.' }, 403);
+    const action = (
+      await c.req.raw
+        .clone()
+        .json<{ args?: { action?: string }[] }>()
+        .catch(() => null)
+    )?.args?.[0]?.action;
+    if (
+      (action === 'compare' || action === 'tianhu') &&
+      !(await account(c.env).rateLimit('price-comparison:' + id, 20))
+    )
+      return c.json({ error: 'Comparison limit reached.' }, 429);
   }
   const connecting = [
     'connectRegistrarAccount',
     'connectMarketAccount',
   ].includes(apiMethod);
+  // A capitalized import can also update an existing marketplace listing.
+  // Plain imports retain the ordinary onboarding flow.
+  if (apiMethod === 'importDomains' && c.req.method === 'POST') {
+    const body = await c.req.raw
+      .clone()
+      .json<{ args?: unknown }>()
+      .catch(() => null);
+    const rows = Array.isArray(body?.args) ? body.args[0] : null;
+    if (Array.isArray(rows) && rows.some((row) => row?.spelling))
+      sensitive.add(apiMethod);
+  }
   let publicProxyOptions = false;
   if (apiMethod === 'getProxySettings' && c.req.method === 'POST') {
     const body = (await c.req.raw
@@ -2072,6 +2611,8 @@ app.all('/w/:workspace/*', async (c) => {
     if (!sameOrigin(c.req.raw)) return c.json({ error: 'Bad origin' }, 403);
     if (
       !connecting &&
+      (!transaction ||
+        ['stepBulk', 'advanceMarketBulk', 'getBulkJob'].includes(apiMethod)) &&
       !publicProxyOptions &&
       !(await new Passkeys(c.env).fresh(user))
     )
@@ -2093,6 +2634,7 @@ app.all('/w/:workspace/*', async (c) => {
       'syncRegistrar',
       'stepRenewalPricing',
       'lookupRegistrations',
+      'readRegistrarSettings',
     ].includes(apiMethod)
   ) {
     const resetAt = (Math.floor(Date.now() / 600_000) + 1) * 600_000;
@@ -2271,6 +2813,36 @@ app.all('/w/:workspace/*', async (c) => {
       throw error;
     }
   }
+  // Invalidate before crossing into the separate tenant database. While
+  // unresolved, no signed local authority or shared grant may be used.
+  if (user && apiMethod === 'importData')
+    await pausePortfolioMailForRestore(c.env, id);
+  const rotation =
+    owner && c.req.method === 'POST' && replacesMcpAuthority(apiMethod)
+      ? crypto.randomUUID()
+      : null;
+  let generation: number | null | undefined;
+  if (rotation) {
+    generation = await c.env.CONTROL_DB.prepare(
+      'UPDATE workspaces SET mcp_generation=mcp_generation+1,mcp_rotating=? WHERE id=? AND enabled=1 AND EXISTS(SELECT 1 FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?) RETURNING mcp_generation',
+    )
+      .bind(
+        rotation,
+        id,
+        owner,
+        await tokenHash(readSessionCookie(c.req.raw)!),
+        Date.now(),
+      )
+      .first<number>('mcp_generation');
+  } else if (mcpPath(path) || managesMcpAuthority(apiMethod)) {
+    generation = await c.env.CONTROL_DB.prepare(
+      'SELECT mcp_generation FROM workspaces WHERE id=? AND enabled=1 AND mcp_rotating IS NULL',
+    )
+      .bind(id)
+      .first<number>('mcp_generation');
+  }
+  if (generation === null)
+    return c.json({ error: 'Portfolio authorization unavailable' }, 403);
   const headers = new Headers(c.req.raw.headers);
   for (const key of [...headers.keys()])
     if (
@@ -2278,16 +2850,41 @@ app.all('/w/:workspace/*', async (c) => {
       key.toLowerCase() === 'cookie'
     )
       headers.delete(key);
+  let protection: unknown;
+  if (apiMethod === 'exportData') {
+    if (!user || !owner || c.req.method !== 'POST')
+      return c.json({ error: 'Owner session required.' }, 403);
+    const data = await c.req.raw
+      .clone()
+      .json<{ args?: unknown[] }>()
+      .catch(() => null);
+    protection = data?.args?.[0];
+    if (!validExportKey(protection))
+      return c.json({ error: 'Backup protection is required.' }, 400);
+    headers.delete('content-length');
+  }
   if (deletionBindings)
     headers.set(
       DOMAIN_DELETION_RECEIPT_HEADER,
       DOMAIN_DELETION_RECEIPT_VERSION,
     );
-  url.pathname = path;
+  headers.delete('x-owner-transaction');
+  if (transaction?.wrapped) {
+    headers.delete('content-length');
+    headers.set('x-dombot-owner-transaction', '1');
+  }
+  url.pathname = transaction?.wrapped ? '/api/owner-transaction' : path;
   const request = new Request(url, {
     method: c.req.method,
     headers,
-    body: ['GET', 'HEAD'].includes(c.req.method) ? undefined : c.req.raw.body,
+    body: ['GET', 'HEAD'].includes(c.req.method)
+      ? undefined
+      : apiMethod === 'exportData'
+        ? JSON.stringify({ args: [] })
+        : (transaction?.wrapped ?? c.req.raw.body),
+    ...(apiMethod !== 'exportData' && !transaction?.wrapped && c.req.raw.body
+      ? { duplex: 'half' as const }
+      : {}),
     redirect: 'manual',
   });
   request.headers.set(
@@ -2314,18 +2911,58 @@ app.all('/w/:workspace/*', async (c) => {
             user
           ? {
               purpose: 'sales-owner',
+              ...(saleDnsWrite ? { dnsWriteApproved: true as const } : {}),
               recipientVerified:
                 c.env.SALES_MAIL_ENABLED === 'true' &&
                 (await recipientStatus(c.env, id, user.email)).verified,
             }
           : undefined,
+      undefined,
+      generation,
+      mcpPath(path) ? workspaceMcpTools(id, c.env.MCP_POLICIES) : undefined,
     ),
   );
-  if (user && apiMethod === 'importData')
-    await pausePortfolioMailForRestore(c.env, id);
+
   const response = await workspaceService(c.env, configured.binding).fetch(
     request,
   );
+  if (
+    rotation &&
+    response.status < 500 &&
+    response.headers.get(MCP_GENERATION_RECEIPT) === String(generation)
+  ) {
+    await c.env.CONTROL_DB.prepare(
+      'UPDATE workspaces SET mcp_generation=mcp_generation+1,mcp_rotating=NULL WHERE id=? AND mcp_rotating=?',
+    )
+      .bind(id, rotation)
+      .run();
+  }
+  if (
+    response.ok &&
+    owner &&
+    c.env.OPS_TELEGRAM_QUEUE &&
+    [
+      'syncAll',
+      'syncRegistrar',
+      'importDomains',
+      'importData',
+      'connectRegistrarAccount',
+      'saveRegistrarCredentials',
+      'getDomains',
+    ].includes(apiMethod ?? '')
+  )
+    wakeOps(c.env, c.executionCtx, id);
+  const activity = activityAction(apiMethod, response.status);
+  if (activity && owner && user && c.req.method === 'POST') {
+    if (activity === 'registrar') {
+      const result = (await response
+        .clone()
+        .json()
+        .catch(() => null)) as { result?: { success?: boolean } } | null;
+      if (result?.result?.success === true)
+        await observeActivity(c, user.id, activity);
+    } else await observeActivity(c, user.id, activity);
+  }
   if (deletionBindings)
     await consumeDeletionReceipt(
       c.env.CONTROL_DB,
@@ -2382,6 +3019,12 @@ app.all('/w/:workspace/*', async (c) => {
         ...(json.result as unknown[]),
         ...(await sharedMcpClients(c.env, user)),
       ];
+    if (apiMethod === 'exportData') {
+      if (typeof json.result !== 'string')
+        return c.json({ error: 'Backup unavailable.' }, 500);
+      json.result = await sealForExport(json.result, protection);
+      c.header('Cache-Control', 'no-store');
+    }
     return c.json(json);
   }
   if (
@@ -2407,6 +3050,23 @@ app.all('/w/:workspace/*', async (c) => {
       /* No execution context in route fixtures. */
     }
   }
+  if (
+    owner &&
+    response.ok &&
+    /^\/sales\/listings\/[a-f0-9-]{36}\/for-sale-dns$/.test(path)
+  )
+    await trackDnsResponse(c.env, id, response.clone()).catch(() =>
+      console.warn('Readiness DNS measurement unavailable'),
+    );
+  const withdrawn =
+    owner &&
+    response.ok &&
+    c.req.method === 'POST' &&
+    /^\/sales\/listings\/([a-f0-9-]{36})\/unpublish$/.exec(path);
+  if (withdrawn)
+    await invalidateReadinessListing(c.env, id, withdrawn[1]).catch(() =>
+      console.warn('Readiness invalidation unavailable'),
+    );
   const resultHeaders = new Headers(response.headers);
   if (
     c.req.method === 'POST' &&
@@ -2418,12 +3078,29 @@ app.all('/w/:workspace/*', async (c) => {
     // Scheduled recovery owns reliability; this only shortens time to first attempt.
     try {
       c.executionCtx.waitUntil(drainSalesWorkspace(c.env, id).catch(() => {}));
+      if (
+        /^\/(?:i\/[A-Za-z0-9_-]{43}\/confirm|t\/[A-Za-z0-9_-]{43}\/messages)$/.test(
+          path,
+        )
+      ) {
+        c.executionCtx.waitUntil(
+          wakeMobileBuyers(c.env, id).catch(() =>
+            console.warn('Mobile inquiry wake deferred'),
+          ),
+        );
+      }
     } catch {
       /* Node route tests have no execution context. */
     }
   }
   resultHeaders.delete('set-cookie');
+  resultHeaders.delete(MCP_GENERATION_RECEIPT);
   resultHeaders.delete(DOMAIN_DELETION_RECEIPT_HEADER);
+  if (owner && path === '/auth/status' && c.req.method === 'GET' && response.ok)
+    resultHeaders.set(
+      'X-Domains-Readiness',
+      agentCatalogEnabled(c.env) ? 'enabled' : 'disabled',
+    );
   const location = resultHeaders.get('location');
   if (
     location?.startsWith('/') &&
@@ -2471,7 +3148,9 @@ app.get('*', (c) =>
   c.html(
     page(
       'Not found',
-      '<h1>Page not found.</h1><p><a href="/">Return home</a></p>',
+      '<section class="account"><h1>Page not found.</h1><p><a href="/help">Find a domain or contact a seller</a></p><p><a href="/app">Open my portfolio</a></p></section>',
+      undefined,
+      { href: '/', label: 'Product home' },
     ),
     404,
   ),
@@ -2479,12 +3158,14 @@ app.get('*', (c) =>
 
 export default {
   fetch: app.fetch,
-  email: receiveSalesReply,
+  email: receiveAccountEmail,
+  queue: consumeOps,
   async scheduled(event: ScheduledController, env: HostedEnv) {
     let maintenanceFailed = false;
-    for (const task of [
+    for (const [name, task] of Object.entries({
       monitorDynadotSync,
       drainSales,
+      drainMobilePush,
       drainNotifications,
       drainSetupReminders,
       drainSecurityNotifications,
@@ -2494,18 +3175,35 @@ export default {
       drainLanderConnections,
       continueRenewalPricing,
       refreshAgentCatalog,
-    ]) {
+      refreshReadinessMonitors,
+    })) {
       try {
         await task(env);
       } catch {
+        console.error('Scheduled maintenance failed', { task: name });
         maintenanceFailed = true;
       }
+    }
+    if (event.cron === '17 * * * *')
+      await checkPortfolioSignals(env, Date.now()).catch(() =>
+        console.warn('Weekly adoption comparison unavailable'),
+      );
+    await repairOps(env, maintenanceFailed);
+    if (event.cron === '*/2 * * * *') {
+      // The public statistic retries from its checkpoint independently of inquiry delivery.
+      await refreshManagedDomainCount(env).catch(() =>
+        console.warn('Managed domain count refresh incomplete'),
+      );
     }
     if (event.cron !== '17 * * * *') {
       if (maintenanceFailed)
         throw Error('Inquiry maintenance needs attention.');
       return;
     }
+    await env.CONTROL_DB.prepare('DELETE FROM portfolio_activity WHERE day < ?')
+      .bind(Math.floor(Date.now() / 86400000) - 60)
+      .run()
+      .catch(() => console.warn('Activity expiry unavailable'));
     await env.CONTROL_DB.batch([
       env.CONTROL_DB.prepare(
         'DELETE FROM email_signins WHERE expires_at<?1',

@@ -76,7 +76,13 @@ it('returns only proxy connection metadata for registrar setup', async () => {
   await saveProxyProfile({ url: proxy.url, egressIp: proxy.ip });
   expect(getProxySettings(true).proxy).toEqual({ url: '', egressIp: proxy.ip });
   expect(JSON.stringify(getProxySettings(true))).not.toContain('proxy-secret');
-  expect(getProxySettings().proxy?.url).toBe(proxy.url);
+  const masked = getProxySettings().proxy!;
+  expect(masked.url).toBe('••••');
+  expect(JSON.stringify(getProxySettings())).not.toContain(proxy.url);
+  expect((await saveProxyProfile(masked)).url).toBe(proxy.url);
+  await expect(
+    saveProxyProfile({ ...masked, url: masked.url + 'edited' }),
+  ).rejects.toThrow();
 });
 
 const porkbunCreds = { apiKey: 'pk-secret', secretApiKey: 'sk-secret' };
@@ -827,7 +833,7 @@ describe('central proxy settings', () => {
     expect(getProxyProfile()).toBeNull();
     await saveProxyProfile(profile);
     expect(getProxySettings()).toEqual({
-      proxy: profile,
+      proxy: { ...profile, url: '••••' },
       managed: null,
       users: [],
       marketUsers: [],
@@ -960,7 +966,7 @@ describe('account persistence and routing', () => {
       'proxy-secret',
     );
     const bundle = exportBundle({ version: 'test', platform: 'web' });
-    expect(JSON.parse(bundle).version).toBe(19);
+    expect(JSON.parse(bundle).version).toBe(22);
 
     configureStore(new MemoryDocStore());
     await hydrateStores();
@@ -1160,7 +1166,7 @@ describe('migration from per-account proxy fields', () => {
     expect(byId[same.id].proxyId).toBe('default');
     expect(byId[other.id].proxyId).not.toBe('default');
     expect(listProxyProfiles()).toHaveLength(2);
-    expect(getProxySettings().proxy).toEqual(profile);
+    expect(getProxySettings().proxy).toEqual({ ...profile, url: '••••' });
     resetRegistrarClients();
     transport.mockClear();
     await getRegistrarClient('namecheap', other.id).listDomains();

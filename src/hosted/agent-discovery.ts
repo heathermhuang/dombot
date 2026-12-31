@@ -1,3 +1,6 @@
+import { managedCountLabel } from './landing-counts';
+import { registrarLogos } from './registrar-logos';
+import { a2aCardPath, catalogAgentCard } from './agent-a2a';
 import { agentConnectPath, agentOpenApiPath } from './agent-connect';
 import { agentHelpSearchPath, helpSearchAvailable } from './agent-help-search';
 
@@ -7,7 +10,7 @@ export const catalogMcpInfo = {
   version: '1.0.0',
 };
 export const catalogInstructions =
-  'Search seller-approved domain listings and read fresh asking prices. Send a human to the published route to proceed.';
+  'Search seller-approved domain listings and read fresh asking prices. For an exact domain, domain_sale_signal can also read its public DNS advertisement. DNS prices are indicative. Give the buyer the published destination to review.';
 
 const apiCatalogPath = '/.well-known/api-catalog';
 const mcpCardPath = catalogMcpPath + '/server-card';
@@ -17,6 +20,8 @@ const skillName = 'domain-buyer-catalog';
 const skillDescription =
   'Find seller-approved domain listings, confirm current asking prices, and give buyers the published next step.';
 const skillPath = '/.well-known/agent-skills/' + skillName + '/SKILL.md';
+const poppyPath = '/.well-known/poppy.json';
+const poppyCurrentPath = '/.well-known/poppy-1.0.json';
 const ardPath = '/.well-known/ai-catalog.json';
 
 const skill = `---
@@ -31,6 +36,8 @@ description: ${skillDescription}
 3. Use \`domain_price\` with the exact domain to confirm its current asking price, currency and publication terms. If the catalog withholds a price or the listing is unavailable, say so.
 4. Give the buyer the URL in \`urls.listing\` and describe the published next step. The buyer can open the listing to inquire, make an offer or follow the seller’s selected provider.
 
+For an exact domain, use the domain_sale_signal tool or the [public DNS lookup](https://scan.domains.domains/). Label those prices as DNS advertisements and give the buyer the published contact destination to review.
+
 See [Buyer help](../../../help) for examples.
 `;
 
@@ -43,6 +50,9 @@ export const discoveryLinks = [
 
 export const discoveryPaths = [
   apiCatalogPath,
+  a2aCardPath,
+  poppyPath,
+  poppyCurrentPath,
   mcpCardPath,
   legacyMcpCardPath,
   skillsIndexPath,
@@ -56,7 +66,40 @@ export async function discoveryDocument(
 ): Promise<Response> {
   const href = (relative: string) => new URL(relative, origin).href;
   const headers = { 'Access-Control-Allow-Origin': '*' };
+  const organization = {
+    name: 'Domains.Domains',
+    domain: new URL(origin).hostname,
+  };
   switch (path) {
+    case a2aCardPath:
+      return Response.json(catalogAgentCard(origin), { headers });
+    case poppyPath:
+      return Response.json(
+        {
+          protocol_version: '0.1',
+          supported_versions: { '1.0': href(poppyCurrentPath) },
+          organization,
+          web: {},
+        },
+        { headers },
+      );
+    case poppyCurrentPath:
+      return Response.json(
+        {
+          protocol_version: '1.0',
+          organization,
+          auth: { issuer: origin, disabled: true },
+          web: {},
+          apis: [
+            {
+              type: 'mcp',
+              url: href(catalogMcpPath),
+              description: catalogInstructions,
+            },
+          ],
+        },
+        { headers },
+      );
     case apiCatalogPath:
       return Response.json(
         {
@@ -197,6 +240,7 @@ export function homepageMarkdown(
   registrationOpen: boolean,
   catalog: boolean,
   hasPortfolio: boolean,
+  managed: number | null = null,
 ) {
   const help = helpSearchAvailable(env, origin);
   return `${
@@ -209,21 +253,24 @@ agent:
 ---
 `
       : ''
-  }# Is your domain agent ready?
+  }# Ask your AI about your domain portfolio.
 
-Connect your AI to all your domains across registrars with one MCP. Ask about renewals and share the domains you choose.
+Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.
 
-- [${registrationOpen ? 'Get started' : 'Request access'}](/signup)
+- [${registrationOpen ? 'Create your portfolio' : 'Request access'}](/signup) · ${registrarLogos.length} supported registrars${managedCountLabel(managed)}
+- [See an example](/#mcp)
 - [Sign in](/login)
 - [Open the live demo](https://demo.dombot.ai/)
 - [Set up your AI to read your own portfolio](/#readiness)
-- [Check whether agents can discover a public domain listing](https://scan.domains.domains/)
+- [Check a public listing](https://scan.domains.domains/listing-check)
 
 ## From inventory to inquiry
 
 - Connect registrar accounts or import a CSV to build one inventory.
-- Review expiry dates, renewal costs and auto-renew settings across registrars.
-- Choose which domains to list publicly and receive buyer inquiries.
+- Review upcoming expiries, available renewal costs and auto-renew settings across registrars.
+- Prepare a description, choose a price or invite inquiries, then review and publish.
+
+Can AI agents find your domains? [Check your domain’s AI readiness](https://scan.domains.domains/) or [inspect your public listing and for-sale DNS](https://scan.domains.domains/listing-check).
 
 MCP access is scoped and revocable. Paid registrations, renewals and transfers stay off during early access.
 

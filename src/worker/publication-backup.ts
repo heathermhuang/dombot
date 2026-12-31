@@ -1,9 +1,11 @@
+import { retireBulkForRestore } from '../core/services/bulk-jobs';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import { parkioBackupSchema } from './parkio-backup';
 import type { ParkioStore } from './parkio-store';
 import { z } from 'zod';
 import type { NotificationStore } from './notification-store';
 import { coreMethods, method } from '../core/api';
+import { MCP_NAMESPACE } from '../core/storage/names';
 import { BundleError, parseBundle } from '../core/storage/bundle';
 import {
   anyDraftSchema,
@@ -27,6 +29,7 @@ export function publicationBackupMethods(
   sales?: SalesStore,
   parkio?: ParkioStore,
   notifications?: NotificationStore,
+  managed = false,
 ) {
   return {
     exportData: method<'exportData'>(z.tuple([]), async () => {
@@ -122,9 +125,18 @@ export function publicationBackupMethods(
             events: [],
           },
         );
+      if (managed) await retireBulkForRestore();
       await store.restore(draft);
       // Restored caches are data, never a fresh registrar-control observation.
       const namespaces = { ...bundle.namespaces };
+      // A backup is never an authorization source for a hosted portfolio.
+      if (managed) {
+        namespaces[MCP_NAMESPACE] = {};
+        // Never import pending targets, dispatch claims or ownerApproved,
+        // even when the file came from the same portfolio.
+        delete namespaces['bulk-jobs'];
+        delete namespaces['single-renewals'];
+      }
       if (sales && namespaces['registrar-domains'])
         namespaces['registrar-domains'] = Object.fromEntries(
           Object.entries(namespaces['registrar-domains']).map(

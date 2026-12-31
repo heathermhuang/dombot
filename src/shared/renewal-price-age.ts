@@ -31,7 +31,17 @@ export function renewalPriceAge(
   )
     return 'unavailable';
   if (price.source === 'manual') return 'manual';
-  if (price.source === 'tld' || price.source === 'base') return 'estimate';
+  if (price.source === 'portal' || price.source === 'snapshot') {
+    const at = observationAt(price.observedAt, now);
+    if (at === null) return 'unknown';
+    const age = now - at;
+    if (age >= 90 * 86400000) return 'stale';
+    return age >= 30 * 86400000 || price.source === 'snapshot'
+      ? 'estimate'
+      : 'current';
+  }
+  if (['paid', 'external', 'notice', 'tld', 'base'].includes(price.source))
+    return 'estimate';
   const at = observationAt(price.observedAt, now);
   return at === null
     ? 'unknown'
@@ -61,6 +71,46 @@ export function observedPricing(
   return { ...observed, priceAge: renewalPriceAge(observed, now) };
 }
 
+// An upcoming expiry affects review priority, never the observation time.
+export function quoteReview(
+  price: RenewalPricing | undefined,
+  expiry: unknown,
+  now = Date.now(),
+) {
+  if (price?.conflict) return 'Price difference';
+  if (renewalPriceAge(price, now) === 'stale') return 'Stale';
+  if (
+    !price ||
+    ![
+      'portal',
+      'snapshot',
+      'notice',
+      'paid',
+      'external',
+      'base',
+      'tld',
+      'unavailable',
+    ].includes(price.source)
+  )
+    return null;
+  const end =
+    expiry instanceof Date
+      ? expiry.getTime()
+      : typeof expiry === 'string'
+        ? Date.parse(expiry)
+        : NaN;
+  if (!Number.isFinite(end) || end > now + 30 * 86400000) return null;
+  if (end <= now) return 'Check expiry';
+  const at = observationAt(price.observedAt, now);
+  if (
+    (price.source === 'portal' || price.source === 'snapshot') &&
+    at &&
+    now - at < 7 * 86400000
+  )
+    return null;
+  return 'Verify before renewal';
+}
+
 export const RENEWAL_AGE_LABEL: Record<RenewalPriceAge, string> = {
   current: 'Current quote',
   stale: 'Stale quote',
@@ -72,6 +122,10 @@ export const RENEWAL_AGE_LABEL: Record<RenewalPriceAge, string> = {
 
 export const RENEWAL_SOURCE_LABEL: Record<RenewalPricing['source'], string> = {
   api: 'API quote',
+  paid: 'Last paid',
+  notice: 'Upcoming notice',
+  snapshot: 'Saved dashboard price',
+  external: 'External estimate',
   portal: 'Portal observation',
   tld: 'Account TLD rate',
   base: 'Base TLD rate',
@@ -111,6 +165,10 @@ export function renewalProgressText(
   if (progress.blocked)
     parts.push(
       `${progress.blocked} renewal prices waiting for inventory recovery`,
+    );
+  if (progress.unsupported)
+    parts.push(
+      `Registrar API does not provide ${progress.unsupported} renewal prices. Check saved price dates.`,
     );
   if (progress.failed)
     parts.push(`${progress.failed} renewal prices could not update`);

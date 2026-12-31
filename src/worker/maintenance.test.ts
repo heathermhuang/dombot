@@ -66,10 +66,22 @@ it('keeps an account with Lander review and recovery records out of registrar ma
   });
 });
 
+it('keeps an empty account asleep when it retains a DNS attempt', async () => {
+  sqlite.exec(`
+    INSERT INTO sale_dns_attempts (listing_id,attempt_id,record_key,state)
+      VALUES('fixture-listing','fixture-attempt','fixture-key','uncertain');
+  `);
+  expect(await readMaintenanceState(env)).toMatchObject({
+    state: 'empty',
+    reason: 'no-maintenance-work',
+  });
+});
+
 it('keeps every non-work namespace out of the bounded read and empty revision', async () => {
   const empty = await readMaintenanceState(env);
   expect(empty.state).toBe('empty');
   const ignored = [
+    'single-renewals',
     'settings',
     'folders',
     'mcp',
@@ -100,7 +112,7 @@ async function doc(ns: string, key: string, value: unknown) {
     .run(ns, key, JSON.stringify(sealed), Date.now());
 }
 it('allows an empty migrated account, settings and identity-only records to sleep', async () => {
-  await doc('meta', 'schemaVersion', 5);
+  await doc('meta', 'schemaVersion', 6);
   await doc('settings', 'theme', 'light');
   await doc('mcp', 'grant:one', { secret: 'test-grant' });
   await doc('folders', 'folders', [{ id: 'empty', name: 'Empty folder' }]);
@@ -175,7 +187,7 @@ it('sleeps after the last real work is removed and gives a stable empty revision
 });
 
 it('does not keep an otherwise empty account awake for historical journey counts', async () => {
-  await doc('meta', 'schemaVersion', 5);
+  await doc('meta', 'schemaVersion', 6);
   sqlite
     .prepare(
       'INSERT INTO sales_journey_daily(day,listing_id,event,count) VALUES(?,?,?,1)',

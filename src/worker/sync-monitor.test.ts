@@ -41,6 +41,8 @@ it('reads one atomic encrypted document and rejects corruption instead of report
     DOMBOT_SECRET: secret,
     DB: {
       prepare: (sql: string) => {
+        if (sql.includes('registrar-accounts'))
+          return { all: async () => ({ results: [] }) };
         expect(sql).toBe('SELECT value FROM docs WHERE ns=?1 AND key=?2');
         return {
           bind(namespace: string, key: string) {
@@ -62,6 +64,7 @@ it('reads one atomic encrypted document and rejects corruption instead of report
   expect(result.diagnostics.events[0].code).toBe('network');
   expect(await readSyncMonitor(env, result.diagnostics.revision)).toEqual({
     unchanged: true,
+    inventory: expect.objectContaining({ enabled: 0 }),
   });
   expect(reads).toBe(2);
   await raw.put('sync-monitor', 'diagnostics', {

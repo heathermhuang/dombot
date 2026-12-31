@@ -315,6 +315,11 @@ export interface MarketCapabilities {
   currencies: readonly CurrencyCode[];
   minOffer: boolean;
   floor: boolean;
+  /**
+   * The market shows buyers a capitalized name it keeps per listing
+   * (Afternic's display name, SellerHub's): DomBot sends yours there.
+   */
+  displayName: boolean;
   discount: boolean;
   leaseToOwn: boolean;
   tiers: readonly string[] | null;
@@ -510,6 +515,18 @@ export interface MarketTraffic {
   domains: Record<string, DomainTrafficTotals>;
   /** The same, one market at a time, for a page filtered to a market. */
   byMarket: Partial<Record<MarketId, Record<string, DomainTrafficTotals>>>;
+}
+
+export type DynadotLanderTraffic =
+  | { status: 'ready'; days: { date: string; views: number }[] }
+  | { status: 'unavailable' };
+
+export interface ListingTrafficHistory {
+  dynadotLanderTraffic?: DynadotLanderTraffic;
+  /** Reporting day used by the traffic totals. */
+  through: string;
+  /** Recorded dates with activity, newest first. */
+  days: { date: string; views: number; leads: number }[];
 }
 
 export interface DomainTrafficTotals {

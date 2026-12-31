@@ -1,3 +1,4 @@
+import { missingProfile } from './missing-profile';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { workspaceFor, workspaceKey, workspaceService } from './workspaces';
 
@@ -9,11 +10,7 @@ export async function forwardPublicSite(
   publicUrl: URL,
 ): Promise<Response> {
   const configured = await workspaceFor(env, workspace);
-  if (!configured)
-    return new Response('Profile not found', {
-      status: 404,
-      headers: { 'Cache-Control': 'no-store' },
-    });
+  if (!configured) return missingProfile();
   const target = new URL('/platform-internal/public-site', publicUrl.origin);
   target.search = publicUrl.search;
   target.searchParams.delete('__portfolio_check');

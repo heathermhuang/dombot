@@ -50,6 +50,8 @@ export async function agentHelpSearch(
   const headers = new Headers({
     'Content-Type': 'text/markdown; charset=utf-8',
     'Cache-Control': 'no-store',
+    'Accept-Query': 'text/plain, application/json',
+    'Access-Control-Expose-Headers': 'Accept-Query',
     'Access-Control-Allow-Origin': '*',
   });
   if (
@@ -124,8 +126,8 @@ export async function agentHelpSearch(
     });
     return new Response(
       excerpts.size
-        ? `# Buyer help search results\n\n${[...excerpts.values()].join('\n')}`
-        : 'No matching buyer help pages.\n',
+        ? `# Search results\n\n${[...excerpts.values()].join('\n')}`
+        : '# Search results\n\nNo matching buyer help pages.\n',
       { headers },
     );
   } catch {

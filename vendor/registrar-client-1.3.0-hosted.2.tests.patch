@@ -1,0 +1,300 @@
+diff --git a/test/client.test.ts b/test/client.test.ts
+index 1ce1e20..23d99ac 100644
+--- a/test/client.test.ts
++++ b/test/client.test.ts
+@@ -444,6 +444,7 @@ describe('capabilities / features', () => {
+     const gd = createRegistrar('godaddy', {});
+     expect(gd.features).toEqual(registrars.godaddy.features);
+     expect(gd.supports(Feature.RegisterDomain)).toBe(true); // core
++    expect(gd.supports(Feature.GetRenewalQuote)).toBe(true);
+     expect(gd.supports(Feature.GetAuthCode)).toBe(true); // its extended
+     expect(gd.supports(Feature.SetDomainForwarding)).toBe(true); // v2 customer-scoped forwarding
+     expect(gd.supports(Feature.GetDnssec)).toBe(false); // not declared
+diff --git a/test/gandi.test.ts b/test/gandi.test.ts
+index 55f123f..14c0b06 100644
+--- a/test/gandi.test.ts
++++ b/test/gandi.test.ts
+@@ -40,6 +40,15 @@ describe('Gandi provider', () => {
+     expect(domains[0].expirationDate?.toISOString()).toBe('2027-01-01T00:00:00.000Z');
+   });
+ 
++  it('refuses unsafe domain paths for the newly added default reset before dispatch', async () => {
++    const g = gandi();
++    const calls = stubHttp(g, () => ({}));
++    for (const name of ['example.com/other', 'example.com%2fother', 'example.com?x=1']) {
++      expect((await g.resetNameservers(name)).success).toBe(false);
++    }
++    expect(calls).toHaveLength(0);
++  });
++
+   it('resetNameservers POSTs to the domain livedns endpoint with no body', async () => {
+     const g = gandi();
+     const calls = stubHttp(g, () => ({ message: 'The configuration is being applied' }));
+diff --git a/test/godaddy.test.ts b/test/godaddy.test.ts
+index 2fdb914..a33beb1 100644
+--- a/test/godaddy.test.ts
++++ b/test/godaddy.test.ts
+@@ -967,3 +967,174 @@ describe('GoDaddy v3 provider (production + PAT)', () => {
+     ).rejects.toBeInstanceOf(ConsentRequiredError);
+   });
+ });
++
++describe('v3 annual pricing', () => {
++  it('marks premium samples so callers can exclude them from extension rates', async () => {
++    const gd = godaddyV3();
++    stubHttp(gd, () => ({
++      items: [
++        {
++          inventory: 'REGISTRY_PREMIUM',
++          prices: [{ period: 1, price: { currencyCode: 'USD', value: 8800 } }],
++        },
++      ],
++    }));
++    expect(await gd.getPricing('example.io')).toMatchObject({ premium: true, registration: 88 });
++  });
++  it.each([
++    ['USD', 11.59],
++    ['JPY', 1159],
++    ['KWD', 1.159],
++  ] as const)('scales %s minor units', async (currencyCode, expected) => {
++    const gd = godaddyV3();
++    const price = { currencyCode, value: 1159 };
++    stubHttp(gd, () => ({
++      items: [{ domain: 'example.com', prices: [{ period: 1, price, renewalPrice: price }] }],
++    }));
++    expect(await gd.getPricing('example.com')).toMatchObject({
++      currency: currencyCode,
++      registration: expected,
++      renewal: expected,
++    });
++    expect((await gd.checkAvailability(['example.com']))[0].price).toBe(expected);
++  });
++  it.each([
++    { period: 1, price: { value: 1 } },
++    { period: 1, price: { currencyCode: 'ZZZ', value: 1 } },
++    {
++      period: 1,
++      price: { currencyCode: 'JPY', value: 1 },
++      renewalPrice: { currencyCode: 'USD', value: 2 },
++    },
++    { period: 2, renewalPrice: { currencyCode: 'USD', value: 2 } },
++  ])('rejects ambiguous annual amounts %#', async term => {
++    const gd = godaddyV3();
++    stubHttp(gd, () => ({ items: [{ domain: 'example.com', prices: [term] }] }));
++    await expect(gd.getPricing('example.com')).rejects.toThrow();
++  });
++});
++
++describe('owned renewal quote', () => {
++  const quote = {
++    domain: 'xn--bcher-kva.example',
++    period: 1,
++    price: { currencyCode: 'USD', value: 1159 },
++    quoteToken: 'never-echo',
++  };
++  it.each([
++    ['USD', 11.59],
++    ['JPY', 1159],
++    ['KWD', 1.159],
++  ] as const)('reads one %s quote without exposing the token', async (currency, renewal) => {
++    const gd = godaddyV3();
++    const calls = stubHttp(gd, () => ({
++      ...quote,
++      price: { ...quote.price, currencyCode: currency },
++    }));
++    expect(await gd.getRenewalQuote('BÜCHER.example.', { retries: 0, timeout: 15000 })).toEqual({
++      domain: quote.domain,
++      period: 1,
++      renewal,
++      currency,
++    });
++    expect(calls).toHaveLength(1);
++    expect(calls[0]).toMatchObject({
++      method: 'POST',
++      path: '/v3/domains/renewal-quotes',
++      timeout: 15000,
++      retries: 0,
++      call: { intent: 'read', feature: 'getRenewalQuote' },
++    });
++    expect(calls[0].body).toEqual({ domain: quote.domain, period: 1 });
++  });
++  it('does not fall back to key auth or sandbox', async () => {
++    for (const gd of [
++      godaddy(),
++      createRegistrar('godaddy', { apiToken: 't' }, { environment: 'sandbox' }),
++    ]) {
++      const calls = stubHttp(gd, () => quote);
++      await expect(gd.getRenewalQuote(quote.domain)).rejects.toBeInstanceOf(NotImplementedError);
++      expect(calls).toHaveLength(0);
++    }
++  });
++  it.each([
++    { domain: 'other.example' },
++    { period: 2 },
++    { price: { value: 1159 } },
++    { price: null },
++    ...[-1, 0.1, Number.MAX_SAFE_INTEGER + 1, '1159'].map(value => ({
++      price: { value, currencyCode: 'USD' },
++    })),
++  ])('rejects invalid result %#', async change => {
++    const gd = godaddyV3();
++    stubHttp(gd, () => ({ ...quote, ...change }));
++    await expect(gd.getRenewalQuote(quote.domain)).rejects.toThrow(/GoDaddy/);
++  });
++  it.each([
++    [401, undefined],
++    [403, 'FORBIDDEN'],
++    [404, 'NOT_FOUND'],
++    [422, 'UNSUPPORTED_TLD'],
++    [422, 'TOO_EARLY'],
++    [422, 'NOT_RENEWABLE'],
++    [429, 'RATE_LIMITED'],
++    [503, 'UNAVAILABLE'],
++    [200, 'MALFORMED'],
++  ] as const)('sanitizes %s %s', async (status, issue) => {
++    const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
++      new Response(
++        status === 401
++          ? null
++          : status === 200
++            ? 'never-echo'
++            : JSON.stringify({
++                code: 'ERROR',
++                fields: [{ issue }],
++                quoteToken: quote.quoteToken,
++              }),
++        { status, headers: { 'x-request-id': 'test-123' } }
++      )
++    );
++    try {
++      const result = await godaddyV3()
++        .getRenewalQuote(quote.domain, { retries: status >= 400 && status < 429 ? 2 : 0 })
++        .catch((e: unknown) => e);
++      expect(result).toBeInstanceOf(RegistrarError);
++      expect(String(result) + JSON.stringify(result)).not.toContain('never-echo');
++      if (status !== 200)
++        expect(result).toMatchObject({
++          status,
++          requestId: 'test-123',
++          ...(issue ? { providerCode: 'ERROR', issue } : {}),
++        });
++      expect(transport).toHaveBeenCalledTimes(1);
++      expect(transport.mock.calls[0][0]).toBe('https://api.godaddy.com/v3/domains/renewal-quotes');
++    } finally {
++      transport.mockRestore();
++    }
++  });
++  it('honors timeout and cancellation', async () => {
++    const transport = vi
++      .spyOn(globalThis, 'fetch')
++      .mockImplementation(
++        (_input, init) =>
++          new Promise((_resolve, reject) =>
++            init?.signal?.addEventListener('abort', () =>
++              reject(new DOMException('aborted', 'AbortError'))
++            )
++          )
++      );
++    try {
++      const gd = godaddyV3();
++      await expect(
++        gd.getRenewalQuote(quote.domain, { timeout: 5, retries: 0 })
++      ).rejects.toMatchObject({ status: 408 });
++      await expect(
++        gd.getRenewalQuote(quote.domain, { signal: AbortSignal.abort() })
++      ).rejects.toThrow(/abort/i);
++      expect(transport).toHaveBeenCalledTimes(1);
++    } finally {
++      transport.mockRestore();
++    }
++  });
++});
+diff --git a/test/porkbun.test.ts b/test/porkbun.test.ts
+index e523ca6..953ad34 100644
+--- a/test/porkbun.test.ts
++++ b/test/porkbun.test.ts
+@@ -63,6 +63,7 @@ describe('Porkbun provider', () => {
+       privacy: true,
+     });
+     expect(d.expirationDate?.getUTCFullYear()).toBe(2027);
++    expect(d.expirationDate?.toISOString()).toBe('2027-01-01T00:00:00.000Z');
+     // getDomain funnels through listDomains (/domain/listAll)
+     expect(calls[0]).toMatchObject({ method: 'POST', path: '/domain/listAll' });
+     expect(calls[0].body).toMatchObject({ apikey: 'pk', secretapikey: 'sk' });
+diff --git a/test/retry-after.test.ts b/test/retry-after.test.ts
+index e893f5e..93e1fed 100644
+--- a/test/retry-after.test.ts
++++ b/test/retry-after.test.ts
+@@ -53,19 +53,21 @@ describe('HTTP 429 Retry-After', () => {
+     expect((error as RateLimitError).retryAfter).toBe(expected);
+   });
+ 
+-  it('uses configured backoff when the provider supplies no usable delay', async () => {
++  it('uses bounded equal jitter when the provider supplies no usable delay', async () => {
++    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+     const fetch = vi
+       .fn<typeof globalThis.fetch>()
+       .mockResolvedValueOnce(new Response(null, { status: 429 }))
+       .mockResolvedValueOnce(Response.json({ ok: true }));
+     const result = client(fetch, 1).request({ path: '/domains' });
+-    await vi.advanceTimersByTimeAsync(999);
++    await vi.advanceTimersByTimeAsync(749);
+     expect(fetch).toHaveBeenCalledTimes(1);
+     await vi.advanceTimersByTimeAsync(1);
+     expect(await result).toEqual({ ok: true });
++    random.mockRestore();
+   });
+ 
+-  it("uses Dynadot's conservative 60-second fallback without Retry-After", async () => {
++  it("does not outwait the operation deadline for Dynadot's 60-second fallback", async () => {
+     const startedAt: number[] = [];
+     const fetch = vi
+       .fn<typeof globalThis.fetch>()
+@@ -91,8 +93,7 @@ describe('HTTP 429 Retry-After', () => {
+     await vi.advanceTimersByTimeAsync(Math.max(0, startedAt[0] + 59_999 - Date.now()));
+     expect(fetch).toHaveBeenCalledTimes(1);
+     await vi.advanceTimersByTimeAsync(1000);
+-    expect(await result).toMatchObject({ success: true });
+-    expect(fetch).toHaveBeenCalledTimes(2);
+-    expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(60_000);
++    expect(await result).toMatchObject({ success: false });
++    expect(fetch).toHaveBeenCalledTimes(1);
+   });
+ });
+diff --git a/test/retry.test.ts b/test/retry.test.ts
+index bdd4414..ef698e8 100644
+--- a/test/retry.test.ts
++++ b/test/retry.test.ts
+@@ -68,6 +68,7 @@ describe('feature classification', () => {
+         'getDomain',
+         'checkAvailability',
+         'getPricing',
++        'getRenewalQuote',
+         'getNameservers',
+         'getContacts',
+         'getDnsRecords',
+@@ -103,10 +104,20 @@ describe.each([
+     expect(fetch).toHaveBeenCalledTimes(3);
+   });
+ 
+-  it('re-sends a read after a timeout', async () => {
+-    const fetch = never();
+-    await expect(make(fetch).getDomain('example.com')).rejects.toThrow(/timed out/);
+-    expect(fetch).toHaveBeenCalledTimes(3);
++  it('does not restart a spent operation timeout for another read attempt', async () => {
++    vi.useFakeTimers();
++    try {
++      const fetch = never(),
++        started = Date.now();
++      const pending = make(fetch).getDomain('example.com');
++      const check = expect(pending).rejects.toThrow(/timed out|deadline/i);
++      await vi.advanceTimersByTimeAsync(fast.timeout + 1);
++      await check;
++      expect(fetch).toHaveBeenCalledTimes(1);
++      expect(Date.now() - started).toBeLessThanOrEqual(fast.timeout + 1);
++    } finally {
++      vi.useRealTimers();
++    }
+   });
+ 
+   it('re-sends a write the registrar never saw', async () => {

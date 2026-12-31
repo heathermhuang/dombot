@@ -1,3 +1,4 @@
+import { consumeOps } from './ops-telegram';
 import {
   afterAll,
   afterEach,
@@ -283,6 +284,65 @@ it('selects the hosted session cookie by request scheme and preserves first exac
 });
 
 describe('one email flow for sign-in and signup', () => {
+  it.each(['new', 'existing'])(
+    'returns a %s account from verified email to its Summit claim',
+    async (kind) => {
+      const clock = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.parse('2026-12-06T05:00:00Z'));
+      const origin = 'https://domains.domains';
+      const path = '/summit/redeem/flyer';
+      try {
+        if (kind === 'existing') await owner();
+        const start = await gateway.fetch(new Request(origin + path), env);
+        const login = new URL(start.headers.get('Location')!, origin);
+        const next = login.searchParams.get('next')!;
+        expect(next).toBe(path);
+        expect(
+          await (await gateway.fetch(new Request(login), env)).text(),
+        ).toContain('name="next" value="' + next + '"');
+        const email =
+          kind === 'existing' ? 'owner@example.test' : 'attendee@example.test';
+        expect(
+          (await post('/auth/email/request', { email, next })).status,
+        ).toBe(202);
+        const { id, code } = delivered();
+        const signedIn = await post('/auth/email/confirm', {
+          id,
+          code,
+          accept: 'yes',
+          legalVersion,
+        });
+        expect(signedIn.headers.get('Location')).toBe(path);
+        const token = signedIn.headers
+          .get('Set-Cookie')!
+          .match(/__Host-dd_session=([^;]+)/)![1];
+        const getClaim = () =>
+          gateway.fetch(
+            new Request(origin + path, { headers: { Cookie: cookie(token) } }),
+            env,
+          );
+        expect(await (await getClaim()).text()).toContain(
+          'Apply offer to my account',
+        );
+        expect((await post(path, {}, token)).headers.get('Location')).toBe(
+          path,
+        );
+        expect(await (await getClaim()).text()).toContain(
+          'Your lifetime access is active',
+        );
+        expect(
+          await db
+            .prepare('SELECT source FROM summit_lifetime_access')
+            .first('source'),
+        ).toBe('flyer');
+      } finally {
+        clock.mockRestore();
+        await db.exec('DELETE FROM summit_lifetime_access');
+      }
+    },
+  );
+
   it.each(['login', 'signup', 'reauth'])(
     'returns the committed %s session even when a subsequent session read fails',
     async (intent) => {
@@ -696,7 +756,8 @@ describe('one email flow for sign-in and signup', () => {
     expect(response.status).toBe(200);
     expect(html).toContain('<h1>Create your account.</h1>');
     expect(html).toContain('action="/auth/email/request"');
-    expect(html).toContain('<a href="/">Product home</a>');
+    expect(html).toContain('href="/" aria-label="domains.domains"');
+    expect(html).not.toContain('<a href="/">Product home</a>');
     expect(html.indexOf('Verify your email and accept the Terms')).toBeLessThan(
       html.indexOf('Verify my email'),
     );
@@ -934,6 +995,14 @@ describe('one email flow for sign-in and signup', () => {
         )
       ).status,
     ).toBe(403);
+    expect(forwarded).toHaveBeenCalledTimes(2);
+    const edits = [{ domainName: 'example.com', spelling: 'Example.com' }];
+    for (const name of ['setDomainSpellings', 'importDomains']) {
+      expect((await request(name, [edits])).status).toBe(428);
+      expect(
+        (await request(name, [edits], 'https://elsewhere.test')).status,
+      ).toBe(403);
+    }
     expect(forwarded).toHaveBeenCalledTimes(2);
     expect((await request('getProxySettings', [])).status).toBe(428);
     expect((await request('getProxySettings', [false])).status).toBe(428);
@@ -1500,7 +1569,12 @@ describe('passkeys and fresh authentication', () => {
             Origin: 'https://domains.domains',
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ args: [] }),
+          body: JSON.stringify({
+            args:
+              name === 'applyDomainOp' || name === 'startBulk'
+                ? [name === 'startBulk' ? [] : {}, { kind: 'privacy' }]
+                : [],
+          }),
         }),
         env,
       );
@@ -1558,6 +1632,62 @@ describe('passkeys and fresh authentication', () => {
   );
 });
 
+it('keeps private AI setup across email switching and renewed sign-in', async () => {
+  const destination = '/account/mcp?import=1';
+  const origin = 'https://domains.domains';
+  await post('/auth/email/request', {
+    email: 'new-switch@example.test',
+    next: destination,
+  });
+  const { url, id, code } = delivered();
+  const switchLink =
+    'href="/login?next=' + encodeURIComponent(destination) + '"';
+  expect(await (await gateway.fetch(new Request(url), env)).text()).toContain(
+    switchLink,
+  );
+  expect(url.searchParams.get('next')).toBe(destination);
+  const staleUrl = new URL(url);
+  staleUrl.searchParams.set('token', 'invalid');
+  const staleLink = await gateway.fetch(new Request(staleUrl), env);
+  expect(await staleLink.text()).toContain(
+    'href="/auth/email/retry?next=' + encodeURIComponent(destination) + '"',
+  );
+  const terms = await post('/auth/email/confirm', { id, code });
+  expect(await terms.text()).toContain(switchLink);
+  const expired = await post('/auth/email/confirm', {
+    id,
+    token: 'invalid',
+    next: destination,
+  });
+  expect(await expired.text()).toContain(
+    'href="/auth/email/retry?next=' + encodeURIComponent(destination) + '"',
+  );
+  const reauth = await gateway.fetch(
+    new Request(
+      origin + '/account/reauth?next=' + encodeURIComponent(destination),
+    ),
+    env,
+  );
+  expect(reauth.headers.get('Location')).toBe(
+    '/login?next=' + encodeURIComponent(destination),
+  );
+});
+
+it('gives browser users a recovery path on expired consent and preserves JSON for protocol clients', async () => {
+  const { token } = await owner();
+  const url = 'https://domains.domains/oauth/consent?id=' + 'c'.repeat(64);
+  const read = (Accept: string) =>
+    gateway.fetch(
+      new Request(url, { headers: { Accept, Cookie: cookie(token) } }),
+      env,
+    );
+  const browser = await read('text/html');
+  expect(browser.status).toBe(400);
+  expect(await browser.text()).toContain('href="/account/mcp"');
+  const protocol = await read('application/json');
+  expect(await protocol.json()).toMatchObject({ error: 'invalid_request' });
+});
+
 it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async () => {
   const origin = 'https://domains.domains';
   const anonymous = await gateway.fetch(
@@ -1583,3 +1713,864 @@ it('resumes portfolio MCP setup after sign-in in the owner’s workspace', async
     '/w/' + user.workspace_id + '/#/settings?tab=mcp',
   );
 });
+
+it('resumes a readiness repair in the product with the scanned domain after sign-in', async () => {
+  const origin = 'https://domains.domains';
+  const path = '/account/setup/agent-ready?domain=example.com&task=discovery';
+  const anonymous = await gateway.fetch(new Request(origin + path), env);
+  expect(anonymous.status).toBe(303);
+  const login = anonymous.headers.get('Location')!;
+  expect(new URL(login, origin).searchParams.get('next')).toBe(path);
+  const { token, user } = await owner();
+  const authenticated = (at: string, init?: RequestInit) =>
+    gateway.fetch(
+      new Request(origin + at, {
+        ...init,
+        headers: { Cookie: cookie(token), ...init?.headers },
+      }),
+      env,
+    );
+  expect((await authenticated(login)).headers.get('Location')).toBe(path);
+  const setup = await authenticated(path);
+  expect(setup.status).toBe(200);
+  const markup = await setup.text();
+  expect(markup).toContain('Build your sitemap');
+  expect(markup).toContain('https://example.com/');
+  expect(markup).toContain('/w/' + user.workspace_id + '/');
+  const file = await authenticated('/account/setup/agent-ready/sitemap', {
+    method: 'POST',
+    headers: { Origin: origin },
+    body: new URLSearchParams({
+      site: 'https://example.com',
+      urls: 'https://example.com/',
+    }),
+  });
+  expect(file.status).toBe(200);
+  expect(file.headers.get('Content-Disposition')).toContain('sitemap.xml');
+  expect(await file.text()).toContain('<loc>https://example.com/</loc>');
+
+  expect(markup).toContain('Verify published sitemap');
+  const verifyPath = '/account/setup/agent-ready/sitemap/verify';
+  const pages = {
+    site: 'https://example.com',
+    urls: 'https://example.com/\nhttps://example.com/guide',
+  };
+  expect((await post(verifyPath, pages)).status).toBe(401);
+  expect(
+    (await post(verifyPath, pages, token, 'https://example.com')).status,
+  ).toBe(403);
+  const upstream = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (input, init) => {
+      expect(input).toBe('https://scan.domains.domains/api/readiness/sitemap');
+      expect(init?.body).toEqual(new URLSearchParams(pages));
+      expect(init?.headers).toBeUndefined();
+      return Response.json({
+        status: 'incomplete',
+        missing: ['https://example.com/guide'],
+      });
+    });
+  try {
+    const checked = await post(verifyPath, pages, token);
+    expect(checked.status).toBe(200);
+    const result = await checked.text();
+    expect(result).toContain('Some pages are missing');
+    expect(result).toContain('<li>https://example.com/guide</li>');
+    expect(result).toContain('https://example.com/sitemap.xml');
+    upstream.mockResolvedValueOnce(
+      Response.json({ status: 'verified', missing: [] }),
+    );
+    expect(await (await post(verifyPath, pages, token)).text()).toContain(
+      'Sitemap verified',
+    );
+  } finally {
+    upstream.mockRestore();
+  }
+
+  const add = await authenticated(
+    '/account/setup/agent-ready?domain=example.com&task=add',
+  );
+  expect(await add.text()).toContain(
+    'name="domain" type="text" value="example.com"',
+  );
+  expect(
+    (
+      await authenticated(
+        '/account/setup/agent-ready?domain=example.com&task=other',
+      )
+    ).status,
+  ).toBe(400);
+});
+
+it('carries the sale setup domain through login and points the draft action to the signed-in workspace', async () => {
+  const origin = 'https://domains.domains';
+  const path = '/account/setup/agent-ready?domain=example.com&task=sale';
+  const anonymous = await gateway.fetch(new Request(origin + path), env);
+  expect(anonymous.status).toBe(303);
+  const login = anonymous.headers.get('Location')!;
+  expect(new URL(login, origin).searchParams.get('next')).toBe(path);
+  const { token, user } = await owner();
+  const authenticated = (at: string) =>
+    gateway.fetch(
+      new Request(origin + at, { headers: { Cookie: cookie(token) } }),
+      env,
+    );
+  expect((await authenticated(login)).headers.get('Location')).toBe(path);
+  const setup = await authenticated(path);
+  expect(setup.status).toBe(200);
+  const html = await setup.text();
+  expect(html).toContain('data-domain="example.com"');
+  expect(html).toContain(
+    'data-endpoint="/w/' + user.workspace_id + '/sales/listings"',
+  );
+  expect(html).toContain('Open or create Sales draft');
+  expect(html).toContain('Build a for-sale DNS record');
+  expect(html).toContain('_for-sale.example.com');
+  const script = await authenticated('/account/setup/agent-ready/sale.js');
+  expect(script.status).toBe(200);
+  expect(script.headers.get('Content-Type')).toContain('text/javascript');
+});
+
+it('records a real verified signup and claim, and wakes the queue from each request', async () => {
+  const clock = vi
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.parse('2026-12-06T05:00:00Z'));
+  try {
+    await db.exec('INSERT INTO ops_telegram_settings(id) VALUES(1)');
+    const pending: Promise<unknown>[] = [];
+    const pushed: string[] = [];
+    env.OPS_TELEGRAM_QUEUE = {
+      sendBatch: async (batch: { body: { id: string } }[]) => {
+        pushed.push(...batch.map((x) => x.body.id));
+      },
+    } as Queue<{ id: string }>;
+    const origin = 'https://domains.domains',
+      path = '/summit/redeem/flyer';
+    expect(
+      (
+        await post('/auth/email/request', {
+          email: 'ops-route-fixture@example.test',
+          next: path,
+        })
+      ).status,
+    ).toBe(202);
+    const { id, code } = delivered();
+    const request = (
+      route: string,
+      body: Record<string, string>,
+      session = '',
+    ) =>
+      gateway.fetch(
+        Object.assign(
+          new Request(origin + route, {
+            method: 'POST',
+            headers: {
+              Origin: origin,
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Cookie: session,
+            },
+            body: new URLSearchParams(body),
+          }),
+          { cf: { country: 'TH' } },
+        ),
+        env,
+        {
+          waitUntil: (p: Promise<unknown>) => pending.push(p),
+        } as ExecutionContext,
+      );
+    const confirmed = await request('/auth/email/confirm', {
+      id,
+      code,
+      accept: 'yes',
+      legalVersion,
+    });
+    expect(confirmed.status).toBe(303);
+    await Promise.all(pending);
+    expect(pushed.some((k) => k.startsWith('signup:'))).toBe(true);
+    expect(
+      await db
+        .prepare("SELECT detail FROM ops_telegram_events WHERE kind='signup'")
+        .first('detail'),
+    ).toBe('TH');
+    // Let the signup get its private receipt before the subsequent offer click.
+    env.OPS_TELEGRAM_CHAT = '42';
+    env.OPS_TELEGRAM_TOKEN = 'fixture';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          ok: true,
+          result: { message_id: 9, chat: { id: 42, type: 'private' } },
+        }),
+      ),
+    );
+    const ack = vi.fn();
+    await consumeOps(
+      {
+        messages: [{ body: { id: pushed[0] }, ack, retry: vi.fn() }],
+      } as unknown as MessageBatch<unknown>,
+      env,
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    const userCookie = confirmed.headers.get('Set-Cookie')!.split(';')[0];
+    const claimed = await request(path, {}, userCookie);
+    expect(claimed.status).toBe(303);
+    await Promise.all(pending);
+    expect(pushed.some((k) => k.startsWith('claim:'))).toBe(true);
+    expect(
+      await db
+        .prepare("SELECT detail FROM ops_telegram_events WHERE kind='claim'")
+        .first('detail'),
+    ).toBe('flyer');
+  } finally {
+    clock.mockRestore();
+    await db.exec('DELETE FROM ops_telegram_settings');
+  }
+});
+
+describe('transaction-bound owner approval', () => {
+  const target = {
+    registrar: 'porkbun',
+    accountId: 'primary',
+    domainName: 'fixture.com',
+  };
+  const renewal = {
+    kind: 'renew',
+    years: 1,
+    currency: 'USD',
+    maxPriceMinor: 1500,
+    operationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  };
+  const api = '/w/' + ids[0] + '/api/';
+  const outgoing = vi.fn<(request: Request) => Promise<Response>>(async () =>
+    Response.json({ result: 'mocked' }),
+  );
+  beforeEach(() => {
+    outgoing.mockClear();
+    Object.assign(env, {
+      GATEWAY_KEYS: JSON.stringify({ [ids[0]]: 'local-only'.repeat(5) }),
+      WORKSPACE_0: { fetch: outgoing },
+    });
+  });
+  const request = (token: string, path: string, body: unknown, id?: string) =>
+    gateway.fetch(
+      new Request(env.CANONICAL_ORIGIN + path, {
+        method: 'POST',
+        headers: {
+          Origin: env.CANONICAL_ORIGIN,
+          Cookie: cookie(token),
+          'Content-Type': 'application/json',
+          ...(id ? { 'X-Owner-Transaction': id } : {}),
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+    );
+  const renew = (token: string, id?: string, op = renewal, account = target) =>
+    request(token, api + 'applyDomainOp', { args: [account, op] }, id);
+  const propose = async (token: string) => {
+    const result = await renew(token);
+    expect(result.status).toBe(428);
+    const { transaction } = (await result.json()) as {
+      transaction: {
+        id: string;
+        summary: string;
+        passkey: boolean;
+        password: boolean;
+      };
+    };
+    expect(transaction.summary).toContain('fixture.com');
+    expect(transaction.summary).toContain('USD 15.00');
+    return transaction;
+  };
+  it('requires a separate password even with a fresh session and atomically spends approval once', async () => {
+    const { token } = await owner();
+    const { id } = await propose(token);
+    expect((await renew(token, id)).status).toBe(403);
+    const path = '/account/transactions/' + id + '/approve';
+    expect(
+      (await request(token, path, { method: 'password', password: 'wrong' }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await request(token, path, { method: 'password', password })).status,
+    ).toBe(200);
+    for (const op of [
+      { ...renewal, maxPriceMinor: 1501 },
+      { ...renewal, operationId: crypto.randomUUID() },
+    ])
+      expect((await renew(token, id, op)).status).toBe(403);
+    for (const account of [
+      { ...target, domainName: 'other.com' },
+      { ...target, accountId: 'other' },
+    ])
+      expect((await renew(token, id, renewal, account)).status).toBe(403);
+    expect(outgoing).not.toHaveBeenCalled();
+    const raced = await Promise.all([renew(token, id), renew(token, id)]);
+    expect(raced.map((r) => r.status).sort()).toEqual([200, 403]);
+    expect(outgoing).toHaveBeenCalledTimes(1);
+    expect(new URL(outgoing.mock.calls[0][0].url).pathname).toBe(
+      '/api/owner-transaction',
+    );
+    expect(outgoing.mock.calls[0][0].headers.has('x-owner-transaction')).toBe(
+      false,
+    );
+  });
+  it('rejects unsupported spend and direct synthetic dispatch, challenges DNS, unlock, transfer, code and publication', async () => {
+    const { token } = await owner();
+    for (const op of [
+      { ...renewal, years: 2 },
+      { ...renewal, currency: 'EUR' },
+      { ...renewal, maxPriceMinor: 0 },
+    ])
+      expect((await renew(token, undefined, op)).status).toBe(403);
+    expect(
+      (await request(token, api + 'startBulk', { args: [[target], renewal] }))
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await request(token, api + 'ownerTransaction', {
+          args: [target, renewal],
+        })
+      ).status,
+    ).toBe(403);
+    for (const kind of [
+      'nameservers',
+      'txtRecords',
+      'authCode',
+      'approveTransfer',
+      'lock',
+    ])
+      expect(
+        (
+          await request(token, api + 'applyDomainOp', {
+            args: [target, { kind, locked: false }],
+          })
+        ).status,
+      ).toBe(428);
+    expect(
+      (
+        await request(token, api + 'writeMarketListings', {
+          args: ['market', [{ name: 'fixture.com' }]],
+        })
+      ).status,
+    ).toBe(428);
+    expect(outgoing).not.toHaveBeenCalled();
+    expect(
+      (
+        await request(token, api + 'applyDomainOp', {
+          args: [target, { kind: 'privacy', enabled: true }],
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  async function approve(token: string, response: Response) {
+    expect(response.status).toBe(428);
+    const { transaction } = (await response.json()) as {
+      transaction: { id: string; summary: string };
+    };
+    expect(
+      (
+        await request(
+          token,
+          '/account/transactions/' + transaction.id + '/approve',
+          { method: 'password', password },
+        )
+      ).status,
+    ).toBe(200);
+    return transaction;
+  }
+  it('requires a one-time confirmation of the exact native Dynadot setup scope before forwarding', async () => {
+    const { token } = await owner();
+    const scope = {
+      workspace: ids[0],
+      accountId: 'dns-account',
+      domain: 'fixture.example',
+      requestId: crypto.randomUUID(),
+      expiresAt: Date.now() + 3600_000,
+    };
+    const path = '/w/' + ids[0] + '/sales/lander/dns-setup';
+    env.DYNDNS_SETUP_FIXTURE = JSON.stringify(scope);
+    outgoing.mockResolvedValueOnce(
+      Response.json({
+        domain: scope.domain,
+        scope,
+        requestId: scope.requestId,
+        reconciliation: false,
+      }),
+    );
+    const page = await gateway.fetch(
+      new Request(env.CANONICAL_ORIGIN + path, {
+        headers: { Cookie: cookie(token) },
+      }),
+      env,
+    );
+    const html = await page.text();
+    expect(html).toContain('data-owner-transaction');
+    expect(html).toContain('/auth/browser.js');
+    expect(page.headers.get('content-security-policy')).toContain(
+      "script-src 'self'; connect-src 'self'",
+    );
+    outgoing.mockClear();
+    const submit = (id?: string, unused = 'on') =>
+      gateway.fetch(
+        new Request(env.CANONICAL_ORIGIN + path, {
+          method: 'POST',
+          headers: {
+            Origin: env.CANONICAL_ORIGIN,
+            Cookie: cookie(token),
+            ...(id ? { 'X-Owner-Transaction': id } : {}),
+          },
+          body: new URLSearchParams({ requestId: scope.requestId, unused }),
+        }),
+        env,
+      );
+    const proposal = await approve(token, await submit());
+    expect(proposal.summary).toContain(scope.domain);
+    expect(proposal.summary).toContain(scope.accountId);
+    expect((await submit(proposal.id, 'off')).status).toBe(403);
+    env.DYNDNS_SETUP_FIXTURE = JSON.stringify({
+      ...scope,
+      domain: 'substituted.example',
+    });
+    expect((await submit(proposal.id)).status).toBe(403);
+    expect(outgoing).not.toHaveBeenCalled();
+    env.DYNDNS_SETUP_FIXTURE = JSON.stringify(scope);
+    outgoing.mockResolvedValueOnce(
+      Response.json({
+        domain: scope.domain,
+        state: 'configured',
+        receipt: 'dns-setup:' + scope.requestId,
+      }),
+    );
+    const result = await submit(proposal.id);
+    expect(result.status).toBe(200);
+    expect(await result.text()).toContain('Dynadot DNS configured');
+    expect((await submit(proposal.id)).status).toBe(403);
+    expect(outgoing).toHaveBeenCalledOnce();
+    expect(await outgoing.mock.calls[0][0].json()).toEqual({
+      requestId: scope.requestId,
+      unused: true,
+      expectedScope: scope,
+    });
+  });
+  it('binds combined publication to the trusted review and rejects a changed manifest or request key', async () => {
+    const { token } = await owner();
+    const id = crypto.randomUUID(),
+      requestKey = crypto.randomUUID();
+    const path = '/w/' + ids[0] + '/publishing/change-sets/' + id + '/commit';
+    const manifest = {
+      id,
+      request: {
+        requestKey,
+        draftRevision: crypto.randomUUID(),
+        operation: {
+          kind: 'publish',
+          domains: ['publish.example'],
+          sales: [],
+          collectionIds: [],
+          catalogue: true,
+          shopListingIds: [],
+        },
+      },
+      afterHash: 'a'.repeat(64),
+      salesReviewId: null,
+      expiresAt: Date.now() + 600_000,
+    };
+    const writes: string[] = [];
+    outgoing.mockImplementation(async (r) => {
+      if (
+        r.method === 'GET' &&
+        new URL(r.url).pathname.endsWith('/' + id + '/approval')
+      )
+        return Response.json(manifest);
+      writes.push(r.method);
+      return Response.json({ id, requestKey });
+    });
+    try {
+      const proposal = await approve(
+        token,
+        await request(token, path, { requestKey }),
+      );
+      expect(proposal.summary).toContain('publish.example');
+      expect(
+        (
+          await request(
+            token,
+            path,
+            { requestKey: crypto.randomUUID() },
+            proposal.id,
+          )
+        ).status,
+      ).toBe(403);
+      manifest.afterHash = 'b'.repeat(64);
+      expect(
+        (await request(token, path, { requestKey }, proposal.id)).status,
+      ).toBe(403);
+      expect(writes).toEqual([]);
+      manifest.afterHash = 'a'.repeat(64);
+      expect(
+        (await request(token, path, { requestKey }, proposal.id)).status,
+      ).toBe(200);
+      expect(
+        (await request(token, path, { requestKey }, proposal.id)).status,
+      ).toBe(403);
+      expect(writes).toEqual(['POST']);
+    } finally {
+      outgoing.mockReset();
+    }
+  });
+  it('rejects encoded mutation route literals before owner admission', async () => {
+    const { token } = await owner();
+    for (const path of [
+      '/publishing/%70ublish',
+      '/%70ublishing/publish',
+      '/sales/%70ublications',
+      '/sales/jobs/' + ids[0] + '/%61pprove',
+      '/%61pi/applyDomainOp',
+    ]) {
+      expect(
+        (
+          await request(token, '/w/' + ids[0] + path, {
+            revision: crypto.randomUUID(),
+          })
+        ).status,
+        path,
+      ).toBe(403);
+    }
+    expect(outgoing).not.toHaveBeenCalled();
+  });
+  it('requires revision-bound approval for the legacy publishing route', async () => {
+    const { token } = await owner();
+    const path = '/w/' + ids[0] + '/publishing/publish',
+      revision = crypto.randomUUID();
+    const { id } = await approve(
+      token,
+      await request(token, path, { revision }),
+    );
+    expect(
+      (await request(token, path, { revision: crypto.randomUUID() }, id))
+        .status,
+    ).toBe(403);
+    expect((await request(token, path, { revision }, id)).status).toBe(200);
+    expect((await request(token, path, { revision }, id)).status).toBe(403);
+    expect(outgoing).toHaveBeenCalledOnce();
+  });
+  it('binds one-time email proof to the original operation and rotated session', async () => {
+    const { token } = await owner();
+    const { id } = await propose(token);
+    const path = '/account/transactions/' + id;
+    expect(
+      (await request(token, path + '/challenge', { method: 'email' })).status,
+    ).toBe(200);
+    const proof = delivered();
+    const result = await request(token, path + '/approve', {
+      method: 'email',
+      id: proof.id,
+      code: proof.code,
+    });
+    expect(result.status).toBe(200);
+    const rotated = result.headers
+      .get('set-cookie')!
+      .split(';')[0]
+      .split('=')[1];
+    expect((await renew(token, id)).status).toBe(401);
+    expect((await renew(rotated, id)).status).toBe(200);
+  });
+  it('requires a transaction-specific passkey assertion after enrollment', async () => {
+    const { token, user } = await owner();
+    const keys = new Passkeys(env),
+      device = authenticator();
+    const setup = await keys.options('register', user, token);
+    const session = (await keys.verify(
+      setup.id,
+      device.register(setup.options.challenge),
+      user,
+      token,
+    ))!;
+    const { id, passkey } = await propose(session);
+    expect(passkey).toBe(true);
+    const path = '/account/transactions/' + id;
+    expect(
+      (
+        await request(session, path + '/approve', {
+          method: 'password',
+          password,
+        })
+      ).status,
+    ).toBe(403);
+    const challenge = (await (
+      await request(session, path + '/challenge', { method: 'passkey' })
+    ).json()) as { id: string; options: { challenge: string } };
+    const other = await propose(session);
+    const proof = {
+      method: 'passkey',
+      id: challenge.id,
+      response: device.assert(challenge.options.challenge, 1),
+    };
+    expect(
+      (
+        await request(
+          session,
+          '/account/transactions/' + other.id + '/approve',
+          proof,
+        )
+      ).status,
+    ).toBe(403);
+    const result = await request(session, path + '/approve', proof);
+    expect(result.status).toBe(200);
+    const rotated = result.headers
+      .get('set-cookie')!
+      .split(';')[0]
+      .split('=')[1];
+    expect((await renew(rotated, id)).status).toBe(200);
+  });
+});
+describe('mobile Ask identity confirmation', () => {
+  const next = '/oauth/consent?id=' + 'a'.repeat(64);
+  it('keeps the pending consent when switching from password to email', async () => {
+    const login = await gateway.fetch(
+      new Request(
+        env.CANONICAL_ORIGIN +
+          '/login/password?next=' +
+          encodeURIComponent(next),
+      ),
+      env,
+    );
+    const html = await login.text();
+    expect(html).toContain(
+      'href="/login?next=' + encodeURIComponent(next) + '"',
+    );
+    const failed = await post('/session/login', {
+      email: 'owner@example.test',
+      password: 'incorrect',
+      next,
+    });
+    expect(await failed.text()).toContain(
+      'href="/login?next=' + encodeURIComponent(next) + '"',
+    );
+  });
+  it.each(['email', 'password', 'passkey'])(
+    'keeps verified phone permissions, alerts and original expiry on %s step-up, but not logout',
+    async (method) => {
+      env.MOBILE_ENABLED = 'true';
+      const { accounts, user, token } = await owner();
+      const keys = new Passkeys(env),
+        auth = authenticator();
+      let previous = token;
+      if (method === 'passkey') {
+        const reg = await keys.options('register', user, token);
+        previous = (await keys.verify(
+          reg.id,
+          auth.register(reg.options.challenge),
+          user,
+          token,
+        ))!;
+      }
+      const hash = await tokenHash(previous),
+        expires = Date.now() + 300000;
+      await db
+        .prepare('UPDATE sessions SET authenticated_at=1 WHERE token_hash=?')
+        .bind(hash)
+        .run();
+      const phone = await tokenHash('controlled-device');
+      await db
+        .prepare(
+          "INSERT INTO mobile_devices(id,session_hash,token_hash,expires,preferences,push_token,setup_access,inbox_access) VALUES ('phone',?,?,?,?,'apns:fixture',1,1)",
+        )
+        .bind(hash, phone, expires, JSON.stringify({ renewals: true }))
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO mobile_devices(id,session_hash,expires) VALUES ('unfinished',?,?)",
+        )
+        .bind(hash, expires)
+        .run();
+      let fresh: string;
+      if (method === 'passkey') {
+        const stale = (await accounts.session(previous))!;
+        const challenge = await keys.options('reauth', stale, previous, next);
+        fresh = (await keys.verify(
+          challenge.id,
+          auth.assert(challenge.options.challenge, 1),
+          stale,
+          previous,
+        ))!;
+      } else {
+        let response;
+        if (method === 'password')
+          response = await post(
+            '/auth/password/confirm',
+            { password, next },
+            previous,
+          );
+        else {
+          const issued = await post(
+            '/auth/email/request',
+            { intent: 'reauth', next },
+            previous,
+          );
+          expect(issued.status).toBe(202);
+          const proof = delivered();
+          response = await post(
+            '/auth/email/confirm',
+            { id: proof.id, code: proof.code, next },
+            previous,
+          );
+        }
+        expect(response.headers.get('location')).toBe(next);
+        fresh = response.headers
+          .get('set-cookie')!
+          .match(/__Host-dd_session=([a-f0-9]{64})/)![1];
+      }
+      expect(await accounts.session(previous)).toBeNull();
+      expect((await accounts.session(fresh))?.id).toBe(user.id);
+      const row = await db
+        .prepare(
+          'SELECT session_hash,expires,setup_access,inbox_access,push_token,preferences FROM mobile_devices WHERE token_hash=?',
+        )
+        .bind(phone)
+        .first();
+      expect(row).toEqual({
+        session_hash: await tokenHash(fresh),
+        expires,
+        setup_access: 1,
+        inbox_access: 1,
+        push_token: 'apns:fixture',
+        preferences: JSON.stringify({ renewals: true }),
+      });
+      expect(
+        await db
+          .prepare(
+            "SELECT count(*) n FROM mobile_devices WHERE id='unfinished'",
+          )
+          .first('n'),
+      ).toBe(0);
+      await accounts.logout(fresh);
+      expect(
+        await db.prepare('SELECT count(*) n FROM mobile_devices').first('n'),
+      ).toBe(0);
+    },
+  );
+});
+it.each(['approve', 'deny'])(
+  'returns %s to the native Ask callback after a real stale-session email confirmation',
+  async (decision) => {
+    const { token, accounts } = await owner();
+    const origin = env.CANONICAL_ORIGIN;
+    env.MOBILE_ENABLED = 'true';
+    env.GATEWAY_KEYS = JSON.stringify({
+      [ids[0]]: 'test-gateway-key'.repeat(3),
+    });
+    Object.assign(env, {
+      WORKSPACE_0: {
+        fetch: async () => Response.json({ result: { mcpEnabled: true } }),
+      },
+    });
+    const get = (path: string, session?: string) =>
+      gateway.fetch(
+        new Request(new URL(path, origin), {
+          headers: {
+            Accept: 'text/html',
+            ...(session ? { Cookie: cookie(session) } : {}),
+          },
+        }),
+        env,
+      );
+    const redirect_uri = origin + '/mobile/v1/mcp-return',
+      resource = origin + '/mcp',
+      state = '9'.repeat(64),
+      verifier = 'd'.repeat(64);
+    const registered = await gateway.fetch(
+      new Request(origin + '/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Domains · Ask',
+          redirect_uris: [redirect_uri],
+          token_endpoint_auth_method: 'none',
+        }),
+      }),
+      env,
+    );
+    expect(registered.status).toBe(201);
+    const { client_id } = (await registered.json()) as { client_id: string };
+    const auth = await get(
+      '/authorize?' +
+        new URLSearchParams({
+          client_id,
+          redirect_uri,
+          resource,
+          scope: 'portfolio:read',
+          response_type: 'code',
+          state,
+          code_challenge: b64(hash(verifier)),
+          code_challenge_method: 'S256',
+        }),
+    );
+    expect(auth.status).toBe(303);
+    const next = auth.headers.get('location')!;
+    expect(next).toMatch(/^\/oauth\/consent\?id=[a-f0-9]{64}$/);
+    const noCookie = await get(next);
+    const login = await get(noCookie.headers.get('location')!);
+    expect(await login.text()).toContain('Connect Ask');
+    await db
+      .prepare('UPDATE sessions SET authenticated_at=1 WHERE user_id=?')
+      .bind('owner-id')
+      .run();
+    const expired = await get(next, token);
+    const path = expired.headers.get('location')!;
+    expect(path).toBe('/account/reauth?next=' + encodeURIComponent(next));
+    const identity = await (await get(path, token)).text();
+    expect(identity).toContain('Connect Ask');
+    expect(identity).not.toContain('Back to your portfolio');
+    expect(identity).toContain('name="next" value="' + next + '"');
+    const codePage = await post(
+      '/auth/email/request',
+      { intent: 'reauth', next },
+      token,
+    );
+    expect(await codePage.text()).toContain('Continue to Ask');
+    const proof = delivered();
+    const reply = await post(
+      '/auth/email/confirm',
+      { id: proof.id, code: proof.code, next },
+      token,
+    );
+    expect(reply.headers.get('location')).toBe(next);
+    const renewed = reply.headers
+      .get('set-cookie')!
+      .match(/__Host-dd_session=([a-f0-9]{64})/)![1];
+    expect(await accounts.session(token)).toBeNull();
+    const consent = await (await get(next, renewed)).text();
+    expect(consent).toContain('Allow and return to Domains');
+    const csrf = consent.match(/name="csrf" value="([a-f0-9]+)"/)![1];
+    const result = await post(
+      '/oauth/consent',
+      { decision, id: next.split('=')[1], csrf },
+      renewed,
+    );
+    expect(result.status).toBe(303);
+    const back = await get(result.headers.get('location')!, renewed);
+    const url = new URL(back.headers.get('location')!);
+    expect(url.href.split('?')[0]).toBe('domains.domains.mobile://complete');
+    expect(url.searchParams.get('state')).toBe(state);
+    if (decision === 'deny') {
+      expect(url.searchParams.get('cancel')).toBe('1');
+      expect(url.searchParams.has('code')).toBe(false);
+    } else {
+      const exchange = await post('/token', {
+        client_id,
+        code: url.searchParams.get('code')!,
+        code_verifier: verifier,
+        redirect_uri,
+        resource,
+        grant_type: 'authorization_code',
+      });
+      expect(await exchange.json()).toMatchObject({ scope: 'portfolio:read' });
+    }
+  },
+  20000,
+);

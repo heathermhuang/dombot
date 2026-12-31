@@ -68,16 +68,34 @@ describe('fork updater', () => {
     await u.downloadUpdate();
     expect(mocks.checkForUpdates).not.toHaveBeenCalled();
   });
-  it('uses the fork Squirrel Windows channel for installed copies', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    Object.defineProperty(process, 'arch', { value: 'x64' });
+  it('ignores inherited update URLs even on signed builds', async () => {
+    vi.stubEnv('DOMBOT_UPDATE_FEED_URL', 'https://untrusted.example/update');
     const u = await import('./updater');
-    const done = u.downloadUpdate();
+    const pending = u.downloadUpdate();
     expect(mocks.setFeedURL).toHaveBeenCalledWith({
-      url: 'https://update.electronjs.org/heathermhuang/dombot/win32-x64/1.5.2',
+      url: 'https://update.electronjs.org/heathermhuang/dombot/darwin-arm64/1.5.2',
     });
     mocks.handlers.get('update-not-available')!();
-    expect((await done).status).toBe('error');
+    expect((await pending).status).toBe('error');
+  });
+  it('leaves Windows manual even with Update.exe present', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const u = await import('./updater');
+    expect(u.getUpdaterState().supported).toBe(false);
+    expect((await u.downloadUpdate()).unsupportedReason).toContain('Windows');
+    expect(mocks.setFeedURL).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(() => u.installUpdate()).toThrow();
+    expect(mocks.quitAndInstall).not.toHaveBeenCalled();
+  });
+  it('rechecks eligibility when the user requests installation', async () => {
+    const u = await import('./updater');
+    const pending = u.downloadUpdate();
+    mocks.handlers.get('update-downloaded')!();
+    await pending;
+    vi.stubGlobal('__DOMBOT_MACOS_UPDATE_SIGNED__', false);
+    expect(() => u.installUpdate()).toThrow();
+    expect(mocks.quitAndInstall).not.toHaveBeenCalled();
   });
   it('settles synchronous download failures so the UI can retry', async () => {
     mocks.checkForUpdates.mockImplementationOnce(() => {

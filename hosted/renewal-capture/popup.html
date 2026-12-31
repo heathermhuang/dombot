@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Renewal capture</title>
+    <style>
+      body {
+        width: 315px;
+        padding: 14px;
+        color: #18372b;
+        font: 14px/1.45 system-ui;
+        background: #fafbf8;
+      }
+      h1 {
+        font-size: 19px;
+        margin: 0;
+      }
+      p {
+        margin: 10px 0;
+        overflow-wrap: anywhere;
+      }
+      label {
+        display: block;
+        margin: 10px 0;
+      }
+      input:not([type='checkbox']),
+      textarea {
+        display: block;
+        box-sizing: border-box;
+        padding: 7px;
+        width: 100%;
+        border: 1px solid #98ad9f;
+        border-radius: 5px;
+        font: inherit;
+      }
+      button {
+        padding: 9px 12px;
+        font: inherit;
+        background: #1c5338;
+        color: white;
+        border: 0;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+      #stop {
+        background: transparent;
+        color: #1c5338;
+        text-decoration: underline;
+      }
+      #status {
+        font-weight: 600;
+      }
+      a {
+        color: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Renewal capture</h1>
+    <p id="site"></p>
+    <p>
+      Only selected names, fees, currency and observation time go to your
+      private inbox for review. No automatic renewals.
+    </p>
+    <form id="settings">
+      <label
+        >Private renewal inbox<input
+          type="password"
+          id="inbox"
+          autocomplete="off"
+          required
+      /></label>
+      <label
+        >Names to watch, up to 100<textarea
+          id="names"
+          required
+          rows="3"
+          spellcheck="false"
+        ></textarea>
+      </label>
+      <label
+        >ISO currency<input id="currency" value="USD" required maxlength="3"
+      /></label>
+      <label
+        >Domain column<input
+          id="domain"
+          value="Domains"
+          required
+          maxlength="60"
+      /></label>
+      <label
+        >Annual fee column<input
+          id="price"
+          value="Renewal Cost"
+          required
+          maxlength="60"
+      /></label>
+      <label
+        ><input type="checkbox" id="confirm" required /> These are one-year
+        renewal fees in the selected currency. I allow capture on this page when
+        I visit.</label
+      >
+      <button type="submit">Enable and check</button
+      ><button type="button" id="stop">Disconnect</button>
+    </form>
+    <p id="status" role="status"></p>
+    <a
+      href="https://domains.domains/account/renewal-capture"
+      target="_blank"
+      rel="noreferrer"
+      >Setup and privacy</a
+    >
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

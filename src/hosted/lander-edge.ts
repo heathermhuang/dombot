@@ -1,4 +1,16 @@
-import { agentUrls } from './agent-projection';
+import {
+  agentListingMediaType,
+  landerTermsSchema,
+} from '../shared/agent-listing';
+import { readBoundedUtf8 } from '../shared/bounded-utf8';
+import { prefersMarkdown } from './agent-discovery';
+import {
+  isLanderDiscoveryPath,
+  landerDiscovery,
+  landerHtml,
+  landerLinks,
+  landerMarkdown,
+} from './lander-discovery';
 import {
   previousSalesFormScript,
   previousSalesFormScriptPath,
@@ -78,7 +90,8 @@ export default {
       if (portfolio) {
         if (
           !['GET', 'HEAD'].includes(incoming.method) ||
-          !/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(url.pathname)
+          (url.pathname !== '/sitemap.xml' &&
+            !/^\/(?:c\/[a-z0-9-]+\/?)?$/.test(url.pathname))
         )
           return missing();
         const headers = new Headers();
@@ -144,20 +157,22 @@ export default {
     }
     const agentDiscovery =
       env.AGENT_CATALOG_ENABLED === 'true' && row.status === 'active';
-    const agent = agentUrls('https://domains.domains', row.domain);
-    if (
+    const read = ['GET', 'HEAD'].includes(incoming.method);
+    const discoveryFile =
+      agentDiscovery && read && isLanderDiscoveryPath(url.pathname);
+    const listingRoot = read && url.pathname === '/';
+    const markdown =
       agentDiscovery &&
-      url.pathname === '/llms.txt' &&
-      ['GET', 'HEAD'].includes(incoming.method)
-    ) {
-      if (!env.PORTFOLIO_GATEWAY) return missing();
-      return env.PORTFOLIO_GATEWAY.fetch(
-        new Request(agent.discovery, { method: incoming.method }),
-      );
-    }
+      listingRoot &&
+      prefersMarkdown(incoming.headers.get('Accept') ?? undefined);
     // The listing may be an apex with an explicitly configured www alias.
+    const readTerms =
+      incoming.method === 'GET' &&
+      (markdown ||
+        (discoveryFile &&
+          ['/listing.json', '/llms.txt'].includes(url.pathname)));
     const path =
-      url.pathname === '/'
+      listingRoot || discoveryFile
         ? `/d/${row.domain}`
         : url.pathname === '/provider'
           ? `/d/${row.domain}/provider`
@@ -166,7 +181,8 @@ export default {
             : url.pathname;
     // No arbitrary /d, /sales, login, assets or POST forwarding on customer hosts.
     if (
-      !(url.pathname === '/' && ['GET', 'HEAD'].includes(incoming.method)) &&
+      !listingRoot &&
+      !discoveryFile &&
       !(url.pathname === '/inquiries' && incoming.method === 'POST') &&
       !(
         url.pathname === '/provider' &&
@@ -191,9 +207,20 @@ export default {
         )
       )
         headers.delete(name);
+    const discoveryRequest = discoveryFile
+      ? new Request(url, { method: incoming.method })
+      : null;
     url.pathname = path;
+    if (discoveryFile) url.search = '';
+    if (readTerms) headers.set('Accept', agentListingMediaType);
+    else if (headers.get('Accept') === agentListingMediaType)
+      headers.delete('Accept');
     const request = new Request(url, {
-      method: incoming.method,
+      method: readTerms
+        ? 'GET'
+        : discoveryFile || markdown
+          ? 'HEAD'
+          : incoming.method,
       headers,
       body: ['GET', 'HEAD'].includes(incoming.method)
         ? undefined
@@ -216,24 +243,73 @@ export default {
     const response = await workspaceService(env, configured.binding).fetch(
       request,
     );
+    const revision = response.headers.get('X-Domains-Sales-Revision');
+    const published = response.ok && revision !== null;
+    let terms = null;
+    if (
+      readTerms &&
+      published &&
+      response.headers.get('Content-Type')?.split(';', 1)[0].trim() ===
+        agentListingMediaType
+    ) {
+      try {
+        const parsed = landerTermsSchema.safeParse(
+          JSON.parse(await readBoundedUtf8(response.body, 16_384)),
+        );
+        if (
+          parsed.success &&
+          parsed.data.domain === row.domain &&
+          parsed.data.revision === revision
+        )
+          terms = parsed.data;
+      } catch {
+        // A malformed or mixed-version projection cannot supply sale terms.
+      }
+    } else if (readTerms && published) {
+      // Previous tenant versions may still return HTML during rollout.
+      await response.body?.cancel().catch(() => {});
+    }
+    if (discoveryRequest) {
+      if (!published) return missing();
+      return landerDiscovery(
+        discoveryRequest,
+        row.domain,
+        env.PORTFOLIO_GATEWAY,
+        terms,
+      );
+    }
     const out = new Headers(response.headers);
     out.delete('set-cookie');
     out.set('Cache-Control', 'no-store, no-transform');
     out.set('Referrer-Policy', 'same-origin');
-    if (
-      agentDiscovery &&
-      url.pathname === '/d/' + row.domain &&
-      response.ok &&
-      out.has('X-Domains-Sales-Revision')
-    ) {
-      out.append(
-        'Link',
-        '<' + agent.detail + '>; rel="alternate"; type="application/json"',
-      );
-      out.append(
-        'Link',
-        '<https://' + host + '/llms.txt>; rel="llms-txt"; type="text/plain"',
-      );
+    if (agentDiscovery && listingRoot) out.append('Vary', 'Accept');
+    if (agentDiscovery && listingRoot && published) {
+      const origin = url.origin;
+      out.append('Link', landerLinks(origin));
+      out.delete('X-Robots-Tag');
+      if (markdown) {
+        out.set('Content-Type', 'text/markdown; charset=utf-8');
+        out.delete('Content-Length');
+        return new Response(
+          incoming.method === 'HEAD'
+            ? null
+            : landerMarkdown(origin, row.domain, terms),
+          { headers: out },
+        );
+      }
+      if (
+        incoming.method === 'GET' &&
+        out.get('Content-Type')?.startsWith('text/html')
+      ) {
+        out.delete('Content-Length');
+        return landerHtml(
+          new Response(response.body, {
+            status: response.status,
+            headers: out,
+          }),
+          origin,
+        );
+      }
     }
     return new Response(response.body, {
       status: response.status,

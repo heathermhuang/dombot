@@ -22,7 +22,16 @@ export async function salesRequest<T>(
             body: JSON.stringify(body),
           }),
     });
-    const value = await response.json();
+    const value = await response.json().catch(() => {
+      throw Object.assign(
+        new Error(
+          response.status === 401 || response.redirected
+            ? 'Could not read Sales. Check that you are signed in, then retry.'
+            : 'Sales information could not be loaded. Try again.',
+        ),
+        { status: response.status },
+      );
+    });
     if (!response.ok)
       throw Object.assign(
         new Error(
@@ -40,7 +49,7 @@ export async function salesRequest<T>(
   }
 }
 export function useSalesData<T>(path: string) {
-  const [data, setData] = useState<T | null>(null),
+  const [result, setResult] = useState<{ path: string; data: T } | null>(null),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true);
   const latest = useRef(0);
@@ -50,7 +59,7 @@ export function useSalesData<T>(path: string) {
     setError('');
     try {
       const value = await salesRequest<T>(path);
-      if (seq === latest.current) setData(value);
+      if (seq === latest.current) setResult({ path, data: value });
     } catch (e) {
       if (seq === latest.current)
         setError(e instanceof Error ? e.message : 'Loading failed.');
@@ -61,7 +70,13 @@ export function useSalesData<T>(path: string) {
   useEffect(() => {
     void reload();
   }, [reload]);
-  return { data, error, loading, reload };
+  return {
+    data: result?.data ?? null,
+    dataPath: result?.path,
+    error,
+    loading,
+    reload,
+  };
 }
 export function useSalesAction() {
   const [error, setError] = useState(''),

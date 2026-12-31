@@ -1,21 +1,21 @@
 {
   "version": 3,
-  "totalEntries": 317,
-  "core": 82,
-  "saas": 235,
+  "totalEntries": 517,
+  "core": 96,
+  "saas": 421,
   "years": [
     {
       "year": "2026",
-      "count": 317,
-      "core": 82,
-      "saas": 235,
-      "lastPart": 4,
+      "count": 517,
+      "core": 96,
+      "saas": 421,
+      "lastPart": 6,
       "oldest": "2026-08-30",
-      "newest": "2026-12-03",
+      "newest": "2026-12-31",
       "latest": {
-        "all": "2026-000004",
-        "core": "2026-000003",
-        "saas": "2026-000004"
+        "all": "2026-000006",
+        "core": "2026-000004",
+        "saas": "2026-000006"
       }
     }
   ],
@@ -23,23 +23,23 @@
     {
       "id": "2026-000000",
       "path": "changelog-archive-index/2026-000000.json",
-      "sha256": "6d473b332e9ba31481a76c10cee717c1a2e5434b354e419e821c2834d8ecd2bb",
+      "sha256": "82e933eb4bd2f74b0d6e7d24f0915f57f7cf465d3f5604c3cdc934a3bd1aaa18",
       "year": "2026",
       "firstPart": 1,
-      "lastPart": 4
+      "lastPart": 6
     }
   ],
   "state": {
     "signatures": {
       "aoxborrow/dombot:releases": "6b01dde09a8d89cc6f9aa679f2fe8831f94f304875c121c9300e882c13296632",
       "heathermhuang/dombot:releases": "21c94b981c98e89d6e301599c1d12c5d3b928cc7d7c1e469efe30fb6ac74d0f7",
-      "pulls": "e39e91dd7fe6aa62b7b2e5e5a62aefbcaff177466b6bd875a157a323249f585b"
+      "pulls": "1b60778e56a4133ef6a3ef952704a0f5475eac0b25382c359c70c9576fc32502"
     },
-    "upstreamHead": "1fce1ca8c1784905854ea3ceda9a81cf970b5016",
-    "mainHead": "c072947a7b8c7d1baec8672cfe026709937a4495",
-    "gatewaySource": "c072947a7b8c7d1baec8672cfe026709937a4495",
+    "upstreamHead": "5d83e7dabbaf5d81a64445872273f6a81d10be23",
+    "mainHead": "1bd7e6c989217de8faec1aa1505b7718cef54e75",
+    "gatewaySource": "5ff093a009b15a41437fc863459ac8f569830ad2",
     "curationFingerprint": "cbc903f1301dc436abaa0869de5fdc2cba75396170c8d5918e1558f1536206d3",
-    "gatewayObservationSerial": 72,
+    "gatewayObservationSerial": 135,
     "releaseIds": {
       "aoxborrow/dombot:434617227": "core-2-1-0",
       "aoxborrow/dombot:432149358": "core-2-0-0",
@@ -52,6 +52,6 @@
       "heathermhuang/dombot:422392606": "saas-desktop-1-5-2",
       "heathermhuang/dombot:422382156": "saas-desktop-1-5-1"
     },
-    "archiveParent": "0abbafaa4382fdd3bedc2e0f74613f6bd097eee3"
+    "archiveParent": "1bd7e6c989217de8faec1aa1505b7718cef54e75"
   }
 }

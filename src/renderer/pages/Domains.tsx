@@ -1,3 +1,11 @@
+import { usePortfolioChecks } from '../lib/use-portfolio-checks';
+import { PortfolioCheckCell } from '../components/domains/PortfolioCheckCell';
+import {
+  dnsLabels,
+  dnsStatus,
+  websiteStatus,
+  websiteScore,
+} from '../../shared/portfolio-checks';
 import { tldOf } from '../../shared/tlds';
 import {
   Collapsible,
@@ -13,7 +21,7 @@ import {
 import { marketObservationRows } from '../../shared/market-observation-rows';
 import { PublicPageActions } from '../components/domains/PublicPageActions';
 import { RenewalQuoteTrigger } from '../components/domains/RenewalQuoteTrigger';
-import { supportsSales } from '../lib/platform';
+import { supportsSales, supportsPortfolioReadiness } from '../lib/platform';
 import { useTableSelection } from '../lib/table-selection';
 import { salesRequest } from '../lib/sales-client';
 import UseLander from './sales/UseLander';
@@ -21,12 +29,21 @@ import { PresenceInspector } from '../components/owner-site/PresenceInspector';
 import { accountNumber, accountTitle } from '../../shared/account-label';
 import { syncProblems } from '../lib/activity';
 import { multiAccountRegistrars } from '../lib/registrar-accounts';
-import { parseDomainsLink } from '../lib/domains-link';
+import {
+  LISTINGS_STATES,
+  marketStatesForView,
+  parseDomainsLink,
+} from '../lib/domains-link';
 import {
   importedRegistrarName,
   registrarFilterOptions,
   registrarFilterValue,
 } from '../lib/registrar-filter';
+import {
+  domainLifecycle,
+  type LifecycleTone,
+  type LifecycleFlag,
+} from '../lib/domain-lifecycle';
 import { domainKey } from '../../shared/account-key';
 import { toAscii } from '../../shared/domain-name';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -155,6 +172,7 @@ import { ImportDomainsDialog } from '../components/domains/ImportDomainsDialog';
 import { PurchaseDialog } from '../components/domains/PurchaseDialog';
 import { BulkPurchaseDialog } from '../components/domains/BulkPurchaseDialog';
 import { ListPriceDialog } from '../components/domains/ListPriceDialog';
+import { CapitalizationDialog } from '../components/domains/CapitalizationDialog';
 import { PriceFromListingsDialog } from '../components/domains/PriceFromListingsDialog';
 import { listedPriceFor } from '../../shared/listed-prices';
 import { MarketListingDialog } from '../components/domains/MarketListingDialog';
@@ -315,6 +333,10 @@ const FOLDER = 'folder';
 const RENEWAL = 'renewal';
 
 const SOURCE_LABEL: Record<RenewalPricing['source'], string> = {
+  paid: 'Last paid',
+  notice: 'Upcoming notice',
+  snapshot: 'Saved dashboard price',
+  external: 'External estimate',
   portal: 'Dated registrar portal snapshot',
   api: 'registrar quote',
   tld: 'account rate',
@@ -339,6 +361,22 @@ function RenewalCell({
   quoteTarget?: DomainTarget;
 }) {
   if (info === undefined && loading) return <CellSkeleton align="right" />;
+  if (
+    info?.canCheckQuote &&
+    info.renewal == null &&
+    quoteTarget?.registrar === 'godaddy'
+  )
+    return (
+      <RenewalQuoteTrigger
+        key={domainKey(quoteTarget)}
+        target={quoteTarget}
+        estimate="Check price"
+        title="No saved price"
+        numberFormat={numberFormat}
+      >
+        Check price
+      </RenewalQuoteTrigger>
+    );
   if (!info || info.renewal == null) {
     return <span className="text-muted-foreground/50">—</span>;
   }
@@ -349,18 +387,29 @@ function RenewalCell({
     preferred,
     numberFormat,
   );
-  const title = `Renewal source: ${SOURCE_LABEL[info.source]}. ${RENEWAL_AGE_LABEL[age]}. Quote observed: ${observationLabel(info.observedAt)}. Inventory observed: ${observationLabel(info.inventoryAt)}.`;
+  const saved =
+    info.registrar === 'godaddy' && info.source === 'api'
+      ? ' Saved quote. Checkout may differ.'
+      : '';
+  const title = `Renewal source: ${SOURCE_LABEL[info.source]}. ${RENEWAL_AGE_LABEL[age]}. Quote observed: ${observationLabel(info.observedAt)}. Inventory observed: ${observationLabel(info.inventoryAt)}.${saved}`;
   const content = (
     <>
       {amount}
+      {info.conflict && (
+        <span className="block text-xs text-amber-700 dark:text-amber-300">
+          Review price
+        </span>
+      )}
       {age !== 'current' && (
         <span className="block text-[11px] font-normal text-muted-foreground">
-          {RENEWAL_AGE_LABEL[age]}
+          {['notice', 'snapshot', 'paid', 'external'].includes(info.source)
+            ? SOURCE_LABEL[info.source]
+            : RENEWAL_AGE_LABEL[age]}
         </span>
       )}
     </>
   );
-  return info.canCheckQuote && age === 'estimate' && quoteTarget ? (
+  return info.canCheckQuote && quoteTarget ? (
     <RenewalQuoteTrigger
       key={domainKey(quoteTarget)}
       target={quoteTarget}
@@ -485,8 +534,6 @@ function FolderMenuContent({
   );
 }
 
-type LifecycleTone = 'redemption' | 'expired' | 'grace' | 'hold';
-
 /** Expired by the date alone, when the registrar's status doesn't say. */
 const EXPIRED = { label: 'Expired', tone: 'expired' as LifecycleTone };
 const VERIFY_EXPIRY = {
@@ -499,42 +546,26 @@ const VERIFY_EXPIRY = {
  * colour (see expiryColor), whether the registrar says so or only the date
  * has passed. Grace (still renewable at the normal price) is fuchsia and
  * redemption (renewable at a fee) purple, so the two read apart from it.
- * Hold (DNS switched off by a registrar/registry lock) is a different,
- * site-down problem and takes a deep red.
+ * Deleted uses that same purple: the name can still be restored. Hold (DNS
+ * switched off by a registrar/registry lock) is a different, site-down
+ * problem and takes a deep red.
  */
 const LIFECYCLE_TONE: Record<LifecycleTone, string> = {
   redemption: 'bg-purple-950 text-purple-100',
+  deleted: 'bg-purple-950 text-purple-100',
   expired: 'bg-red-600 text-white dark:bg-red-700',
   grace: 'bg-fuchsia-600 text-white dark:bg-fuchsia-500',
   hold: 'bg-red-800 text-white',
 };
 
-/**
- * Detects a lifecycle problem from the normalized `status` string. There's no
- * dedicated flag across registrars, so we match the substrings each surfaces:
- * Gandi emits raw EPP codes, GoDaddy/Cloudflare/Spaceship lifecycle enums, and
- * Namecheap/Namesilo an "expired" once detail is fetched. Returns a short label
- * + tone, or null for healthy domains.
- */
-function domainLifecycle(
-  status: string,
-): { label: string; tone: LifecycleTone } | null {
-  const s = status.toLowerCase();
-  if (/redemption|pending_?delete|recoverable|restorable/.test(s)) {
-    return { label: 'Redemption', tone: 'redemption' };
-  }
-  if (/expired/.test(s)) return { label: 'Expired', tone: 'expired' };
-  if (/grace|autorenewperiod|renewperiod/.test(s)) {
-    return { label: 'Grace', tone: 'grace' };
-  }
-  if (/hold/.test(s)) return { label: 'Hold', tone: 'hold' };
-  return null;
+/** Hold and Deleted sit beside the name. The others sit in the Expires column. */
+function besideName(tone: LifecycleTone): boolean {
+  return tone === 'hold' || tone === 'deleted';
 }
 
-/** A distinctly-colored pill per lifecycle state; nothing when healthy. No
- *  tooltip: a click on it, like anywhere in the Domain cell, opens the row
- *  menu. `hold` picks the states it shows: Hold beside the name (DNS is off,
- *  not an expiry matter), or the expiry ones in the Expires column. */
+/** A distinctly-colored pill per lifecycle state; nothing when healthy.
+ *  `hold` picks the slot (see besideName). Only Deleted has hover text. A
+ *  click on the pill, like anywhere in the Domain cell, opens the row menu. */
 function LifecycleBadge({
   status,
   hold,
@@ -543,10 +574,10 @@ function LifecycleBadge({
   status: string;
   hold: boolean;
   /** A state worked out elsewhere (Expired by the date), in place of the status's. */
-  flag?: { label: string; tone: LifecycleTone };
+  flag?: LifecycleFlag;
 }) {
   const flag = given ?? domainLifecycle(status);
-  if (!flag || (flag.tone === 'hold') !== hold) return null;
+  if (!flag || besideName(flag.tone) !== hold) return null;
   return (
     <Badge
       className={cn(
@@ -554,6 +585,7 @@ function LifecycleBadge({
         'border-transparent px-1.5 py-0 font-sans text-[11px] compact:px-1 compact:text-[10px]',
         LIFECYCLE_TONE[flag.tone],
       )}
+      title={flag.title}
     >
       {flag.label}
     </Badge>
@@ -680,6 +712,8 @@ const VIEW_COLUMNS: Record<DomainsView, ColumnLayout> = {
       'locked',
       'nameservers',
       'publicPage',
+      'websiteReadiness',
+      'forSaleDns',
       FOLDER,
       'binPrice',
       'minOffer',
@@ -855,7 +889,7 @@ const COLUMNS: Column[] = [
       // Past the date with no registrar state, it's Expired too.
       const lifecycle = domainLifecycle(d.status);
       const state =
-        lifecycle && lifecycle.tone !== 'hold'
+        lifecycle && !besideName(lifecycle.tone)
           ? lifecycle
           : days !== null && days < 0
             ? hasPastReportedExpiry(d)
@@ -1064,6 +1098,14 @@ export default function Domains() {
       ? 'listings'
       : 'owned';
   const ownedView = view === 'owned';
+  const checksEnabled = ownedView && supportsPortfolioReadiness();
+  const {
+    data: checks,
+    error: checksError,
+    refresh: refreshChecks,
+  } = usePortfolioChecks(checksEnabled, refreshTick);
+  const [websiteFilters, setWebsiteFilters] = useState<string[]>([]);
+  const [dnsFilters, setDnsFilters] = useState<string[]>([]);
   // The row and bulk menus name the market when there's only one kind.
   const marketIds = [...new Set((marketAccounts ?? []).map((a) => a.market))];
   // A listing column per connected market, in the catalog's order.
@@ -1164,6 +1206,9 @@ export default function Domains() {
   const [preparingPages, setPreparingPages] = useState(false);
   // Asking price for one name (its cell or row menu) or the selection.
   const [listPriceFor, setListPriceFor] = useState<Domain[] | null>(null);
+  const [capitalizationFor, setCapitalizationFor] = useState<string | null>(
+    null,
+  );
   // One name's listing on one market (its cell in that market's column).
   const [listingFor, setListingFor] = useState<{
     domain: Domain;
@@ -1245,15 +1290,44 @@ export default function Domains() {
         },
       });
     }
-    if (supportsSales())
+    if (supportsSales() || supportsPortfolioReadiness())
       byKey.set('publicPage', {
         key: 'publicPage',
-        label: 'Public page',
+        label: supportsSales() ? 'Sales page' : 'AI visibility',
         sortValue: (domain: Domain) => toAscii(domain.domainName),
         render: (domain: Domain) => (
           <PublicPageActions domain={toAscii(domain.domainName)} />
         ),
       });
+    if (checksEnabled) {
+      for (const [key, kind, label] of [
+        ['websiteReadiness', 'website', 'AI readiness'],
+        ['forSaleDns', 'dns', 'For-sale DNS'],
+      ] as const) {
+        byKey.set(key, {
+          key,
+          label,
+          sortValue: (d: Domain) => {
+            const row = checks?.get(toAscii(d.domainName));
+            if (kind === 'dns') return dnsStatus(row);
+            return row?.website?.passed != null && row.website.total
+              ? row.website.passed / row.website.total
+              : null;
+          },
+          render: (d: Domain) => (
+            <PortfolioCheckCell
+              key={d.domainName}
+              kind={kind}
+              domain={toAscii(d.domainName)}
+              row={checks?.get(toAscii(d.domainName))}
+              pending={!checks && !checksError}
+              failed={checksError}
+              onRefresh={refreshChecks}
+            />
+          ),
+        });
+      }
+    }
     for (const extra of purchaseColumns({
       purchases,
       preferredCurrency: settings?.preferredCurrency ?? DEFAULT_CURRENCY,
@@ -1280,6 +1354,10 @@ export default function Domains() {
     }
     return byKey;
   }, [
+    checksEnabled,
+    checks,
+    checksError,
+    refreshChecks,
     multipleAccounts,
     purchases,
     listPrices,
@@ -1425,6 +1503,9 @@ export default function Domains() {
   // on one name, and follows it when a link changes it here (the bell).
   const [search, setSearch] = useState(() => params.get('q') ?? '');
   const qParam = params.get('q');
+  const linkedHolding = params.get('holding');
+  const linkedTask = params.get('task');
+  const handledLink = useRef('');
   useEffect(() => {
     if (qParam !== null) setSearch(qParam);
   }, [qParam]);
@@ -1447,7 +1528,12 @@ export default function Domains() {
     () => ({
       ...NO_MARKETS_FILTER,
       markets: linked.markets ?? [],
-      states: linked.states ?? [],
+      // Listings opens on its listed names unless the link picks a Status.
+      states: linked.states?.length
+        ? linked.states
+        : linked.view === 'listings'
+          ? [...LISTINGS_STATES]
+          : [],
       comparisons: linked.comparisons ?? [],
     }),
   );
@@ -1740,7 +1826,49 @@ export default function Domains() {
       : null;
   };
   // TLD first in the Filters menu, though never a default chip.
+  const checkFilterFields = checksEnabled
+    ? [
+        listFilter(
+          {
+            key: 'websiteReadiness',
+            label: 'AI readiness',
+            icon: Globe,
+            options: [
+              'Ready',
+              'Needs attention',
+              'Inconclusive',
+              'Not checked',
+              '0/4',
+              '1/4',
+              '2/4',
+              '3/4',
+              '4/4',
+            ].map((value) => ({
+              value,
+              label: value.includes('/') ? value + ' passed' : value,
+            })),
+            selected: websiteFilters,
+            plural: 'results',
+          },
+          setWebsiteFilters,
+        ),
+        listFilter(
+          {
+            key: 'forSaleDns',
+            label: 'For-sale DNS',
+            icon: ShieldCheck,
+            options: [...Object.values(dnsLabels), 'Not checked'].map(
+              (value) => ({ value, label: value }),
+            ),
+            selected: dnsFilters,
+            plural: 'statuses',
+          },
+          setDnsFilters,
+        ),
+      ]
+    : [];
   const filterFields: FilterField[] = [
+    ...checkFilterFields,
     listFilter(
       {
         key: 'tld',
@@ -1942,9 +2070,13 @@ export default function Domains() {
         .filter(
           (c) =>
             (marketsOn || !isMarketColumnKey(c.key)) &&
-            (c.key !== 'publicPage' || supportsSales()),
+            (checksEnabled ||
+              (c.key !== 'websiteReadiness' && c.key !== 'forSaleDns')) &&
+            (c.key !== 'publicPage' ||
+              supportsSales() ||
+              (!checksEnabled && supportsPortfolioReadiness())),
         ),
-    [columnView, marketsOn, listingMarkets],
+    [columnView, marketsOn, listingMarkets, checksEnabled],
   );
   const { layout: columnLayout, setLayout: setColumnLayout } = useColumnLayout(
     `domains.${columnView}`,
@@ -1968,6 +2100,10 @@ export default function Domains() {
         .map(([, key]): string => key)
         // A Markets filter keeps its markets' columns on screen too.
         .concat(
+          checksEnabled && websiteFilters.length ? ['websiteReadiness'] : [],
+          checksEnabled && dnsFilters.length ? ['forSaleDns'] : [],
+        )
+        .concat(
           marketFilter
             ? listingMarkets
                 .filter(
@@ -1979,6 +2115,9 @@ export default function Domains() {
             : [],
         ),
     [
+      checksEnabled,
+      websiteFilters,
+      dnsFilters,
       created,
       expires,
       purchased,
@@ -2008,6 +2147,28 @@ export default function Domains() {
     setSortDir(useDefault ? fallback.sortDir : 'asc');
   }, [shownColumnKeys, sortKey]);
 
+  // Listings shows the names for sale: the Markets filter's Active, on and
+  // visible so it can be changed (Not listed, Pending, …). Leaving clears
+  // it, so Owned is every name again. Driven by the URL's view, so the
+  // logo and the Domains tab (both plain links to /) leave it the same way,
+  // and market accounts loading after a ?view=listings link (which flips the
+  // shown view) keep the Status the link picked.
+  const urlView: DomainsView = archiveView
+    ? 'archive'
+    : params.get('view') === 'listings'
+      ? 'listings'
+      : 'owned';
+  const prevView = useRef(urlView);
+  useEffect(() => {
+    const from = prevView.current;
+    if (from === urlView) return;
+    prevView.current = urlView;
+    setMarketsFilter((f) => ({
+      ...f,
+      states: marketStatesForView(from, urlView, f.states),
+    }));
+  }, [urlView]);
+
   function setListView(next: DomainsView) {
     // The filters every view has stay: a folder's Owned names, then its
     // listings, then the ones you no longer hold. Those a view lacks go,
@@ -2017,6 +2178,8 @@ export default function Domains() {
       setSold(NO_DATE_RANGE);
     }
     if (next !== 'owned') {
+      setWebsiteFilters([]);
+      setDnsFilters([]);
       setAutoRenewFilter([]);
       setCreated(NO_DATE_RANGE);
     }
@@ -2069,6 +2232,18 @@ export default function Domains() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows = shown.filter((d) => {
+      if (checksEnabled && (websiteFilters.length || dnsFilters.length)) {
+        if (!checks) return false;
+        const row = checks.get(toAscii(d.domainName));
+        if (
+          websiteFilters.length &&
+          !websiteFilters.includes(websiteStatus(row)) &&
+          !websiteFilters.includes(websiteScore(row) ?? '')
+        )
+          return false;
+        if (dnsFilters.length && !dnsFilters.includes(dnsStatus(row)))
+          return false;
+      }
       if (
         forecastMonth &&
         !(
@@ -2088,7 +2263,9 @@ export default function Domains() {
       )
         return false;
       if (pastExpiryOnly && !standingOfRow(d).pastReportedExpiry) return false;
-      if (q && !d.domainName.toLowerCase().includes(q)) return false;
+      if (linkedHolding && domainKey(d) !== linkedHolding) return false;
+      if (!linkedHolding && q && !d.domainName.toLowerCase().includes(q))
+        return false;
       if (tld.length > 0 && !tld.includes(tldOf(d.domainName))) return false;
       // The "Registrar" filter picks individual accounts (by account id), or
       // the names you added by their registrar.
@@ -2171,9 +2348,14 @@ export default function Domains() {
     };
     return sortRows(rows, valueOf, sortDir);
   }, [
+    checksEnabled,
+    checks,
+    websiteFilters,
+    dnsFilters,
     shown,
     pastExpiryOnly,
     standingOfRow,
+    linkedHolding,
     columnByKey,
     portfolioRegistrarLabels,
     search,
@@ -2226,6 +2408,8 @@ export default function Domains() {
     folder,
     status,
     autoRenewFilter,
+    websiteFilters,
+    dnsFilters,
     pricingFilter,
     created,
     expires,
@@ -2250,6 +2434,37 @@ export default function Domains() {
   }, [selectionScope]);
   // Every bulk action uses exactly the checked names in the current result,
   // including deliberate selections on its other pages.
+  useEffect(() => {
+    if (!linkedHolding || !linkedTask) {
+      handledLink.current = '';
+      return;
+    }
+    const link = linkedHolding + '/' + linkedTask;
+    if (handledLink.current === link) return;
+    const exact = filtered.find((row) => domainKey(row) === linkedHolding);
+    if (!exact) return;
+    handledLink.current = link;
+    switch (linkedTask) {
+      case 'renew':
+        if (exact.source === 'registrar' && !exact.departed) setRenewFor(exact);
+        break;
+      case 'transfer':
+        if (exact.source === 'registrar' && !exact.departed)
+          setAuthCodeFor(exact);
+        break;
+      case 'url-forwarding':
+        if (exact.source === 'registrar' && !exact.departed)
+          setUrlForwardingFor(exact);
+        break;
+      case 'email-forwarding':
+        if (exact.source === 'registrar' && !exact.departed)
+          setEmailForwardingFor(exact);
+        break;
+      case 'bulk':
+        setSelectedMany([linkedHolding], true);
+        break;
+    }
+  }, [linkedHolding, linkedTask, filtered, setSelectedMany]);
   const selectedDomains = useMemo(
     () => filtered.filter((d) => selected.has(domainKey(d))),
     [filtered, selected],
@@ -2429,8 +2644,8 @@ export default function Domains() {
       // with the name's sticky note (when it has one) just before it.
       const key = domainKey(d);
       return (
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex min-w-0 flex-1 flex-wrap items-center gap-2 break-all">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+          <span className="inline-flex min-w-0 max-w-full flex-auto flex-wrap items-center gap-2 break-all sm:flex-1">
             {col.render(d, portfolioRegistrarLabels)}
             <SoldBadge standing={standingOfRow(d)} underWay={saleUnderWay(d)} />
           </span>
@@ -2452,6 +2667,7 @@ export default function Domains() {
               onAuthCode={() => setAuthCodeFor(d)}
               onRenew={() => setRenewFor(d)}
               onNotes={() => setNotesFor(key)}
+              onCapitalization={() => setCapitalizationFor(d.domainName)}
               onEditPurchase={() => setPurchaseFor(d)}
               onEditSale={() => setSaleFor(d)}
               onEditListPrice={() => setListPriceFor([d])}
@@ -2663,6 +2879,7 @@ export default function Domains() {
             rows={filtered}
             listings={marketListings}
             markets={marketsOn ? cardMarkets : []}
+            states={marketsFilter.states}
             listPrices={listPrices}
             traffic={marketTraffic.domains}
             expiresWithin={expiresWithin}
@@ -2768,6 +2985,21 @@ export default function Domains() {
             </Link>
           </div>
         )}
+        {checksEnabled &&
+          (checksError ||
+            (!checks &&
+              (websiteFilters.length > 0 || dnsFilters.length > 0))) && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {checksError
+                ? 'Saved checks unavailable.'
+                : 'Loading saved checks…'}{' '}
+              {checksError && (
+                <Button size="xs" variant="outline" onClick={refreshChecks}>
+                  Retry checks
+                </Button>
+              )}
+            </p>
+          )}
         <FilterToolbar
           key={view}
           id={`domains.${view}`}
@@ -2792,7 +3024,14 @@ export default function Domains() {
           presets={VIEW_FILTERS[view].presets}
           presetsIfRoom={VIEW_FILTERS[view].ifRoom}
         >
-          {supportsSales() && <PresenceInspector inline />}
+          {supportsSales() && (
+            <PresenceInspector
+              inline
+              inventorySelection={selectedDomains.map((d) =>
+                toAscii(d.domainName),
+              )}
+            />
+          )}
           {exportNote && (
             <span
               className={cn(
@@ -2876,6 +3115,7 @@ export default function Domains() {
         />
       )}
       <DataTable
+        key={view}
         className="mt-[13px] min-h-64"
         mobileRow={(d) => (
           <div className="space-y-3">
@@ -2914,13 +3154,23 @@ export default function Domains() {
                 <dt className="text-xs text-muted-foreground">Auto-renew</dt>
                 <dd>{renderCell(columnByKey.get('autoRenew')!, d)}</dd>
               </div>
+              {checksEnabled &&
+                (['websiteReadiness', 'forSaleDns'] as const).map((key) => (
+                  <div key={key}>
+                    <dt className="text-xs text-muted-foreground">
+                      {columnByKey.get(key)!.label}
+                    </dt>
+                    <dd>{renderCell(columnByKey.get(key)!, d)}</dd>
+                  </div>
+                ))}
             </dl>
             <Collapsible>
               <CollapsibleTrigger className="flex min-h-11 cursor-pointer items-center text-sm font-medium">
                 Page and domain details
               </CollapsibleTrigger>
               <CollapsibleContent className="space-y-3 pt-2">
-                {supportsSales() && (
+                {(supportsSales() ||
+                  (!checksEnabled && supportsPortfolioReadiness())) && (
                   <PublicPageActions domain={toAscii(d.domainName)} />
                 )}
                 <DomainLink name={d.domainName} />
@@ -2987,7 +3237,15 @@ export default function Domains() {
           rowLabel: (d) => `Select ${d.domainName}`,
         }}
         empty={
-          noneConfigured && importedList.length === 0 ? (
+          checksEnabled &&
+          !checks &&
+          (websiteFilters.length || dnsFilters.length) ? (
+            checksError ? (
+              'Could not load the saved checks for this filter.'
+            ) : (
+              'Loading saved checks…'
+            )
+          ) : noneConfigured && importedList.length === 0 ? (
             // The first screen of a fresh install: neither way in is on the
             // page otherwise (Import hides in the Sync menu), so these two
             // are the only empty state with buttons.
@@ -3059,6 +3317,12 @@ export default function Domains() {
         <ImportedDomainDialog
           domain={detailsFor}
           onClose={() => setDetailsFor(null)}
+        />
+      )}
+      {capitalizationFor && (
+        <CapitalizationDialog
+          domainName={capitalizationFor}
+          onClose={() => setCapitalizationFor(null)}
         />
       )}
       {listPriceFor && (

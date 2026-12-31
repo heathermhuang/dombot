@@ -1,3 +1,4 @@
+import { SavedCredentials } from '../../components/SavedCredentials';
 import { ParkioSources } from '../../components/ParkioSources';
 import {
   connectRegistrarWithActivationWait,
@@ -455,8 +456,11 @@ function AccountCard({
           id,
           proxyEnabled,
         );
-      setOriginal(clean);
-      setValues(clean);
+      const next = changed
+        ? await window.api.getRegistrarCredentials(provider.name, id)
+        : clean;
+      setOriginal(next);
+      setValues(next);
       if (changed) await syncRegistrar(provider.name, id);
       else {
         await loadRegistrars();
@@ -727,7 +731,13 @@ function AccountCard({
             )}
 
             <span className="min-w-0 break-words">
-              {sync.lastError}
+              {sync.authentication?.state === 'paused'
+                ? 'Automatic sync paused after repeated credential failures. Check your domains and renewal dates at the registrar. Update this connection and save, or choose Sync now if access has been restored. Saved dates may be out of date.'
+                : sync.authentication?.state === 'retry'
+                  ? 'The registrar rejected this connection. Check your credentials. Automatic sync can retry after ' +
+                    new Date(sync.authentication.retryAt).toLocaleString() +
+                    '.'
+                  : sync.lastError}
               {sync.recovery?.restriction
                 ? ` ${sync.domainCount} cached domains retained. Last successful inventory: ${sync.lastSyncedAt ? new Date(sync.lastSyncedAt).toLocaleString() : 'never'}.`
                 : ''}
@@ -751,6 +761,18 @@ function AccountCard({
             }}
           >
             <RegistrarHelp provider={provider} />
+            {open && !busy && Object.keys(original).length > 0 && (
+              <SavedCredentials
+                key={id}
+                read={() =>
+                  window.api.getRegistrarCredentials(
+                    provider.name,
+                    id,
+                    'reveal',
+                  )
+                }
+              />
+            )}
             <FieldGroup className="gap-4">
               <CredentialFields
                 accountName={title}
@@ -1191,6 +1213,7 @@ function CredentialFields({
             ) : field.type === 'password' ? (
               <PasswordInput
                 id={id}
+                onFocus={(e) => e.currentTarget.select()}
                 revealLabel={`${accountName} ${field.label}`}
                 value={values[field.name] ?? ''}
                 disabled={disabled}
@@ -1343,11 +1366,13 @@ function SyncStatus({
       <span className="flex items-center gap-1.5">
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         <span className="text-[13px] font-medium text-destructive">
-          {meta.sync.recovery?.restriction
-            ? 'Provider restricted'
-            : meta.sync.recovery?.state === 'deferred'
-              ? 'Sync deferred'
-              : 'Sync failed'}
+          {meta.sync.authentication?.state === 'paused'
+            ? 'Reconnect required'
+            : meta.sync.recovery?.restriction
+              ? 'Provider restricted'
+              : meta.sync.recovery?.state === 'deferred'
+                ? 'Sync deferred'
+                : 'Sync failed'}
         </span>
       </span>
     );

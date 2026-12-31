@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { InventoryPicker } from './InventoryPicker';
 import {
   publicationRequest,
@@ -6,15 +6,29 @@ import {
 } from '../../lib/publication-client';
 import { loadSite, siteEditor } from '../../lib/owner-site-client';
 import { isOwnerSite, type AnyPublished } from '../../../shared/owner-site';
-import type { PresencePage } from '../../../shared/publishing-presence';
+import type {
+  DomainPresence,
+  PresencePage,
+} from '../../../shared/publishing-presence';
 import type { PublicationReceipt } from '../../../shared/publication-change-set';
 import { Button } from '../ui/button';
 
 /** Available to legacy, profile-only and inventory users without a format migration. */
-export function PresenceInspector({ inline = false }: { inline?: boolean }) {
+export function PresenceInspector({
+  inline = false,
+  inventorySelection = [],
+}: {
+  inline?: boolean;
+  inventorySelection?: string[];
+}) {
   const [open, setOpen] = useState(false),
-    [selected, setSelected] = useState<string[]>([]),
-    [presence, setPresence] = useState<PresencePage | null>(null),
+    [picked, setPicked] = useState<string[]>([]),
+    [result, setResult] = useState<{
+      key: string;
+      data?: PresencePage;
+      error?: string;
+    } | null>(null),
+    [reload, setReload] = useState(0),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [receipt, setReceipt] = useState<PublicationReceipt | null>(null);
@@ -22,16 +36,52 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
     id: string;
     request: { requestKey: string };
     after: AnyPublished | null;
+    domains: string[];
   } | null>(null);
-  const pending = useRef<{ id: string; requestKey: string } | null>(null);
-  useEffect(() => {
+  const [pending, setPending] = useState<{
+    id: string;
+    requestKey: string;
+  } | null>(() => {
     try {
-      const value = sessionStorage.getItem('publishing-pending-receipt');
-      if (value) pending.current = JSON.parse(value);
+      return JSON.parse(
+        sessionStorage.getItem('publishing-pending-receipt') ?? 'null',
+      );
     } catch {
-      /* Receipt recovery remains available in this session. */
+      return null;
     }
-  }, []);
+  });
+  const selected =
+    review?.domains ??
+    (inventorySelection.length ? [...new Set(inventorySelection)] : picked);
+  const key =
+    open && selected.length > 0 && selected.length <= 100
+      ? JSON.stringify(selected)
+      : '';
+  const presence = result?.key === key ? result.data : undefined;
+  const loadError = result?.key === key ? result.error : undefined;
+  useEffect(() => {
+    if (!key) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void publicationRequest<PresencePage>(
+        '/presence?names=' + encodeURIComponent(key),
+        'GET',
+        undefined,
+        controller.signal,
+      )
+        .then((data) => {
+          if (!controller.signal.aborted) setResult({ key, data });
+        })
+        .catch((err: Error) => {
+          if (!controller.signal.aborted)
+            setResult({ key, error: err.message });
+        });
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [key, reload]);
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -43,18 +93,12 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
       setBusy(false);
     }
   };
-  const read = async () => {
-    if (!selected.length) throw new Error('Choose exact names to inspect.');
-    const result = await publicationRequest<PresencePage>(
-      `/presence?names=${encodeURIComponent(JSON.stringify(selected))}`,
-    );
-    setPresence(result);
-  };
   const refresh = async () => {
     const state = await loadSite(),
       editor = isOwnerSite(state.draft) ? siteEditor : portfolioEditor;
     if (!editor.isDirty()) await editor.discardAndReload();
-    await read();
+    setResult(null);
+    setReload((x) => x + 1);
   };
   return (
     <section className={inline ? 'contents' : 'os-editor os-presence'}>
@@ -62,90 +106,78 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
         type="button"
         variant="outline"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          setOpen(!open);
+          setError('');
+        }}
       >
-        Inspect public presence
+        Where domains appear
       </Button>
       {open && (
         <section className={inline ? 'os-editor basis-full pt-3' : undefined}>
-          <h2>Where is each domain public?</h2>
-          <p>
-            Read existing draft and published surfaces without converting your
-            profile or publishing holdings.
-          </p>
           <fieldset disabled={busy || !!review}>
-            <InventoryPicker
-              selected={selected}
-              onChange={(names) => {
-                setSelected(names);
-                setPresence(null);
-              }}
-              limit={100}
-            />
-            <button onClick={() => void run(read)}>
-              Read selected public surfaces
-            </button>
+            {!inventorySelection.length && !review && (
+              <InventoryPicker
+                selected={picked}
+                onChange={setPicked}
+                limit={100}
+              />
+            )}
+            {selected.length > 100 && (
+              <p role="alert">Select up to 100 domains to compare.</p>
+            )}
+            {key && !presence && !loadError && (
+              <p role="status">Checking public pages…</p>
+            )}
+            {loadError && (
+              <p role="alert">
+                {loadError}{' '}
+                <button
+                  onClick={() => {
+                    setResult(null);
+                    setReload((x) => x + 1);
+                  }}
+                >
+                  Try again
+                </button>
+              </p>
+            )}
             {presence?.items.map((r) => (
-              <article className="os-section" key={r.domain}>
-                <h3>{r.domain}</h3>
-                <p>
-                  Control: {r.inventory.status}
-                  {r.inventory.observedAt
-                    ? ` · observed ${new Date(r.inventory.observedAt).toLocaleString()}`
-                    : ''}
-                </p>
-                <p>
-                  {r.profile.state === 'unknown'
-                    ? r.profile.reason
-                    : `Profile: ${r.profile.value.publishedSelected ? 'published' : 'not published'}; saved draft ${r.profile.value.draftSelected ? 'selected' : 'not selected'}. ${r.profile.value.pendingChanges ? 'Draft differences pending. ' : ''}${r.profile.value.collections.map((c) => c.title).join(', ')} ${r.profile.value.publicPrice ? `${r.profile.value.publicPrice.currency} ${r.profile.value.publicPrice.amount}` : 'No public profile price'}. ${r.profile.value.currentActionSuppressed ? 'Linked action unavailable. ' : ''}${r.profile.value.newPublicationBlockers.join(' ')}`}
-                </p>
-                <p>
-                  {r.sales.state === 'unknown'
-                    ? r.sales.reason
-                    : `Domain page: ${r.sales.value.publishedRevision ? 'published' : 'not published'} · ${r.sales.value.mode ?? 'No public mode'} · ${r.sales.value.price ? `${r.sales.value.price.currency} ${r.sales.value.price.amount}` : 'Request price'} · ${r.sales.value.priceSource ?? 'No price source'}. ${r.sales.value.suppression ?? ''} ${r.sales.value.pendingChanges ? 'Draft changes pending.' : ''}`}
-                </p>
-                <p>
-                  {r.shop.state === 'unknown'
-                    ? r.shop.reason
-                    : `Shop: ${r.shop.value.publishedSelected ? 'published member' : 'not a published member'}; saved draft ${r.shop.value.draftSelected ? 'selected' : 'not selected'}.`}
-                </p>
-                {[r.profile, r.sales, r.shop]
-                  .flatMap((s) =>
-                    s.state === 'known' && s.value.url ? [s.value.url] : [],
-                  )
-                  .map((url) => (
-                    <p key={url}>
-                      <a href={url} target="_blank" rel="noreferrer">
-                        View public surface ↗
-                      </a>
-                    </p>
-                  ))}
-              </article>
+              <PresenceResult key={r.domain} item={r} />
             ))}
-            <button
-              onClick={() =>
-                void run(async () => {
-                  if (!selected.length)
-                    throw new Error('Choose at least one exact name.');
-                  const initial = await loadSite(),
-                    editor = isOwnerSite(initial.draft)
-                      ? siteEditor
-                      : portfolioEditor;
-                  await editor.flush();
-                  const saved = await loadSite();
-                  setReceipt(null);
-                  setReview(
-                    await publicationRequest('/change-sets/review', 'POST', {
+            {!!presence?.unknownNames.length && (
+              <p>
+                Could not find {presence.unknownNames.join(', ')} in this
+                portfolio.
+              </p>
+            )}
+            {presence && !review && presence.items.length > 0 && (
+              <button
+                onClick={() =>
+                  void run(async () => {
+                    const initial = await loadSite(),
+                      editor = isOwnerSite(initial.draft)
+                        ? siteEditor
+                        : portfolioEditor;
+                    await editor.flush();
+                    const saved = await loadSite();
+                    setReceipt(null);
+                    const prepared = await publicationRequest<{
+                      id: string;
+                      request: { requestKey: string };
+                      after: AnyPublished | null;
+                    }>('/change-sets/review', 'POST', {
                       requestKey: crypto.randomUUID(),
                       draftRevision: saved.revision,
                       operation: { kind: 'withdraw', domains: selected },
-                    }),
-                  );
-                })
-              }
-            >
-              Review withdrawal from all public pages
-            </button>
+                    });
+                    setReview({ ...prepared, domains: selected });
+                  })
+                }
+              >
+                Review withdrawal from all public pages
+              </button>
+            )}
           </fieldset>
           {review && (
             <section>
@@ -165,13 +197,14 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
-                    pending.current = {
+                    const token = {
                       id: review.id,
                       requestKey: review.request.requestKey,
                     };
+                    setPending(token);
                     sessionStorage.setItem(
                       'publishing-pending-receipt',
-                      JSON.stringify(pending.current),
+                      JSON.stringify(token),
                     );
                     const result = await publicationRequest<PublicationReceipt>(
                       `/change-sets/${review.id}/commit`,
@@ -180,7 +213,7 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
                     );
                     setReceipt(result);
                     setReview(null);
-                    pending.current = null;
+                    setPending(null);
                     sessionStorage.removeItem('publishing-pending-receipt');
                     await refresh();
                   })
@@ -193,30 +226,30 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
               </button>
             </section>
           )}
-          <button
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const p = pending.current;
-                if (!p)
-                  throw new Error('No pending commit is saved in this tab.');
-                const r = await publicationRequest<PublicationReceipt | null>(
-                  `/change-sets/${p.id}/receipt?requestKey=${p.requestKey}`,
-                );
-                if (!r)
-                  throw new Error(
-                    'No committed receipt yet. Reconcile this review before retrying.',
+          {pending && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const p = pending;
+                  const r = await publicationRequest<PublicationReceipt | null>(
+                    `/change-sets/${p.id}/receipt?requestKey=${p.requestKey}`,
                   );
-                setReceipt(r);
-                setReview(null);
-                pending.current = null;
-                sessionStorage.removeItem('publishing-pending-receipt');
-                await refresh();
-              })
-            }
-          >
-            Recover pending publication receipt
-          </button>
+                  if (!r)
+                    throw new Error(
+                      'No committed receipt yet. Reconcile this review before retrying.',
+                    );
+                  setReceipt(r);
+                  setReview(null);
+                  setPending(null);
+                  sessionStorage.removeItem('publishing-pending-receipt');
+                  await refresh();
+                })
+              }
+            >
+              Recover pending publication receipt
+            </button>
+          )}
           {busy && (
             <p role="status">Reading or reconciling the exact selection…</p>
           )}
@@ -230,5 +263,115 @@ export function PresenceInspector({ inline = false }: { inline?: boolean }) {
         </section>
       )}
     </section>
+  );
+}
+
+function membership(live: boolean, draft: boolean) {
+  if (live) return draft ? 'Included' : 'Included · draft removes it';
+  return draft ? 'Private · draft adds it' : 'Not included';
+}
+
+function PresenceResult({ item }: { item: DomainPresence }) {
+  const { profile, sales, shop } = item;
+  const displayPrice = (price: { currency: string; amount: string | number }) =>
+    price.currency + ' ' + price.amount;
+  const rows = [
+    {
+      label: 'Public profile',
+      surface: profile,
+      status:
+        profile.state === 'unknown'
+          ? profile.reason
+          : [
+              membership(
+                profile.value.publishedSelected,
+                profile.value.draftSelected,
+              ),
+              profile.value.publishedSelected &&
+                (profile.value.publicPrice
+                  ? displayPrice(profile.value.publicPrice)
+                  : 'No public price'),
+              profile.value.pendingChanges &&
+                profile.value.publishedSelected ===
+                  profile.value.draftSelected &&
+                'Draft changes pending',
+              ...profile.value.collections.map((c) => c.title),
+              profile.value.currentActionSuppressed &&
+                'Linked action unavailable',
+              ...profile.value.newPublicationBlockers,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+    },
+    {
+      label: 'Sales page',
+      surface: sales,
+      status:
+        sales.state === 'unknown'
+          ? sales.reason
+          : [
+              sales.value.publishedRevision
+                ? 'Published'
+                : sales.value.draftRevision
+                  ? 'Draft only'
+                  : 'No sales page',
+              sales.value.mode,
+              sales.value.publishedRevision &&
+                (sales.value.price
+                  ? displayPrice(sales.value.price)
+                  : 'Request price'),
+              sales.value.price &&
+                sales.value.priceSource &&
+                (
+                  {
+                    market: 'Marketplace price',
+                    portfolio: 'Portfolio price',
+                    override: 'Custom price',
+                  } as const
+                )[sales.value.priceSource],
+              sales.value.pendingChanges &&
+                sales.value.publishedRevision &&
+                'Draft changes pending',
+              sales.value.suppression,
+              ...sales.value.newPublicationBlockers,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+    },
+    {
+      label: 'Sales shop',
+      surface: shop,
+      status:
+        shop.state === 'unknown'
+          ? shop.reason
+          : membership(shop.value.publishedSelected, shop.value.draftSelected),
+    },
+  ];
+  return (
+    <article className="os-section presence-result">
+      <h3>{item.domain}</h3>
+      <small>
+        Ownership · {item.inventory.status}
+        {item.inventory.observedAt
+          ? ' · checked ' + new Date(item.inventory.observedAt).toLocaleString()
+          : ''}
+      </small>
+      <dl>
+        {rows.map(({ label, surface, status }) => (
+          <div key={label}>
+            <dt>
+              {surface.state === 'known' && surface.value.url ? (
+                <a href={surface.value.url} target="_blank" rel="noreferrer">
+                  {label} ↗
+                </a>
+              ) : (
+                label
+              )}
+            </dt>
+            <dd>{status}</dd>
+          </div>
+        ))}
+      </dl>
+    </article>
   );
 }

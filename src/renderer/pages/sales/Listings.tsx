@@ -1,3 +1,5 @@
+import { listingPriceValidUntil } from '../../../shared/hosted-sales';
+import { publicBuyerSummary } from './publication-effects';
 import { publicDomainPath } from '../../../shared/public-publishing-links';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -39,9 +41,8 @@ export default function Listings() {
     [matchingSelection, setMatchingSelection] = useState<SalesListing[] | null>(
       null,
     );
-  const rows = useSalesData<SalesPage<SalesListing>>(
-      `/listings?cursor=${cursor}&q=${encodeURIComponent(searchQ)}&mode=${encodeURIComponent(mode)}&state=${encodeURIComponent(filter)}`,
-    ),
+  const path = `/listings?cursor=${cursor}&q=${encodeURIComponent(searchQ)}&mode=${encodeURIComponent(mode)}&state=${encodeURIComponent(filter)}`;
+  const rows = useSalesData<SalesPage<SalesListing>>(path),
     health = useSalesData<SalesHealth>('/health');
   const action = useSalesAction(),
     navigate = useNavigate();
@@ -49,12 +50,14 @@ export default function Listings() {
     const timer = setTimeout(() => setSearchQ(q), 200);
     return () => clearTimeout(timer);
   }, [q]);
-  const visible = rows.data?.items ?? [];
+  const ready =
+    rows.dataPath === path && !rows.loading && !rows.error && q === searchQ;
+  const visible = ready ? (rows.data?.items ?? []) : [];
+  const hasRows = visible.length > 0;
   const hasFilters = !!q.trim() || !!mode || filter !== 'All';
-  const picked =
-    matchingSelection ??
-    rows.data?.items.filter((r) => selection.has(r.draft.id)) ??
-    [];
+  const picked = hasRows
+    ? (matchingSelection ?? visible.filter((r) => selection.has(r.draft.id)))
+    : [];
   const toggle = (
     id: string,
     set: Set<string>,
@@ -65,30 +68,44 @@ export default function Listings() {
     else next.add(id);
     update(next);
   };
+  const [termsAt, setTermsAt] = useState(() => Date.now());
+  useEffect(() => {
+    // Refresh the rendered terms when a displayed price becomes current or expires.
+    const boundaries =
+      rows.data?.items.flatMap(({ published }) =>
+        published?.publicPrice
+          ? [published.publishedAt, listingPriceValidUntil(published)]
+          : [],
+      ) ?? [];
+    const next = Math.min(...boundaries.filter((time) => time > termsAt));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(
+      () => setTermsAt(Date.now()),
+      Math.min(Math.max(0, next - Date.now()), 2147483647),
+    );
+    return () => clearTimeout(timer);
+  }, [rows.data, termsAt]);
   return (
     <SalesShell>
       <div className="sales-heading">
         <div>
-          <p className="sales-kicker">SALES / LISTINGS</p>
           <h1>Sales pages</h1>
-          <p className="small">
-            Manage sales pages and inquiries alongside your portfolio. Private
-            prices, costs and notes remain private.
-          </p>
         </div>
         <button className="primary" onClick={() => setCreate(!create)}>
-          Create sales pages
+          Create private drafts
         </button>
       </div>
       <SalesFeedback
-        error={rows.error || health.error || action.error}
+        error={action.error}
         notice={action.notice}
-        loading={rows.loading || action.busy}
-        retry={() => {
-          void rows.reload();
-          void health.reload();
-        }}
+        loading={action.busy}
       />
+      {health.error && (
+        <SalesFeedback
+          error={'Could not load the attention summary. ' + health.error}
+          retry={() => void health.reload()}
+        />
+      )}
       {health.data &&
         (health.data.publications.length > 0 ||
           health.data.delivery.length > 0) && (
@@ -210,7 +227,7 @@ export default function Listings() {
           }}
         />
         <select
-          aria-label="Sale mode"
+          aria-label="Draft sale mode"
           style={{ width: 180 }}
           value={mode}
           onChange={(e) => {
@@ -220,16 +237,15 @@ export default function Listings() {
             setSelection(new Set());
           }}
         >
-          <option value="">All paths</option>
+          <option value="">All draft modes</option>
           {['inquiry', 'offer', 'buy-now', 'external'].map((v) => (
             <option key={v} value={v}>
               {saleModeLabel(v)}
             </option>
           ))}
         </select>
-        <span className="small">{visible.length} on this page</span>
-        <details className="sales-selection-tools">
-          <summary>Selection tools</summary>
+        {ready && <span className="small">{visible.length} on this page</span>}
+        {picked.length > 0 && !matchingSelection && (
           <button
             disabled={rows.loading || q !== searchQ || action.busy}
             onClick={() =>
@@ -259,7 +275,7 @@ export default function Listings() {
           >
             Select all matching (up to 500)
           </button>
-        </details>
+        )}
       </div>
       {!!picked.length && (
         <div className="sales-toolbar" aria-label="Selected listing actions">
@@ -362,12 +378,16 @@ export default function Listings() {
             ? { kind: 'listings', ids: picked.map((i) => i.draft.id) }
             : null
         }
-        matching={{
-          kind: 'matching-listings',
-          q: searchQ,
-          mode,
-          state: filter,
-        }}
+        matching={
+          hasRows
+            ? {
+                kind: 'matching-listings',
+                q: searchQ,
+                mode,
+                state: filter,
+              }
+            : undefined
+        }
         onChange={() => {
           void rows.reload();
         }}
@@ -400,136 +420,134 @@ export default function Listings() {
           void rows.reload();
         }}
       />
-      <div
-        className="sales-table-region"
-        role="region"
-        aria-label="Sales pages"
-        tabIndex={0}
-      >
-        <table className="sales-listings-table">
-          <thead>
-            <tr>
-              <th className="selection">
-                <input
-                  type="checkbox"
-                  aria-label="Select all visible rows on this page"
-                  disabled={
-                    rows.loading || q !== searchQ || !!matchingSelection
-                  }
-                  checked={
-                    visible.length > 0 &&
-                    visible.every((r) => selection.has(r.draft.id))
-                  }
-                  onChange={(e) =>
-                    setSelection(
-                      e.target.checked
-                        ? new Set(visible.map((r) => r.draft.id))
-                        : new Set(),
-                    )
-                  }
-                />
-              </th>
-              <th>Domain</th>
-              <th>Public price / Mode</th>
-              <th>Page status</th>
-              <th>Destination</th>
-              <th>Latest inquiry</th>
-              <th>Public sales page</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((r) => (
-              <tr key={r.draft.id}>
-                <td>
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${r.draft.domain}`}
-                      disabled={
-                        rows.loading || q !== searchQ || !!matchingSelection
-                      }
-                      checked={selection.has(r.draft.id)}
-                      onChange={() =>
-                        toggle(r.draft.id, selection, setSelection)
-                      }
-                    />
-                  </label>
-                </td>
-                <td>
-                  <Link className="domain" to={`/sales/listings/${r.draft.id}`}>
-                    {r.draft.displayName}
-                  </Link>
-                  {r.published &&
-                    r.published.description !== r.draft.description && (
-                      <p className="small">Changes pending</p>
-                    )}
-                  <details className="sales-row-details">
-                    <summary>Page details</summary>
-                    <dl>
-                      <dt>Destination</dt>
-                      <dd>
-                        {r.published?.destination?.provider ?? 'Direct inquiry'}
-                      </dd>
-                      <dt>Latest inquiry</dt>
-                      <dd>
-                        {r.lastInquiryAt ? (
-                          <Link className="link" to="/sales/inbox">
-                            {new Date(r.lastInquiryAt).toLocaleString()}
-                          </Link>
-                        ) : (
-                          'No inquiries yet'
-                        )}
-                      </dd>
-                    </dl>
-                    {r.published && (
-                      <a
-                        className="link"
-                        href={publicDomainPath(hostPath('/'), r.draft.domain)}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Open public sales page ↗
-                      </a>
-                    )}
-                  </details>
-                </td>
-                <td>
-                  {salePriceLabel(r.published?.publicPrice ?? null)}
-                  <p className="small">{saleModeLabel(r.draft.mode)}</p>
-                </td>
-                <td>
-                  <span className="badge">{listingState(r)}</span>
-                </td>
-                <td>
-                  {r.published?.destination?.provider ?? 'Direct inquiry'}
-                </td>
-                <td>
-                  {r.lastInquiryAt ? (
-                    <Link className="link" to="/sales/inbox">
-                      {new Date(r.lastInquiryAt).toLocaleString()}
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
-                </td>
-                <td>
-                  {r.published && (
-                    <a
-                      className="link"
-                      href={publicDomainPath(hostPath('/'), r.draft.domain)}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Open public sales page
-                    </a>
-                  )}
-                </td>
+      {rows.error && (
+        <SalesFeedback error={rows.error} retry={() => void rows.reload()} />
+      )}
+      {!ready && !rows.error && (
+        <p role="status" className="sales-notice">
+          Loading sales pages…
+        </p>
+      )}
+      {hasRows && (
+        <div
+          className="sales-table-region"
+          role="region"
+          aria-label="Sales pages"
+          tabIndex={0}
+        >
+          <table className="sales-listings-table">
+            <thead>
+              <tr>
+                <th className="selection">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible rows on this page"
+                    disabled={
+                      rows.loading || q !== searchQ || !!matchingSelection
+                    }
+                    checked={
+                      visible.length > 0 &&
+                      visible.every((r) => selection.has(r.draft.id))
+                    }
+                    onChange={(e) =>
+                      setSelection(
+                        e.target.checked
+                          ? new Set(visible.map((r) => r.draft.id))
+                          : new Set(),
+                      )
+                    }
+                  />
+                </th>
+                <th>Domain</th>
+                <th>Buyer terms</th>
+                <th>Page status</th>
+                <th>Destination</th>
+                <th>Latest inquiry</th>
+                <th>Public sales page</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {!visible.length && !rows.loading && !rows.error && (
+            </thead>
+            <tbody>
+              {visible.map((r) => {
+                const terms = r.published
+                  ? publicBuyerSummary(r.published, termsAt)
+                  : null;
+                return (
+                  <tr key={r.draft.id}>
+                    <td>
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${r.draft.domain}`}
+                          disabled={
+                            rows.loading || q !== searchQ || !!matchingSelection
+                          }
+                          checked={selection.has(r.draft.id)}
+                          onChange={() =>
+                            toggle(r.draft.id, selection, setSelection)
+                          }
+                        />
+                      </label>
+                    </td>
+                    <td>
+                      <Link
+                        className="domain"
+                        to={`/sales/listings/${r.draft.id}`}
+                      >
+                        {r.draft.displayName}
+                      </Link>
+                    </td>
+                    <td>
+                      {terms ? (
+                        <>
+                          {terms.price}
+                          <p className="small">{terms.action}</p>
+                        </>
+                      ) : (
+                        <>
+                          <span className="small">
+                            Draft · {saleModeLabel(r.draft.mode)}
+                          </span>
+                          {r.draft.priceSource?.kind === 'override' && (
+                            <p>{salePriceLabel(r.draft.priceSource.price)}</p>
+                          )}
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      <span className="badge">{listingState(r)}</span>
+                    </td>
+                    <td data-label="Destination">
+                      {r.published?.destination?.provider ?? 'Direct inquiry'}
+                    </td>
+                    <td data-label="Latest inquiry">
+                      {r.lastInquiryAt ? (
+                        <Link className="link" to="/sales/inbox">
+                          {new Date(r.lastInquiryAt).toLocaleString()}
+                        </Link>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td>
+                      {r.published && (
+                        <a
+                          className="link"
+                          href={publicDomainPath(hostPath('/'), r.draft.domain)}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Open public sales page
+                        </a>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {ready && !hasRows && (
         <div className="sales-empty">
           <h2>
             {hasFilters
@@ -561,26 +579,28 @@ export default function Listings() {
           </Link>
         </div>
       )}
-      <div className="sales-toolbar">
-        <button
-          disabled={!cursor}
-          onClick={() => {
-            setCursor('');
-            setSelection(new Set());
-          }}
-        >
-          First page
-        </button>
-        <button
-          disabled={!rows.data?.cursor}
-          onClick={() => {
-            setCursor(rows.data!.cursor!);
-            setSelection(new Set());
-          }}
-        >
-          Next page
-        </button>
-      </div>
+      {ready && (cursor || rows.data?.cursor) && (
+        <div className="sales-toolbar">
+          <button
+            disabled={!cursor}
+            onClick={() => {
+              setCursor('');
+              setSelection(new Set());
+            }}
+          >
+            First page
+          </button>
+          <button
+            disabled={!rows.data?.cursor}
+            onClick={() => {
+              setCursor(rows.data!.cursor!);
+              setSelection(new Set());
+            }}
+          >
+            Next page
+          </button>
+        </div>
+      )}
     </SalesShell>
   );
 }

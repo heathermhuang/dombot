@@ -61,13 +61,21 @@ export function proxyUsers(id = DEFAULT_PROXY_ID): RegistrarAccount[] {
   return listAccounts().filter((a) => a.proxyId === id && isSavedAccount(a.id));
 }
 
+function resolveProxyUrl(value: string, id = DEFAULT_PROXY_ID) {
+  if (!value.includes('••••')) return value;
+  const saved = getProxyProfile(id);
+  if (!saved || value !== '••••')
+    throw new Error('Replace the entire saved proxy address.');
+  return saved.url;
+}
+
 /** Validates and stores the proxy. Registrar clients notice the change through
  * their fingerprint and rebuild on next use. */
 export async function saveProxyProfile(
   input: { url: string; egressIp: string },
   id = DEFAULT_PROXY_ID,
 ): Promise<ProxyProfile> {
-  const route = parseProxy(input);
+  const route = parseProxy({ ...input, url: resolveProxyUrl(input.url, id) });
   if (!route)
     throw new Error('Enter both the proxy URL and its outgoing IPv4 address.');
   const profile: ProxyProfile = {
@@ -181,7 +189,7 @@ export function getProxySettings(connectionOnly = false): ProxySettings {
   return {
     managed: managedProxyInfo(),
     proxy: profile
-      ? { url: connectionOnly ? '' : profile.url, egressIp: profile.egressIp }
+      ? { url: connectionOnly ? '' : '••••', egressIp: profile.egressIp }
       : null,
     users: proxyUsers().map((a) => ({
       accountId: a.id,
@@ -222,7 +230,7 @@ export async function testProxy(input: {
 }): Promise<ProxyTestResult> {
   // A test needs only the URL: the outgoing address is what it discovers. When
   // an address is supplied, validate it too and report whether the two match.
-  const url = parseProxyUrl(input.url);
+  const url = parseProxyUrl(resolveProxyUrl(input.url));
   const expected =
     typeof input.egressIp === 'string' ? input.egressIp.trim() : '';
   if (expected && !isPublicIpv4(expected))

@@ -56,6 +56,13 @@ export function useOpUnsupportedReason(
 /** One toast per outcome. Returns true when the op succeeded. */
 export function reportOpResult(op: DomainOp, result: DomainOpResult): boolean {
   const { domainName } = result.target;
+  if (op.kind === 'renew' && result.status === 'unknown') {
+    toast.warning(`Renewal unconfirmed for ${domainName}`, {
+      description:
+        'Check the registrar before trying again. You may already have been charged.',
+    });
+    return false;
+  }
   switch (result.status) {
     case 'ok':
       toast.success(`${opSummary(op)} for ${domainName}`);

@@ -101,7 +101,7 @@ export function projectAdminInventory(
     const quoteAt = observationAt(
       pricing?.source === 'api'
         ? (input.quoteTimes[key] ?? null)
-        : pricing?.source === 'portal'
+        : pricing?.observedAt != null
           ? time(pricing.observedAt)
           : null,
       at,

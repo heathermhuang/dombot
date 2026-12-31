@@ -36,6 +36,46 @@ import {
   type ProxySchedulerSettings,
 } from './proxy-scheduler';
 
+// Exact upstream hosts from the pinned registrar SDK (including sandbox)
+// and market adapters. The independently configured CONNECT proxy is not
+// the request destination.
+const providerHosts = new Set([
+  'api-sandbox.dynadot.com',
+  'api.101domain.com',
+  'api.afternic.com',
+  'api.cloudflare.com',
+  'api.dev.name.com',
+  'api.dynadot.com',
+  'api.gandi.net',
+  'api.godaddy.com',
+  'api.name.com',
+  'api.namebright.com',
+  'api.namecheap.com',
+  'api.namefi.io',
+  'api.ote-godaddy.com',
+  'api.porkbun.com',
+  'api.sandbox.gandi.net',
+  'api.sandbox.namecheap.com',
+  'api.sedo.com',
+  'api.unstoppabledomains.com',
+  'ote.namesilo.com',
+  'spaceship.dev',
+  'www.atom.com',
+  'www.namesilo.com',
+]);
+function requireProvider(url: string) {
+  const target = URL.parse(url);
+  if (
+    !target ||
+    target.protocol !== 'https:' ||
+    target.username ||
+    target.password ||
+    target.port ||
+    !providerHosts.has(target.hostname)
+  )
+    throw new Error('Unsupported provider destination');
+}
+
 export function workerProxyPolicy(settings: ProxySchedulerSettings) {
   return (proxy: Parameters<ProxyFetch>[0], registrar?: RegistrarName) =>
     (registrar === 'dynadot' && Boolean(settings.tenant || settings.service)) ||
@@ -48,6 +88,7 @@ export function createWorkerProxyFetch(
   settings: ProxySchedulerSettings,
 ): ProxyFetch {
   return proxyFetchAtDispatch(async (proxy, url, init, admit) => {
+    requireProvider(url);
     const { url: target, route } = describeDynadotRequest(url, init.method);
     const dynadot = target.hostname === 'api.dynadot.com';
     const purpose = route.endpoint === 'account' ? 'other' : route.endpoint;
@@ -180,6 +221,7 @@ export function createWorkerProxyFetch(
 }
 
 export const workerProxyFetch: ProxyFetch = async (proxy, url, init) => {
+  requireProvider(url);
   const sockets: ReturnType<typeof connect>[] = [];
   const client = new Client({
     connect: (address, options) => {

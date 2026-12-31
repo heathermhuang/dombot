@@ -1,6 +1,7 @@
 {
   "repository": "aoxborrow/dombot",
   "revision": "c933ae929c147c97bf34e4fce2eef38d026d247c",
+  "selectiveBackports": ["aoxborrow/dombot#308", "aoxborrow/dombot#309", "aoxborrow/dombot#310"],
   "coreApiMethods": [
     "advanceMarketBulk",
     "applyDomainOp",
@@ -25,6 +26,7 @@
     "getFolders",
     "getImportedDomains",
     "getListPrices",
+    "getDomainSpellings",
     "getManualPrices",
     "getMarketCatalog",
     "getMarketCredentials",
@@ -74,6 +76,7 @@
     "setAlertsDismissed",
     "setDeparturesDropped",
     "setListPrices",
+    "setDomainSpellings",
     "setManualPrice",
     "setMarketAccountEnabled",
     "setMarketListingDefaults",
@@ -99,6 +102,7 @@
   "mcpTools": [
     "domain_appraisal_get",
     "domain_asking_price_set",
+    "domain_capitalization_set",
     "domain_auth_code_get",
     "domain_contacts_get",
     "domain_contacts_set",

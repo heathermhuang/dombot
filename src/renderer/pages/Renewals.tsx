@@ -1,3 +1,4 @@
+import { RenewalEvidence } from '../components/RenewalEvidence';
 import { tldOf } from '../../shared/tlds';
 import { Link } from 'react-router-dom';
 import RenewalReminderControls from '../components/RenewalReminderControls';
@@ -465,6 +466,7 @@ export default function Renewals() {
         <RenewalCoverage rows={portfolio} pricing={pricing} />
       </details>
 
+      <RenewalEvidence rows={allDomains} pricing={pricing} />
       {/* A toolbar over the chart and donuts, as over the other pages'
           tables: the view first, then the registrars, which wrap under it
           only when they don't fit (and always on a phone). */}

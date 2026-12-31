@@ -53,6 +53,7 @@ beforeAll(async () => {
   for (const file of [
     '0001_docs.sql',
     '0002_publication.sql',
+    '0003_session_revocations.sql',
     '0004_sales.sql',
     '0009_sales_lifecycle.sql',
     '0005_sales_inquiries.sql',
@@ -83,6 +84,7 @@ beforeAll(async () => {
 afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   await import('../core/services/registrars');
+  await import('./publication-routes');
   const { configureStore, hydrateStores } =
     await import('../core/storage/namespace');
   const { MemoryDocStore } = await import('../core/storage/doc-store');
@@ -768,6 +770,7 @@ it('pages 1,000 and 20,000 inventory names with a fixed read count and no public
 async function registrarInput(domain: string) {
   const { getCachedPortfolio, getRegistrarMetadata } =
     await import('../core/services/registrars');
+  await import('./publication-routes');
   const { configureStore, hydrateStores } =
     await import('../core/storage/namespace');
   const { MemoryDocStore } = await import('../core/storage/doc-store');
@@ -913,13 +916,17 @@ it('retains authenticated same-origin withdrawal when both new write flags are o
   const { revision } = await site();
   const env = {
     DB: db,
-    DOMBOT_AUTH: 'external',
+    DOMBOT_AUTH: 'password',
+    DOMBOT_PASSWORD: crypto.randomUUID(),
     DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
     DOMBOT_SALES_ORIGIN: 'https://public.example/w/fixture',
     DOMBOT_OWNER_SITE_V3: '',
     DOMBOT_COMPOSITE_PUBLISH: '',
   } as Env;
   const authConfig = await buildAuthConfig(env, root);
+  const { createSession, SESSION_COOKIE } = await import('./auth');
+  const cookie =
+    SESSION_COOKIE + '=' + (await createSession(authConfig.sessionKey!));
   const app = new Hono<{
     Bindings: Env;
     Variables: { auth: import('./auth').AuthConfig };
@@ -946,7 +953,11 @@ it('retains authenticated same-origin withdrawal when both new write flags are o
       'https://worker.example/publishing' + path,
       {
         method: 'POST',
-        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        headers: {
+          Cookie: cookie,
+          Origin: origin,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(body),
       },
       env,
@@ -1044,6 +1055,35 @@ it('keeps signed gateway publication admission through JSON body consumption', a
   );
   const result = await app.fetch(request, env);
   expect(result.status, await result.clone().text()).toBe(200);
+  const review = (await result.json()) as {
+    id: string;
+    request: unknown;
+    afterHash: string;
+    expiresAt: number;
+  };
+  const path =
+    'https://worker.example/publishing/change-sets/' + review.id + '/approval';
+  const details = new Request(path);
+  expect((await app.fetch(new Request(path), env)).status).toBe(401);
+  details.headers.set(
+    'x-dombot-gateway-proof',
+    await signGatewayRequest(
+      env.DOMBOT_GATEWAY_SECRET!,
+      env.DOMBOT_WORKSPACE_ID!,
+      'synthetic-owner',
+      details,
+      { purpose: 'sales-owner', recipientVerified: false },
+    ),
+  );
+  const approved = await app.fetch(details, env);
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toEqual({
+    id: review.id,
+    request: review.request,
+    afterHash: review.afterHash,
+    expiresAt: review.expiresAt,
+    salesReviewId: null,
+  });
 });
 
 it('qualifies the 100-name composite ceiling and rejects 101 before public mutation', async () => {
@@ -1184,11 +1224,15 @@ it('serves owner preview reads with writes disabled without entering private hyd
   let privateEntries = 0;
   const env = {
     DB: db,
-    DOMBOT_AUTH: 'external',
+    DOMBOT_AUTH: 'password',
+    DOMBOT_PASSWORD: crypto.randomUUID(),
     DOMBOT_SECRET: btoa(String.fromCharCode(...root)),
     DOMBOT_SALES_ORIGIN: 'https://public.example/w/fixture',
   } as Env;
   const authConfig = await buildAuthConfig(env, root);
+  const { createSession, SESSION_COOKIE } = await import('./auth');
+  const cookie =
+    SESSION_COOKIE + '=' + (await createSession(authConfig.sessionKey!));
   const app = new Hono<{
     Bindings: Env;
     Variables: { auth: import('./auth').AuthConfig };
@@ -1209,7 +1253,11 @@ it('serves owner preview reads with writes disabled without entering private hyd
       'https://worker.example/publishing/site/preview-links',
       {
         method: 'POST',
-        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        headers: {
+          Cookie: cookie,
+          Origin: origin,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify(body),
       },
       env,

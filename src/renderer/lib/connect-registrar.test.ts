@@ -61,7 +61,7 @@ describe('new Dynadot key activation', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('stops after three minutes with actionable guidance and no raw response', async () => {
+  it('allows a final check after ten minutes with actionable guidance and no raw response', async () => {
     vi.useFakeTimers();
     const connect = vi.fn().mockResolvedValue(unauthorized);
     const result = connectRegistrarWithActivationWait(
@@ -71,9 +71,11 @@ describe('new Dynadot key activation', () => {
       vi.fn(),
     );
     const check = expect(result).rejects.toThrow(DynadotActivationPending);
-    await vi.advanceTimersByTimeAsync(180_000);
+    await vi.advanceTimersByTimeAsync(599_999);
+    expect(connect).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(1);
     await check;
-    expect(connect).toHaveBeenCalledTimes(7);
+    expect(connect).toHaveBeenCalledTimes(6);
     expect(new DynadotActivationPending().message).toMatch(
       /check.*API key and secret/,
     );
@@ -144,7 +146,7 @@ describe('new Dynadot key activation', () => {
     const connect = vi
       .fn()
       .mockImplementationOnce(async () => {
-        vi.setSystemTime(Date.now() + 179_000);
+        vi.setSystemTime(Date.now() + 599_000);
         return unauthorized;
       })
       .mockResolvedValue(unauthorized);

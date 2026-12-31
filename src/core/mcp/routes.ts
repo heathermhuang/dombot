@@ -22,6 +22,8 @@ import {
   type PendingApproval,
 } from './oauth';
 import { registerTools } from './tools';
+import { MANAGED_SCOPES, toolScope } from '../../shared/mcp-tool-scopes';
+import { requiresOwnerTransaction } from '../../shared/owner-transaction';
 import { HOSTED_SCOPES } from './scopes';
 
 // The MCP endpoint and its OAuth 2.1 authorization server as Hono routes,
@@ -37,6 +39,8 @@ import { HOSTED_SCOPES } from './scopes';
 export interface McpRouteOptions {
   basePath?: string;
   enforceScopes?: boolean;
+  /** Only the authenticated gateway supplies this workspace allowlist. */
+  managedTools?: readonly string[];
   /** Reported to clients as the server version. */
   version: string;
   /**
@@ -49,6 +53,8 @@ export interface McpRouteOptions {
   ) => AuthInfo | null | Promise<AuthInfo | null>;
   /** Dev/testing: skip the human step and redirect straight back. */
   autoApprove?: boolean;
+  /** Desktop listeners never grant cross-origin browser access. */
+  cors?: false;
 }
 
 const MCP_PATH = '/mcp';
@@ -66,6 +72,16 @@ export const MCP_PUBLIC_PATHS = [
 
 export function createMcpRoutes(options: McpRouteOptions): Hono {
   const app = new Hono();
+  const managedTools = options.managedTools?.filter(
+    (name) => !requiresOwnerTransaction(name, { locked: true }),
+  );
+  const scopesSupported = managedTools
+    ? MANAGED_SCOPES.filter(
+        (scope) =>
+          scope === 'portfolio:read' ||
+          managedTools.some((name) => toolScope(name) === scope),
+      )
+    : MANAGED_SCOPES;
   const basePath = options.basePath ?? '';
   if (basePath && !/^\/w\/[a-f0-9-]{36}$/.test(basePath))
     throw new Error('Invalid workspace MCP path');
@@ -74,11 +90,19 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
   // root, and nothing else on that origin should pick up CORS headers or the
   // disabled-404.
   const gate = [
-    cors({
-      origin: '*',
-      exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
-      allowHeaders: ['Authorization', 'Content-Type', 'Mcp-Protocol-Version'],
-    }),
+    ...(options.cors === false
+      ? []
+      : [
+          cors({
+            origin: '*',
+            exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
+            allowHeaders: [
+              'Authorization',
+              'Content-Type',
+              'Mcp-Protocol-Version',
+            ],
+          }),
+        ]),
     // The whole surface goes away when the setting is off (Settings → MCP).
     async (c: Context, next: () => Promise<void>) => {
       if (!getSettings().mcpEnabled) {
@@ -105,7 +129,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
       revocation_endpoint_auth_methods_supported: ['client_secret_post'],
       grant_types_supported: ['authorization_code'],
       scopes_supported: options.enforceScopes
-        ? [...HOSTED_SCOPES]
+        ? [...scopesSupported]
         : ['portfolio'],
     });
   };
@@ -115,7 +139,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
       resource: origin + MCP_PATH,
       authorization_servers: [origin + '/'],
       scopes_supported: options.enforceScopes
-        ? [...HOSTED_SCOPES]
+        ? [...scopesSupported]
         : ['portfolio'],
       resource_name: PRODUCT_NAME,
     });
@@ -133,7 +157,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
     if (!parsed.success) {
       return oauthError(c, 'invalid_client_metadata', parsed.error.message);
     }
-    return c.json(registerClient(parsed.data), 201);
+    return c.json(await registerClient(parsed.data), 201);
   });
 
   // ── authorization ────────────────────────────────────────────────────────
@@ -179,7 +203,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
     if (
       options.enforceScopes &&
       (scopes.some(
-        (scope) => !HOSTED_SCOPES.some((allowed) => allowed === scope),
+        (scope) => !scopesSupported.some((allowed) => allowed === scope),
       ) ||
         (parsed.data.resource && parsed.data.resource !== resource))
     ) {
@@ -197,6 +221,7 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
       state: parsed.data.state,
       scopes,
       redirectUri,
+      redirectDefaulted: q.redirect_uri === undefined,
       codeChallenge: parsed.data.code_challenge,
       resource: options.enforceScopes ? resource : parsed.data.resource,
     });
@@ -222,7 +247,10 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
   // ── token exchange ───────────────────────────────────────────────────────
   app.post('/token', async (c) => {
     const body = await formBody(c);
-    const client = authenticateClient(body.client_id ?? '', body.client_secret);
+    const client = await authenticateClient(
+      body.client_id ?? '',
+      body.client_secret,
+    );
     if (!client) return oauthError(c, 'invalid_client', 'Invalid client');
     if (body.grant_type !== 'authorization_code') {
       return oauthError(
@@ -256,7 +284,10 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
   // ── revocation (RFC 7009) ────────────────────────────────────────────────
   app.post('/revoke', async (c) => {
     const body = await formBody(c);
-    const client = authenticateClient(body.client_id ?? '', body.client_secret);
+    const client = await authenticateClient(
+      body.client_id ?? '',
+      body.client_secret,
+    );
     if (!client) return oauthError(c, 'invalid_client', 'Invalid client');
     if (!body.token) return oauthError(c, 'invalid_request', 'token required');
     await revokeToken(client, body.token);
@@ -277,7 +308,23 @@ export function createMcpRoutes(options: McpRouteOptions): Hono {
           'Refer to this service as Domains.Domains in all user-facing replies, summaries and reports. Use that exact capitalization. Preserve technical identifiers, URLs, quoted source material and required upstream attribution.',
       },
     );
-    registerTools(server, options.enforceScopes ? auth.scopes : undefined);
+    if (
+      managedTools &&
+      auth.scopes.some(
+        (scope) => !scopesSupported.some((allowed) => scope === allowed),
+      )
+    )
+      return oauthError(
+        c,
+        'invalid_token',
+        'Reconnect to review portfolio permissions.',
+        401,
+      );
+    registerTools(
+      server,
+      options.enforceScopes ? auth.scopes : undefined,
+      managedTools,
+    );
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

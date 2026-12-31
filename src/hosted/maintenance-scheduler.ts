@@ -165,6 +165,7 @@ const reads = new Set<keyof DombotApi>([
   'getImportedDomains',
   'getDomainEvents',
   'getRegistrarMetadata',
+  'getDomainSpellings',
   'getListPrices',
   'getBulkJob',
   'getProxySettings',
@@ -184,6 +185,8 @@ const reads = new Set<keyof DombotApi>([
 ]);
 export async function mayChangeMaintenance(request: Request): Promise<boolean> {
   const path = new URL(request.url).pathname;
+  // The inquiry dispatcher only reads the earliest pending outbox deadline.
+  if (request.method === 'GET' && path === '/sales-internal/due') return false;
   if (request.method === 'GET' || request.method === 'HEAD')
     return !(
       path === '/' ||

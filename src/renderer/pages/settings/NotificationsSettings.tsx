@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { SettingsCard, SettingsField } from './SettingsCard';
 import {
   notificationRequest,
+  NotificationRequestError,
   savedNotificationSchema,
   type SavedNotifications,
 } from '../../lib/notification-client';
@@ -24,6 +25,7 @@ export default function NotificationsSettings() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
+  const [conflict, setConflict] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const draftKey = notificationDraftKey(saved?.workspaceId);
   const dirty =
@@ -36,7 +38,11 @@ export default function NotificationsSettings() {
     void notificationRequest('/account/notifications')
       .then((value) => {
         if (!live) return;
-        const data = savedNotificationSchema.parse(value);
+        const parsed = savedNotificationSchema.safeParse(value);
+        if (!parsed.success)
+          throw new Error('Could not load notification settings.');
+        const data = parsed.data;
+        setConflict(false);
         setSaved(data);
         let localDraft: NotificationPreferences | null = null;
         try {
@@ -61,7 +67,12 @@ export default function NotificationsSettings() {
         );
       })
       .catch((e) => {
-        if (live) setError(e.message);
+        if (live)
+          setError(
+            e instanceof NotificationRequestError
+              ? e.message
+              : 'Could not load notification settings.',
+          );
       });
     void notificationRequest(hostPath('/notifications/preference-draft'))
       .then((value) => {
@@ -120,7 +131,12 @@ export default function NotificationsSettings() {
       setPrefs(result.preferences);
       setNotice('Notification preferences saved.');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Settings could not be saved.');
+      setConflict(e instanceof NotificationRequestError && e.status === 409);
+      setError(
+        e instanceof NotificationRequestError
+          ? e.message
+          : 'Could not save notification settings.',
+      );
     } finally {
       setBusy(false);
     }
@@ -137,17 +153,39 @@ export default function NotificationsSettings() {
       <div>
         <h2 className="text-2xl font-bold">Notifications</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Useful updates for your portfolio. Sign-in and security messages stay
-          separate.
+          Choose which portfolio updates you receive by email.
         </p>
       </div>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}{' '}
-          <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
-            Retry loading preferences
-          </Button>
-        </p>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 text-sm"
+        >
+          <span>{error}</span>
+          {(!saved || conflict) && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => setAttempt((n) => n + 1)}
+            >
+              {conflict ? 'Reload preferences' : 'Retry loading preferences'}
+            </Button>
+          )}
+          {saved &&
+            !conflict &&
+            dirty &&
+            notificationPreferencesSchema.safeParse(prefs).success && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void save()}
+              >
+                Retry save
+              </Button>
+            )}
+        </div>
       )}
       {!prefs || !saved ? (
         !error && <p role="status">Loading notification settings…</p>

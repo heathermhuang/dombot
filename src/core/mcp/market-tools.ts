@@ -128,9 +128,11 @@ function accountIds(id?: string): Set<string> {
 export function registerMarketTools(
   server: McpServer,
   scopes?: readonly string[],
+  managedTools?: readonly string[],
 ): void {
   const allow = (name: string) =>
-    scopes === undefined || permitsTool(name, scopes);
+    (!managedTools || managedTools.includes(name)) &&
+    (scopes === undefined || permitsTool(name, scopes));
   if (allow('market_list'))
     server.registerTool(
       'market_list',
@@ -707,7 +709,7 @@ export function registerMarketTools(
       },
     );
 
-  registerMarketWriteTools(server, scopes);
+  registerMarketWriteTools(server, scopes, managedTools);
 }
 
 // ── Writes ───────────────────────────────────────────────────────────────────
@@ -904,9 +906,11 @@ const requiredAccount = z.string().max(64).describe('From market_list.');
 export function registerMarketWriteTools(
   server: McpServer,
   scopes?: readonly string[],
+  managedTools?: readonly string[],
 ): void {
   const allow = (name: string) =>
-    scopes === undefined || permitsTool(name, scopes);
+    (!managedTools || managedTools.includes(name)) &&
+    (scopes === undefined || permitsTool(name, scopes));
   if (allow('domain_listing_set'))
     server.registerTool(
       'domain_listing_set',

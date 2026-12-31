@@ -201,7 +201,7 @@ export function notificationPreferenceRoutes() {
         return c.html(
           page(
             'Email preferences',
-            '<h1>This preference link expired</h1><p>Sign in to change your notification settings.</p>',
+            '<h1>This preference link expired</h1><p><a href="/login">Sign in</a> to change your portfolio email preferences in Settings → Notifications.</p>',
           ),
           410,
         );

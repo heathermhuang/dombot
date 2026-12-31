@@ -1,11 +1,11 @@
+import { wakeOps } from './ops-telegram';
 import { summitClip } from './summit-artwork';
 import { Hono } from 'hono';
 import { escapeHtml } from '../shared/html-escape';
 import { Accounts } from './accounts';
 import { readSessionCookie } from './account-session';
 import { recipientEmailHash } from './verified-recipient';
-import { portfolioClip, portfolioDemo } from './landing';
-import { landingScriptPath } from './landing-interactions';
+import { bangkokReport, listingCheck } from './landing';
 import { page } from './views';
 import { portfolioSetupPath } from './setup-reminder-store';
 
@@ -31,21 +31,26 @@ const opensAt = Date.parse('2026-12-05T00:00:00+07:00');
 const closesAt = Date.parse('2027-01-01T00:00:00+07:00');
 const duringSummit = (now: number) => now >= opensAt && now < closesAt;
 export function summitLanding(source: Source, now: number) {
-  const offer = duringSummit(now)
-    ? `<a class="btn offer-btn" href="/summit/redeem/${source}">Claim lifetime free access →</a>`
-    : `<p class="summit-status" role="status">${now < opensAt ? 'Claims open December 5.' : 'The claim window has closed.'}</p>`;
+  const open = duringSummit(now);
+  const closed = now >= closesAt;
+  const checkLabel = 'Check my listing →';
+  const claim = open
+    ? `<a class="btn offer-btn" href="/summit/redeem/${source}">Claim lifetime access →</a>`
+    : '';
+  const terms = closed
+    ? 'The claim window has closed. Previously claimed platform access continues for the lifetime of your account.'
+    : 'Claim December 5–31, 2026, Bangkok time. Verify your account email to keep platform access free for the lifetime of that account. Registrar fees remain separate.';
   return page(
     'Domain Summit Asia',
     `<section class="summit-hero" id="offer"><div class="container summit-layout"><div class="summit-copy">
       <p class="summit-event">Domain Summit Asia · Bangkok 2026</p>
-      <h1>Free lifetime <em>access.</em></h1>
-      <p class="summit-lead">Connect your AI to all your domains across registrars with one MCP.</p>
-      <div class="summit-action">${offer}<a href="#mcp">See it in action ↓</a></div>
-      <p class="summit-terms">Claim December 5–31, 2026 (Bangkok time). Verify your email once to keep platform access free for the lifetime of your account. Registrar fees are separate.</p>
-    </div><div class="summit-print">${portfolioClip}</div></div></section>
-    ${portfolioDemo()}
-    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a><a href="/#readiness">Connect your AI to your portfolio →</a></section>
-    <script src="${landingScriptPath}" defer></script>`,
+      <h1>${closed ? 'Check the domain you brought to <em>Bangkok.</em>' : 'Claim lifetime <em>platform access.</em>'}</h1>
+      <p class="summit-lead">Bring a domain you recently repriced. Check which price and contact link a buyer can find today.</p>
+      ${now < opensAt ? '<p class="summit-status">Claims open December 5.</p>' : ''}
+      <div class="summit-action">${claim}<a${open ? '' : ' class="btn offer-btn"'} href="${listingCheck}">${checkLabel}</a></div>
+      <p class="summit-terms">${terms}</p>
+    </div><aside class="summit-print summit-report"><h2>bangkok.vc</h2><p>See the seller page, the advertised price and how a buyer can contact the seller.</p><a href="${bangkokReport}">Open the bangkok.vc listing report →</a></aside></div></section>
+    <section class="container summit-more"><a href="/">Explore Domains.Domains →</a>${closed ? '<a href="/app">Open your portfolio →</a>' : '<a href="/#readiness">Connect your AI to your portfolio →</a>'}</section>`,
     undefined,
     undefined,
     { summit: true },
@@ -90,7 +95,11 @@ export function summitRoutes() {
       return c.html(
         page(
           'Summit lifetime access',
-          `<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><p><a class="button" href="${portfolioSetupPath}">Set up your portfolio →</a></p><p><a href="/app">Open your portfolio</a></p></section>`,
+          '<section class="account"><h1>Your lifetime access is active.</h1><p>Your account has the Summit platform-fee waiver.</p><a class="button" href="' +
+            portfolioSetupPath +
+            '">Set up your portfolio →</a><p><a href="/app">Open your portfolio →</a></p><p><a href="' +
+            listingCheck +
+            '">Check my public listing</a></p></section>',
         ),
       );
     const now = Date.now();
@@ -132,6 +141,7 @@ export function summitRoutes() {
         closesAt,
       )
       .run();
+    if (c.env.OPS_TELEGRAM_QUEUE) wakeOps(c.env, c.executionCtx);
     const held = await c.env.CONTROL_DB.prepare(
       'SELECT 1 FROM summit_lifetime_access WHERE user_id=?',
     )

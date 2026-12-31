@@ -48,15 +48,10 @@ export default function BulkActions({
     await onChange(result?.status === 'finished');
   };
   return (
-    <details className="sales-section">
-      <summary>
-        Bulk draft changes · {items.length} exact selected names
-      </summary>
-      <p className="small">{items.map((r) => r.draft.domain).join(', ')}</p>
-      <p className="small">
-        These actions save private drafts. Review and publish the resulting
-        terms separately. Completed items are not replayed on resume.
-      </p>
+    <section className="sales-section" aria-label="Edit selected drafts">
+      <h2>
+        Edit {items.length} selected {items.length === 1 ? 'draft' : 'drafts'}
+      </h2>
       <div className="sales-toolbar">
         <select
           aria-label="Bulk draft action"
@@ -158,6 +153,6 @@ export default function BulkActions({
           Recover job result
         </button>
       )}
-    </details>
+    </section>
   );
 }

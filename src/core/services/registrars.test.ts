@@ -98,6 +98,7 @@ const clientMethods = {
   getDomain: vi.fn(),
   getNameservers: vi.fn(),
   getPricing: vi.fn(),
+  getRenewalQuote: vi.fn(),
   checkAvailability: vi.fn(),
 };
 const listPortfolio = vi.fn();
@@ -179,6 +180,7 @@ const resolvePricing = vi.fn();
 vi.mock('./pricing', () => ({
   prepareRegistrarPriceRemoval: () => [],
   usesPerNameQuote: () => false,
+  supportsOwnedRenewalQuote: () => true,
   prepareTldRate: (...a: unknown[]) => ({
     write: async () => {
       setTldRate(...a);
@@ -212,6 +214,7 @@ import {
   getDomainDetail,
   getMergedPortfolio,
   getPortfolio,
+  getRegistrarRenewalQuote,
   getRenewalPriceLive,
   registerDomainCached,
   renewDomainCached,
@@ -220,6 +223,7 @@ import {
   setNameserversCached,
   setPrivacyCached,
   syncRegistrar,
+  syncDueAccounts,
 } from './registrars';
 
 import { NamecomRegistrationCheck } from './namecom-registration';
@@ -829,6 +833,66 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
     storedCredentials.godaddy = { apiToken: 'pat' };
   });
 
+  it('checks a held IDN even without flags and refuses deleted or absent names', async () => {
+    const domainName = 'xn--bcher-kva.io';
+    seedSlice('godaddy', [
+      gd(domainName),
+      { ...gd('deleted.io'), deleted: true },
+    ]);
+    const target = {
+      registrar: 'godaddy' as const,
+      accountId: 'godaddy',
+      domainName: 'bücher.io',
+    };
+    clientMethods.getRenewalQuote
+      .mockResolvedValueOnce({
+        domain: domainName,
+        period: 1,
+        renewal: 1159,
+        currency: 'JPY',
+      })
+      .mockRejectedValueOnce({ status: 422 });
+    expect(await getRegistrarRenewalQuote(target)).toMatchObject({
+      renewal: 1159,
+      currency: 'JPY',
+    });
+    expect(await getRegistrarRenewalQuote(target)).toBeNull();
+    for (const name of ['deleted.io', 'absent.io']) {
+      await expect(
+        getRegistrarRenewalQuote({ ...target, domainName: name }),
+      ).rejects.toThrow();
+    }
+    expect(clientMethods.getRenewalQuote).toHaveBeenCalledTimes(2);
+    expect(clientMethods.getRenewalQuote).toHaveBeenCalledWith(domainName, {
+      retries: 0,
+      timeout: 15000,
+    });
+    expect(clientMethods.getPricing).not.toHaveBeenCalled();
+    expect(store.detail).toEqual({});
+  });
+  it.each([401, 403, 429])(
+    'stops queued premium reads on %s',
+    async (status) => {
+      const domains = Array.from({ length: 12 }, (_, i) =>
+        gd('sample' + i + '.io'),
+      );
+      listPortfolio.mockResolvedValue({ domains, errors: [] });
+      clientMethods.checkAvailability.mockResolvedValue(
+        domains.map(({ domainName }) => ({ domainName, premium: true })),
+      );
+      clientMethods.getRenewalQuote.mockRejectedValue({ status });
+      await getPortfolio(true);
+      expect(clientMethods.getRenewalQuote.mock.calls.length).toBeGreaterThan(
+        0,
+      );
+      expect(
+        clientMethods.getRenewalQuote.mock.calls.length,
+      ).toBeLessThanOrEqual(4);
+      expect(clientMethods.getPricing).not.toHaveBeenCalled();
+      expect(setTldRate).not.toHaveBeenCalled();
+    },
+  );
+
   it('prices each TLD off a dummy name and quotes premiums per name', async () => {
     listPortfolio.mockResolvedValue({
       domains: [gd('404cosgrove.com'), gd('cheap.io'), gd('fancy.io')],
@@ -842,14 +906,23 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
       // A name you already own comes back with no prices at all — quoting one
       // is what left every .com on the bundled list rate.
       if (name === '404cosgrove.com') return { tld: 'com', currency: 'USD' };
-      if (name === 'fancy.io')
-        return { tld: 'io', currency: 'USD', renewal: 199 };
+      if (name === 'fancy.io') throw new Error('Expected an owned quote');
       return name.endsWith('.com')
         ? { tld: 'com', currency: 'USD', registration: 11.99, renewal: 8.99 }
         : { tld: 'io', currency: 'USD', registration: 44, renewal: 44 };
     });
 
+    clientMethods.getRenewalQuote.mockResolvedValueOnce({
+      domain: 'fancy.io',
+      period: 1,
+      renewal: 199,
+      currency: 'JPY',
+    });
     await getPortfolio(true);
+    expect(clientMethods.getRenewalQuote).toHaveBeenCalledExactlyOnceWith(
+      'fancy.io',
+      { retries: 0, timeout: 15000 },
+    );
 
     expect(setTldRate.mock.calls).toEqual([
       ['godaddy', 'com', 8.99, 'godaddy'],
@@ -859,7 +932,7 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
     expect(quotedNames()).not.toContain('404cosgrove.com');
     expect(quotedNames().filter((n) => n.endsWith('.com'))).toHaveLength(1);
     expect(store.detail['godaddy:fancy.io'].data).toMatchObject({
-      renewalQuote: { renewal: 199, currency: 'USD' },
+      renewalQuote: { renewal: 199, currency: 'JPY' },
     });
     // Standard names ride the TLD rate; nothing per-name is stored for them.
     expect(store.detail['godaddy:cheap.io']).toBeUndefined();
@@ -918,13 +991,12 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
       { domainName: 'cheap.io', available: false, premium: false },
       { domainName: 'fancy.io', available: false, premium: true },
     ]);
-    clientMethods.getPricing.mockImplementation(async (name: string) =>
-      // The known gap: an owned premium name reports no prices, so it has to
-      // ride the TLD rate rather than pin an empty entry over it.
-      name === 'fancy.io'
-        ? { tld: 'io', currency: 'USD' }
-        : { tld: 'io', currency: 'USD', renewal: 44 },
-    );
+    clientMethods.getRenewalQuote.mockRejectedValueOnce({ status: 422 });
+    clientMethods.getPricing.mockResolvedValue({
+      tld: 'io',
+      currency: 'USD',
+      renewal: 44,
+    });
 
     await getPortfolio(true);
 
@@ -937,7 +1009,7 @@ describe('GoDaddy shopper renewal quotes on sync', () => {
       domains: [gd('cheap.io'), gd('fancy.io')],
       errors: [],
     });
-    clientMethods.checkAvailability.mockRejectedValue(new Error('429'));
+    clientMethods.checkAvailability.mockRejectedValue(new Error('offline'));
     clientMethods.getPricing.mockResolvedValue({
       tld: 'io',
       currency: 'USD',
@@ -1671,6 +1743,7 @@ describe('Namecheap detail', () => {
       privacy: true,
     });
     expect(store.detail['namecheap:a.com'].data).toEqual({
+      nameserversFetchedAt: expect.any(Number),
       nameservers: ['ns1.afternic.com', 'ns2.afternic.com'],
       locked: true,
       privacy: true,
@@ -1881,4 +1954,198 @@ describe('creation date validation and reconciliation', () => {
     ).toMatchObject({ nameservers: ['ns1.fixture.example'] });
     expect(clientMethods.getDomain).toHaveBeenCalledWith('two-year.example');
   });
+});
+
+it('prefers newer inventory for reported fields in MCP and renderer cache reads', async () => {
+  const name = 'fixture.example',
+    key = 'dynadot:' + name;
+  const stamp = Date.now();
+  seedSlice(
+    'dynadot',
+    [
+      domain({
+        registrar: 'dynadot',
+        domainName: name,
+        privacy: false,
+        locked: false,
+        nameservers: ['fresh.example'],
+      }),
+    ],
+    { lastSyncedAt: stamp },
+  );
+  store.detail[key] = {
+    data: {
+      privacy: true,
+      locked: true,
+      nameservers: ['older.example'],
+      createdDate: new Date('2020-01-01'),
+    },
+    fetchedAt: stamp - 100,
+  };
+  const fresh = {
+    privacy: false,
+    locked: false,
+    nameservers: ['fresh.example'],
+    createdDate: new Date('2020-01-01'),
+  };
+  expect(getMergedPortfolio().domains[0]).toMatchObject(fresh);
+  expect(getCachedDetail()[key]).toMatchObject(fresh);
+  expect(await getDomainDetail('dynadot', name)).toMatchObject(fresh);
+  expect(store.detail[key].fetchedAt).toBe(stamp - 100);
+  seedSlice('dynadot', [domain({ registrar: 'dynadot', domainName: name })], {
+    lastSyncedAt: stamp - 200,
+  });
+  seedSlice('porkbun', [], { lastSyncedAt: stamp + 200 });
+  expect(getMergedPortfolio().domains[0]).toMatchObject({
+    privacy: true,
+    locked: true,
+    nameservers: ['older.example'],
+  });
+});
+
+it.each([false, true])(
+  'preserves inventory fields across a partial detail refresh (DNS available %s)',
+  async (hasDns) => {
+    const domainName = 'mixed.example',
+      registrar = 'dynadot',
+      key = registrar + ':' + domainName;
+    const sync = Date.now() - 1000;
+    seedSlice(
+      registrar,
+      [
+        domain({
+          domainName,
+          registrar,
+          locked: true,
+          privacy: false,
+          nameservers: ['inventory.example'],
+        }),
+      ],
+      { lastSyncedAt: sync },
+    );
+    store.detail[key] = {
+      data: {
+        locked: false,
+        privacy: true,
+        nameservers: ['prior.example'],
+        renewalQuote: { renewal: 25, currency: 'USD' },
+        renewalQuoteFetchedAt: 5,
+      },
+      fetchedAt: 100,
+    };
+    clientMethods.getDomain.mockRejectedValueOnce(
+      new Error('detail unavailable'),
+    );
+    clientMethods.getNameservers.mockResolvedValueOnce([]);
+    resolveNs.mockResolvedValueOnce(hasDns ? ['current.example'] : []);
+    const expected = {
+      locked: true,
+      privacy: false,
+      nameservers: [hasDns ? 'current.example' : 'inventory.example'],
+    };
+    expect(await getDomainDetail(registrar, domainName, true)).toMatchObject(
+      expected,
+    );
+    expect(getCachedDetail()[key]).toMatchObject(expected);
+    expect(getMergedPortfolio().domains[0]).toMatchObject(expected);
+    expect(store.detail[key]).toMatchObject({
+      fetchedAt: 100,
+      data: { renewalQuoteFetchedAt: 5 },
+    });
+    seedSlice(
+      registrar,
+      [
+        domain({
+          domainName,
+          registrar,
+          locked: false,
+          privacy: true,
+          nameservers: ['next.example'],
+        }),
+      ],
+      { lastSyncedAt: Date.now() + 1 },
+    );
+    expect(getMergedPortfolio().domains[0]).toMatchObject({
+      locked: false,
+      privacy: true,
+      nameservers: ['next.example'],
+    });
+  },
+);
+
+it('pauses only the rejected account, keeps holdings and resumes on targeted success', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
+  try {
+    const scheduled = () => getPortfolio(true, 'scheduled');
+    seedSlice(
+      'dynadot',
+      [domain({ domainName: 'saved.example', registrar: 'dynadot' })],
+      { lastSyncedAt: 4242 },
+    );
+    const denied = {
+      domains: [],
+      errors: [
+        { error: Object.assign(new Error('Unauthorized'), { status: 401 }) },
+      ],
+    };
+    const ok = { domains: [], errors: [] };
+    listPortfolio.mockResolvedValue(denied);
+    await syncRegistrar('dynadot');
+    const data = () =>
+      store.portfolio.dynadot.data as {
+        authentication?: { state: string; retryAt?: number };
+        lastSyncedAt: number;
+        lastError: string | null;
+      };
+    expect(data().authentication).toEqual({
+      state: 'retry',
+      retryAt: 1800086400000,
+    });
+    listPortfolio.mockClear().mockResolvedValue(ok);
+    await scheduled();
+    expect(listPortfolio).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1800086400000);
+    listPortfolio.mockClear().mockResolvedValueOnce(denied);
+    const cached = await scheduled();
+    expect(listPortfolio).toHaveBeenCalledTimes(2);
+    expect(data().authentication?.state).toBe('paused');
+    expect(data().lastSyncedAt).toBe(4242);
+    expect(cached.domains.map((d) => d.domainName)).toContain('saved.example');
+    now.mockReturnValue(1801086400000);
+    listPortfolio.mockClear();
+    await scheduled();
+    await getPortfolio(true);
+    expect(listPortfolio).toHaveBeenCalledTimes(2);
+    await syncRegistrar('dynadot');
+    expect(data().authentication).toBeUndefined();
+    expect(data().lastError).toBeNull();
+    expect(data().lastSyncedAt).toBe(Date.now());
+    listPortfolio.mockClear();
+    await scheduled();
+    expect(listPortfolio).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('stops a previously rejected legacy connection before dispatch and still syncs a due sibling', async () => {
+  seedSlice('dynadot', [
+    domain({ domainName: 'saved.example', registrar: 'dynadot' }),
+  ]);
+  const entry = store.portfolio.dynadot.data as Record<string, unknown>;
+  Object.assign(entry, {
+    lastError:
+      "Request to 'https://registrar.invalid/list' failed with HTTP 401",
+    inventoryFailures: 2,
+    inventoryRetryAt: 1,
+  });
+  listPortfolio.mockResolvedValue({ domains: [], errors: [] });
+  expect(await syncDueAccounts(86400000)).toBe(true);
+  expect(listPortfolio).toHaveBeenCalledTimes(1);
+  expect(
+    getRegistrarMetadata().find((m) => m.name === 'dynadot')?.sync
+      .authentication,
+  ).toEqual({ state: 'paused' });
+  expect(store.portfolio.dynadot.data).toBe(entry);
+  expect(await syncDueAccounts(86400000)).toBe(false);
 });

@@ -53,6 +53,31 @@ vi.mock('../services/list-prices', () => ({
   getListPrices: () => getListPrices(),
   setListPrices: (...a: unknown[]) => setListPrices(...a),
 }));
+const spellings = new Map<string, string>();
+const setDomainSpellings = vi.fn(
+  (inputs: { domainName: string; spelling: string | null }[]) => {
+    const changed: string[] = [];
+    for (const { domainName, spelling } of inputs) {
+      if (spelling && spelling !== domainName)
+        spellings.set(domainName, spelling);
+      else spellings.delete(domainName);
+      changed.push(domainName);
+    }
+    return changed;
+  },
+);
+vi.mock('../services/domain-spellings', () => ({
+  domainSpelling: (name: string) => spellings.get(name) ?? null,
+  setDomainSpellings: (...a: Parameters<typeof setDomainSpellings>) =>
+    setDomainSpellings(...a),
+}));
+const pushSpellings = vi.fn<(names: string[]) => Promise<unknown[]>>(
+  async () => [],
+);
+vi.mock('../services/markets/writes', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  pushSpellings: (names: string[]) => pushSpellings(names),
+}));
 const getManualPrices = vi.fn<() => Record<string, unknown>>(() => ({}));
 const setManualPrice = vi.fn();
 vi.mock('../services/pricing', () => ({
@@ -212,6 +237,30 @@ describe('hosted tool scopes', () => {
     return names;
   }
 
+  it('keeps live reads and forced refresh out of read-only and write-only grants', () => {
+    for (const name of [
+      'portfolio_sync',
+      'registrar_sync',
+      'registrar_domains',
+      'domain_get',
+      'domain_nameservers_get',
+      'domain_dns_get',
+      'market_settings_get',
+      'domain_stats_get',
+      'registrar_pricing',
+    ]) {
+      expect(registered(['portfolio:read', 'domains:write'])).not.toContain(
+        name,
+      );
+      expect(registered(['portfolio:sync'])).toContain(name);
+    }
+    expect(registered(['domains:write'])).not.toContain('market_sync');
+    expect(registered(['portfolio:sync'])).not.toContain('market_sync');
+    expect(registered(['domains:write', 'portfolio:sync'])).toContain(
+      'market_sync',
+    );
+    expect(registered(['portfolio:sync'])).not.toContain('folder_create');
+  });
   it('exposes every upstream tool when all hosted scopes are granted', () => {
     expect(registered(HOSTED_SCOPES).sort()).toEqual([...tools.keys()].sort());
     expect(registered([])).toEqual([]);
@@ -237,6 +286,10 @@ describe('hosted tool scopes', () => {
 
   it('requires write scope for the new local mutations and separate consent for spending', () => {
     const writes = registered(['domains:write']);
+    expect(writes).not.toContain('registrar_set_enabled');
+    expect(registered(['domains:write', 'portfolio:sync'])).toContain(
+      'registrar_set_enabled',
+    );
     expect(writes).toEqual(
       expect.arrayContaining([
         'folder_create',
@@ -245,7 +298,6 @@ describe('hosted tool scopes', () => {
         'domain_nameservers_reset',
         'folder_delete',
         'portfolio_alert_dismiss',
-        'registrar_set_enabled',
         'domain_set_folder',
         'domain_note_set',
         'domain_asking_price_set',
@@ -1183,6 +1235,27 @@ describe('local write tools', () => {
     expect(broadcastPortfolioChanged).toHaveBeenCalled();
   });
 
+  it('domain_capitalization_set saves it and sends it to the markets', async () => {
+    pushSpellings.mockResolvedValueOnce([
+      { name: 'a.com', market: 'Afternic', message: 'No.' },
+    ]);
+    expect(
+      await call('domain_capitalization_set', {
+        domain: 'a.com',
+        capitalization: 'A.com',
+      }),
+    ).toEqual({
+      domain: 'a.com',
+      capitalization: 'A.com',
+      marketErrors: [{ name: 'a.com', market: 'Afternic', message: 'No.' }],
+    });
+    expect(setDomainSpellings).toHaveBeenCalledWith([
+      { domainName: 'a.com', spelling: 'A.com' },
+    ]);
+    expect(pushSpellings).toHaveBeenCalledWith(['a.com']);
+    expect(broadcastPortfolioChanged).toHaveBeenCalled();
+  });
+
   it('domain_asking_price_set clears what it leaves out', async () => {
     getListPrices.mockReturnValue({
       'a.com': { amount: '2500', currency: 'USD', updatedAt: 1 },
@@ -1274,6 +1347,37 @@ describe('local write tools', () => {
       }),
       expect.objectContaining({ domainName: 'b.com', amount: '900' }),
     ]);
+  });
+
+  it('returns GoDaddy quote provenance and billing context for the selected holding', async () => {
+    const { getRenewalPriceLive } = await import('../services/registrars');
+    const price = {
+      domain: 'example.com',
+      registrar: 'godaddy',
+      accountId: 'selected',
+      currency: 'JPY',
+      renewal: 1159,
+      source: 'api',
+      observedAt: 100,
+      inventoryAt: 80,
+      quoteSource: 'saved',
+    } as const;
+    vi.mocked(getRenewalPriceLive).mockResolvedValueOnce(price);
+    expect(
+      await call('domain_renewal_price', {
+        registrar: 'godaddy',
+        accountId: 'selected',
+        domain: 'example.com',
+      }),
+    ).toMatchObject({
+      ...price,
+      note: expect.stringContaining('active add-ons'),
+    });
+    expect(getRenewalPriceLive).toHaveBeenCalledExactlyOnceWith(
+      'godaddy',
+      'example.com',
+      'selected',
+    );
   });
 
   it('domain_renewal_price_set defaults to USD and clears with null', async () => {

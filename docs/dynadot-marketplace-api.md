@@ -72,6 +72,26 @@ Dynadot. So one Dynadot market account covers the whole portfolio: names
 the linked Dynadot account holds go through one set of commands, every
 other name through another (see "Two kinds of names").
 
+## For Sale landing page views
+
+Dynadot's seller API does not report page views. The hosted app can read
+[Google Analytics 4](https://www.dynadot.com/help/question/google-analytics-for-sale-landing-page)
+for opted-in Dynadot For Sale landers. **Daily history** displays these page
+views in their own column. This source starts when the Google tag collects
+events. The reported dates follow the GA4 property's reporting time zone.
+
+Use a dedicated GA4 property and web stream. Only install the measurement ID
+on confirmed Dynadot landers. Dynadot's landing-page setup may replace other
+DNS settings. Grant the reporting service account Viewer access on this
+property alone and enable the Google Analytics Data API for its Cloud project.
+
+Set the tenant's `DOMBOT_DYNADOT_LANDER_GA4` Worker secret to a JSON object
+with `propertyId` (the numeric ID as a string), `clientEmail`, `privateKey`
+(the PKCS#8 PEM), and `domains` (the scoped list of names). The app requests
+only `page_view` counts at `forsale.dynadot.com` for selected approved names
+that are still listed for sale. The secret belongs on the authorized tenant
+only. Keep it out of the provisioning template, source, and portfolio backups.
+
 ## The API at a glance
 
 Same conventions as registrar-client's Dynadot provider:

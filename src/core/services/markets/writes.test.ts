@@ -177,6 +177,7 @@ const { connectMarketAccount } = await import('./accounts');
 const { marketListings, marketSale, putMarketListings, syncMarketAccount } =
   await import('./sync');
 const { setListPrices } = await import('../list-prices');
+const { setDomainSpellings } = await import('../domain-spellings');
 const writes = await import('./writes');
 
 const ID = '00000000-0000-4000-8000-0000000000c1';
@@ -234,6 +235,62 @@ it('does not send a queued command when its claim has been withdrawn', async () 
     }),
   ).rejects.toThrow('No request was sent');
   expect(fake.written).toEqual([]);
+});
+
+describe('capitalization', () => {
+  it('sends your capitalization with a write to a market that shows one', async () => {
+    setDomainSpellings([{ domainName: 'dombot.ai', spelling: 'DomBot.ai' }]);
+    await writes.writeMarketListings(ID, [
+      { name: 'dombot.ai', price: '900' },
+      { name: 'plain.com', price: '100' },
+    ]);
+    expect(fake.written).toEqual([
+      [
+        { name: 'dombot.ai', price: '900', displayName: 'DomBot.ai' },
+        { name: 'plain.com', price: '100' },
+      ],
+    ]);
+  });
+
+  it('sends only the plain name to a market with no display name', async () => {
+    fake.caps = { displayName: false };
+    setDomainSpellings([{ domainName: 'dombot.ai', spelling: 'DomBot.ai' }]);
+    await writes.writeMarketListings(ID, [{ name: 'dombot.ai', price: '900' }]);
+    expect(fake.written).toEqual([[{ name: 'dombot.ai', price: '900' }]]);
+  });
+
+  it('pushes a new capitalization to listings that show the name otherwise', async () => {
+    putMarketListings(ID, [
+      { ...listingOf('dombot.ai', ID), displayName: 'dombot.ai' },
+      { ...listingOf('same.com', ID), displayName: 'Same.com' },
+      { ...listingOf('cleared.com', ID), displayName: 'Cleared.com' },
+    ]);
+    setDomainSpellings([
+      { domainName: 'dombot.ai', spelling: 'DomBot.ai' },
+      { domainName: 'same.com', spelling: 'Same.com' },
+    ]);
+    const failures = await writes.pushSpellings([
+      'dombot.ai',
+      'same.com',
+      'cleared.com',
+      'unlisted.com',
+    ]);
+    expect(failures).toEqual([]);
+    expect(fake.written).toEqual([
+      [
+        { name: 'dombot.ai', displayName: 'DomBot.ai' },
+        { name: 'cleared.com', displayName: 'cleared.com' },
+      ],
+    ]);
+  });
+
+  it('pushes nothing to a market with no display name', async () => {
+    fake.caps = { displayName: false };
+    putMarketListings(ID, [listingOf('dombot.ai', ID)]);
+    setDomainSpellings([{ domainName: 'dombot.ai', spelling: 'DomBot.ai' }]);
+    expect(await writes.pushSpellings(['dombot.ai'])).toEqual([]);
+    expect(fake.written).toEqual([]);
+  });
 });
 
 describe('pushAskingPrices', () => {
@@ -428,6 +485,23 @@ describe('requestMarketVerification', () => {
       // Not pending: as asked.
       { name: 'b.com', price: '150' },
     ]);
+  });
+
+  it('does not treat hosted TXT approval as permission to publish a marketplace listing', async () => {
+    const { configureExplicitPublication } = await import('./sync');
+    configureExplicitPublication(true);
+    try {
+      fake.caps = { relist: false, verifyDns: true };
+      fake.listsVerified = true;
+      putMarketListings(ID, [listingOf('a.com', ID)]);
+      await writes.listVerifiedListings(['a.com']);
+      expect(fake.listedVerified).toEqual([]);
+      expect(marketListings()[0].status).toBe('pending');
+      await writes.requestMarketVerification(ID, ['a.com']);
+      expect(fake.listedVerified).toEqual(['a.com']);
+    } finally {
+      configureExplicitPublication(false);
+    }
   });
 
   it('lists the pending names among an Ownership verification TXT job’s (Dynadot)', async () => {

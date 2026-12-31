@@ -84,7 +84,12 @@ if (window.api) {
       entry('unavailable');
       return;
     }
-    markWeb(status.mode, status.sales === true, status.notifications === true);
+    markWeb(
+      status.mode,
+      status.sales === true,
+      status.notifications === true,
+      status.readiness === true,
+    );
     const start = () => {
       setSessionActive(true);
       render(app);

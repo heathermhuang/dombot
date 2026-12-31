@@ -271,3 +271,22 @@ describe('portfolio notification policy', () => {
     expect(result.items).toHaveLength(2);
   });
 });
+
+it('keeps opt-in reminders when a paused account has only a cached auto-renew flag', () => {
+  const cached = row({ autoRenew: true, stale: true, syncPaused: true });
+  const at = '2026-11-28T10:00:00Z';
+  const message = choose([cached], at);
+  expect(message?.kind).toBe('urgent');
+  expect(choose([cached], at, new Set(message!.keys))).toBeNull();
+  expect(choose([{ ...cached, syncPaused: undefined }], at)).toBeNull();
+  expect(
+    selectRenewalNotice(
+      renewalCandidates([cached], Date.parse(at), 'UTC'),
+      new Set(),
+      {},
+      notificationDefaults,
+      Date.parse(at),
+      null,
+    ),
+  ).toBeNull();
+});

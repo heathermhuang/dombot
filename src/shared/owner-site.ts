@@ -198,20 +198,8 @@ const v3Shape = shape
 export const ownerSiteV3DraftSchema = v3Shape.superRefine((value, ctx) => {
   uniqueRecords({ ...value, version: 2 }, ctx);
   linkIdentity(value, ctx);
-  const selected = new Set([
-    ...(value.catalogue.enabled ? value.catalogue.domainIds : []),
-    ...value.collections
-      .filter((c) => value.homepage.collectionIds.includes(c.id))
-      .flatMap((c) => c.domainIds),
-    ...value.projects
-      .filter((p) => value.homepage.projectIds.includes(p.id))
-      .flatMap((p) => p.domainIds),
-  ]);
-  if (value.salesLinks.some((l) => !selected.has(l.presentationId)))
-    ctx.addIssue({
-      code: 'custom',
-      message: 'Sales links require an explicitly selected current domain.',
-    });
+  // A private presentation retains its link while hidden. selectedSite filters
+  // links alongside the selected records at the public projection boundary.
 });
 export const editableOwnerSiteSchema = z.union([
   ownerSiteDraftSchema,
@@ -294,9 +282,16 @@ export function selectedSite(draft: OwnerSiteDraft): OwnerSiteDraft {
         `${d.domain}: add a public contact email before accepting inquiries.`,
       );
   }
+  const selectedIds = new Set(selected);
   const result = {
     version: clean.version,
-    ...(clean.version === 3 ? { salesLinks: clean.salesLinks } : {}),
+    ...(clean.version === 3
+      ? {
+          salesLinks: clean.salesLinks.filter((l) =>
+            selectedIds.has(l.presentationId),
+          ),
+        }
+      : {}),
     handle: clean.handle,
     profile: {
       name: clean.profile.name,
@@ -342,11 +337,6 @@ export function selectedSite(draft: OwnerSiteDraft): OwnerSiteDraft {
       currency: v.currency,
     })),
   };
-  if (
-    clean.version === 3 &&
-    clean.salesLinks.some((l) => !selected.includes(l.presentationId))
-  )
-    throw new Error('Sales links must refer to explicitly selected domains.');
   return editableOwnerSiteSchema.parse(result);
 }
 export const publishedOwnerSiteSchema = shape
@@ -408,6 +398,7 @@ export const publishedOwnerSiteV3Schema = shape
         })),
       });
       if (
+        selected.salesLinks.length !== value.salesLinks.length ||
         selected.domainPresentations.length !==
           value.domainPresentations.length ||
         selected.collections.length !== value.collections.length ||
@@ -481,6 +472,21 @@ export const emptyOwnerSite = (): OwnerSiteV2Draft => ({
   catalogue: { enabled: false, domainIds: [] },
 });
 
+export function legacyPresentation(
+  v: PortfolioDraft['listings'][number],
+  id: string,
+): DomainPresentation {
+  return {
+    id,
+    domain: v.domain,
+    ownership: v.visibility === 'historical' ? 'historical' : 'current',
+    availability: v.visibility === 'inquiry' ? 'inquiries' : 'not-for-sale',
+    description: v.description,
+    askingPrice: v.askingPrice,
+    currency: v.currency,
+  };
+}
+
 /** Deterministic conversion is a draft operation, never a publication. */
 export function convertOwnerSite(input: AnyDraft): OwnerSiteV2Draft {
   if (isOwnerSite(input)) {
@@ -496,15 +502,9 @@ export function convertOwnerSite(input: AnyDraft): OwnerSiteV2Draft {
     intro: draft.intro,
     contactEmail: draft.contactEmail,
   };
-  result.domainPresentations = draft.listings.map((v, i) => ({
-    id: `domain-${i + 1}`,
-    domain: v.domain,
-    ownership: v.visibility === 'historical' ? 'historical' : 'current',
-    availability: v.visibility === 'inquiry' ? 'inquiries' : 'not-for-sale',
-    description: v.description,
-    askingPrice: v.askingPrice,
-    currency: v.currency,
-  }));
+  result.domainPresentations = draft.listings.map((v, i) =>
+    legacyPresentation(v, `domain-${i + 1}`),
+  );
   const groups = new Map<string, string[]>();
   draft.listings.forEach((v, i) => {
     if (v.visibility === 'private') return;

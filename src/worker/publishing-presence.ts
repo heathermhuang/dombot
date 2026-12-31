@@ -61,6 +61,7 @@ export async function publishingPresence(
   input: PublicationInputs,
   raw: Record<string, string>,
   base: string,
+  editingEnabled?: boolean,
 ): Promise<PresencePage> {
   const query = presenceQuery.parse(raw);
   const [saved, live, shop] = await Promise.allSettled([
@@ -209,11 +210,17 @@ export async function publishingPresence(
             id: row?.id ?? null,
             draftRevision: row?.revision ?? null,
             publishedRevision: p?.revision ?? null,
+            editingEnabled,
             actionable:
               !!p &&
               row?.availability === 'available' &&
               row.control_expires_at > Date.now() &&
               (p.sourceValidUntil == null || p.sourceValidUntil > Date.now()),
+            sourceTermsExpired:
+              !!p &&
+              (row?.availability === 'source-stale' ||
+                (p.sourceValidUntil != null &&
+                  p.sourceValidUntil <= Date.now())),
             suppression: p
               ? row?.availability !== 'available'
                 ? row!.availability

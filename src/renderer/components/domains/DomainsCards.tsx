@@ -32,6 +32,7 @@ import { compactMoney, summarize } from '../../lib/renewals';
 import { formatMoneyNumber, type NumberFormatId } from '../../../shared/money';
 import { StatCard, StatCardRow } from '../StatCard';
 import { TagOffIcon } from '../icons/TagOffIcon';
+import { ListingTrafficHistoryDialog } from './ListingTrafficHistoryDialog';
 
 // The cards above the Domains table (docs/markets.md, "Domains table and
 // actions"): up to five per view (fewer without a market account), most
@@ -61,11 +62,14 @@ export interface DomainsCardActions {
   onArchiveStatus: (labels: ArchiveLabel[]) => void;
 }
 
+const NO_STATES: readonly MarketStateChoice[] = [];
+
 export function DomainsCards({
   view,
   rows,
   listings,
   markets,
+  states: statusFilter = NO_STATES,
   listPrices,
   traffic,
   expiresWithin,
@@ -83,6 +87,9 @@ export function DomainsCards({
   /** The markets in play: the Markets filter's, else every connected one;
    * none without a market account. */
   markets: readonly string[];
+  /** The Markets filter's Status. Discrepancies compares only the listings
+   * in it, as the filter does when the card is clicked. */
+  states?: readonly MarketStateChoice[];
   listPrices: Record<string, ListPrice>;
   /** Each name's market views and leads (30 and 365 days), where fetched. */
   traffic: Record<string, DomainTrafficTotals>;
@@ -104,6 +111,8 @@ export function DomainsCards({
         markets.includes(l.market),
       );
     const statesOf = (d: Domain) => listingsOf(d).map(marketState);
+    // The Status's listing states; Discrepancies compares only those.
+    const picked = statusFilter.filter((s) => s !== 'none');
     if (view === 'archive') {
       const n: Record<ArchiveLabel, number> = {
         sold: 0,
@@ -137,7 +146,7 @@ export function DomainsCards({
       let listedPriced = 0;
       let views = 0;
       let leads = 0;
-      let withTraffic = 0;
+      const countedTraffic = new Set<string>();
       for (const d of rows) {
         const states = statesOf(d);
         const key = toAscii(d.domainName);
@@ -146,8 +155,8 @@ export function DomainsCards({
           if (listPrices[key]?.amount != null) listedPriced += 1;
         }
         const tr = traffic[key];
-        if (tr) {
-          withTraffic += 1;
+        if (tr && !countedTraffic.has(key)) {
+          countedTraffic.add(key);
           views += tr.views30;
           leads += tr.leads30;
         }
@@ -159,7 +168,12 @@ export function DomainsCards({
         if (states.includes('rejected') || states.includes('inactive'))
           issues += 1;
         const mine = listPrices[toAscii(d.domainName)];
-        const prices = listingsOf(d).map((l) => priceComparison(l, mine));
+        const prices = listingsOf(d)
+          .filter((l) => {
+            const state = marketState(l);
+            return !picked.length || (!!state && picked.includes(state));
+          })
+          .map((l) => priceComparison(l, mine));
         if (prices.includes('above')) above += 1;
         if (prices.includes('below')) below += 1;
         if (prices.includes('above') || prices.includes('below')) apart += 1;
@@ -178,7 +192,7 @@ export function DomainsCards({
         listedPriced,
         views,
         leads,
-        withTraffic,
+        withTraffic: countedTraffic.size > 0,
       };
     }
     let expiring = 0;
@@ -203,6 +217,7 @@ export function DomainsCards({
     };
   }, [
     view,
+    statusFilter,
     rows,
     listings,
     markets,
@@ -296,7 +311,51 @@ export function DomainsCards({
   }
   if (cards.view === 'listings') {
     return (
-      <StatCardRow>
+      <StatCardRow
+        summary={
+          <section
+            aria-label="Listing traffic, last 30 days"
+            className="flex flex-wrap items-center gap-x-5 gap-y-2"
+          >
+            <div className="flex items-center gap-2.5">
+              <ChartLine aria-hidden className="size-4 text-muted-foreground" />
+              <div>
+                <h3 className="text-sm font-medium leading-tight">
+                  Listing traffic
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Last 30 days
+                </p>
+              </div>
+            </div>
+            {cards.withTraffic ? (
+              <dl className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-l pl-4">
+                <div className="flex items-baseline gap-1.5">
+                  <dt className="order-last text-xs text-muted-foreground">
+                    {cards.views === 1 ? 'view' : 'views'}
+                  </dt>
+                  <dd className="text-xl font-semibold leading-none tracking-tight tabular-nums">
+                    {cards.views.toLocaleString()}
+                  </dd>
+                </div>
+                {cards.leads > 0 && (
+                  <div className="flex items-baseline gap-1.5 border-l pl-4">
+                    <dt className="order-last text-xs text-muted-foreground">
+                      {cards.leads === 1 ? 'lead' : 'leads'}
+                    </dt>
+                    <dd className="text-sm font-medium tabular-nums">
+                      {cards.leads.toLocaleString()}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            ) : (
+              <p className="text-sm text-muted-foreground">No traffic data</p>
+            )}
+            <ListingTrafficHistoryDialog rows={rows} />
+          </section>
+        }
+      >
         <StatCard
           size="sm"
           icon={Tag}
@@ -359,19 +418,6 @@ export function DomainsCards({
             },
           ]}
           onClick={() => actions.onPriceComparisons(['above', 'below'])}
-        />
-        <StatCard
-          size="sm"
-          icon={ChartLine}
-          accentClass="text-sky-400"
-          label="Views, 30 days"
-          // Visits to the names' sale pages; leads only from Afternic.
-          value={[
-            {
-              value: cards.withTraffic ? cards.views.toLocaleString() : '—',
-              unit: cards.leads ? plural(cards.leads, 'lead') : undefined,
-            },
-          ]}
         />
       </StatCardRow>
     );

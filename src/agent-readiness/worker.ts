@@ -1,71 +1,297 @@
-import { publicPageStyles } from '../shared/public-page-style';
-import {
-  salesEscape as escape,
-  salesHeaders,
-} from '../shared/render-sales-lander';
+import { meteredScan } from './scan-budget';
+import { salesHeaders } from '../shared/render-sales-lander';
 import { brandFontPath, brandFontResponse } from '../shared/brand-font';
-import { scanDomain, scanReadiness } from './scan';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
+import { scannerScript, scannerScriptPath } from './page';
+import { readDomainReport, salePage } from './sale-page';
+import { readinessPage } from './readiness-page';
+import { readSaleVisibility, saleVisibility } from './sale-visibility';
+import { verifyMarketplaceListings } from './marketplace-listings';
+import {
+  marketplaceBrowser,
+  type MarketplaceBrowserBinding,
+  type MarketplaceBudgetDatabase,
+} from './marketplace-browser';
+import {
+  downloadSitemap,
+  readSitemapForm,
+  sitemapOrigin,
+  sitemapPages,
+  sitemapPath,
+  sitemapVerifyApiPath,
+  verifySitemap,
+} from './sitemap';
+import { checkWebsiteReadiness } from './website-readiness';
+import { listingUrl, readSaleSignal, saleSignalDomain } from './sale-signal';
+import { listingTarget, scanDomain, scanReadiness } from './scan';
 
-type Result = Awaited<ReturnType<typeof scanReadiness>>;
 type ScanEnv = {
+  MARKET_BROWSER?: MarketplaceBrowserBinding;
+  MARKET_BROWSER_DB?: MarketplaceBudgetDatabase;
   SCAN_LIMIT: { limit(input: { key: string }): Promise<{ success: boolean }> };
 };
-const maxDomains = 5;
 const headers = {
   ...salesHeaders,
   'Cache-Control': 'no-store, no-transform',
   'Referrer-Policy': 'same-origin',
 };
-const home = 'https://domains.domains';
-const scannerCss = `
-:root{color-scheme:light;--paper:#fbefda;--surface:#fff9ed;--ink:#193729;--accent:#193729;--on-accent:#fff9ed;--muted:#46574a;--line:#c9cbb8;--focus:#b3421b}
-.public-header,main,.public-footer{max-width:1100px}.public-header{gap:20px}.public-header nav{display:flex;gap:18px;align-items:center;font-size:14px;font-weight:650}.wordmark{color:var(--ink);text-decoration:none}
-.scan-intro{padding:clamp(28px,5vw,62px) 0 26px}.scan-intro h1{font-size:clamp(40px,6.5vw,76px);line-height:1.02;letter-spacing:-.045em;margin:8px 0 18px;font-weight:800}.scan-intro em{color:#ad3d18;font-style:normal}.scan-intro p{max-width:61ch;margin:0;color:var(--muted);font-size:18px;line-height:1.5}
-.scan-intro .eyebrow{font-size:12px;letter-spacing:.1em;color:#884025;font-weight:700}.scan-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(230px,.8fr);gap:clamp(20px,5vw,65px);align-items:start}
-.scan-form,.portfolio-help,.scan-result{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:clamp(20px,3vw,32px)}
-.scan-form label,.portfolio-help h2{display:block;font-size:21px;letter-spacing:-.035em;font-weight:750;margin:0 0 6px}.scan-form textarea{display:block;width:100%;color:var(--ink);background:#fffdf6;line-height:1.5;resize:vertical;min-height:104px;margin:14px 0}.note{font-size:14px;color:var(--muted);margin:0}.scan-form button,.action{display:inline-flex;align-items:center;background:var(--ink);border:0;border-radius:6px;color:#fff8e9;font-weight:700;min-height:44px;padding:10px 18px;text-decoration:none}
-.portfolio-help{background:var(--ink);color:#fff4db}.portfolio-help h2{color:inherit}.portfolio-help p{font-size:15px;line-height:1.5;margin:10px 0 17px}.portfolio-help a{color:#ffae89;font-weight:700}.error{color:#943517;font-weight:650}
-.scan-output{margin:0 0 36px}.scan-output h2{font-size:clamp(25px,3.5vw,40px);margin:0 0 8px;line-height:1.15;letter-spacing:-.04em}.scan-result{margin:14px 0;padding:15px 20px}.scan-result summary{cursor:pointer;overflow-wrap:anywhere;min-height:44px;padding:8px 0}.scan-result summary strong{font-size:19px}.scan-result summary small{display:block;color:var(--muted);margin-left:15px}.scan-result ul{list-style:none;padding:0;margin:10px 0}.scan-result li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:12px 0;border-top:1px solid var(--line)}.scan-result li p{grid-column:1/-1;margin:0;font-size:14px;color:var(--muted)}.scan-result li span{font-size:13px;font-weight:650}.result-next{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;margin-top:18px}.result-next p{margin:4px 0 8px}
-@media(max-width:700px){.scan-grid{grid-template-columns:1fr}.public-header{flex-wrap:wrap;padding-block:15px}.scan-intro{padding-top:26px}.scan-result{padding-inline:14px}}
-`;
+const rateMessage = 'Scan limit reached. Try again in a minute.';
 
-function page(domains = '', results: Result[] = [], error = '', status = 200) {
-  const reports = results
-    .map((item) => {
-      const found = item.checks.filter((c) => c.status === 'pass').length;
-      const unknown = item.checks.filter(
-        (c) => c.status === 'unverified',
-      ).length;
-      const first = item.checks.find((c) => c.id === 'lander');
-      const contact = item.checks.find((c) => c.id === 'completion');
-      const next =
-        first?.status === 'missing'
-          ? 'If you want inquiries for this name, publish its listing and scan again.'
-          : contact?.status === 'missing'
-            ? 'Add an inquiry or broker link to your public listing, then check it again.'
-            : unknown
-              ? 'Some sources could not be verified. Retry this listing before changing its settings.'
-              : 'Review the signals below against the price and inquiry options you want buyers to see.';
-      return `<details class="scan-result" ${results.length === 1 ? 'open' : ''}><summary><strong>${escape(item.domain)}</strong><small>${found} of ${item.checks.length} signals found${unknown ? ` · ${unknown} unverified` : ''}</small></summary>
-      <p>${next}</p><ul>${item.checks.map((check) => `<li><strong>${escape(check.label)}</strong><span>${check.status === 'pass' ? 'Found' : check.status === 'unverified' ? 'Unverified' : 'Not found'}</span><p>${check.status === 'unverified' ? 'This check could not be confirmed from public evidence.' : escape(check.detail)}</p></li>`).join('')}</ul></details>`;
-    })
-    .join('');
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Public listing check · Domains.Domains</title><meta name="description" content="Check the price, inquiry route and discovery signals buyers’ assistants can read on your published domain listings.">
-    <style>${publicPageStyles}${scannerCss}</style></head><body><a class="skip-link" href="#main-content">Skip to content</a><header class="public-header"><a class="wordmark" href="${home}/">domains.domains</a><nav aria-label="Product"><a href="${home}/#readiness">Connect your AI</a><a href="${home}/app">My portfolio</a></nav></header>
-    <main id="main-content"><section class="scan-intro"><p class="eyebrow">PUBLIC LISTINGS</p><h1>What can a buyer’s AI <em>see?</em></h1><p>Choose which domains to publish from your Domains.Domains portfolio. For each public listing, see whether a buyer’s assistant can find the name, read a price, and reach you.</p></section>
-    ${results.length ? `<section class="scan-output"><h2>Your listing results</h2><p class="note">These checks read public pages and DNS. A price check applies when you want to publish a numeric asking price.</p>${reports}<div class="result-next"><a class="action" href="${home}/account/agent-listings">View my published listings</a> <a href="${home}/connect-agent">Connect an AI to the buyer catalog</a></div></section>` : ''}
-    <div class="scan-grid"><form class="scan-form" method="post" action="/" id="listing-check"><label for="domains">Check a published listing</label><p id="scan-hint" class="note">Enter up to ${maxDomains} public domain names, one per line or separated by commas.</p>
-    <textarea id="domains" name="domains" rows="3" required maxlength="1300" aria-describedby="scan-hint${error ? ' scan-error' : ''}"${error ? ' aria-invalid="true"' : ''}>${escape(domains)}</textarea>
-    ${error ? `<p class="error" id="scan-error" role="alert">${escape(error)}</p>` : ''}<button type="submit">Check public listing signals</button></form>
-    <aside class="portfolio-help"><h2>Using AI with your own domains?</h2><p>Connect your registrars to Domains.Domains, then give your assistant access through MCP. Your holdings can stay private.</p><a href="${home}/#readiness">Set up portfolio access →</a></aside></div></main>
-    <footer class="public-footer"><a href="${home}/source">Source · AGPL</a><p class="attribution">domains.domains is a hosted, multi-tenant version of <a href="https://github.com/aoxborrow/dombot">aoxborrow/dombot</a>.</p></footer></body></html>`;
+const unavailable = (status: 429 | 503) =>
+  status === 429 ? rateMessage : 'Scan service unavailable. Try again later.';
+const apiDenied = (status: 429 | 503) =>
+  json({ error: unavailable(status) }, status);
+
+function html(screen: Parameters<typeof salePage>[0], status = 200) {
   const responseHeaders = new Headers(headers);
   responseHeaders.set('Content-Type', 'text/html; charset=utf-8');
-  if (!domains && !results.length && !error)
+  if (!screen.domain && !screen.error && status === 200)
     responseHeaders.delete('X-Robots-Tag');
-  return new Response(html, { status, headers: responseHeaders });
+  return new Response(salePage(screen), { status, headers: responseHeaders });
+}
+
+function json(body: unknown, status = 200) {
+  return Response.json(body, { status, headers });
+}
+
+async function admitted(request: Request, env: ScanEnv) {
+  const ip = request.headers.get('cf-connecting-ip') ?? 'local';
+  return (await env.SCAN_LIMIT.limit({ key: ip })).success;
+}
+
+async function legacyApi(request: Request, env: ScanEnv) {
+  if (request.method !== 'POST')
+    return json({ error: 'Method not allowed' }, 405);
+  if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
+  let domains: string[];
+  try {
+    const list: unknown = JSON.parse(
+      await readBoundedUtf8(request.body, 4096),
+    )?.domains;
+    if (
+      !Array.isArray(list) ||
+      list.length > 5 ||
+      list.some((item) => typeof item !== 'string')
+    )
+      return json(
+        { error: 'Provide an array of up to five domain names.' },
+        400,
+      );
+    const values = list.join('\n');
+    if (values.length > 1300)
+      return json({ error: 'The domain list is too long.' }, 400);
+    domains = [
+      ...new Set(
+        values
+          .split(/[\s,]+/)
+          .filter(Boolean)
+          .map(scanDomain),
+      ),
+    ];
+    if (!domains.length || domains.length > 5)
+      return json({ error: 'Enter between one and five domains.' }, 400);
+  } catch {
+    return json({ error: 'Enter valid public domain names.' }, 400);
+  }
+  return meteredScan(
+    env,
+    domains,
+    async (send) => {
+      const results = await Promise.all(
+        domains.map((domain) => scanReadiness(domain, send)),
+      );
+      return json({ results, fixUrl: 'https://domains.domains/' });
+    },
+    apiDenied,
+  );
+}
+
+async function sitemapApi(request: Request, env: ScanEnv) {
+  if (request.method !== 'POST')
+    return json({ error: 'Method not allowed' }, 405);
+  if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
+  try {
+    const { site, urls } = await readSitemapForm(request);
+    sitemapPages(site, urls);
+    return meteredScan(
+      env,
+      [new URL(sitemapOrigin(site)).hostname],
+      async (send) => json(await verifySitemap(site, urls, send)),
+      apiDenied,
+    );
+  } catch {
+    return json(
+      { error: 'Enter the HTTPS site and its public page URLs.' },
+      400,
+    );
+  }
+}
+
+async function saleApi(request: Request, url: URL, env: ScanEnv) {
+  if (request.method !== 'GET')
+    return json({ error: 'Method not allowed' }, 405);
+  let domain: string;
+  try {
+    const value = url.searchParams.get('domain');
+    if (!value || value.length > 253) throw new Error('Invalid domain');
+    domain = saleSignalDomain(value);
+  } catch {
+    return json({ error: 'Enter a public domain name, such as 015.io.' }, 400);
+  }
+  if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
+  return meteredScan(
+    env,
+    [domain],
+    async (send) => {
+      const result = await readSaleSignal(domain, send);
+      return json(result, result.status === 'unavailable' ? 503 : 200);
+    },
+    apiDenied,
+  );
+}
+
+async function reportPage(request: Request, url: URL, env: ScanEnv) {
+  let domain = url.searchParams.get('domain');
+  let expected: string | undefined;
+  const owner =
+    url.pathname === '/verify' || url.searchParams.get('owner') === '1';
+  if (request.method === 'POST') {
+    if (request.headers.get('origin') !== url.origin)
+      return html(
+        { domain: '', error: 'Open the scanner and submit the form again.' },
+        403,
+      );
+    try {
+      const form = new URLSearchParams(
+        await readBoundedUtf8(request.body, 4096),
+      );
+      domain = form.get('domain') ?? form.get('domains');
+      const listing = form.get('listing');
+      expected =
+        listing && listing.length <= 2048
+          ? (listingUrl(listing) ?? undefined)
+          : undefined;
+    } catch {
+      return html(
+        {
+          domain: '',
+          error: 'Enter a domain name or a Domains.Domains listing link.',
+        },
+        400,
+      );
+    }
+  } else if (request.method !== 'GET') {
+    return html({ domain: '', error: 'Method not allowed' }, 405);
+  }
+
+  if (domain === null) return html({ domain: '' });
+  let name: string;
+  try {
+    if (domain.length > 300) throw new Error('Invalid domain');
+    name = saleSignalDomain(listingTarget(domain.trim()).domain);
+  } catch {
+    return html(
+      {
+        domain: domain.slice(0, 300),
+        error: 'Enter one domain name or Domains.Domains listing link.',
+      },
+      400,
+    );
+  }
+  if (!(await admitted(request, env)))
+    return html({ domain: name, error: rateMessage }, 429);
+  return meteredScan(
+    env,
+    [name],
+    async (send) =>
+      html({
+        domain: name,
+        report: await readDomainReport(name, send),
+        expected,
+        owner,
+      }),
+    (status) => html({ domain: name, error: unavailable(status) }, status),
+  );
+}
+
+async function publicReadiness(request: Request, url: URL, env: ScanEnv) {
+  const raw = url.searchParams.get('domain');
+  const response = (
+    screen: Parameters<typeof readinessPage>[0],
+    status = 200,
+  ) => {
+    const responseHeaders = new Headers(headers);
+    responseHeaders.set('Content-Type', 'text/html; charset=utf-8');
+    if (raw === null) responseHeaders.delete('X-Robots-Tag');
+    return new Response(readinessPage(screen), {
+      headers: responseHeaders,
+      status,
+    });
+  };
+  if (raw === null) return response({ domain: '' });
+  let domain: string;
+  try {
+    if (raw.length > 2048) throw new Error('Invalid domain');
+    const value = raw.trim();
+    if (/^https?:\/\//i.test(value)) {
+      const address = new URL(value);
+      if (
+        address.username ||
+        address.password ||
+        address.port ||
+        address.search ||
+        address.hash
+      )
+        throw new Error('Enter a public homepage URL.');
+      domain = scanDomain(address.hostname);
+    } else {
+      domain = scanDomain(value);
+    }
+  } catch {
+    return response(
+      {
+        domain: '',
+        error:
+          'Enter a domain or public website URL, such as https://domains.domains/.',
+      },
+      400,
+    );
+  }
+  if (!(await admitted(request, env)))
+    return response({ domain, error: rateMessage }, 429);
+  return meteredScan(
+    env,
+    [domain],
+    async (send, reserveBrowser) => {
+      const [result, sale, marketplaces] = await Promise.all([
+        checkWebsiteReadiness(domain, send),
+        readSaleVisibility(domain, send),
+        verifyMarketplaceListings(
+          domain,
+          send,
+          marketplaceBrowser(
+            env.MARKET_BROWSER,
+            env.MARKET_BROWSER_DB,
+            reserveBrowser,
+          ),
+        ),
+      ]);
+      const listings = result.spaceshipListing
+        ? [...marketplaces, result.spaceshipListing]
+        : marketplaces;
+      return response({
+        domain,
+        result,
+        sale: saleVisibility(
+          sale,
+          result.homepageRedirect,
+          result.nameservers,
+          listings,
+        ),
+      });
+    },
+    (status) => response({ domain, error: unavailable(status) }, status),
+  );
 }
 
 export default {
@@ -73,68 +299,45 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === brandFontPath && request.method === 'GET')
       return brandFontResponse();
-    if (url.pathname !== '/' && url.pathname !== '/api/scan')
-      return new Response('Not found', { status: 404, headers });
-    const json = url.pathname === '/api/scan';
-    if (!json && request.method === 'GET') return page();
-    if (request.method !== 'POST')
-      return new Response('Method not allowed', { status: 405, headers });
-    const error = (message: string, status: number, values = '') =>
-      json
-        ? Response.json({ error: message }, { status, headers })
-        : page(values, [], message, status);
-    if (!json && request.headers.get('origin') !== url.origin)
-      return error('Open the scanner and submit the form again.', 403);
-    const ip = request.headers.get('cf-connecting-ip') ?? 'local';
-    if (!(await env.SCAN_LIMIT.limit({ key: ip })).success)
-      return error('Scan limit reached. Try again in a minute.', 429);
-    let values = '';
-    let domains: string[];
-    try {
-      const raw = await readBoundedUtf8(request.body, 4096);
-      const list: unknown = json
-        ? JSON.parse(raw)?.domains
-        : new URLSearchParams(raw).get('domains');
-      if (json) {
-        if (
-          !Array.isArray(list) ||
-          list.length > maxDomains ||
-          list.some((item) => typeof item !== 'string')
-        )
-          return error('Provide an array of up to five domain names.', 400);
-        values = list.join('\n');
-      } else {
-        if (typeof list !== 'string')
-          return error('Enter at least one domain.', 400);
-        values = list;
+    if (url.pathname === scannerScriptPath && request.method === 'GET')
+      return new Response(scannerScript, {
+        headers: {
+          ...headers,
+          'Content-Type': 'text/javascript; charset=utf-8',
+        },
+      });
+    if (url.pathname === sitemapPath) return downloadSitemap(request, headers);
+    if (url.pathname === sitemapVerifyApiPath) return sitemapApi(request, env);
+    if (url.pathname === '/api/scan') return legacyApi(request, env);
+    if (url.pathname === '/api/for-sale') return saleApi(request, url, env);
+    if (request.method === 'GET') {
+      if (
+        url.pathname === '/verify' ||
+        (url.pathname === '/' && url.searchParams.get('owner') === '1')
+      ) {
+        const domain = url.searchParams.get('domain');
+        const destination = new URL(
+          domain ? '/listing-check' : '/',
+          url.origin,
+        );
+        if (domain) {
+          destination.searchParams.set('domain', domain.slice(0, 300));
+          destination.searchParams.set('owner', '1');
+          destination.hash = 'owner';
+        }
+        return new Response(null, {
+          status: 302,
+          headers: { ...headers, Location: destination.href },
+        });
       }
-      if (values.length > 1300)
-        return error('The domain list is too long.', 400);
-      domains = [
-        ...new Set(
-          values
-            .split(/[\s,]+/)
-            .filter(Boolean)
-            .map(scanDomain),
-        ),
-      ];
-      if (!domains.length || domains.length > maxDomains)
-        return error('Enter between one and five domains.', 400, values);
-    } catch {
-      return error(
-        'Enter valid public domain names.',
-        400,
-        values.slice(0, 1300),
-      );
+      if (url.pathname === '/') return publicReadiness(request, url, env);
     }
-    const results = await Promise.all(
-      domains.map((domain) => scanReadiness(domain)),
-    );
-    return json
-      ? Response.json(
-          { results, fixUrl: 'https://domains.domains/' },
-          { headers },
-        )
-      : page(values, results);
+    if (
+      url.pathname === '/' ||
+      url.pathname === '/verify' ||
+      url.pathname === '/listing-check'
+    )
+      return reportPage(request, url, env);
+    return new Response('Not found', { status: 404, headers });
   },
 };

@@ -105,8 +105,28 @@ describe('auth config + gate', () => {
     await expect(
       buildAuthConfig({ DOMBOT_AUTH: 'cloudflare-access' }, root),
     ).rejects.toThrow(/CF_ACCESS_TEAM_DOMAIN/);
-    const ext = await buildAuthConfig({ DOMBOT_AUTH: 'external' }, root);
-    expect(await isAuthenticated(ext, new Request('https://x/'))).toBe(true);
+    await expect(
+      buildAuthConfig({ DOMBOT_AUTH: 'external' }, root),
+    ).rejects.toThrow(/CF_ACCESS/);
+    const ext = await buildAuthConfig(
+      {
+        DOMBOT_AUTH: 'external',
+        CF_ACCESS_TEAM_DOMAIN: 'https://fixture.cloudflareaccess.com',
+        CF_ACCESS_AUD: 'test',
+      },
+      root,
+    );
+    expect(await isAuthenticated(ext, new Request('https://x/'))).toBe(false);
+    await expect(
+      buildAuthConfig(
+        {
+          DOMBOT_AUTH: 'external',
+          CF_ACCESS_TEAM_DOMAIN: 'http://example.test',
+          CF_ACCESS_AUD: 'test',
+        },
+        root,
+      ),
+    ).rejects.toThrow(/CF_ACCESS/);
   });
 
   it('password mode: cookie gates the request', async () => {

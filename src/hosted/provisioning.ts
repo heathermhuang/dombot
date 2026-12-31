@@ -12,6 +12,7 @@ import {
 
 export interface ProvisioningEnv
   extends ProvisioningBindings, ProvisioningCredentials {
+  OPS_TELEGRAM_QUEUE?: Queue<{ id: string }>;
   TENANT_SECRETS_JSON: string;
   /** Operator-approved one-allocation plan; unset outside a recovery window. */
   RECOVERY_PLAN_SHA256?: string;

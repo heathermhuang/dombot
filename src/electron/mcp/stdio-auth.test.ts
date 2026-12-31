@@ -12,7 +12,9 @@ import { serve } from '@hono/node-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const storage = vi.hoisted(() => ({ directory: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => storage.directory } }));
+vi.mock('electron', () => ({
+  app: { isPackaged: true, getPath: () => storage.directory },
+}));
 import { createDesktopMcpApp } from './server';
 import { createStdioTransport } from './stdio';
 import { createStdioFetch, createStdioVerifier } from './stdio-auth';
@@ -101,8 +103,8 @@ it('advertises canonical permissions and rejects unadvertised requests before co
   ).json()) as { scopes_supported: string[] };
   expect(metadata.scopes_supported).toEqual([
     'portfolio:read',
+    'portfolio:sync',
     'domains:write',
-    'domains:spend',
   ]);
   const attempted = await desktopAuthorization('administrator');
   expect(attempted.authorized.status).toBe(302);
@@ -332,4 +334,90 @@ it('rotates the listener key and replaces legacy broadly readable config files w
   } finally {
     rmSync(storage.directory, { recursive: true });
   }
+});
+
+it('does not offer or redeem persistent desktop spending authority', async () => {
+  const denied = await desktopAuthorization('domains:spend');
+  expect(denied.authorized.status).toBe(302);
+  expect(
+    new URL(denied.authorized.headers.get('location')!).searchParams.get(
+      'error',
+    ),
+  ).toBe('invalid_scope');
+  expect(listPendingApprovals()).toHaveLength(0);
+});
+
+it('pins desktop discovery and every OAuth and MCP route to this listener, without CORS', async () => {
+  const desktop = createDesktopMcpApp(config, 'test');
+  const { origin, host } = new URL(config.url);
+  const metadata = '/.well-known/oauth-authorization-server';
+  for (const path of [
+    metadata,
+    '/.well-known/oauth-protected-resource/mcp',
+    '/mcp',
+    '/token',
+    '/authorize',
+    '/register',
+    '/revoke',
+    '/oauth/status',
+  ]) {
+    for (const headers of [
+      { host: 'foreign.example:4123' },
+      { host: '127.0.0.1:4124' },
+      { host, origin: 'https://foreign.example' },
+      { host, origin: 'null' },
+      { host, origin: 'http://localhost:4123' },
+      { host, 'sec-fetch-site': 'cross-site' },
+    ] as Record<string, string>[]) {
+      const res = await desktop.fetch(new Request(origin + path, { headers }));
+      expect(res.status, path).toBe(403);
+      expect(res.headers.has('access-control-allow-origin')).toBe(false);
+    }
+    const options = await desktop.fetch(
+      new Request(origin + path, {
+        method: 'OPTIONS',
+        headers: { host, origin: 'https://foreign.example' },
+      }),
+    );
+    expect(options.status).toBe(403);
+    expect(options.headers.has('access-control-allow-origin')).toBe(false);
+  }
+  expect(
+    (
+      await desktop.fetch(
+        new Request('http://foreign.example:4123' + metadata, {
+          headers: { host },
+        }),
+      )
+    ).status,
+  ).toBe(403);
+  for (const headers of [{ host }, { host, origin }] as Record<
+    string,
+    string
+  >[]) {
+    const local = await desktop.fetch(
+      new Request(origin + metadata, { headers }),
+    );
+    expect(local.status).toBe(200);
+    expect(local.headers.has('access-control-allow-origin')).toBe(false);
+    expect(await local.json()).toMatchObject({ issuer: origin + '/' });
+  }
+});
+
+it('ignores static-token and automatic consent overrides in packaged builds', async () => {
+  vi.stubEnv('DOMBOT_MCP_AUTOAPPROVE', '1');
+  vi.stubEnv('DOMBOT_MCP_TOKEN', 'test-override');
+  const explicit = await desktopAuthorization();
+  expect(explicit.authorized.status).toBe(200);
+  expect(listPendingApprovals()).toHaveLength(1);
+  expect(
+    (
+      await explicit.app.fetch(
+        new Request(config.url, {
+          ...init,
+          headers: { ...init.headers, authorization: 'Bearer test-override' },
+        }),
+      )
+    ).status,
+  ).toBe(401);
 });

@@ -154,8 +154,13 @@ export function clearAll(): void {
   clearCacheNamespaces();
 }
 
-/** The caches fetched under registrar credentials: all but the market
- *  listings, which a market account fetched and still needs. */
+// Imported names can have independent checks without registrar credentials.
+// Preserve these through startup, while explicit Clear cache still drops them.
 export function clearRegistrarCaches(): void {
-  clearCacheNamespaces((name) => name !== MARKET_LISTINGS_NAMESPACE);
+  clearCacheNamespaces(
+    (name) =>
+      name !== MARKET_LISTINGS_NAMESPACE &&
+      name !== 'renewal-comparisons' &&
+      name !== 'renewal-tianhu',
+  );
 }

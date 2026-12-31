@@ -1,7 +1,23 @@
 import {
+  afterInventoryFailure,
+  authenticationFailed,
+  automaticSyncHeld,
+  credentialRecovery,
+} from '../../shared/credential-recovery';
+import { cappedRenewalFetch } from './capped-renewal';
+import { withEvidence } from './renewal-evidence';
+import {
   registrarDetailKey as detailKey,
   RENEWAL_PRICING_JOBS_NAMESPACE,
 } from '../storage/names';
+import {
+  matchesWatch,
+  readWatchQuote,
+  advanceWatch,
+  watchStatus,
+  type WatchState,
+} from './dynadot-watch';
+import { portalObservations } from './pricing';
 import { projectDynadotRestriction } from '../../shared/dynadot-circuit';
 import { tldOf } from '../../shared/tlds';
 import {
@@ -105,7 +121,11 @@ import { dynadotLimiter } from '../markets/dynadot';
 import { removeMarketAccountsOf } from './markets/accounts';
 
 import { consentIp } from './consent-ip';
-import { recordsPrivacyConsent } from '../../shared/domain-ops';
+import {
+  recordsPrivacyConsent,
+  reportsLock,
+  reportsPrivacy,
+} from '../../shared/domain-ops';
 import {
   accountProxyRoute,
   candidateRouteChanged,
@@ -176,14 +196,18 @@ import type {
 // the quote here means one cache for all domain data — refreshed and cleared with
 // the detail, never on a separate pricing schedule.
 type DetailRecord = Partial<Domain> & {
+  nameserversFetchedAt?: number;
   renewalQuote?: RenewalQuote;
   renewalQuoteFetchedAt?: number;
+  previousRenewalQuote?: RenewalPricing['previousQuote'];
 };
 
 /** A detail record without its renewal quote — the domain-only view callers get. */
 function withoutQuote(record: DetailRecord): Partial<Domain> {
   const rest = { ...record };
+  delete rest.nameserversFetchedAt;
   delete rest.renewalQuote;
+  delete rest.previousRenewalQuote;
   delete rest.renewalQuoteFetchedAt;
   delete rest.accountId;
   delete rest.accountLabel;
@@ -268,12 +292,16 @@ type CachedDomain = Omit<Domain, 'source'>;
  * set the error.
  */
 export interface RegistrarPortfolioEntry {
+  authentication?: RegistrarMeta['sync']['authentication'];
   domains: CachedDomain[];
   externalRegistrations?: string[];
   lastSyncedAt: number | null;
   lastError: string | null;
   /** Absent in entries written before it was recorded. */
   lastErrorAt?: number | null;
+  /** Account-local backoff. A successful sync replaces the whole entry. */
+  inventoryFailures?: number;
+  inventoryRetryAt?: number;
   recovery?: RegistrarMeta['sync']['recovery'];
 }
 
@@ -337,6 +365,7 @@ const inventoryInFlight = new Map<string, Promise<InventorySyncOutcome>>();
 
 const RENEWAL_QUOTE_STRATEGY = 'rest-single-search-v1';
 interface RenewalPricingJob {
+  watch?: WatchState;
   quoteStrategy?: string;
   syncedAt: number;
   pending: string[];
@@ -399,6 +428,7 @@ function currentRenewalJob(
   }
   return {
     ...current,
+    ...(saved?.watch ? { watch: saved.watch } : {}),
     syncedAt: entry.lastSyncedAt,
     quoteStrategy: RENEWAL_QUOTE_STRATEGY,
     pending: [...pending],
@@ -416,40 +446,219 @@ function currentRenewalJobs(): [string, RenewalPricingJob][] {
   });
 }
 
-function failedRenewals(job: RenewalPricingJob): number {
+function renewalIssues(job: RenewalPricingJob) {
   const keys = Object.keys(job.failures ?? {});
   const pending = new Set(job.pending);
   // A prior failed quote being retried is pending. Retain its failure record
   // until an actual successful read replaces it, and retain unattributed counts.
-  return (
-    Math.max(0, job.failed - keys.length) +
-    keys.filter((key) => !pending.has(key)).length
-  );
+  let failed = Math.max(0, job.failed - keys.length);
+  let unsupported = 0;
+  for (const key of keys) {
+    if (pending.has(key)) continue;
+    if (job.failures?.[key].code === 'NotImplementedError') unsupported++;
+    else failed++;
+  }
+  return { failed, unsupported };
 }
 export function getRenewalPricingStatus(): RenewalPricingProgress {
   const active = new Set(getActiveAccounts().map((a) => a.id));
   let remaining = 0;
   let blocked = 0;
   let failed = 0;
+  let unsupported = 0;
   let nextAt = Infinity;
   for (const [id, job] of currentRenewalJobs()) {
     const entry = readRegistrarEntry(id);
     if (!active.has(id) || entry?.lastSyncedAt !== job.syncedAt) continue;
+    const issues = renewalIssues(job);
+    unsupported += issues.unsupported;
+    failed += issues.failed;
     if (entry.lastError) {
       blocked += job.pending.length;
-      failed += failedRenewals(job);
       continue;
     }
     remaining += job.pending.length;
-    failed += failedRenewals(job);
     if (job.pending.length > 0) nextAt = Math.min(nextAt, job.notBefore ?? 0);
   }
   return {
     remaining,
     failed,
+    ...(unsupported ? { unsupported } : {}),
     ...(blocked ? { blocked } : {}),
     ...(nextAt > Date.now() && Number.isFinite(nextAt) ? { nextAt } : {}),
   };
+}
+
+// Called exclusively by the signed, centrally budgeted pricing continuation.
+// No enrollment comes from a caller or a domain in an HTTP request.
+export async function enrolledDynadotPricing(
+  workspace: string,
+  scope: string,
+  step: boolean,
+) {
+  const unavailable = {
+    due: false,
+    next: 0,
+    oldest: 0,
+    checked: 0,
+    unsupported: 0,
+    errors: 1,
+    changes: [],
+  };
+  for (const account of getActiveAccounts()) {
+    if (account.registrar !== 'dynadot') continue;
+    const id = account.id,
+      portal = portalObservations(id);
+    if (portal.length !== 7) continue;
+    const names = portal.map((r) => r.domain);
+    const route = registrarRouteSnapshot(account),
+      proxy = route.proxy;
+    if (!proxy || account.proxyId) continue;
+    const { apiKey, apiSecret } = resolveCredentials('dynadot', id);
+    if (
+      !apiKey ||
+      !apiSecret ||
+      !(await matchesWatch(scope, workspace, id, apiKey, proxy, names))
+    )
+      continue;
+    const entry = readRegistrarEntry(id),
+      now = Date.now();
+    if (
+      !entry?.lastSyncedAt ||
+      entry.lastError ||
+      entry.lastSyncedAt > now ||
+      now - entry.lastSyncedAt > 2 * 86400000 ||
+      inventoryInFlight.has(id)
+    )
+      break;
+    if (
+      !portal.every(
+        (r) =>
+          r.currency === 'USD' &&
+          r.observedAt > 0 &&
+          r.observedAt <= now &&
+          Number.isFinite(r.renewal) &&
+          r.renewal > 0 &&
+          entry.domains.filter(
+            (d) =>
+              d.domainName === r.domain &&
+              !d.deleted &&
+              d.expirationDate &&
+              new Date(d.expirationDate).getTime() > now,
+          ).length === 1,
+      )
+    )
+      break;
+    const job = currentRenewalJob(id, entry);
+    if (!job) break;
+    let state: WatchState =
+      job.watch?.scope === scope
+        ? job.watch
+        : { scope, results: {}, changes: {} };
+    const latest = portal.map((r) => {
+      const d = readEntry<DetailRecord>(
+        'detail',
+        detailKey(id, r.domain),
+      )?.data;
+      if (
+        d?.renewalQuote?.renewal != null &&
+        d.renewalQuote.currency === 'USD' &&
+        d.renewalQuoteFetchedAt &&
+        d.renewalQuoteFetchedAt > r.observedAt &&
+        d.renewalQuoteFetchedAt <= now
+      )
+        return {
+          at: d.renewalQuoteFetchedAt,
+          cents: Math.round(d.renewalQuote.renewal * 100),
+        };
+      return { at: r.observedAt, cents: Math.round(r.renewal * 100) };
+    });
+    const dates = latest.map((r) => r.at);
+    const summary = (at: number) => ({
+      ...watchStatus(state, names, dates, at, job.notBefore),
+      nearExpiry: names.some((name, index) => {
+        const expiry = entry.domains.find(
+          (d) => d.domainName === name && !d.deleted,
+        )?.expirationDate;
+        return (
+          expiry != null &&
+          new Date(expiry).getTime() <= at + 30 * 86400000 &&
+          at - dates[index] >= 7 * 86400000
+        );
+      }),
+    });
+    const dueIndex = names.findIndex(
+      (n) => (state.results[n]?.next ?? 0) <= now,
+    );
+    if (!step || dueIndex < 0 || (job.notBefore ?? 0) > now)
+      return {
+        handled: false,
+        watch: summary(now),
+      };
+    if (
+      entry.recovery &&
+      dynadotInventorySyncHeld(entry.recovery, 'scheduled', now)
+    )
+      break;
+    const name = names[dueIndex];
+    const authority = await captureRoutedRegistrarAuthority(id, route);
+    if (!authority) break;
+    const generation = generations.get(id) ?? 0;
+    const publication = registrarObservation(id, () => generation, authority);
+    const current = async () =>
+      publication.active() &&
+      (await publication.isCurrent()) &&
+      readRegistrarEntry(id)?.lastSyncedAt === entry.lastSyncedAt &&
+      isRegistrarEnabled(id);
+    if (!(await current())) break;
+    const result = await readWatchQuote(
+      id,
+      name,
+      proxy,
+      apiKey,
+      apiSecret,
+      async () => {
+        if (!(await current()))
+          throw Error('Renewal check no longer authorized');
+      },
+    ).catch(() => ({ kind: 'retry' as const, delay: 600000, shared: false }));
+    if (!(await current())) break;
+    const at = Date.now();
+    state = advanceWatch(
+      state,
+      names,
+      name,
+      result,
+      latest[dueIndex].cents,
+      at,
+    );
+    const puts: NamespacePut[] = [];
+    if (result.kind === 'quoted') {
+      puts.push(
+        prepareRenewalQuote(id, name, {
+          currency: 'USD',
+          renewal: result.cents / 100,
+        }),
+      );
+      dates[dueIndex] = at;
+      job.pending = job.pending.filter((n) => n !== name);
+      if (job.failures?.[name]) {
+        job.failures = { ...job.failures };
+        delete job.failures[name];
+        job.failed = Math.max(0, job.failed - 1);
+      }
+    }
+    if (result.kind === 'retry' && result.shared)
+      job.notBefore = Math.max(job.notBefore ?? 0, state.results[name].next);
+    puts.push(renewalJobs.prepareSet(id, { ...job, watch: state }));
+    if (!(await publication.publish(puts, commitNamespacePuts))) break;
+    if (result.kind === 'quoted') broadcastPortfolioChanged();
+    return {
+      handled: true,
+      watch: summary(at),
+    };
+  }
+  return { handled: false, watch: unavailable };
 }
 
 /** At most one quote per account per request. Never performs a paid operation.
@@ -1339,6 +1548,26 @@ async function performInventorySync(
     };
   }
   if (!publication.active()) return 'discarded';
+  if (entry.lastError) {
+    entry.authentication = afterInventoryFailure(
+      credentialRecovery(prev),
+      authenticationFailed(syncError),
+      entry.lastErrorAt!,
+    );
+    const failures = Math.min(8, (prev?.inventoryFailures ?? 0) + 1);
+    const retryAfter =
+      syncError instanceof RateLimitError ? syncError.retryAfter : undefined;
+    entry.inventoryFailures = failures;
+    entry.inventoryRetryAt =
+      entry.authentication?.state === 'retry'
+        ? entry.authentication.retryAt
+        : Date.now() +
+          Math.max(
+            Math.min(6 * 3600, 300 * 2 ** (failures - 1)),
+            retryAfter != null && Number.isFinite(retryAfter) ? retryAfter : 0,
+          ) *
+            1000;
+  }
   const queueCooldown =
     syncError instanceof Error &&
     readDynadotCooldownSource(syncError.message) !== undefined;
@@ -1515,22 +1744,37 @@ function syncRegistrarInto(
   return work;
 }
 
-/** Due inventory recovery bypasses aggregate portfolio freshness (a healthy
- * sibling must not hide a failed account). The ordinary host scheduler owns it. */
-export async function retryDeferredSyncs(): Promise<boolean> {
+/** Select accounts before batching, so one recently refreshed account cannot
+ * postpone its siblings. Provider-specific recovery deadlines take priority. */
+export async function syncDueAccounts(intervalMs: number): Promise<boolean> {
   const now = Date.now();
   const due = getActiveAccounts().filter((account) => {
-    if (account.registrar !== 'dynadot') return false;
     const entry = readRegistrarEntry(account.id);
-    if (!entry?.lastError) return false;
-    if (!entry.recovery)
-      return /429|rate.?limit|too many/i.test(entry.lastError);
+    if (automaticSyncHeld(credentialRecovery(entry), now)) return false;
+    if (account.registrar === 'dynadot' && entry?.recovery) {
+      if (dynadotInventorySyncHeld(entry.recovery, 'scheduled', now))
+        return false;
+      if (entry.lastError && entry.recovery.state !== 'recovered') return true;
+    }
+    if (entry?.lastError && entry.inventoryRetryAt != null) {
+      return now >= entry.inventoryRetryAt;
+    }
+    if (
+      account.registrar === 'dynadot' &&
+      entry?.lastError &&
+      /429|rate.?limit|too many/i.test(entry.lastError)
+    )
+      return true;
+    const at = entry?.lastSyncedAt;
     return (
-      entry.recovery.state !== 'recovered' &&
-      !dynadotInventorySyncHeld(entry.recovery, 'scheduled', now)
+      at == null ||
+      !Number.isFinite(at) ||
+      at > now + 60_000 ||
+      now - at >= intervalMs
     );
   });
   if (!due.length) return false;
+  await refreshParkioProjection(false);
   await syncAccounts(due, 'scheduled');
   return true;
 }
@@ -1570,6 +1814,42 @@ async function fetchRenewalQuote(
   }
 }
 
+function stopGoDaddyReads(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === 'object' &&
+    'status' in error &&
+    (error.status === 401 || error.status === 403 || error.status === 429)
+  );
+}
+
+async function readGoDaddyQuote(
+  client: RegistrarClient,
+  domain: string,
+  onStop?: () => void,
+): Promise<RenewalQuote | null> {
+  try {
+    const ascii = toAscii(domain);
+    const result = await client.getRenewalQuote(ascii, {
+      retries: 0,
+      timeout: 15_000,
+    });
+    if (
+      result?.domain !== ascii ||
+      result.period !== 1 ||
+      !Number.isFinite(result.renewal) ||
+      result.renewal < 0 ||
+      result.renewal > 1e12 ||
+      !currencyInfo(result.currency)
+    )
+      return null;
+    return { renewal: result.renewal, currency: result.currency };
+  } catch (error) {
+    if (stopGoDaddyReads(error)) onStop?.();
+    return null;
+  }
+}
+
 /**
  * The account's own renewal rate for one TLD, from GoDaddy's v3 availability
  * price. Quotes a random unregistered name rather than an owned one: a taken
@@ -1579,21 +1859,23 @@ async function fetchRenewalQuote(
  */
 async function fetchGodaddyTldRenewal(
   tld: string,
-  ownedSample: string,
+  ownedSample: string | undefined,
   accountId: string,
   publication: RegistrarObservation,
 ): Promise<number | null> {
   const names = [dummyNameForTld(tld), dummyNameForTld(tld), ownedSample];
   for (const domain of names) {
     if (!(await publication.isCurrent())) return null;
+    if (!domain) continue;
     try {
       const pricing = await getRegistrarClient('godaddy', accountId).getPricing(
         domain,
+        { retries: 0 },
       );
       const renewal = renewalFromGodaddyPricing(pricing);
       if (renewal != null) return renewal;
     } catch (err) {
-      console.warn(`[pricing] GoDaddy getPricing(${domain}) failed`, err);
+      if (stopGoDaddyReads(err)) throw err;
     }
   }
   return null;
@@ -1656,11 +1938,8 @@ type RegistrarObservation = ReturnType<typeof registrarObservation>;
  * authenticated user and reads premium renewals off its availability check
  * (see syncNamecheapRenewalQuotes).
  *
- * Known gap: a premium name we *own* is quoted by its real name, and GoDaddy
- * often returns no prices for a registered name — so that quote can come back
- * empty and the name falls back to its TLD rate, understating it. Quoting a
- * dummy instead is not an option there; a premium price belongs to the
- * specific name.
+ * Missing flags leave an estimate. Individual checks use the owned endpoint
+ * even when availability could not identify a premium name.
  */
 async function syncRenewalQuotes(
   name: RegistrarName,
@@ -1705,12 +1984,13 @@ async function syncGoDaddyRenewalQuotes(
   accountId: string,
   publication: RegistrarObservation,
 ): Promise<void> {
+  domains = domains.filter((row) => !row.deleted);
   if (domains.length === 0) return;
 
+  const client = getRegistrarClient('godaddy', accountId);
   const premiumByDomain = new Map<string, boolean | undefined>();
   const needFlags = new Set(tldsNeedingPremiumFlags(domains));
   if (needFlags.size > 0) {
-    const client = getRegistrarClient('godaddy', accountId);
     const names = domains
       .filter((d) => needFlags.has(tldOf(d.domainName)))
       .map((d) => d.domainName);
@@ -1718,11 +1998,12 @@ async function syncGoDaddyRenewalQuotes(
       if (!(await publication.isCurrent())) return;
       const chunk = names.slice(i, i + AVAILABILITY_BATCH);
       try {
-        const results = await client.checkAvailability(chunk);
+        const results = await client.checkAvailability(chunk, { retries: 0 });
         for (const r of results) {
           premiumByDomain.set(r.domainName.toLowerCase(), r.premium);
         }
-      } catch {
+      } catch (error) {
+        if (stopGoDaddyReads(error)) return;
         // Flags stay unknown — we fall back to one TLD sample.
       }
     }
@@ -1731,12 +2012,21 @@ async function syncGoDaddyRenewalQuotes(
   const plan = planGoDaddyRenewalFetches(domains, premiumByDomain);
   for (const sample of plan.tldSamples) {
     if (!publication.active()) return;
-    const renewal = await fetchGodaddyTldRenewal(
-      sample.tld,
-      sample.domain,
-      accountId,
-      publication,
-    );
+    let renewal;
+    try {
+      renewal = await fetchGodaddyTldRenewal(
+        sample.tld,
+        !needFlags.has(sample.tld) ||
+          premiumByDomain.get(sample.domain.toLowerCase()) === false
+          ? sample.domain
+          : undefined,
+        accountId,
+        publication,
+      );
+    } catch (error) {
+      if (stopGoDaddyReads(error)) return;
+      throw error;
+    }
     if (!publication.active()) return;
     if (renewal != null) {
       await publication.write(() =>
@@ -1751,11 +2041,15 @@ async function syncGoDaddyRenewalQuotes(
 
   const CONCURRENCY = 4;
   let next = 0;
+  let stopped = false;
   const worker = async (): Promise<void> => {
-    while (publication.active() && next < plan.premiums.length) {
+    while (!stopped && publication.active() && next < plan.premiums.length) {
       const domain = plan.premiums[next++];
       if (!(await publication.isCurrent())) return;
-      const quote = await fetchRenewalQuote('godaddy', domain, accountId);
+      if (stopped) return;
+      const quote = await readGoDaddyQuote(client, domain, () => {
+        stopped = true;
+      });
       // A priceless quote is no better than nothing: storing it would only
       // pin an empty entry over the TLD rate on the next read.
       if (quote?.renewal != null)
@@ -1894,6 +2188,17 @@ function prepareRenewalQuote(
   const previous = readEntry<DetailRecord>('detail', key);
   const data: DetailRecord = {
     ...previous?.data,
+    ...(previous?.data.renewalQuote?.renewal != null &&
+    (previous.data.renewalQuote.renewal !== quote.renewal ||
+      previous.data.renewalQuote.currency !== quote.currency)
+      ? {
+          previousRenewalQuote: {
+            amount: previous.data.renewalQuote.renewal,
+            currency: previous.data.renewalQuote.currency,
+            at: previous.data.renewalQuoteFetchedAt,
+          },
+        }
+      : {}),
     renewalQuote: quote,
     renewalQuoteFetchedAt: Date.now(),
   };
@@ -1920,6 +2225,7 @@ async function clearRenewalQuote(
   if (!previous?.data.renewalQuote) return;
   const data = { ...previous.data };
   delete data.renewalQuote;
+  delete data.previousRenewalQuote;
   await publication.write(() =>
     prepareCachePut('detail', key, data, previous.fetchedAt),
   );
@@ -2094,7 +2400,15 @@ export async function getPortfolio(
     await refreshParkioProjection(trigger === 'manual');
     // Only sync enabled registrars — a disabled one keeps its credentials but is
     // deliberately skipped.
-    await syncAccounts(getActiveAccounts(), trigger);
+    await syncAccounts(
+      getActiveAccounts().filter((account) => {
+        const auth = credentialRecovery(readRegistrarEntry(account.id));
+        return trigger === 'scheduled'
+          ? !automaticSyncHeld(auth, Date.now())
+          : auth?.state !== 'paused';
+      }),
+      trigger,
+    );
   }
   return withParkioProjection(assemblePortfolio());
 }
@@ -2193,6 +2507,61 @@ export function findRegistrarsForDomain(domainName: string): RegistrarName[] {
   return [...found];
 }
 
+// Only project fields that the newer successful list actually reports.
+// In particular, empty nameserver placeholders, NameSilo list defaults
+// and missing dates must not erase a detail reading. Never restamp a quote.
+function preferInventory(
+  view: Partial<Domain>,
+  row: CachedDomain,
+  registrar: RegistrarName,
+  syncAt: number,
+  dnsAt = 0,
+) {
+  if (row.nameservers?.length && syncAt > dnsAt)
+    view.nameservers = normalizeNameservers(row.nameservers);
+  if (registrar !== 'namesilo') {
+    if (typeof row.autoRenew === 'boolean' && registrar !== 'namecheap')
+      view.autoRenew = row.autoRenew;
+    if (reportsLock(registrar) && typeof row.locked === 'boolean')
+      view.locked = row.locked;
+    if (reportsPrivacy(registrar) && typeof row.privacy === 'boolean')
+      view.privacy = row.privacy;
+    if (registrar !== 'namecheap' && row.status) view.status = row.status;
+  }
+  if (row.expirationDate != null)
+    view.expirationDate = new Date(row.expirationDate);
+  const { renewalDate } = qualifyRenewalDate(row, registrar);
+  if (renewalDate != null) view.renewalDate = new Date(renewalDate);
+}
+
+function currentDetail(
+  view: Partial<Domain>,
+  accountId: string,
+  name: string,
+  registrar: RegistrarName,
+  entry: CacheEntry<DetailRecord>,
+) {
+  const slice = readEntry<RegistrarPortfolioEntry>(
+    'portfolio',
+    accountId,
+  )?.data;
+  if (slice?.lastSyncedAt != null && slice.lastSyncedAt > entry.fetchedAt) {
+    const listed = slice.domains.find(
+      (d) =>
+        hasDomainName(d) && d.domainName.toLowerCase() === name.toLowerCase(),
+    );
+    if (listed)
+      preferInventory(
+        view,
+        listed,
+        registrar,
+        slice.lastSyncedAt,
+        entry.data.nameserversFetchedAt,
+      );
+  }
+  return view;
+}
+
 /** All cached per-domain detail partials, keyed `registrar:domain` (revived).
  *  The stored renewal quote is dropped — it feeds pricing, not the detail
  *  overlay — and an entry holding only a quote isn't detail, so it's left out
@@ -2205,6 +2574,24 @@ export function getCachedDetail(): Record<string, Partial<Domain>> {
     const accountId = key.slice(0, key.indexOf(':'));
     const view = detailView(registrarOf.get(accountId), entry.data);
     if (view) out[key] = qualifiedDomainDates(view, registrarOf.get(accountId));
+  }
+  // Walk the lists once, rather than searching the account for every key.
+  for (const [id, { data }] of Object.entries(
+    readAll<RegistrarPortfolioEntry>('portfolio'),
+  )) {
+    const registrar = registrarOf.get(id);
+    if (!registrar || data.lastSyncedAt == null) continue;
+    for (const row of data.domains) {
+      const key = detailKey(id, row.domainName);
+      if (out[key] && data.lastSyncedAt > all[key].fetchedAt)
+        preferInventory(
+          out[key],
+          row,
+          registrar,
+          data.lastSyncedAt,
+          all[key].data.nameserversFetchedAt,
+        );
+    }
   }
   return out;
 }
@@ -2221,9 +2608,15 @@ export function getCachedDomainDetail(
   const view = entry
     ? detailView(registrarByAccount().get(accountId), entry.data)
     : null;
-  return view
-    ? qualifiedDomainDates(view, accountById(accountId).registrar)
-    : null;
+  if (!view || !entry) return null;
+  const registrar = accountById(accountId).registrar;
+  return currentDetail(
+    qualifiedDomainDates(view, registrar),
+    accountId,
+    domainName,
+    registrar,
+    entry,
+  );
 }
 
 /**
@@ -2252,9 +2645,8 @@ export function getPortfolioPricing(): Record<string, RenewalPricing> {
     getImportedDomains(),
     portfolio?.domains ?? [],
   )) {
-    out[domainKey(d)] = resolvePricing(
-      d.registrar as RegistrarName,
-      d.domainName,
+    out[domainKey(d)] = withEvidence(
+      resolvePricing(d.registrar as RegistrarName, d.domainName),
     );
   }
   if (!portfolio) return out;
@@ -2262,24 +2654,31 @@ export function getPortfolioPricing(): Record<string, RenewalPricing> {
   for (const d of portfolio.domains) {
     const registrar = d.registrar as RegistrarName;
     const key = domainKey(d);
-    const info = observedPricing(
-      {
-        ...resolvePricing(
-          registrar,
-          d.domainName,
-          quotes[key]?.data.renewalQuote,
-          d.accountId,
-        ),
-        accountId: d.accountId,
-      },
-      quotes[key]?.data.renewalQuoteFetchedAt,
-      readEntry<RegistrarPortfolioEntry>(
-        'portfolio',
-        d.accountId ?? d.registrar,
-      )?.data.lastSyncedAt,
+    const info = withEvidence(
+      observedPricing(
+        {
+          ...resolvePricing(
+            registrar,
+            d.domainName,
+            quotes[key]?.data.renewalQuote,
+            d.accountId,
+          ),
+          accountId: d.accountId,
+          ...(quotes[key]?.data.previousRenewalQuote
+            ? { previousQuote: quotes[key].data.previousRenewalQuote }
+            : {}),
+        },
+        quotes[key]?.data.renewalQuoteFetchedAt,
+        readEntry<RegistrarPortfolioEntry>(
+          'portfolio',
+          d.accountId ?? d.registrar,
+        )?.data.lastSyncedAt,
+      ),
     );
     out[key] =
-      (info.source === 'tld' || info.source === 'base') &&
+      (registrar === 'godaddy' ||
+        info.source === 'tld' ||
+        info.source === 'base') &&
       d.source === 'registrar' &&
       d.accountId &&
       !d.deleted &&
@@ -2321,7 +2720,9 @@ async function readDirectRenewalQuote(
     kind === 'held-name' ? { retries: 0, timeout: 15_000 } : undefined;
   let quote: RenewalQuote | null;
   try {
-    if (exactPremium) {
+    if (registrar === 'godaddy') {
+      quote = await readGoDaddyQuote(client, domain);
+    } else if (exactPremium) {
       const rows = await client.checkAvailability([domain], options);
       const match = rows.find((row) => toAscii(row.domainName) === domain);
       quote = match?.premium
@@ -2397,10 +2798,17 @@ export async function getRenewalPriceLive(
 ): Promise<RenewalPricing> {
   const account = resolveDomainAccount(name, domain, accountId);
   accountId = account.id;
-  const live =
-    name === 'godaddy' || usesPerNameQuote(name, tldOf(domain))
-      ? await readDirectRenewalQuote(account, domain, 'estimate')
-      : null;
+  const entry = name === 'godaddy' ? readRegistrarEntry(accountId) : null;
+  const held =
+    entry &&
+    ownedRegistrarRows(entry, account).some(
+      (row) => !row.deleted && toAscii(row.domainName) === toAscii(domain),
+    );
+  const live = (
+    name === 'godaddy' ? held : usesPerNameQuote(name, tldOf(domain))
+  )
+    ? await readDirectRenewalQuote(account, domain, 'estimate')
+    : null;
   // A concurrent edit can retire persisted estimates as well as the in-flight quote.
   const discarded = live === 'discarded';
   const read = discarded ? readPersistedCacheEntry : readEntry;
@@ -2413,11 +2821,18 @@ export async function getRenewalPriceLive(
   const estimate = discarded
     ? await resolvePersistedPricing(name, domain, quote, accountId)
     : resolvePricing(name, domain, quote, accountId);
-  return observedPricing(
-    { ...estimate, accountId },
+  const resolved = observedPricing(
+    {
+      ...estimate,
+      accountId,
+      ...(name === 'godaddy' && estimate.source === 'api'
+        ? { quoteSource: validLive ? ('live' as const) : ('saved' as const) }
+        : {}),
+    },
     validLive ? Date.now() : cached?.data.renewalQuoteFetchedAt,
     inventory?.data.lastSyncedAt,
   );
+  return discarded ? resolved : withEvidence(resolved);
 }
 
 // The registrar-client library lists its config fields in an order that puts a
@@ -2509,6 +2924,9 @@ export function getRegistrarMetadata(): RegistrarMeta[] {
         domainCount: sync ? ownedRegistrarRows(sync, account).length : 0,
         trackedSince: account.trackedSince ?? null,
         ...(sync?.recovery ? { recovery: sync.recovery } : {}),
+        ...(credentialRecovery(sync)
+          ? { authentication: credentialRecovery(sync) }
+          : {}),
       },
     };
   });
@@ -2691,7 +3109,8 @@ export async function saveRegistrarCredentials(
     optional.some(
       (field) => (creds[field.name] ?? '') !== (stored[field.name] ?? ''),
     );
-  if (validating) {
+  const reconnecting = !!credentialRecovery(readRegistrarEntry(account.id));
+  if (validating || reconnecting) {
     const { proxy } = route;
     const secrets: Record<string, string | undefined> = { ...stored, ...creds };
     proxySecrets(proxy?.url).forEach((v, i) => (secrets[`proxy:${i}`] = v));
@@ -2700,7 +3119,18 @@ export async function saveRegistrarCredentials(
     const failure = await readRegistrarCandidate(
       binding.scopedFetch,
       route,
-      (options) => checkOptionalSettings(name, provider, creds, options),
+      async (options) => {
+        if (reconnecting) {
+          const result = await new RegistrarClient(provider).testConnection(
+            options,
+          );
+          if (!result.success)
+            return 'Connection check failed. Check your credentials and access. Your saved connection has not changed.';
+        }
+        return validating
+          ? checkOptionalSettings(name, provider, creds, options)
+          : null;
+      },
     );
     if (failure) throw new Error(failure);
   }
@@ -2720,7 +3150,7 @@ export async function saveRegistrarCredentials(
         ['username', 'apiKey'].every(
           (field) => previous[field]?.trim() === clean[field],
         );
-      if (sameNamecheapAccount) return [];
+      if (sameNamecheapAccount && !reconnecting) return [];
       const changes = prepareRegistrarDataRemoval(account.id, 'durable');
       if (
         name === 'dynadot' &&
@@ -2731,7 +3161,7 @@ export async function saveRegistrarCredentials(
       }
       return changes;
     },
-    validating ? route : undefined,
+    validating || reconnecting ? route : undefined,
   );
 }
 
@@ -2820,6 +3250,9 @@ export async function getDomainDetail(
     prior?.renewalQuote
       ? {
           ...record,
+          ...(prior.previousRenewalQuote
+            ? { previousRenewalQuote: prior.previousRenewalQuote }
+            : {}),
           renewalQuote: prior.renewalQuote,
           renewalQuoteFetchedAt: prior.renewalQuoteFetchedAt,
         }
@@ -2830,13 +3263,19 @@ export async function getDomainDetail(
     // holding only Sync's renewal quote isn't a read, whatever its age.
     const view =
       cached && !isStale(cached) ? detailView(name, cached.data) : null;
-    if (view) {
+    if (view && cached) {
       const summary = getCachedPortfolio()?.domains.find(
         (d) =>
           d.accountId === accountId &&
           d.domainName.toLowerCase() === domainName.toLowerCase(),
       );
-      let qualified = qualifiedDomainDates(view, name);
+      let qualified = currentDetail(
+        qualifiedDomainDates(view, name),
+        accountId,
+        domainName,
+        name,
+        cached,
+      );
       if (summary?.createdDateIssue || summary?.createdDateSource)
         qualified = mergeDomainDetail(
           {
@@ -2957,20 +3396,30 @@ export async function getDomainDetail(
   }
   // A DNS answer can update delegation while keeping the last known registrar
   // detail and quote. An empty answer leaves that cache available for retry.
-  if (!nameservers.length) {
-    const prior = (await mergeDetail(observation, () => undefined))?.data;
-    const known = prior ? detailView(name, prior) : null;
-    return known ? reviveCachedDomain(known) : null;
-  }
   const saved = await mergeDetail(observation, (current) => {
+    if (!nameservers.length) return undefined;
     const prior = current?.data;
     const known = prior ? detailView(name, prior) : null;
+    const now = Date.now();
     return {
-      data: withQuote({ ...(known ?? {}), nameservers }, prior),
-      fetchedAt: Date.now(),
+      data: {
+        ...withQuote({ ...(known ?? {}), nameservers }, prior),
+        nameserversFetchedAt: now,
+      },
+      // Only delegation was observed. Do not refresh the age of flags
+      // or dates carried over from a previous registrar response.
+      fetchedAt: known && current ? current.fetchedAt : now,
     };
   });
-  return saved ? reviveCachedDomain(withoutQuote(saved.data)) : { nameservers };
+  const view = saved && detailView(name, saved.data);
+  if (!view || !saved) return nameservers.length ? { nameservers } : null;
+  return currentDetail(
+    qualifiedDomainDates(view, name),
+    accountId,
+    domainName,
+    name,
+    saved,
+  );
 }
 
 /**
@@ -3347,12 +3796,23 @@ export async function renewDomainCached(
   opts?: RequestOptions,
   accountId?: string,
   connection?: DomainControlConnection,
+  maxPriceMinor?: number,
 ): Promise<{ result: OperationResult; patch: Partial<Domain> }> {
   accountId = resolveDomainAccount(name, domainName, accountId).id;
   connection ??= await prepareDomainControlConnection(name, accountId);
   const result = await sendRegistrarMutation(
     connection,
-    (client, options) => client.renewDomain(domainName, years, options),
+    (client, options) => {
+      if (maxPriceMinor === undefined)
+        return client.renewDomain(domainName, years, options);
+      if (name !== 'porkbun' || years !== 1 || !domainName.endsWith('.com'))
+        throw new Error('Unsupported capped renewal');
+      return client.renewDomain(domainName, years, {
+        ...options,
+        retries: 0,
+        fetch: cappedRenewalFetch(options?.fetch, domainName, maxPriceMinor),
+      });
+    },
     opts,
   );
   const patch: Partial<Domain> = {};

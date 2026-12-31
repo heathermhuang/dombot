@@ -28,7 +28,7 @@ beforeAll(async () => {
           builder.onLoad({ filter: /src\/worker\/index\.ts$/ }, ({ path }) => {
             const source = readFileSync(path, 'utf8');
             const entry =
-              "const name = c.req.param('method') as ApiMethodName;";
+              'const name = (wrapped ? body?.method : route) as ApiMethodName;';
             const proxy = 'createWorkerProxyFetch(scheduler),';
             if (!source.includes(entry) || !source.includes(proxy))
               throw new Error(
@@ -117,12 +117,14 @@ async function withFixture<T>(
   pauseMutation: (count: number) => Promise<void> = async () => {},
   beforeFollowup: (
     read:
+      | 'godaddy inventory'
       | 'inventory'
       | 'candidate batch'
       | 'registrar enablement'
       | 'market claim'
       | 'ownership'
       | 'quote'
+      | 'owned renewal'
       | 'shopper rate'
       | 'detail'
       | 'dns fallback'
@@ -248,6 +250,14 @@ async function withFixture<T>(
             return Response.json({ purchasePrice: 18, renewalPrice: 80 });
           }
           if (url.origin === 'https://api.godaddy.com') {
+            if (
+              url.pathname === '/v3/domains/domain-names' &&
+              (await beforeFollowup('godaddy inventory')) === false
+            )
+              return new Response(null, {
+                status: 401,
+                statusText: 'Unauthorized',
+              });
             if (url.pathname === '/v3/domains/domain-names')
               return Response.json({
                 items: [
@@ -259,6 +269,20 @@ async function withFixture<T>(
                   },
                 ],
               });
+            if (url.pathname === '/v3/domains/renewal-quotes') {
+              expect(request.method).toBe('POST');
+              expect(await request.json()).toEqual({
+                domain: 'fixture.com',
+                period: 1,
+              });
+              await beforeFollowup('owned renewal');
+              return Response.json({
+                domain: 'fixture.com',
+                period: 1,
+                price: { currencyCode: 'JPY', value: 1159 },
+                quoteToken: 'fixture-secret',
+              });
+            }
             expect(url.pathname).toBe('/v3/domains/check-availability');
             await beforeFollowup('shopper rate');
             return Response.json({
@@ -1268,8 +1292,8 @@ it('rolls back incomplete revocation and retries cleanup after retirement', asyn
     try {
       const failed = await api('two', 'removeRegistrarAccount', ['namecom']);
       expect(failed.status).toBe(500);
-      expect((await failed.json<{ error: string }>()).error).toContain(
-        'synthetic retirement fault',
+      expect((await failed.json<{ error: string }>()).error).toMatch(
+        /^(Could not save changes|The request could not be completed)\.$/,
       );
       expect(await store.get('registrar-credentials', 'namecom')).toEqual(
         creds,
@@ -1284,8 +1308,8 @@ it('rolls back incomplete revocation and retries cleanup after retirement', asyn
     try {
       const failed = await api('two', 'removeRegistrarAccount', ['namecom']);
       expect(failed.status).toBe(500);
-      expect((await failed.json<{ error: string }>()).error).toContain(
-        'synthetic cleanup fault',
+      expect((await failed.json<{ error: string }>()).error).toMatch(
+        /^(Could not save changes|The request could not be completed)\.$/,
       );
       expect(await store.get('registrar-credentials', 'namecom')).toBeNull();
       expect(await store.get('registrar-accounts', 'namecom')).toMatchObject({
@@ -1708,8 +1732,8 @@ it.each(['rotate', 'rollback'] as const)(
           const completed = await rotation;
           if (action === 'rollback') {
             expect(completed.status).toBe(500);
-            expect((await completed.json<{ error: string }>()).error).toContain(
-              'synthetic rotation cleanup fault',
+            expect((await completed.json<{ error: string }>()).error).toMatch(
+              /^(Could not save changes|The request could not be completed)\.$/,
             );
           } else {
             expect(completed.status).toBe(200);
@@ -2714,6 +2738,17 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
           ],
           { kind: 'autoRenew', enabled: true },
         ]);
+        if (action === 'legacy credentials') {
+          expect(started.status).toBe(500);
+          expect(
+            await store.get('registrar-credentials', 'namecom'),
+          ).toBeNull();
+          expect(
+            await raw.get('registrar-credentials', 'namecom'),
+          ).not.toBeNull();
+          expect(writes).toBe(0);
+          return;
+        }
         expect(started.status).toBe(200);
         const { result: job } = await started.json<{
           result: { id: string };
@@ -2727,7 +2762,7 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
         if (action === 'legacy job') {
           delete saved.connections;
           await store.put('bulk-jobs', 'job', saved);
-        } else if (action !== 'legacy credentials') {
+        } else {
           const changed =
             action === 'rotate'
               ? await api('two', 'saveRegistrarCredentials', [
@@ -2745,8 +2780,7 @@ it.each(['rotate', 'rename', 'legacy job', 'legacy credentials'] as const)(
         const stepped = await api('two', 'stepBulk', [job.id]);
         expect(stepped.status).toBe(200);
         const { result } = await stepped.json<{ result: { job: unknown } }>();
-        const shouldSend =
-          action === 'rename' || action === 'legacy credentials';
+        const shouldSend = action === 'rename';
         expect(writes).toBe(shouldSend ? 1 : 0);
         expect(result.job).not.toHaveProperty('connections');
         expect(result.job).toMatchObject({
@@ -4177,3 +4211,154 @@ it.each([
   },
   20_000,
 );
+
+it.each(['stable', 'credentials', 'route'] as const)(
+  'binds the packaged GoDaddy quote to its connection during %s',
+  async (scenario) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let requests = 0;
+    await withFixture(
+      async ({ db, api }) => {
+        const setup = await api('one', 'saveRegistrarCredentials', [
+          'godaddy',
+          { apiToken: 'synthetic' },
+          'godaddy',
+        ]);
+        expect(setup.status, await setup.text()).toBe(200);
+        const synced = await api('one', 'syncRegistrar', [
+          'godaddy',
+          'godaddy',
+        ]);
+        expect(synced.status, await synced.text()).toBe(200);
+        const { store } = await openTenantDocuments(
+          db,
+          new Uint8Array(32).fill(10),
+        );
+        const before = await store.get(
+          'registrar-details',
+          'godaddy:fixture.com',
+        );
+        const pending = api('one', 'getRegistrarRenewalQuote', [
+          {
+            registrar: 'godaddy',
+            accountId: 'godaddy',
+            domainName: 'fixture.com',
+          },
+        ]);
+        try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw Error('Expected one owned quote');
+            }),
+          ]);
+          if (scenario === 'route') {
+            const profile = await api('two', 'saveProxySettings', [
+              {
+                url: 'https://proxy:fixture@1.1.1.1:8080/',
+                egressIp: '1.0.0.1',
+              },
+            ]);
+            expect(profile.status, await profile.text()).toBe(200);
+          }
+          if (scenario !== 'stable') {
+            const changed = await api('two', 'saveRegistrarCredentials', [
+              'godaddy',
+              { apiToken: scenario === 'route' ? 'synthetic' : 'replacement' },
+              'godaddy',
+              scenario === 'route',
+            ]);
+            expect(changed.status, await changed.text()).toBe(200);
+          }
+          release.resolve();
+          const response = await pending;
+          expect(response.status).toBe(200);
+          const { result } = await response.json<{ result: unknown }>();
+          expect(requests).toBe(1);
+          if (scenario === 'stable')
+            expect(result).toMatchObject({
+              domain: 'fixture.com',
+              accountId: 'godaddy',
+              renewal: 1159,
+              currency: 'JPY',
+              source: 'api',
+              observedAt: expect.any(Number),
+              inventoryAt: expect.any(Number),
+            });
+          else expect(result).toBeNull();
+          expect(JSON.stringify(result)).not.toContain('fixture-secret');
+          expect(
+            await store.get('registrar-details', 'godaddy:fixture.com'),
+          ).toEqual(before);
+        } finally {
+          release.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      undefined,
+      undefined,
+      async (read) => {
+        if (read === 'owned renewal') {
+          requests++;
+          entered.resolve();
+          await release.promise;
+        }
+      },
+    );
+  },
+  30000,
+);
+
+it('keeps last-good GoDaddy data across repeated 401s and a rejected replacement, then recovers on the original connection', async () => {
+  let reject = false;
+  await withFixture(
+    async ({ api }) => {
+      const save = (apiToken: string) =>
+        api('one', 'saveRegistrarCredentials', [
+          'godaddy',
+          { apiToken },
+          'godaddy',
+        ]);
+      const sync = async () =>
+        (await api('one', 'syncRegistrar', ['godaddy', 'godaddy'])).json<{
+          result: { domains: { domainName: string }[]; errors: unknown[] };
+        }>();
+      const meta = async () =>
+        (
+          await (
+            await api('two', 'getRegistrarMetadata', [])
+          ).json<{ result: import('../shared/ipc').RegistrarMeta[] }>()
+        ).result.find((m) => m.name === 'godaddy')!.sync;
+      expect((await save('synthetic')).status).toBe(200);
+      expect((await sync()).result.domains[0].domainName).toBe('fixture.com');
+      const last = (await meta()).lastSyncedAt!;
+      reject = true;
+      for (const state of ['retry', 'paused']) {
+        expect((await sync()).result.domains[0].domainName).toBe('fixture.com');
+        expect(await meta()).toMatchObject({
+          authentication: { state },
+          lastSyncedAt: last,
+        });
+      }
+      expect((await save('invalid-replacement')).status).toBeGreaterThanOrEqual(
+        400,
+      );
+      expect(await meta()).toMatchObject({
+        authentication: { state: 'paused' },
+        lastSyncedAt: last,
+        domainCount: 1,
+      });
+      reject = false;
+      expect((await save('valid-replacement')).status).toBe(200);
+      expect((await sync()).result.errors).toEqual([]);
+      const fresh = await meta();
+      expect(fresh.lastSyncedAt).toBeGreaterThan(last);
+      expect(fresh.authentication).toBeUndefined();
+      expect(fresh.lastError).toBeFalsy();
+    },
+    undefined,
+    undefined,
+    async (read) => (read === 'godaddy inventory' ? !reject : undefined),
+  );
+}, 30000);

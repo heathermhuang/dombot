@@ -86,8 +86,13 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
   );
   const offerPage = await (await get('/summit?via=flyer')).text();
   expect(offerPage).toContain('/summit/redeem/flyer');
-  expect(offerPage).toContain('data-renewal-play');
-  expect(offerPage).toContain('Sample data · No registrar calls');
+  expect(offerPage).toContain(
+    'href="https://scan.domains.domains/listing-check"',
+  );
+  expect(offerPage).toContain(
+    'href="https://scan.domains.domains/listing-check?domain=bangkok.vc"',
+  );
+  expect(offerPage).not.toContain('data-demo-controls hidden');
   expect(summitReturn('/summit/redeem/banner')).toBe(true);
   expect(summitReturn('/summit/redeem/banner?next=bad')).toBe(false);
   expect((await claim({ origin: 'https://other.test' })).status).toBe(403);
@@ -105,12 +110,16 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
   ).toBe('banner');
   clock.mockReturnValue(Date.parse('2026-12-31T16:59:59.999Z'));
   expect(await (await get('/summit')).text()).toContain(
-    'Claim lifetime free access',
+    'Claim lifetime access',
   );
   clock.mockReturnValue(Date.parse('2026-12-31T17:00:00.000Z'));
   expect(await (await get('/summit')).text()).toContain(
     'claim window has closed',
   );
+  const closed = await (await get('/summit')).text();
+  expect(closed).toContain('Check the domain you brought to');
+  expect(closed).not.toContain('href="/summit/redeem/');
+  expect(closed).toContain('href="/app"');
   const confirmed = await get('/summit/redeem/direct', {
     headers: { cookie: '__Host-dd_session=' + token },
   });

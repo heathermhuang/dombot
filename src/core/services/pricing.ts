@@ -133,6 +133,17 @@ export function cleanRenewalPrice(
 // Fetched during Sync, so "Clear cache" may drop it; the next Sync refills it.
 const tldRates = new Namespace<number>('registrar-tld-rates', { cache: true });
 
+export function portalObservations(id: string) {
+  const prefix = registrarAccountKeyPrefix(id);
+  return Object.entries(portalQuotes.all())
+    .flatMap(([key, value]) =>
+      key.startsWith(prefix)
+        ? [{ domain: key.slice(prefix.length), ...value }]
+        : [],
+    )
+    .sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
 /** Invalidate the account's portal evidence and authenticated shopper rates. */
 export function prepareRegistrarPriceRemoval(
   accountId: string,

@@ -32,15 +32,12 @@ and public pages are preserved; integration itself does not perform registrar wr
   account isolation and existing gateway budgets remain authoritative. Market
   credential reads/changes and market writes have the same fresh-auth protection
   as registrar operations. Read-only OAuth cannot register market writes or
-  transfer approvals. Paid registrar tools require an explicit newly approved
-  `domains:spend` grant, with fresh identity and a charge warning. Legacy grants
-  stay read-only, legacy workspace connections stay unable to spend, and token
-  request parameters cannot expand permissions. No paid provider call is made
-  during release qualification.
-  Shared MCP supports explicit read/manage/paid consent, with existing grants migrated
-  as read-only. Control migration 0021 persists the granted scopes; token parameters
-  cannot upgrade them. `SHARED_MCP_MANAGEMENT_ENABLED` remains off during reader
-  rollout and is enabled only after every serving tenant understands scoped proofs.
+  transfer approvals. Managed MCP exposes cached data through `portfolio:read`,
+  live provider reads through `portfolio:sync`, and permitted management through
+  `domains:write`. The gateway and tenant intersect consent with workspace policy.
+  Existing elevated grants require reconnection. Direct paid operations and
+  other transaction-only tools remain unavailable to managed clients.
+  Keep `SHARED_MCP_MANAGEMENT_ENABLED` off during reader rollout.
 - The first connection can be a registrar or marketplace. Structural credential validation
   precedes on-demand allocation; provider acceptance is checked in the private tenant. Migration 0020 preserves pending identities and
   extends the connection reason to `market`. Credentials never enter the control
@@ -82,7 +79,7 @@ an older binary over migrated data.
 
 The 2.2.0 sync adds the complete Dynadot and Spaceship marketplace adapters,
 linked registrar credentials, shared Dynadot request pacing and price import.
-Hosted marketplace sync uses management scope because it can release an approved
+Managed MCP omits marketplace sync because it can release an approved
 pending listing after verification. Public-page preparation remains limited to
 its existing qualified sources; connecting a new core market does not publish it.
 The accompanying creation-date repair qualifies cached and fresh registrar values

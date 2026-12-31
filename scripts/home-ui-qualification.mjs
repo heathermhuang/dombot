@@ -129,7 +129,7 @@ async function remove(page, field, touch) {
   assert.equal(
     await page
       .getByRole('heading', {
-        name: 'Where is each domain public?',
+        name: 'Where your domains appear',
         exact: true,
       })
       .count(),
@@ -142,13 +142,11 @@ try {
   await protect(browser);
   for (const touch of [false, true]) {
     const context = touch
-      ? await browser
-          .browser()
-          .newContext({
-            viewport: { width: 390, height: 844 },
-            isMobile: true,
-            hasTouch: true,
-          })
+      ? await browser.browser().newContext({
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        })
       : browser;
     if (touch) await protect(context);
     const page = await context.newPage();
@@ -162,7 +160,7 @@ try {
           return { x: r.x, y: r.y, width: r.width, height: r.height };
         };
         const trigger = [...document.querySelectorAll('button')].find(
-          (b) => b.textContent.trim() === 'Inspect public presence',
+          (b) => b.textContent.trim() === 'Where domains appear',
         );
         return {
           viewport: { width: innerWidth, height: innerHeight },
@@ -209,20 +207,20 @@ try {
     );
     await remove(page, 'Pricing', touch);
     const inspector = page.getByRole('button', {
-      name: 'Inspect public presence',
+      name: 'Where domains appear',
       exact: true,
     });
     await inspector.click();
     await page
       .getByRole('heading', {
-        name: 'Where is each domain public?',
+        name: 'Where your domains appear',
         exact: true,
       })
       .waitFor();
     await inspector.click();
     await page
       .getByRole('heading', {
-        name: 'Where is each domain public?',
+        name: 'Where your domains appear',
         exact: true,
       })
       .waitFor({ state: 'detached' });

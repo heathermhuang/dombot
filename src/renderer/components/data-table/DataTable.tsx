@@ -16,7 +16,7 @@ import {
   usePreferences,
   type Preferences,
 } from '../../lib/preferences';
-import { paginate, rangeKeys, type SortDir } from './table-state';
+import { paginate, rangeKeys, uniqueKeys, type SortDir } from './table-state';
 import { applyColumnLayout, type ColumnLayout } from './column-layout';
 import { ColumnPicker, type PickerColumn } from './ColumnPicker';
 import { useColumnHeaderDrag } from './use-column-header-drag';
@@ -155,6 +155,7 @@ export function DataTable<T>({
   const [mobileTable, setMobileTable] = useState(false);
   const narrow = useNarrowScreen();
   const summaryActive = !!mobileRow && narrow && !mobileTable;
+  const reactKeys = uniqueKeys(visible.map(rowKey));
 
   // Header checkbox reflects every row (across pages): checked when all are
   // selected, indeterminate when only some are.
@@ -210,7 +211,7 @@ export function DataTable<T>({
                   onCheckedChange={() => selection.setMany(keys, !allSelected)}
                   aria-label={selection.allLabel}
                 />
-                Select matching domains
+                Select all matches
               </label>
             )}
             <Button
@@ -223,41 +224,43 @@ export function DataTable<T>({
           </div>
           {!mobileTable && (
             <>
-              <div
-                className="flex items-center justify-between gap-2"
-                aria-label="Results pages"
-              >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={current === 0}
-                  onClick={() => onPageChange(current - 1)}
+              {pageCount > 1 && (
+                <div
+                  className="flex items-center justify-between gap-2"
+                  aria-label="Results pages"
                 >
-                  Previous
-                </Button>
-                <span className="text-sm">
-                  {rows.length
-                    ? `${start + 1}–${end} of ${rows.length}`
-                    : 'No matching domains'}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={current >= pageCount - 1}
-                  onClick={() => onPageChange(current + 1)}
-                >
-                  Next
-                </Button>
-              </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={current === 0}
+                    onClick={() => onPageChange(current - 1)}
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-sm">
+                    {rows.length
+                      ? `${start + 1}–${end} of ${rows.length}`
+                      : 'No matching domains'}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={current >= pageCount - 1}
+                    onClick={() => onPageChange(current + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
               {floatingBar && (
                 <div className="sticky top-0 z-20 bg-background py-2">
                   {floatingBar}
                 </div>
               )}
               <div className="divide-y rounded-lg border bg-card">
-                {visible.map((row) => (
+                {visible.map((row, i) => (
                   <article
-                    key={rowKey(row)}
+                    key={reactKeys[i]}
                     className="flex items-start gap-3 p-3"
                   >
                     {selection && (
@@ -412,12 +415,12 @@ export function DataTable<T>({
                     : '[&_tr:last-child]:border-b-0',
                 )}
               >
-                {visible.map((row) => {
+                {visible.map((row, i) => {
                   const key = rowKey(row);
                   const isSelected = !!selection?.selected.has(key);
                   return (
                     <TableRow
-                      key={key}
+                      key={reactKeys[i]}
                       // `group/row` lets a cell reveal controls on row hover.
                       className={cn(
                         'group/row',

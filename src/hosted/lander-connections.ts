@@ -1,3 +1,4 @@
+import { withAuthScript } from './auth-views';
 import { z } from 'zod';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import {
@@ -103,7 +104,7 @@ export async function landerRequest(
           v.requestId !== setup.requestId
         )
           throw Error('DNS setup scope mismatch');
-        content = `<section class="account"><h1>Set up Dynadot DNS</h1><p>Move only <strong>${e(setup.domain)}</strong> from Park.io to your connected Dynadot DNS account. Its existing Park.io web destination stays in place while the lander is prepared.</p><p>The original Park.io delegation is retained for rollback. Other domains are unaffected.</p><form method="post" action="/w/${workspace}/sales/lander/dns-setup"><input type="hidden" name="requestId" value="${setup.requestId}"><label class="check"><input type="checkbox" name="unused" required> This unused domain has no email or custom DNS services to migrate.</label><button>${v.reconciliation ? 'Recheck DNS setup' : `Move ${e(setup.domain)} to Dynadot DNS`}</button></form><p><a href="/w/${workspace}/">Back to portfolio</a></p></section>`;
+        content = `<section class="account"><h1>Set up Dynadot DNS</h1><p>Move only <strong>${e(setup.domain)}</strong> from Park.io to your connected Dynadot DNS account. Its existing Park.io web destination stays in place while the lander is prepared.</p><p>The original Park.io delegation is retained for rollback. Other domains are unaffected.</p><form data-owner-transaction method="post" action="/w/${workspace}/sales/lander/dns-setup"><input type="hidden" name="requestId" value="${setup.requestId}"><label class="check"><input type="checkbox" name="unused" required> This unused domain has no email or custom DNS services to migrate.</label><button disabled>${v.reconciliation ? 'Recheck DNS setup' : `Move ${e(setup.domain)} to Dynadot DNS`}</button><p role="status">Enable JavaScript to confirm this action.</p></form><p><a href="/w/${workspace}/">Back to portfolio</a></p></section>`;
       } else if (request.method === 'POST') {
         const f = await request.formData();
         if (f.get('requestId') !== setup.requestId || f.get('unused') !== 'on')
@@ -132,9 +133,12 @@ export async function landerRequest(
           throw Error('DNS setup scope mismatch');
         content = `<section class="account"><h1>${v.state === 'configured' ? 'Dynadot DNS configured' : v.state === 'rejected' ? 'DNS setup was refused' : 'DNS setup needs a recheck'}</h1><p>${e(setup.domain)}</p><p>${v.state === 'configured' ? 'DNS propagation, lander HTTPS and restoration checks still need to finish before automatic connections are enabled.' : 'The retained request will be checked before another write. An uncertain submission is never replayed.'}</p>${v.nameservers ? `<p>${v.nameservers.map(e).join('<br>')}</p>` : ''}<p><a href="/w/${workspace}/sales/lander/dns-setup">Recheck setup</a> · <a href="/w/${workspace}/">Back to portfolio</a></p></section>`;
       } else return new Response('Not found', { status: 404 });
-      return new Response(page('Dynadot DNS setup', content), {
+      return new Response(withAuthScript(page('Dynadot DNS setup', content)), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy':
+            "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; script-src 'self'; connect-src 'self'",
+          'Referrer-Policy': 'same-origin',
           'Cache-Control': 'no-store',
           'X-Robots-Tag': 'noindex,nofollow',
         },

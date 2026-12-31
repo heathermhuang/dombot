@@ -45,7 +45,7 @@ beforeEach(async () => {
     verifyStaticToken: (token) => ({
       token,
       clientId: 'controlled',
-      scopes: ['portfolio:read'],
+      scopes: ['portfolio:read', 'portfolio:sync'],
       resource: new URL(origin + '/mcp'),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     }),

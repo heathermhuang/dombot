@@ -6,6 +6,7 @@ export const salesAdmissionSchema = z.discriminatedUnion('purpose', [
     .object({
       purpose: z.literal('sales-owner'),
       recipientVerified: z.boolean(),
+      dnsWriteApproved: z.literal(true).optional(),
     })
     .strict(),
   z

@@ -18,6 +18,7 @@ export async function discoverLanderZone(
   domain: string,
   fetcher: typeof fetch = fetch,
   allowedProviders: ReadonlyArray<DnsSnapshot['provider']> = ['cloudflare'],
+  purpose: 'lander' | 'sale-record' = 'lander',
 ): Promise<DnsSnapshot> {
   const matches: DnsSnapshot[] = [];
   for (const a of listAccounts().filter(
@@ -29,14 +30,14 @@ export async function discoverLanderZone(
     if (a.registrar === 'cloudflare' ? !c.apiToken : !c.apiKey || !c.apiSecret)
       continue;
     try {
+      const provider = landerDnsProvider(
+        { provider: a.registrar as DnsSnapshot['provider'], accountId: a.id },
+        fetcher,
+      );
       matches.push(
-        await landerDnsProvider(
-          {
-            provider: a.registrar as 'cloudflare' | 'dynadot',
-            accountId: a.id,
-          },
-          fetcher,
-        ).snapshot(domain),
+        purpose === 'sale-record' && provider instanceof LanderCloudflare
+          ? await provider.recordSnapshot(domain)
+          : await provider.snapshot(domain),
       );
     } catch (e) {
       if (

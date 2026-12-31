@@ -52,6 +52,7 @@ export const renewalNoticeRowSchema = z
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     autoRenew: z.boolean().nullable(),
     stale: z.boolean(),
+    syncPaused: z.boolean().optional(),
     imported: z.boolean(),
     observedAt: z.number().nonnegative().nullable(),
     attention: z.boolean().optional(),
@@ -196,9 +197,9 @@ export function renewalCandidates(
     const stage = days <= 7 ? 'soon' : 'review';
     // Routine reviews batch weekly. A real deadline that cannot wait is eligible now.
     const urgent =
-      row.autoRenew !== true &&
+      ((row.autoRenew !== true && !row.stale) ||
+        (!!row.syncPaused && row.stale && !row.imported)) &&
       stage === 'soon' &&
-      !row.stale &&
       (days <= 2 || date <= nextWeekly + DAY);
     out.push({ key: `${domain}|${row.date}|${stage}`, stage, row, urgent });
   }
@@ -240,6 +241,7 @@ export function selectRenewalNotice(
     ? candidates.filter(
         (c) =>
           (c.row.autoRenew !== true ||
+            (c.row.syncPaused && c.row.stale && !c.row.imported) ||
             c.stage === 'failure' ||
             c.stage === 'past-expiry') &&
           !sent.has(c.key) &&

@@ -1,3 +1,7 @@
+import { credentialView, credentialEdits } from './credential-view';
+import { evidenceAction } from '../../shared/renewal-evidence';
+import { manageEvidence } from '../services/renewal-evidence';
+import { toAscii } from '../../shared/domain-name';
 import {
   withParkioProjection,
   parkioSourceStatus,
@@ -7,6 +11,7 @@ import type { ApiMethodName, DombotApi } from '../../shared/ipc';
 import { clearAll, clearRegistrarCaches } from '../services/cache';
 import {
   applyDomainOp,
+  readRegistrarSettings,
   getUrlForwarding,
   getEmailForwarding,
   getTransferOut,
@@ -107,10 +112,15 @@ import {
   relistMarketListings,
   requestMarketVerification,
   sendSaleMessage,
+  pushSpellings,
   setMarketListingDefaults,
   setSaleAuthCode,
   writeMarketListings,
 } from '../services/markets/writes';
+import {
+  getDomainSpellings,
+  setDomainSpellings,
+} from '../services/domain-spellings';
 import type {
   MarketBulkTarget,
   MarketListingChange,
@@ -129,7 +139,10 @@ import {
   setMarketAccountEnabled,
 } from '../services/markets/accounts';
 import { marketCatalog } from '../services/markets/registry';
-import { marketTraffic } from '../services/markets/traffic';
+import {
+  listingTrafficHistory,
+  marketTraffic,
+} from '../services/markets/traffic';
 import {
   marketAccountStats,
   marketListings,
@@ -246,6 +259,30 @@ export type CoreMethodName = Exclude<
   | 'showLogFile'
 >;
 
+// Only a gateway with an authenticated, freshly verified owner may
+// expose a saved value. Desktop and standalone APIs expose masks only.
+export const registrarCredentialsMethod = (freshOwner = false) =>
+  method<'getRegistrarCredentials'>(
+    z.tuple([s.registrarName, s.accountId, z.literal('reveal').optional()]),
+    async (name, id, action) => {
+      if (action && !freshOwner)
+        throw new Error('Fresh authentication required');
+      const values = getRegistrarCredentialValues(name, id);
+      return action
+        ? (values as Record<string, string>)
+        : credentialView(values);
+    },
+  );
+export const marketCredentialsMethod = (freshOwner = false) =>
+  method<'getMarketCredentials'>(
+    z.tuple([s.marketAccountId, z.literal('reveal').optional()]),
+    async (id, action) => {
+      if (action && !freshOwner)
+        throw new Error('Fresh authentication required');
+      const values = getMarketCredentials(id);
+      return action ? values : credentialView(values);
+    },
+  );
 export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   // ── Cache ─────────────────────────────────────────────────────────────────
   // Launch hydration reads only the store — no registrar calls — so the UI can
@@ -299,8 +336,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   ),
 
   // ── Data bundle (backup / move / secret rotation) ──────────────────────────
-  // Plain text both ways; the client seals/opens with the passphrase
-  // (src/shared/bundle-seal.mjs) so the key stretching stays off the Worker.
+  // Internal snapshot. Public hosts seal the completed export before sending.
   exportData: method(none, async () => exportBundle(getAppIdentity())),
   importData: method(z.tuple([z.string()]), async (text) => {
     const result = await importBundle(text);
@@ -310,6 +346,9 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   }),
 
   // ── Pricing ───────────────────────────────────────────────────────────────
+  renewalEvidence: method(z.tuple([evidenceAction]), async (input) =>
+    manageEvidence(input, getPortfolioPricing),
+  ),
   getPortfolioPricing: method(none, async () => getPortfolioPricing()),
   getRegistrarRenewalQuote: method(
     z.tuple([s.domainTarget]),
@@ -379,10 +418,7 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     testRegistrarAccount,
   ),
   getRegistrarMetadata: method(none, async () => getRegistrarMetadata()),
-  getRegistrarCredentials: method(
-    z.tuple([s.registrarName, s.accountId]),
-    async (name, accountId) => getRegistrarCredentialValues(name, accountId),
-  ),
+  getRegistrarCredentials: registrarCredentialsMethod(),
   saveRegistrarCredentials: method(
     z.tuple([
       s.registrarName,
@@ -391,7 +427,12 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
       z.boolean().optional(),
     ]),
     async (name, creds, accountId, useProxy) => {
-      await saveRegistrarCredentials(name, creds, accountId, useProxy);
+      await saveRegistrarCredentials(
+        name,
+        credentialEdits(creds, getRegistrarCredentialValues(name, accountId)),
+        accountId,
+        useProxy,
+      );
     },
   ),
   getProxySettings: method(
@@ -417,6 +458,10 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     async (target, op) => applyDomainOp(target, op),
   ),
   // Forwarding reads back the per-row dialogs. Live — not part of the cache.
+  readRegistrarSettings: method(
+    z.tuple([s.domainTarget]),
+    readRegistrarSettings,
+  ),
   getUrlForwarding: method(z.tuple([s.domainTarget]), getUrlForwarding),
   getEmailForwarding: method(z.tuple([s.domainTarget]), getEmailForwarding),
   getTransferOut: method(z.tuple([s.domainTarget]), getTransferOut),
@@ -486,7 +531,16 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
   ),
   importDomains: method(
     z.tuple([s.importRows, s.importApply]),
-    async (rows, options) => importDomains(rows, options),
+    async (rows, options) => {
+      const { spelled, ...done } = importDomains(rows, options);
+      // Capitals the file gave go to the markets that show them, as an
+      // edit in the app does. A refusal there doesn't undo the import.
+      if (spelled.length)
+        await pushSpellings(spelled).catch((err: unknown) =>
+          console.error('[import] sending capitalization to markets', err),
+        );
+      return done;
+    },
   ),
 
   // ── Imported domains ────────────────────────────────────────────────────────
@@ -557,13 +611,15 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
       return marketAccountViews();
     },
   ),
-  getMarketCredentials: method(z.tuple([s.marketAccountId]), async (id) =>
-    getMarketCredentials(id),
-  ),
+  getMarketCredentials: marketCredentialsMethod(),
   saveMarketCredentials: method(
     z.tuple([s.marketAccountId, s.marketCredentials, z.boolean().optional()]),
     async (id, credentials, useProxy) => {
-      await saveMarketCredentials(id, credentials, useProxy);
+      await saveMarketCredentials(
+        id,
+        credentialEdits(credentials, getMarketCredentials(id)),
+        useProxy,
+      );
       await syncMarketAccount(id);
       return marketAccountViews();
     },
@@ -590,6 +646,12 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
       accounts.flatMap((a) => marketAccountStats(a.id)),
     );
   }),
+  getListingTrafficHistory: method(z.tuple([s.marketNames]), async (names) =>
+    listingTrafficHistory(
+      new Set(activeMarketAccounts().map((account) => account.id)),
+      new Set(names.map((name) => toAscii(name))),
+    ),
+  ),
   writeMarketListings: method(
     z.tuple([s.marketAccountId, s.marketListingChanges]),
     async (id, changes) =>
@@ -656,8 +718,29 @@ export const coreMethods: { [K in CoreMethodName]: ApiMethod<K> } = {
     return getListPrices();
   }),
 
-  lookupRegistrations: method(z.tuple([s.domainNameList]), async (names) =>
-    lookupRegistrations(names),
+  // ── Capitalization ────────────────────────────────────────────────────────
+  getDomainSpellings: method(none, async () => getDomainSpellings()),
+  setDomainSpellings: method(
+    z.tuple([s.domainSpellingInputs]),
+    async (inputs) => {
+      setDomainSpellings(inputs);
+      // Every name asked about, changed or not: saving again retries a
+      // market that refused it before. Listings that already show it are
+      // skipped.
+      const marketErrors = await pushSpellings(inputs.map((i) => i.domainName));
+      return { spellings: getDomainSpellings(), marketErrors };
+    },
+  ),
+
+  lookupRegistrations: method(
+    z.tuple([
+      s.domainNameList,
+      z
+        .object({ maxQueries: z.number().int().min(0).max(8) })
+        .strict()
+        .optional(),
+    ]),
+    async (names, options = undefined) => lookupRegistrations(names, options),
   ),
   getRegistrationQuote: method(
     z.tuple([s.registrarName, s.domainName, s.accountId]),

@@ -42,7 +42,7 @@
   flex-wrap: wrap;
   margin-bottom: 24px;
 }
-.os-editor button,
+.os-editor button:not([data-slot='button']),
 .os-editor input,
 .os-editor select,
 .os-editor textarea {
@@ -55,7 +55,7 @@
   color: var(--foreground);
   max-width: 100%;
 }
-.os-editor button {
+.os-editor button:not([data-slot='button']) {
   cursor: pointer;
   font-size: 14px;
 }
@@ -421,4 +421,124 @@
   max-height: min(50vh, 440px);
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.os-workspace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.os-workspace-head h1 {
+  margin: 0;
+  font-weight: 700;
+}
+.os-workspace-head p {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+.os-workspace-actions,
+.os-section-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.os-workspace-actions a {
+  font-size: 13px;
+}
+.os-section-nav {
+  margin: 12px 0 20px;
+}
+.os-editor .os-section-picker {
+  display: none;
+}
+.os-workspace-head + section,
+.os-workspace-head ~ .os-preview {
+  margin-top: 16px;
+}
+.os-picker details.os-picker-filters {
+  margin-block: 6px;
+}
+.os-picker-filters .os-fields {
+  margin: 6px 0;
+}
+@media (max-width: 640px) {
+  .os-section-links {
+    display: none;
+  }
+  .os-editor .os-section-picker {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+  }
+  .os-editor .os-section-picker select {
+    width: auto;
+    flex: 1;
+  }
+  .os-workspace-actions {
+    gap: 6px;
+  }
+  .os-workspace-actions a {
+    min-height: 32px;
+    padding: 6px 0;
+  }
+}
+
+.os-editor .profile-tools,
+.os-editor .profile-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  max-width: 36rem;
+  margin-bottom: 8px;
+}
+.os-editor .profile-tools select,
+.os-editor .profile-filters :is(input, select) {
+  width: 100%;
+}
+.os-editor .profile-domain-worklist .profile-record-name {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-weight: 600;
+  text-align: start;
+  min-height: 30px;
+}
+.os-editor .profile-domain-worklist p {
+  margin: 0;
+}
+
+.os-editor .profile-changes li p {
+  margin: 3px 0;
+  font-size: 14px;
+}
+.os-editor .profile-changes ul {
+  list-style: none;
+  padding-left: 0;
+}
+
+.os-editor .presence-result h3 {
+  margin-bottom: 2px;
+}
+.presence-result dl {
+  margin: 12px 0 0;
+}
+.presence-result dl > div {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+  display: grid;
+  grid-template-columns: minmax(6.5em, 24%) 1fr;
+  gap: 10px;
+}
+.presence-result dt {
+  font-weight: 600;
+}
+.presence-result dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }

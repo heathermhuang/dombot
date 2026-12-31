@@ -1,3 +1,4 @@
+import type { EvidenceAction, Inbox, EvidenceView } from './renewal-evidence';
 /**
  * Shared IPC contract used by both the main process and the renderer (via the
  * preload bridge). Keeping channel names and payload/return types in one place
@@ -31,6 +32,7 @@ import type {
   MarketListingChange,
   MarketSale,
   MarketTraffic,
+  ListingTrafficHistory,
   MarketWriteResult,
 } from './markets';
 
@@ -330,6 +332,19 @@ export interface SaleInput {
   mark?: boolean;
 }
 
+/** Your capitalization of a name (shared/domain-spelling.ts); null clears it. */
+export interface DomainSpellingInput {
+  domainName: string;
+  spelling: string | null;
+}
+
+/** After a capitalization change: every spelling, and markets that refused it. */
+export interface DomainSpellingsResult {
+  spellings: Record<string, string>;
+  /** A market listing that couldn't take the new capitalization. */
+  marketErrors: { name: string; market: string; message: string }[];
+}
+
 /**
  * Your asking price for a name, synced or imported (docs/domain-import-export.md).
  * Amounts are canonical decimals, all in `currency`. At least one is set.
@@ -374,6 +389,8 @@ export interface ImportRow {
   /** A folder name. */
   folder?: string;
   notes?: string;
+  /** The name as typed, when it has capitals: becomes your capitalization. */
+  spelling?: string;
   registration?: {
     /** A registrar id DomBot knows. */
     registrar?: string;
@@ -442,6 +459,7 @@ export interface ListPriceInput {
  * configured-but-not-connected / connected) and the status-bar pill.
  */
 export interface RegistrarSync {
+  authentication?: import('./credential-recovery').CredentialRecovery;
   recovery?: {
     state: 'deferred' | 'failed' | 'recovered';
     restriction?: import('./dynadot-circuit').DynadotCircuitStatus;
@@ -550,13 +568,26 @@ export interface McpClient {
  *                  or a manual override covers this domain yet.
  */
 export type PriceSource =
-  'api' | 'portal' | 'tld' | 'base' | 'manual' | 'unavailable';
+  | 'api'
+  | 'portal'
+  | 'notice'
+  | 'paid'
+  | 'external'
+  | 'snapshot'
+  | 'tld'
+  | 'base'
+  | 'manual'
+  | 'unavailable';
 
 export type RenewalPriceAge =
   'current' | 'stale' | 'unknown' | 'estimate' | 'manual' | 'unavailable';
 
 /** A domain's annual renewal price (USD), with provenance. */
-export interface RenewalPricing {
+export const GODADDY_QUOTE_NOTE =
+  'GoDaddy includes active add-ons and excludes taxes and fees. Dashboard checkout may differ.';
+export interface RenewalPricing extends EvidenceView {
+  quoteSource?: 'saved' | 'live';
+
   accountId?: string;
   domain: string;
   registrar: string;
@@ -618,7 +649,13 @@ export type DomainOp =
       skipIfExisting?: boolean;
     }
   | { kind: 'authCode' }
-  | { kind: 'renew'; years: number }
+  | {
+      kind: 'renew';
+      years: number;
+      operationId?: string;
+      currency?: 'USD';
+      maxPriceMinor?: number;
+    }
   /** Release a pending transfer-out (see `DomainTransferOut`) now. */
   | { kind: 'approveTransfer' }
   /**
@@ -753,6 +790,7 @@ export interface Portfolio {
 }
 
 export interface RenewalPricingProgress {
+  unsupported?: number;
   /** Queued prices waiting for successful inventory recovery. */
   blocked?: number;
   remaining: number;
@@ -878,7 +916,7 @@ export interface DombotApi {
    * src/core/storage/bundle.ts), in the clear. The caller seals it if the
    * user wants a passphrase (src/shared/bundle-seal.mjs).
    */
-  exportData: () => Promise<string>;
+  exportData: (protection?: { key: string; salt: string }) => Promise<string>;
   /** Replaces the store with an exported (plain) bundle. Returns what was
    *  written. A sealed file must be opened first. */
   importData: (
@@ -894,6 +932,7 @@ export interface DombotApi {
   /** Renewal prices for the whole cached portfolio, keyed `accountId:domain`.
    *  Computed locally (base rates + TLD rates + Sync-captured quotes +
    *  manual overrides). */
+  renewalEvidence: (input: EvidenceAction) => Promise<Inbox>;
   getPortfolioPricing: () => Promise<Record<string, RenewalPricing>>;
   getRegistrarRenewalQuote: (
     target: DomainTarget,
@@ -953,6 +992,7 @@ export interface DombotApi {
   ) => Promise<DomainOpResult>;
   /** A domain's current URL forwarding rules, read live (not cached). Rejects
    *  when the registrar can't report them. */
+  readRegistrarSettings: (target: DomainTarget) => Promise<Partial<Domain>>;
   getUrlForwarding: (target: DomainTarget) => Promise<DomainForward[]>;
   /** A domain's current email forwarding rules, read live (not cached). */
   getEmailForwarding: (target: DomainTarget) => Promise<EmailForward[]>;
@@ -1001,6 +1041,7 @@ export interface DombotApi {
   getRegistrarCredentials: (
     name: RegistrarName,
     accountId?: string,
+    action?: 'reveal',
   ) => Promise<CredentialValues>;
   saveRegistrarCredentials: (
     name: RegistrarName,
@@ -1112,6 +1153,17 @@ export interface DombotApi {
     inputs: ListPriceInput[],
   ) => Promise<Record<string, ListPrice>>;
 
+  // Capitalization (keyed by domain name; any name, synced or imported)
+  /** Every name's capitalization, keyed by the normalized domain name. */
+  getDomainSpellings: () => Promise<Record<string, string>>;
+  /**
+   * Set or clear capitalizations in one write, then send them to the markets
+   * that list the names and show buyers a capitalized name.
+   */
+  setDomainSpellings: (
+    inputs: DomainSpellingInput[],
+  ) => Promise<DomainSpellingsResult>;
+
   // Markets (docs/markets.md). Account changes return every account after.
   /** The markets DomBot supports, for Settings → Markets. */
   getMarketCatalog: () => Promise<MarketInfo[]>;
@@ -1152,7 +1204,10 @@ export interface DombotApi {
     accountId: string,
     enabled: boolean,
   ) => Promise<MarketAccountView[]>;
-  getMarketCredentials: (accountId: string) => Promise<Record<string, string>>;
+  getMarketCredentials: (
+    accountId: string,
+    action?: 'reveal',
+  ) => Promise<Record<string, string>>;
   /** Tests the new credentials, saves them, then syncs. */
   saveMarketCredentials: (
     accountId: string,
@@ -1168,6 +1223,7 @@ export interface DombotApi {
   getMarketSales: () => Promise<MarketSale[]>;
   /** Account views and leads by day, and each listed name's totals. */
   getMarketTraffic: () => Promise<MarketTraffic>;
+  getListingTrafficHistory: (names: string[]) => Promise<ListingTrafficHistory>;
   /** List or update names on a market account; only the fields given change. */
   writeMarketListings: (
     accountId: string,
@@ -1275,6 +1331,7 @@ export interface DombotApi {
    */
   lookupRegistrations: (
     domainNames: string[],
+    options?: { maxQueries: number },
   ) => Promise<Record<string, RegistrationLookup>>;
 
   // Events (polling)

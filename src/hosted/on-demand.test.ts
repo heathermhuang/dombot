@@ -46,6 +46,19 @@ const provision = vi.fn(async (workspace: string) => {
   return resources.get(workspace)!;
 });
 beforeAll(async () => {
+  // Cloudflare injects the auth module into tenant HTML. The Node fixture
+  // serves a static heading without a head element or a browser auth client.
+  vi.stubGlobal(
+    'HTMLRewriter',
+    class {
+      on() {
+        return this;
+      }
+      transform(response: Response) {
+        return response;
+      }
+    },
+  );
   const NativeRequest = globalThis.Request;
   vi.stubGlobal(
     'Request',
@@ -247,6 +260,28 @@ describe('on-demand account lifecycle', () => {
     ])
       expect(registrationReady({ ...env, ...patch })).toBe(false);
   });
+  it('offers private AI setup without allocating, then opens MCP settings once the import activates it', async () => {
+    const { token, user } = await signup();
+    const firstRun = await (
+      await request('/w/' + user.workspace_id + '/', token)
+    ).text();
+    expect(firstRun).toContain('data-add-one-domain');
+    expect(firstRun).toContain('src="/auth/import-start.js"');
+    expect(firstRun).toContain('Choose your registrar');
+    const entry = await request('/account/mcp', token);
+    expect(entry.status).toBe(200);
+    expect(await entry.text()).toContain('data-continue-mcp="true"');
+    const csv = await request('/account/mcp?import=1', token);
+    expect(await csv.text()).toContain(
+      'data-first-import data-continue-mcp="true"',
+    );
+    expect(provision).not.toHaveBeenCalled();
+    const result = await submitImport(user.workspace_id, token);
+    expect(result.status).toBe(200);
+    expect((await request('/account/mcp', token)).headers.get('Location')).toBe(
+      '/w/' + user.workspace_id + '/#/settings?tab=mcp',
+    );
+  });
   it('does not allocate during repeated visits or another user’s request, and rejects forged setup mutations', async () => {
     const a = await signup(),
       b = await signup('other@example.test');
@@ -433,6 +468,27 @@ describe('on-demand account lifecycle', () => {
         .bind(a.user.workspace_id)
         .first(),
     ).toEqual(before);
+    const resume = await request(
+      '/w/' + a.user.workspace_id + '/import',
+      a.token,
+    );
+    expect(resume.status).toBe(303);
+    expect(resume.headers.get('location')).toBe('/account/setup/import');
+    await db
+      .prepare('INSERT INTO ops_telegram_domain_watch(user_id) VALUES(?)')
+      .bind(a.user.id)
+      .run();
+    env.OPS_TELEGRAM_QUEUE = {} as HostedEnv['OPS_TELEGRAM_QUEUE'];
+    expect((await request('/app', a.token)).headers.get('location')).toBe(
+      '/account/health',
+    );
+    await db
+      .prepare('DELETE FROM ops_telegram_domain_watch WHERE user_id=?')
+      .bind(a.user.id)
+      .run();
+    expect((await request('/app', a.token)).headers.get('location')).toBe(
+      '/w/' + a.user.workspace_id + '/',
+    );
     expect(forwarded).toHaveBeenCalledTimes(2);
     expect(
       await db
@@ -440,6 +496,87 @@ describe('on-demand account lifecycle', () => {
         .bind(a.user.workspace_id)
         .first('reason'),
     ).toBe('import');
+  });
+  it('restores the editor only for an empty interrupted importer and protects the original accepted request', async () => {
+    const a = await signup();
+    let owned = 0;
+    let imports = 0;
+    env.DISPATCHER = {
+      get: () => ({
+        fetch: async (req: Request) => {
+          if (
+            new URL(req.url).pathname === '/platform-internal/admin-inventory'
+          ) {
+            const query = await req.json();
+            return Response.json({
+              at: Date.now(),
+              available: owned > 0,
+              owned,
+              archived: 0,
+              unobservedAccounts: 0,
+              failedAccounts: 0,
+              staleAccounts: 0,
+              priced: 0,
+              unpriced: owned,
+              ambiguous: 0,
+              stalePrices: 0,
+              totals: [],
+              matched: owned,
+              rows: [],
+              query,
+            });
+          }
+          imports++;
+          return Response.json({ error: 'interrupted' }, { status: 503 });
+        },
+      }),
+    } as unknown as DispatchNamespace;
+    const jobs: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (work: Promise<unknown>) => jobs.push(work),
+    } as unknown as ExecutionContext;
+    const base = '/w/' + a.user.workspace_id;
+    const response = await gateway.fetch(
+      new Request('https://domains.domains' + base + '/api/importDomains', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://domains.domains',
+          Cookie: '__Host-dd_session=' + a.token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(validImportBody),
+      }),
+      env,
+      ctx,
+    );
+    await Promise.all(jobs);
+    expect(response.status).toBe(503);
+    expect(imports).toBe(1);
+    expect(jobs.length).toBeGreaterThanOrEqual(2);
+    await db
+      .prepare('INSERT INTO ops_telegram_domain_watch(user_id) VALUES(?)')
+      .bind(a.user.id)
+      .run();
+    env.OPS_TELEGRAM_QUEUE = {} as HostedEnv['OPS_TELEGRAM_QUEUE'];
+    const recovery = await request('/account/health', a.token);
+    expect(recovery.status).toBe(200);
+    expect(await recovery.text()).toContain('No domains were saved');
+    const home = () =>
+      gateway.fetch(
+        new Request('https://domains.domains' + base + '/', {
+          headers: {
+            Cookie: '__Host-dd_session=' + a.token,
+            'Sec-Fetch-Dest': 'document',
+          },
+        }),
+        env,
+      );
+    expect((await home()).headers.get('location')).toBe('/account/health');
+    owned = 1;
+    expect(
+      await (await request('/account/health', a.token)).text(),
+    ).not.toContain('No domains were saved');
+    expect(imports).toBe(1);
   });
   it('keeps the editor available while allocation is paused and retains input for a valid retry', async () => {
     const a = await signup();
@@ -452,6 +589,43 @@ describe('on-demand account lifecycle', () => {
     env.ON_DEMAND_ENABLED = 'true';
     expect((await submitImport(a.user.workspace_id, a.token)).status).toBe(200);
     expect(provision).toHaveBeenCalledTimes(1);
+  });
+  it('resumes the same first mobile setup after a dispatch failure, once', async () => {
+    const { user } = await signup();
+    const operation = crypto.randomUUID();
+    const wait = vi.fn(async () => {});
+    const prepare = vi
+      .fn(async (id: string) => provision(id))
+      .mockRejectedValueOnce(Error('dispatch failed'));
+    env.PROVISIONER = { provision: prepare };
+    await activateWorkspace(env, user, 'import', operation, wait);
+    expect(prepare.mock.calls).toEqual(
+      Array(2).fill([user.workspace_id, user.id, operation]),
+    );
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(
+      await db.prepare('SELECT count(*) n FROM platform_workspaces').first('n'),
+    ).toBe(1);
+  });
+  it('stops after a second preparation failure and never admits a workspace', async () => {
+    const { user } = await signup();
+    const prepare = vi.fn(async () => {
+      throw Error('unavailable');
+    });
+    env.PROVISIONER = { provision: prepare };
+    await expect(
+      activateWorkspace(
+        env,
+        user,
+        'registrar',
+        crypto.randomUUID(),
+        async () => {},
+      ),
+    ).rejects.toThrow('unavailable');
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(
+      await db.prepare('SELECT count(*) n FROM platform_workspaces').first('n'),
+    ).toBe(0);
   });
   it('rejects a receipt belonging to another workspace without admitting it', async () => {
     const s = await signup();
@@ -673,9 +847,8 @@ describe('one-time empty portfolio reminder', () => {
     expect(html).toContain('Set up your portfolio.');
     expect(html).toContain('href="/account/setup/import?continue=setup"');
     expect(html).toContain('Which of my domains expire in the next 30 days?');
-    expect((await request('/account/mcp', token)).headers.get('Location')).toBe(
-      '/account/setup',
-    );
+    expect(html).toContain('?setup=registrar&continue=setup');
+    expect((await request('/account/mcp', token)).status).toBe(200);
     const editor = await request('/account/setup/import?continue=setup', token);
     expect(await editor.text()).toContain('data-continue-setup');
     const ordinary = await request('/account/setup/import', token);
@@ -796,9 +969,9 @@ describe('one-time empty portfolio reminder', () => {
     expect(sent).toBe(1);
     expect(await state(user.id)).toMatchObject({ state: 'uncertain' });
   });
-  it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS)(
-    'follows both delivered links in Chrome and saves domains through the packaged tenant',
-    async () => {
+  it.skipIf(!process.env.DOMBOT_UI_QA_TOOLS).each(['workspace', 'reminder'])(
+    'opens the packaged tenant after a first save from %s in Chrome',
+    async (entry) => {
       const { user, token } = await signupThroughForm(true);
       await db
         .prepare(
@@ -882,6 +1055,8 @@ describe('one-time empty portfolio reminder', () => {
         const page = await browser.newPage({
           viewport: { width: 390, height: 844 },
         });
+        page.setDefaultTimeout(10000);
+        page.setDefaultNavigationTimeout(12000);
         await page.context().addCookies([
           {
             name: '__Host-dd_session',
@@ -911,41 +1086,108 @@ describe('one-time empty portfolio reminder', () => {
           });
         });
 
-        await page.goto(links[0]);
-        await page
-          .getByLabel('Domain name', { exact: true })
-          .fill('single-reminder.example');
+        const approveImport = async () => {
+          const dialog = page.getByRole('dialog');
+          await dialog.getByText(/Existing marketplace listings/).waitFor();
+          await dialog.getByRole('button', { name: 'Send email code' }).click();
+          const input = dialog.getByLabel('Six-digit code');
+          await input.waitFor();
+          const code = messages
+            .at(-1)!
+            .text!.match(/code in the browser that requested it: (\d{6})/)![1];
+          await input.fill(code);
+          await dialog.getByRole('button', { name: 'Approve once' }).click();
+        };
+        // A slow module must not allow the browser to POST form-encoded input
+        // directly to the JSON endpoint, including from the keyboard.
+        let release!: () => void;
+        const scriptReady = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await page.route('**/auth/import-start.js', async (route) => {
+          await scriptReady;
+          await route.fallback();
+        });
+        await page.goto(
+          entry === 'workspace'
+            ? 'https://domains.domains/w/' + user.workspace_id + '/'
+            : links[0],
+          { waitUntil: 'commit' },
+        );
+        const domainInput = page.getByLabel('Domain name', { exact: true });
+        await domainInput.fill('Single-Reminder.example');
+        const earlySubmit = page.locator(
+          '[data-add-one-domain] button[type=submit]',
+        );
+        try {
+          expect(await earlySubmit.isDisabled()).toBe(true);
+          await domainInput.press('Enter');
+          expect(await domainInput.inputValue()).toBe(
+            'Single-Reminder.example',
+          );
+        } finally {
+          release();
+        }
         expect(provision).not.toHaveBeenCalled();
+        const opened = page.waitForResponse(
+          (r) =>
+            r.request().isNavigationRequest() &&
+            new URL(r.url()).pathname === '/w/' + user.workspace_id + '/',
+        );
         const one = page.waitForResponse(
           (res) =>
             res.url().endsWith('/api/importDomains') &&
-            res.request().method() === 'POST',
+            res.request().method() === 'POST' &&
+            res.status() !== 428,
         );
-        await page.getByRole('button', { name: 'Save domain' }).click();
+        await page
+          .getByRole('button', {
+            name: entry === 'workspace' ? 'Add one domain' : 'Save domain',
+            exact: true,
+          })
+          .click();
+        await approveImport();
         const savedDomain = await one;
         const saveError = savedDomain.ok()
           ? undefined
           : await savedDomain.text();
         expect(savedDomain.status(), saveError).toBe(200);
         await page.waitForURL(
-          'https://domains.domains/w/' + user.workspace_id + '/',
+          'https://domains.domains/w/' +
+            user.workspace_id +
+            '/#/?q=single-reminder.example',
         );
+
+        // A hash-only change can leave the original onboarding form mounted.
+        const document = await opened;
+        expect(document.status()).toBe(200);
+        expect(await document.text()).toContain('<h1>Portfolio</h1>');
+        await page
+          .getByRole('heading', { name: 'Portfolio', exact: true })
+          .waitFor();
 
         await page.goto(links[1]);
         await page
           .locator('[data-import-text]')
-          .fill('Domain\nsecond-reminder.example');
+          .fill('Domain\nSecond-Reminder.example');
         await page.getByRole('button', { name: 'Review import' }).click();
         await page
           .getByText('1 domain ready to save.', { exact: false })
           .waitFor();
+        await page
+          .getByText('Second-Reminder.example', { exact: true })
+          .waitFor();
         const csv = page.waitForResponse(
           (res) =>
             res.url().endsWith('/api/importDomains') &&
-            res.request().method() === 'POST',
+            res.request().method() === 'POST' &&
+            res.status() !== 428,
         );
         await page.getByRole('button', { name: 'Save domains' }).click();
+        await approveImport();
         expect((await csv).status()).toBe(200);
+        await page.getByRole('heading', { name: 'Import complete' }).waitFor();
+        await page.getByRole('link', { name: 'Open my portfolio' }).click();
         await page.waitForURL(
           'https://domains.domains/w/' + user.workspace_id + '/',
         );
@@ -954,6 +1196,13 @@ describe('one-time empty portfolio reminder', () => {
           await tenantDb
             .prepare(
               "SELECT count(*) AS n FROM docs WHERE ns='imported-domains'",
+            )
+            .first('n'),
+        ).toBe(2);
+        expect(
+          await tenantDb
+            .prepare(
+              "SELECT count(*) AS n FROM docs WHERE ns='domain-spellings'",
             )
             .first('n'),
         ).toBe(2);

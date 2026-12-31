@@ -1,3 +1,4 @@
+import { missingProfile } from './missing-profile';
 import { anyPublishedSchema, isOwnerSite } from '../shared/owner-site';
 import { publicLinkedSales } from '../shared/published-sales-links';
 import { renderOwnerSite } from '../shared/render-owner-site';
@@ -15,35 +16,21 @@ export async function publicSite(
     !path ||
     !/^\/(?:[a-z0-9-]+(?:\/c\/[a-z0-9-]+)?|c\/[a-z0-9-]+)?$/.test(path)
   )
-    return new Response('Profile not found', {
-      status: 404,
-      headers: publicHeaders,
-    });
+    return missingProfile();
   const row = await db
     .prepare(
       "SELECT payload,revision FROM published_portfolios WHERE id='main'",
     )
     .first<{ payload: string; revision: string }>();
-  if (!row)
-    return new Response('Profile not found', {
-      status: 404,
-      headers: publicHeaders,
-    });
+  if (!row) return missingProfile();
   let raw: unknown;
   try {
     raw = JSON.parse(row.payload);
   } catch {
-    return new Response('Profile unavailable', {
-      status: 503,
-      headers: publicHeaders,
-    });
+    return missingProfile(503);
   }
   const parsed = anyPublishedSchema.safeParse(raw);
-  if (!parsed.success)
-    return new Response('Profile unavailable', {
-      status: 503,
-      headers: publicHeaders,
-    });
+  if (!parsed.success) return missingProfile(503);
   url.pathname = path;
   url.searchParams.delete('__public_path');
   if (isOwnerSite(parsed.data)) {
@@ -55,9 +42,12 @@ export async function publicSite(
         (c) => c.slug === collection || (!slug && c.title === collection),
       )
     )
-      return new Response('Collection not found', {
+      return new Response(renderOwnerSite(parsed.data, url), {
         status: 404,
-        headers: publicHeaders,
+        headers: {
+          ...publicHeaders,
+          'Content-Type': 'text/html; charset=utf-8',
+        },
       });
     return new Response(
       renderOwnerSite(

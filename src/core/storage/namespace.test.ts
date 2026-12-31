@@ -175,3 +175,30 @@ describe('Namespace over a DocStore', () => {
     expect(ns.get('members')).toEqual(['original', 'saved']);
   });
 });
+
+it('keeps MCP key material and database diagnostics out of queue logs', async () => {
+  const memory = new MemoryDocStore();
+  configureStore(memory);
+  const test = new Namespace<string>('mcp');
+  await hydrateStores();
+  const marker = crypto.randomUUID();
+  const diagnostic = crypto.randomUUID();
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    memory.put = async () => {
+      throw new Error(diagnostic);
+    };
+    await test.set('code:' + marker, 'fixture').catch(() => {});
+    await expect(flushWrites()).rejects.toThrow();
+    expect(error).toHaveBeenCalled();
+    expect(
+      error.mock.calls
+        .flat()
+        .some(
+          (v) => String(v).includes(marker) || String(v).includes(diagnostic),
+        ),
+    ).toBe(false);
+  } finally {
+    error.mockRestore();
+  }
+});

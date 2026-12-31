@@ -1,3 +1,12 @@
+import { toAscii } from '../shared/domain-name';
+import { summarizeRenewals } from './renewal-review-summary';
+import { z } from 'zod';
+import { renewalContinuationSchema, watchSchema } from './quote-contract';
+import type { PortalBatch } from '../shared/dynadot-portal';
+import { encodeHex } from '../shared/hex';
+import { ownedInventoryNames } from './admin-metrics';
+import { livePortfolioInventory } from '../shared/portfolio-inventory';
+import { ownershipByDomain } from '../shared/ownership';
 import type { AdminInventoryQuery } from '../shared/admin-inventory';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -11,7 +20,12 @@ import {
   signGatewayRequest,
   PROOF_HEADER,
 } from '../shared/gateway-proof';
-import { summarizeAdmin, failureCode, type Operation } from './admin-metrics';
+import {
+  summarizeAdmin,
+  failureCode,
+  failedInRun,
+  type Operation,
+} from './admin-metrics';
 import type {
   Domain,
   DomainEvent,
@@ -20,6 +34,7 @@ import type {
   AppSettings,
   Portfolio,
   RenewalPricingProgress,
+  RenewalPricing,
 } from '../shared/ipc';
 
 /** One coordinator per tenant deployment. DomBot owns a single-instance,
@@ -164,9 +179,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
             : [];
           const failed = meta.find(
             (m) =>
-              m.configured &&
-              m.enabled &&
-              m.sync.lastError &&
+              failedInRun(m, started) &&
               (!syncRegistrar || m.name === syncRegistrar) &&
               (!syncAccount || m.accountId === syncAccount),
           );
@@ -242,7 +255,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
     return work;
   }
 
-  async adminSnapshot() {
+  private async storedHoldings() {
     // These are cache reads through the engine's own auth/hydrate/flush lock.
     // No registrar API calls, customer settings changes or secret export.
     const domains = await this.adminRead<{ domains: Domain[] }>(
@@ -254,6 +267,39 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         'getImportedDomains',
       );
     const events = await this.adminRead<DomainEvent[]>('getDomainEvents');
+    return { domains: domains.domains, imported, events };
+  }
+
+  async managedDomainMembership(key: string) {
+    const { domains, imported, events } = await this.storedHoldings();
+    const { live } = livePortfolioInventory(domains, imported);
+    const names = ownedInventoryNames(
+      live,
+      ownershipByDomain(events),
+      Date.now(),
+    );
+    const encoder = new TextEncoder();
+    const hmac = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(key),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const fingerprints: string[] = [];
+    for (const name of names) {
+      const digest = await crypto.subtle.sign(
+        'HMAC',
+        hmac,
+        encoder.encode(name),
+      );
+      fingerprints.push(encodeHex(new Uint8Array(digest)));
+    }
+    return { fingerprints };
+  }
+
+  async adminSnapshot() {
+    const { domains, imported, events } = await this.storedHoldings();
     const metadata = await this.adminRead<RegistrarMeta[]>(
       'getRegistrarMetadata',
     );
@@ -267,7 +313,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
       engine: engineManifest.version,
       engineSource: engineManifest.sourceSha256,
       ...summarizeAdmin(
-        domains.domains,
+        domains,
         imported,
         events,
         metadata,
@@ -309,6 +355,32 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
     };
   }
 
+  async refreshDynadotPortal(batch: PortalBatch) {
+    return this.maintenance.run(async () => {
+      if (
+        Reflect.get(this.env, 'DOMBOT_CENTRAL_PRICING') !== 'true' ||
+        (await this.maintenance.status()).paused
+      )
+        return null;
+      const settings = await this.adminRead<AppSettings>('getSettings');
+      if (!(settings.autoSyncIntervalMinutes > 0)) return null;
+      const accounts = await this.adminRead<RegistrarMeta[]>(
+        'getRegistrarMetadata',
+      );
+      if (
+        !accounts.some(
+          (a) =>
+            a.accountId === batch.account &&
+            a.name === 'dynadot' &&
+            a.configured &&
+            a.enabled,
+        )
+      )
+        return null;
+      return worker.refreshPortalQuotes(this.env, batch);
+    });
+  }
+
   async renewalPricing(step: boolean) {
     return this.maintenance.run(async () => {
       const maintenance = await this.maintenance.status();
@@ -319,6 +391,51 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
         settings.autoSyncIntervalMinutes <= 0
       )
         return { remaining: 0, failed: 0, disabled: true };
+      // One cached assessment per scheduled status check. Provider steps never
+      // repeat it. A failed assessment must not block a pricing job.
+      const review = step
+        ? undefined
+        : await (async () => {
+            const { domains, imported, events } = await this.storedHoldings();
+            const { live } = livePortfolioInventory(domains, imported);
+            if (!live.length) return undefined;
+            const owned = new Set(
+              ownedInventoryNames(live, ownershipByDomain(events), Date.now()),
+            );
+            const pricing = await this.adminRead<
+              Record<string, RenewalPricing>
+            >('getPortfolioPricing');
+            return summarizeRenewals(
+              live.filter((d) => owned.has(toAscii(d.domainName))),
+              pricing,
+            );
+          })().catch(() => {
+            console.warn('Renewal review deferred');
+            return undefined;
+          });
+      if (Reflect.get(this.env, 'DYNADOT_PORTAL_SCOPE')) {
+        const observation = z
+          .object({
+            handled: z.boolean(),
+            watch: watchSchema.optional(),
+            progress: renewalContinuationSchema.optional(),
+          })
+          .parse(await worker.enrolledPrices(this.env, step));
+        if (observation.progress) {
+          if (!step || observation.handled)
+            return {
+              ...observation.progress,
+              watch: observation.watch,
+              review,
+            };
+          const run = () =>
+            this.adminRead<RenewalPricingProgress>('stepRenewalPricing');
+          const progress = await (this.sleepPolicy
+            ? this.maintenance.mutate(run)
+            : run());
+          return { ...progress, watch: observation.watch };
+        }
+      }
       if (step) {
         const run = () =>
           this.adminRead<RenewalPricingProgress>('stepRenewalPricing');
@@ -327,7 +444,10 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
       const portfolio = await this.adminRead<Portfolio>('listPortfolio', [
         false,
       ]);
-      return portfolio.renewalPricing ?? { remaining: 0, failed: 0 };
+      return {
+        ...(portfolio.renewalPricing ?? { remaining: 0, failed: 0 }),
+        review,
+      };
     });
   }
 
@@ -369,9 +489,7 @@ export class WorkspaceCoordinator extends DurableObject<Env> {
       const meta = await this.adminRead<RegistrarMeta[]>(
         'getRegistrarMetadata',
       );
-      const failure = meta.find(
-        (m) => m.configured && m.enabled && m.sync.lastError,
-      );
+      const failure = meta.find((m) => failedInRun(m, started));
       failed = Boolean(failure);
       if (failure) code = failureCode(failure.sync.lastError!);
     } catch (error) {

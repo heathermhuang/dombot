@@ -137,3 +137,23 @@ it('uses every declared request name and sends ordinary operations to their corr
   }
   expect(fetcher).toHaveBeenCalledTimes(requests.length - overrides.size);
 });
+
+it.each([500, 503, 0])(
+  'treats an interrupted renewal response as uncertain (%i)',
+  async (status) => {
+    vi.stubGlobal('window', { location: { pathname: '/' } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (!status) throw Error('connection lost');
+        return Response.json({ error: 'Unavailable' }, { status });
+      }),
+    );
+    const r = await createHttpApi().applyDomainOp(
+      { domainName: 'fixture.example', registrar: 'dynadot' },
+      { kind: 'renew', years: 1, operationId: crypto.randomUUID() },
+    );
+    expect(r.status).toBe('unknown');
+    expect(r.message).toMatch(/check.*registrar/i);
+  },
+);

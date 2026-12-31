@@ -1,3 +1,8 @@
+import {
+  EVIDENCE_NAMESPACE,
+  validHistoryKey,
+} from '../services/renewal-evidence';
+import { evidenceSchema } from '../../shared/renewal-evidence';
 import '../services/renewal-decisions';
 import {
   notificationPreferencesSchema,
@@ -13,6 +18,7 @@ import {
 import { restartAutoSync } from '../services/auto-sync';
 import { resetRegistrarClients } from '../services/registrars';
 import { getSettings, notifySettingsChanged } from '../services/settings';
+import { upgradeClientRecord } from '../mcp/storage-contract';
 import { exportNamespaces, importNamespaces } from './namespace';
 import { parseNamecheapProxy } from '../../shared/namecheap-proxy';
 import { PROXIES_NAMESPACE, parseProxy } from '../../shared/proxy';
@@ -35,10 +41,15 @@ import {
 } from '../services/domain-events';
 import {
   CREDENTIALS_NAMESPACE,
+  MCP_NAMESPACE,
   RENEWAL_DECISIONS_NAMESPACE,
   RENEWAL_PRICES_NAMESPACE,
 } from './names';
 import { LIST_PRICES_NAMESPACE, cleanListPrice } from '../services/list-prices';
+import {
+  SPELLINGS_NAMESPACE,
+  cleanDomainSpelling,
+} from '../services/domain-spellings';
 import { cleanRenewalPrice } from '../services/pricing';
 import {
   IMPORTED_DOMAINS_NAMESPACE,
@@ -85,7 +96,11 @@ export const BUNDLE_FORMAT = 'dombot-data';
 // v17 retains private DNS recovery snapshots; imported jobs never resume.
 // v18 retains Dynadot provider recovery; older readers must not discard it.
 // v19 retains private unlisted-domain inquiries without sale drafts.
-export const BUNDLE_VERSION = 19;
+// v20 retains domain capitalization, including spelling from upstream v10.
+// v21 retains owner-confirmed renewal records. Inbox addresses and external consent never travel.
+// v22 contains confidential OAuth client verifiers. A pre-verifier
+// reader must reject the export before replacing any current state.
+export const BUNDLE_VERSION = 22;
 
 export interface DataBundle {
   format: typeof BUNDLE_FORMAT;
@@ -108,6 +123,9 @@ export interface DataBundle {
     | 16
     | 17
     | 18
+    | 19
+    | 20
+    | 21
     | typeof BUNDLE_VERSION;
   exportedAt: string;
   /** Which DomBot wrote it (informational). */
@@ -182,6 +200,9 @@ export function parseBundle(
       16,
       17,
       18,
+      19,
+      20,
+      21,
       BUNDLE_VERSION,
     ].includes(head.version as number)
   ) {
@@ -268,6 +289,15 @@ export function parseBundle(
         'Invalid notification preference draft. Nothing was imported.',
       );
   }
+  for (const [key, value] of Object.entries(
+    head.namespaces[EVIDENCE_NAMESPACE] ?? {},
+  )) {
+    if (
+      !validHistoryKey(key) ||
+      !evidenceSchema.array().max(100).safeParse(value).success
+    )
+      throw new BundleError('Invalid renewal records. Nothing was imported.');
+  }
   head.version = BUNDLE_VERSION;
   try {
     validateAccountRecords(head.namespaces['registrar-accounts'] ?? {});
@@ -313,6 +343,13 @@ export function parseBundle(
       LIST_PRICES_NAMESPACE,
       listPrices,
       cleanListPrice,
+    );
+  const spellings = head.namespaces[SPELLINGS_NAMESPACE];
+  if (spellings)
+    head.namespaces[SPELLINGS_NAMESPACE] = cleanEntries(
+      SPELLINGS_NAMESPACE,
+      spellings,
+      cleanDomainSpelling,
     );
   // Validate every proxy profile, and every account's pointer to one, so an
   // import can't smuggle in a private/reserved-IP or otherwise malformed proxy
@@ -387,6 +424,11 @@ export async function importBundle(
   const bundle = parseBundle(text);
   sanitizeBundleDiagnostics(bundle.namespaces);
   const prevSettings = getSettings();
+  const records = bundle.namespaces[MCP_NAMESPACE];
+  for (const [key, raw] of Object.entries(records ?? {})) {
+    const next = await upgradeClientRecord(key, raw);
+    if (next) records[key] = next;
+  }
   const result = importNamespaces(bundle.namespaces);
   await migrateLegacyProxies();
   // Everyone holding a derived view refreshes: the registrar clients built

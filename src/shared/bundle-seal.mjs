@@ -7,11 +7,8 @@
 // with an `encrypted` envelope where the plain bundle has `namespaces`, and
 // keeps the bundle's format/version/exportedAt so it's recognizable.
 //
-// This runs on the *client* — the renderer (both hosts) and the rotate-secret
-// script — never in the Worker: 600k PBKDF2 rounds are a few hundred ms of
-// CPU, far past the Workers Free 10 ms budget, and the transport to the
-// browser is already TLS + the session. WebCrypto only, so the same code
-// runs in a browser, Electron's renderer, and Node.
+// Stretch the passphrase on the client. Only a fresh, single-export key and
+// salt go to the host. Seal before sending any backup to a renderer.
 
 import { decodeBase64, encodeBase64 } from './base64.mjs';
 
@@ -46,7 +43,7 @@ export class SealError extends Error {}
  * @param {Uint8Array} salt
  * @param {number} iterations
  */
-async function deriveKey(passphrase, salt, iterations) {
+async function deriveKey(passphrase, salt, iterations, extractable = false) {
   const base = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(passphrase),
@@ -58,7 +55,7 @@ async function deriveKey(passphrase, salt, iterations) {
     { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
     base,
     { name: 'AES-GCM', length: 256 },
-    false,
+    extractable,
     ['encrypt', 'decrypt'],
   );
 }
@@ -85,11 +82,69 @@ export function isSealedBundle(text) {
  * @param {string} passphrase
  */
 export async function sealBundle(text, passphrase) {
-  /** @type {BundleHeader} */
-  const head = JSON.parse(text);
   const salt = crypto.getRandomValues(new Uint8Array(16));
+  return encryptBundle(
+    text,
+    salt,
+    await deriveKey(passphrase, salt, SEAL_ITERATIONS),
+  );
+}
+
+/** @param {string} passphrase */
+export async function prepareExport(passphrase) {
+  if (!passphrase?.trim()) throw new SealError('Enter a backup passphrase.');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await deriveKey(passphrase, salt, SEAL_ITERATIONS, true);
+  return {
+    salt: encodeBase64(salt),
+    key: encodeBase64(
+      new Uint8Array(
+        /** @type {ArrayBuffer} */ (await crypto.subtle.exportKey('raw', key)),
+      ),
+    ),
+  };
+}
+
+/** @param {unknown} value
+ * @returns {value is {key:string,salt:string}} */
+export function validExportKey(value) {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('salt' in value) ||
+    !('key' in value)
+  )
+    return false;
+  const { key, salt } = value;
+  return (
+    typeof key === 'string' &&
+    typeof salt === 'string' &&
+    /^[A-Za-z0-9+/]{43}=$/.test(key) &&
+    /^[A-Za-z0-9+/]{22}==$/.test(salt)
+  );
+}
+
+/** @param {string} text
+ * @param {unknown} material */
+export async function sealForExport(text, material) {
+  if (!validExportKey(material))
+    throw new SealError('Backup protection is required.');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    decodeBase64(material.key),
+    'AES-GCM',
+    false,
+    ['encrypt'],
+  );
+  return encryptBundle(text, decodeBase64(material.salt), key);
+}
+
+/** @param {string} text
+ * @param {Uint8Array} salt
+ * @param {CryptoKey} key */
+async function encryptBundle(text, salt, key) {
+  const head = JSON.parse(text);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt, SEAL_ITERATIONS);
   const ct = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     key,

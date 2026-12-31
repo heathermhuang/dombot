@@ -679,6 +679,43 @@ describe('sales as sold events', () => {
     ]);
   });
 
+  it('records a sale a market sent in capitals under the name’s key', async () => {
+    await connect();
+    fake.sales = [sale('t1', 'GONE.COM', '2021-05-04')];
+    await syncMarketAccount(ACCOUNT);
+    expect(sold()).toEqual([
+      expect.objectContaining({ domain: 'gone.com', amount: '499.00' }),
+    ]);
+    expect(marketSales().map((s) => s.name)).toEqual(['gone.com']);
+    expect(marketSale(ACCOUNT, 't1')?.name).toBe('gone.com');
+  });
+
+  it('normalizes uppercase market sales without implicitly matching a seller record', async () => {
+    putEvents([
+      newEvent({
+        domain: 'mine.com',
+        type: DomainEventType.Sold,
+        source: DomainEventSource.User,
+        date: '2026-10-10',
+        amount: null,
+        currency: null,
+      }),
+    ]);
+    await connect();
+    fake.sales = [sale('t1', 'MINE.COM', '2026-10-08')];
+    await syncMarketAccount(ACCOUNT);
+    expect(sold()).toEqual([
+      expect.objectContaining({
+        domain: 'mine.com',
+        source: DomainEventSource.User,
+        amount: null,
+        currency: null,
+      }),
+    ]);
+    expect(sold()[0].marketSale).toBeUndefined();
+    expect(marketSale(ACCOUNT, 't1')?.name).toBe('mine.com');
+  });
+
   it("doesn't archive a name you hold again after an old sale", async () => {
     held.add('dns.tools');
     held.add('fresh.com');
@@ -891,6 +928,24 @@ describe('listings a market is still checking', () => {
     fake.listings = [{ ...listing('parked.com'), forSale: false }];
     await syncMarketAccount(ACCOUNT);
     expect(marketListings()[0].status).toBe('active');
+  });
+
+  it('keeps verified names pending when a hosted sync has no publication approval', async () => {
+    const { configureExplicitPublication } = await import('./sync');
+    configureExplicitPublication(true);
+    try {
+      fake.asyncInsert = true;
+      fake.verifiedNames = new Set(['ready.com']);
+      await connect();
+      putMarketListings(ACCOUNT, [pending('ready.com', 9)]);
+      await syncMarketAccount(ACCOUNT);
+      expect(fake.listedVerified).toEqual([]);
+      expect(marketListings()).toMatchObject([
+        { name: 'ready.com', status: 'pending' },
+      ]);
+    } finally {
+      configureExplicitPublication(false);
+    }
   });
 
   it('lists pending names once the market has verified them, and holds the rest', async () => {

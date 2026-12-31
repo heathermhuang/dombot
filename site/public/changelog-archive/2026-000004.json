@@ -2,6 +2,1318 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-gateway-e2dfaa68585a755f78af0e91ee10dc83f47899cf-97",
+      "date": "2026-12-10",
+      "layer": "saas",
+      "title": "Hosted service update observed: Align hosted portfolio and publishing UX with the core app",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/e2dfaa68585a755f78af0e91ee10dc83f47899cf"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-324",
+      "date": "2026-12-10",
+      "layer": "saas",
+      "title": "Align hosted portfolio and publishing UX with the core app",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #324 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #324",
+          "url": "https://github.com/heathermhuang/dombot/pull/324"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-325",
+      "date": "2026-12-10",
+      "layer": "saas",
+      "title": "Keep long inventory names visible on narrow phones",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #325 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #325",
+          "url": "https://github.com/heathermhuang/dombot/pull/325"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-03fbcebe0c370d980ebd8c54594796bc858bbd4b",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Preserve marketplace HTTP failures when body reads fail",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 03fbcebe0c37",
+          "url": "https://github.com/aoxborrow/dombot/commit/03fbcebe0c370d980ebd8c54594796bc858bbd4b"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-2cb2ec8926e09e9194531cd9ed7b3eed00f678e8",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Check a live renewal quote from a Domains estimate",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 2cb2ec8926e0",
+          "url": "https://github.com/aoxborrow/dombot/commit/2cb2ec8926e09e9194531cd9ed7b3eed00f678e8"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-2df391d1cf287352d6e98d889d93df4c67df6c98",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Use the shared CSV writer for bulk results",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 2df391d1cf28",
+          "url": "https://github.com/aoxborrow/dombot/commit/2df391d1cf287352d6e98d889d93df4c67df6c98"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-2dfb75a09b418cdfd21d01c4120db7858287b030",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Security updates from #302 without the Electron Forge 8 bump",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 2dfb75a09b41",
+          "url": "https://github.com/aoxborrow/dombot/commit/2dfb75a09b418cdfd21d01c4120db7858287b030"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-5d58a5c21952072ff606c3cdae853960911a6799",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Reattach bulk jobs without rewinding progress (#300 + review fixes)",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 5d58a5c21952",
+          "url": "https://github.com/aoxborrow/dombot/commit/5d58a5c21952072ff606c3cdae853960911a6799"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-5d83e7dabbaf5d81a64445872273f6a81d10be23",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Listings opens on the listed names (Markets: Active) (#310)",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 5d83e7dabbaf",
+          "url": "https://github.com/aoxborrow/dombot/commit/5d83e7dabbaf5d81a64445872273f6a81d10be23"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-669204108311c98b11b8db867522f05bc322a392",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Clear Archive rows from Owned when switching views (#309)",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 669204108311",
+          "url": "https://github.com/aoxborrow/dombot/commit/669204108311c98b11b8db867522f05bc322a392"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-7465f98451f96f7c39a98a0a9d289bb76c371a16",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Bump fast-xml-parser from 5.11.1 to 5.12.1 in the npm_and_yarn group across 1 directory",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 7465f98451f9",
+          "url": "https://github.com/aoxborrow/dombot/commit/7465f98451f96f7c39a98a0a9d289bb76c371a16"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-91fd52c60d2f124ad06ef4f7bf459227789defb3",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Bump terser from 5.51.2 to 5.51.4",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change 91fd52c60d2f",
+          "url": "https://github.com/aoxborrow/dombot/commit/91fd52c60d2f124ad06ef4f7bf459227789defb3"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-b26858a318bd2ca2e194d73800a65e0982b985ae",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Show a Deleted pill for a name the registrar deleted but can still restore",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change b26858a318bd",
+          "url": "https://github.com/aoxborrow/dombot/commit/b26858a318bd2ca2e194d73800a65e0982b985ae"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-b50dc8e23169f53a8be535cb1f21640f98d9e071",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Retry Sedo writes only on explicit busy faults",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change b50dc8e23169",
+          "url": "https://github.com/aoxborrow/dombot/commit/b50dc8e23169f53a8be535cb1f21640f98d9e071"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-c292af1d1505e5cced883e7f5779a9e4b3730472",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Show daily traffic for the filtered listings",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change c292af1d1505",
+          "url": "https://github.com/aoxborrow/dombot/commit/c292af1d1505e5cced883e7f5779a9e4b3730472"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-fa320c31848686f95772cde1a26266c70602a7f9",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Fix ALL CAPS market sales and keep your capitalization of names",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change fa320c318486",
+          "url": "https://github.com/aoxborrow/dombot/commit/fa320c31848686f95772cde1a26266c70602a7f9"
+        }
+      ]
+    },
+    {
+      "id": "auto-core-source-fc65128444d08ef23ac55b9261d9b85c90c62ded",
+      "date": "2026-12-07",
+      "layer": "core",
+      "title": "Preserve confirmed row changes when a single edit fails",
+      "status": "Published source change · Release availability tracked separately",
+      "changes": [
+        "This primary-branch source change is recorded in the linked commit. A source merge does not infer a hosted rollout."
+      ],
+      "links": [
+        {
+          "label": "Source change fc65128444d0",
+          "url": "https://github.com/aoxborrow/dombot/commit/fc65128444d08ef23ac55b9261d9b85c90c62ded"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-14d0861e2fb61924e7a7d588789dd07c68715418-94",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Treat the inquiry outbox due-time GET as a maintenance read",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/14d0861e2fb61924e7a7d588789dd07c68715418"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-3f0706a80fbe3f0b868b292a7ef7738fa8850126-91",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Preserve trusted signup country and order follow-up delivery",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/3f0706a80fbe3f0b868b292a7ef7738fa8850126"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-53f26077addf81f4fd4ec16bc3f2542c322442ff-89",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Recover bulk results and redeemable domains, and update sitemap validation",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/53f26077addf81f4fd4ec16bc3f2542c322442ff"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-6872d68549c54820b2b32398894627d4c79ac102-95",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Let homepage visitors check their own domain",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/6872d68549c54820b2b32398894627d4c79ac102"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-68b11f6c91bfd86ea00ebd70725dab03623742ce-92",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Deliver Telegram requests with the supported Workers redirect mode",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/68b11f6c91bfd86ea00ebd70725dab03623742ce"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-6f88d84fbc9876a7f1986b84580de9fcff3e1ca2-96",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Expose portfolio readiness without enabling Sales editing",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/6f88d84fbc9876a7f1986b84580de9fcff3e1ca2"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-d5bf49a496747e3138bb51f564f74c837b646655-93",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Show registrar coverage, unique managed domains, and published catalog size",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/d5bf49a496747e3138bb51f564f74c837b646655"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-da687ae1c675e94e5caa7b1f44b1bd0081430159-90",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Hosted service update observed: Batch recovered portfolio changes without repeatedly copying every row",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/da687ae1c675e94e5caa7b1f44b1bd0081430159"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-288",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Verify portfolio agent readiness from Domains and Sales",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #288 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #288",
+          "url": "https://github.com/heathermhuang/dombot/pull/288"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-310",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Read daily views for opted-in Dynadot landers",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #310 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #310",
+          "url": "https://github.com/heathermhuang/dombot/pull/310"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-311",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Recover bulk results and redeemable domains, and update sitemap validation",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #311 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #311",
+          "url": "https://github.com/heathermhuang/dombot/pull/311"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-312",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Batch recovered portfolio changes without repeatedly copying every row",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #312 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #312",
+          "url": "https://github.com/heathermhuang/dombot/pull/312"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-313",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Fix Dynadot GA4 reporting in Workers",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #313 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #313",
+          "url": "https://github.com/heathermhuang/dombot/pull/313"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-314",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Deliver real-time Domains Ops alerts from the production gateway",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #314 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #314",
+          "url": "https://github.com/heathermhuang/dombot/pull/314"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-315",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Fix the Workers transport for private ops delivery",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #315 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #315",
+          "url": "https://github.com/heathermhuang/dombot/pull/315"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-316",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Show registrar coverage, unique managed domains, and published catalog size",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #316 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #316",
+          "url": "https://github.com/heathermhuang/dombot/pull/316"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-317",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Skip tenant maintenance reconciliation for read-only inquiry mail checks",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #317 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #317",
+          "url": "https://github.com/heathermhuang/dombot/pull/317"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-318",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Fix false negatives in public listing readiness scores",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #318 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #318",
+          "url": "https://github.com/heathermhuang/dombot/pull/318"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-319",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Let homepage visitors check their own domain",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #319 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #319",
+          "url": "https://github.com/heathermhuang/dombot/pull/319"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-321",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Use public routing for portfolio website checks",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #321 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #321",
+          "url": "https://github.com/heathermhuang/dombot/pull/321"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-322",
+      "date": "2026-12-07",
+      "layer": "saas",
+      "title": "Expose portfolio readiness without enabling Sales editing",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #322 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #322",
+          "url": "https://github.com/heathermhuang/dombot/pull/322"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-972a6001e9edc6e55ddd8e2e5119b763120660e0-88",
+      "date": "2026-12-06",
+      "layer": "saas",
+      "title": "Hosted service update observed: Show daily history for listing traffic",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/972a6001e9edc6e55ddd8e2e5119b763120660e0"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-309",
+      "date": "2026-12-06",
+      "layer": "saas",
+      "title": "Show daily history for listing traffic",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #309 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #309",
+          "url": "https://github.com/heathermhuang/dombot/pull/309"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-862b26f65d101d8aaf1244162210441c6f470c94-86",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Generate domain buyer copy without per-name setup",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/862b26f65d101d8aaf1244162210441c6f470c94"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-99880a648c975c8b12fec799f1b46b19c5ac3c4d-87",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Screen unsupported claims in AI buyer copy",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/99880a648c975c8b12fec799f1b46b19c5ac3c4d"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-b7f3117c26899b4c84c4a97aad9e5ee7d3ebe5da-81",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Generate public sales page drafts automatically",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/b7f3117c26899b4c84c4a97aad9e5ee7d3ebe5da"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-bfbeb4fd26c30599b5de0af963263fe23d8da626-84",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Update the portfolio homepage, Summit offer and listing discovery journeys",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/bfbeb4fd26c30599b5de0af963263fe23d8da626"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-cb64d7d30d3f9ec652444c727713f124cb1fbda2-82",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Ground and screen private domain listing copy",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/cb64d7d30d3f9ec652444c727713f124cb1fbda2"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-eddfb38096114620d9ce1c1aec241bda14149600-83",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Make domain lander terms actionable for buyers and agents",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/eddfb38096114620d9ce1c1aec241bda14149600"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-f0d1573ee8a4e5aeafc38ef0b05cb74200af24d6-85",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Hosted service update observed: Fill reviewed domain buyer previews automatically",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/f0d1573ee8a4e5aeafc38ef0b05cb74200af24d6"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-301",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Make scanner evidence and repair actions accurate",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #301 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #301",
+          "url": "https://github.com/heathermhuang/dombot/pull/301"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-302",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Generate public sales page drafts automatically",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #302 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #302",
+          "url": "https://github.com/heathermhuang/dombot/pull/302"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-303",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Ground and screen private domain listing copy",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #303 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #303",
+          "url": "https://github.com/heathermhuang/dombot/pull/303"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-304",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Make domain lander terms actionable for buyers and agents",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #304 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #304",
+          "url": "https://github.com/heathermhuang/dombot/pull/304"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-305",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Update the portfolio homepage, Summit offer and listing discovery journeys",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #305 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #305",
+          "url": "https://github.com/heathermhuang/dombot/pull/305"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-306",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Fill reviewed domain buyer previews automatically",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #306 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #306",
+          "url": "https://github.com/heathermhuang/dombot/pull/306"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-307",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Generate domain buyer copy without per-name setup",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #307 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #307",
+          "url": "https://github.com/heathermhuang/dombot/pull/307"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-308",
+      "date": "2026-12-05",
+      "layer": "saas",
+      "title": "Screen unsupported claims in AI buyer copy",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #308 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #308",
+          "url": "https://github.com/heathermhuang/dombot/pull/308"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-051b78a2ecb12bd6786451556826bbfd11734f82-75",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Route A2A through the public catalog API (#283)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/051b78a2ecb12bd6786451556826bbfd11734f82"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-2f61d52dcba994761a39f30875dad5f1fa9d6d82-74",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Complete non-commerce agent readiness discovery (#282)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/2f61d52dcba994761a39f30875dad5f1fa9d6d82"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-3169ec58359a26a656e1941423d537550d7924f4-77",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Explain what published service descriptors show",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/3169ec58359a26a656e1941423d537550d7924f4"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-5cec66ee5471331d5b989af585f99249ef79a334-78",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Link unavailable managed sitemaps to the site publisher",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/5cec66ee5471331d5b989af585f99249ef79a334"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-97a429cb46903d67e0045ec070afb5ec96ebbf4e-76",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Connect sale signals to owners and buyer agents (#286)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/97a429cb46903d67e0045ec070afb5ec96ebbf4e"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-c30f21ef98c2013bcb5fc702d4c61a7df139b97a-79",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Group marketplaces and keep sale setup visible on phones",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/c30f21ef98c2013bcb5fc702d4c61a7df139b97a"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-dc5406a6d7a86a8ecd5311ffda9a53c004090c1e-80",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Hosted service update observed: Verify public sale pages without withdrawing eligible routes",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/dc5406a6d7a86a8ecd5311ffda9a53c004090c1e"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-281",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Make the public listing scanner actionable",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #281 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #281",
+          "url": "https://github.com/heathermhuang/dombot/pull/281"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-282",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Complete non-commerce agent readiness discovery",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #282 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #282",
+          "url": "https://github.com/heathermhuang/dombot/pull/282"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-283",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Route A2A through the public catalog API",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #283 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #283",
+          "url": "https://github.com/heathermhuang/dombot/pull/283"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-284",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Guide sellers to a working listing",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #284 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #284",
+          "url": "https://github.com/heathermhuang/dombot/pull/284"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-285",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Add public domain sale signal lookup and verification",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #285 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #285",
+          "url": "https://github.com/heathermhuang/dombot/pull/285"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-286",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Connect sale signals to owners and buyer agents",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #286 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #286",
+          "url": "https://github.com/heathermhuang/dombot/pull/286"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-287",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Link Sales DNS settings to public record verification",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #287 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #287",
+          "url": "https://github.com/heathermhuang/dombot/pull/287"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-289",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Replace three scanner screens with one domain report",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #289 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #289",
+          "url": "https://github.com/heathermhuang/dombot/pull/289"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-290",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Make domain agent readiness the scanner’s primary job",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #290 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #290",
+          "url": "https://github.com/heathermhuang/dombot/pull/290"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-291",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Show readiness checks and offer product repair actions",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #291 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #291",
+          "url": "https://github.com/heathermhuang/dombot/pull/291"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-292",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Expand readiness evidence and add the product setup handoff",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #292 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #292",
+          "url": "https://github.com/heathermhuang/dombot/pull/292"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-293",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Verify published sitemaps and copy all readiness fixes",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #293 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #293",
+          "url": "https://github.com/heathermhuang/dombot/pull/293"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-294",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Show per-check evidence and scoped readiness fixes",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #294 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #294",
+          "url": "https://github.com/heathermhuang/dombot/pull/294"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-295",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Show sale destinations in the readiness report",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #295 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #295",
+          "url": "https://github.com/heathermhuang/dombot/pull/295"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-296",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Verify public marketplace offers separately from DNS",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #296 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #296",
+          "url": "https://github.com/heathermhuang/dombot/pull/296"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-297",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Serve agent discovery on verified sales landers",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #297 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #297",
+          "url": "https://github.com/heathermhuang/dombot/pull/297"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-298",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Verify unavailable marketplace offers in a bounded browser fallback",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #298 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #298",
+          "url": "https://github.com/heathermhuang/dombot/pull/298"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-299",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Report confirmed Sedo listing misses from the browser",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #299 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #299",
+          "url": "https://github.com/heathermhuang/dombot/pull/299"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-300",
+      "date": "2026-12-04",
+      "layer": "saas",
+      "title": "Verify For-sale DNS pages and recover after control refresh",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #300 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #300",
+          "url": "https://github.com/heathermhuang/dombot/pull/300"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-gateway-429886fdf8c9afaf922a89634fdec51d9e07712f-73",
+      "date": "2026-12-03",
+      "layer": "saas",
+      "title": "Hosted service update observed: Turn Bring your own AI into a slide walkthrough (#280)",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/429886fdf8c9afaf922a89634fdec51d9e07712f"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-c072947a7b8c7d1baec8672cfe026709937a4495-72",
       "date": "2026-12-03",
       "layer": "saas",
@@ -30,6 +1342,22 @@
         {
           "label": "Change #278",
           "url": "https://github.com/heathermhuang/dombot/pull/278"
+        }
+      ]
+    },
+    {
+      "id": "auto-saas-pr-280",
+      "date": "2026-12-03",
+      "layer": "saas",
+      "title": "Turn Bring your own AI into a slide walkthrough",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #280 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #280",
+          "url": "https://github.com/heathermhuang/dombot/pull/280"
         }
       ]
     },

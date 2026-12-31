@@ -1,14 +1,20 @@
+import { hasCurrentConsent } from '../shared/mcp-tool-scopes';
 import { z } from 'zod';
 import {
   isMcpEnabled,
+  effectiveMcpExpiry,
   isMcpTokenExpired,
   mcpTokenKey,
+  mcpGenerationPrefix,
   MCP_ENABLED_KEY,
 } from '../core/mcp/storage-contract';
 import { MCP_NAMESPACE, SETTINGS_NAMESPACE } from '../core/storage/names';
 import { parseRootSecret } from './keys';
 import { openTenantDocuments } from './storage/d1-doc-store';
-import { delegatedMcpAuth } from '../shared/gateway-proof';
+import {
+  delegatedMcpAuth,
+  verifyGatewayRequest,
+} from '../shared/gateway-proof';
 
 /** Reject unpaired callers before the coordinator's stateful request queue.
  * Read at most the enable flag and one hashed token row, never the portfolio
@@ -62,12 +68,31 @@ export async function mcpPreflight(
       { status: 404, headers: cors },
     );
   if (delegated) return null;
+  let prefix = '';
+  if (env.DOMBOT_AUTH === 'gateway') {
+    const proof = await verifyGatewayRequest(
+      env.DOMBOT_GATEWAY_SECRET ?? '',
+      env.DOMBOT_WORKSPACE_ID ?? '',
+      request,
+    );
+    if (!proof?.mcpGeneration) return fail();
+    prefix = mcpGenerationPrefix(proof.mcpGeneration);
+  }
   const token = z
-    .object({ expiresAt: z.number(), resource: z.string() })
-    .safeParse(await store.get(MCP_NAMESPACE, await mcpTokenKey(match![1])));
+    .object({
+      expiresAt: z.number(),
+      pairedAt: z.number(),
+      resource: z.string(),
+      scopes: z.array(z.string()),
+      consentVersion: z.number().optional(),
+    })
+    .safeParse(
+      await store.get(MCP_NAMESPACE, prefix + (await mcpTokenKey(match![1]))),
+    );
   if (
     !token.success ||
-    isMcpTokenExpired(token.data.expiresAt) ||
+    !hasCurrentConsent(token.data.scopes, token.data.consentVersion) ||
+    isMcpTokenExpired(effectiveMcpExpiry(token.data)) ||
     token.data.resource !== resource
   )
     return fail();

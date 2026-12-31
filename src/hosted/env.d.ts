@@ -1,9 +1,22 @@
 interface HostedEnv {
+  MOBILE_ENABLED?: string;
+  MOBILE_ASK_AI?: string;
+  MOBILE_EXPO_ACCESS_TOKEN?: string;
+  MOBILE_APNS?: string;
+  MOBILE_FCM?: string;
+  TIANHU_API_KEY?: string;
+  OPS_TELEGRAM_QUEUE?: Queue<{ id: string }>;
+  OPS_TELEGRAM_TOKEN?: string;
+  OPS_TELEGRAM_CHAT?: string;
+  OPS_RELAY_CERTIFICATE_REPORT_TOKEN?: string;
   OFF_MARKET_STAGING_REVIEWER?: string;
   OFF_MARKET_PRODUCTION_REVIEWER?: string;
   OFF_MARKET_STAGING_BUYER_EMAIL?: string;
   AGENT_CATALOG_ENABLED?: string;
+  READINESS_MONITORING_ENABLED?: string;
+  SALES_COPY_AI?: Pick<Ai, 'run'>;
   AGENT_HELP_SEARCH_ENABLED?: string;
+  WEB_BOT_AUTH_SIGNING_KEY?: string;
   AGENT_HELP_SEARCH?: Pick<AiSearchInstance, 'search'>;
   AGENT_REFERRAL_PARTNER_ID?: string;
   AGENT_REFERRAL_PARTNER_NAME?: string;
@@ -52,7 +65,9 @@ interface HostedEnv {
   PUBLIC_SITE_ADDRESSES_ENABLED?: string;
   PUBLIC_SITE_SUBDOMAINS_ENABLED?: string;
   SYNC_MONITOR_ENABLED?: string;
+  REGISTRAR_SCHEDULE_WATCH_WORKSPACES?: string;
   RENEWAL_PRICING_ENABLED?: string;
+  RENEWAL_PRICING_WORKSPACES?: string;
   ADMIN_USER_IDS?: string;
   PLATFORM_ENABLED?: string;
   DISPATCHER?: DispatchNamespace;

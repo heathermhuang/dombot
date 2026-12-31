@@ -1,4 +1,5 @@
-import { newSessionExpiresAt } from './account-session';
+import { signupAlert } from './ops-telegram-signup';
+import { finishReauthentication, newSessionExpiresAt } from './account-session';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { ON_DEMAND, accountLimit } from './on-demand';
 import { opaqueToken, tokenHash } from './crypto';
@@ -109,6 +110,11 @@ export class EmailAuth {
     const url = new URL('/auth/email/confirm', this.env.CANONICAL_ORIGIN);
     url.searchParams.set('id', id);
     url.searchParams.set('token', token);
+    // An expired proof may safely resume private AI setup without exposing a consent request ID.
+    if (next === '/account/mcp' || next === '/account/mcp?import=1')
+      url.searchParams.set('next', next);
+    else if (next.startsWith('/oauth/consent?'))
+      url.searchParams.set('next', '/account/mcp');
     const delivery = sendAuthEmail(
       this.env,
       email,
@@ -159,7 +165,8 @@ export class EmailAuth {
     accept: boolean,
     session?: string,
     remindWhenEmpty = false,
-  ): Promise<{ token: string; next: string } | null> {
+    country?: string,
+  ): Promise<{ token: string; next: string; signup?: true } | null> {
     if (
       !/^[a-f0-9]{64}$/.test(id) ||
       !(link ? /^[a-f0-9]{64}$/ : /^\d{6}$/).test(proof)
@@ -253,6 +260,7 @@ export class EmailAuth {
           )
           .bind(newId, legalVersion, now, consumption),
       );
+      statements.push(...signupAlert(db, newId, country));
       if (remindWhenEmpty && (await signupReminderAvailable(this.env)))
         statements.push(
           enrollSetupReminder(
@@ -275,11 +283,12 @@ export class EmailAuth {
           .bind(await tokenHash(token), now, sessionHash, consumption),
       );
       statements.push(
-        db
-          .prepare(
-            'DELETE FROM sessions WHERE token_hash=?1 AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?2)',
-          )
-          .bind(sessionHash, await tokenHash(token)),
+        ...finishReauthentication(
+          this.env,
+          sessionHash!,
+          await tokenHash(token),
+          now,
+        ),
       );
     } else {
       statements.push(
@@ -326,7 +335,11 @@ export class EmailAuth {
           /* Keep auth independent; the seller can verify again. */
         }
       }
-      return { token, next: row.next_path };
+      return {
+        token,
+        next: row.next_path,
+        ...(!row.user_id && country ? { signup: true as const } : {}),
+      };
     } catch {
       return null;
     }

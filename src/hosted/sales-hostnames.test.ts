@@ -1,4 +1,13 @@
-import { beforeAll, beforeEach, afterAll, describe, it, expect } from 'vitest';
+import { agentListingMediaType } from '../shared/agent-listing';
+import {
+  beforeAll,
+  beforeEach,
+  afterAll,
+  describe,
+  it,
+  expect,
+  vi,
+} from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { SalesHostnames, refreshSalesHostnames } from './sales-hostnames';
@@ -544,6 +553,143 @@ describe('controlled hostname lifecycle', () => {
         )
       ).status,
     ).toBe(404);
+  });
+  it('exposes discovery only while the verified custom lander still has a published listing', async () => {
+    const e = env();
+    e.AGENT_CATALOG_ENABLED = 'true';
+    let published = true;
+    let mixedVersion = false;
+    let termsRevision = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const revision = termsRevision;
+    Reflect.set(e, 'WORKSPACE_0', {
+      fetch: async (request: Request) => {
+        expect(new URL(request.url).pathname).toBe('/d/fixture.example');
+        expect(request.headers.has('cookie')).toBe(false);
+        expect(request.headers.has('authorization')).toBe(false);
+        if (!published) return new Response(null, { status: 404 });
+        const agent = request.headers.get('Accept') === agentListingMediaType;
+        expect(request.method).toBe(agent ? 'GET' : 'HEAD');
+        return new Response(
+          agent && !mixedVersion
+            ? JSON.stringify({
+                domain: 'fixture.example',
+                revision: termsRevision,
+                availability: 'published',
+                description: 'Seller-approved operations name.',
+                categories: ['operations'],
+                askingPrice: { amount: '1200.00', currency: 'USD' },
+                minimumOffer: null,
+                priceStatus: 'confirmed',
+                lastVerified: new Date().toISOString(),
+                priceValidUntil: new Date(Date.now() + 60_000).toISOString(),
+                terms: 'make-offer',
+                route: { type: 'offer', privatePayload: 'discard' },
+                privateNotes: 'discard',
+              })
+            : null,
+          {
+            headers: {
+              'X-Domains-Sales-Revision': revision,
+              'X-Robots-Tag': 'noindex, nofollow',
+              ...(agent && !mixedVersion
+                ? { 'Content-Type': agentListingMediaType }
+                : {}),
+            },
+          },
+        );
+      },
+    });
+    const publicCatalog = vi.fn(async (request: Request) => {
+      expect(request.url).toBe(
+        'https://domains.domains/.well-known/api-catalog',
+      );
+      expect(request.headers.has('authorization')).toBe(false);
+      return Response.json({ linkset: [] });
+    });
+    Reflect.set(e, 'PORTFOLIO_GATEWAY', { fetch: publicCatalog });
+    await db
+      .prepare(
+        "INSERT INTO sales_hostnames(hostname,workspace_id,listing_id,domain,epoch,status,challenge_hash,plan,updated_at,control_expires_at) VALUES(?,?,?,?,2,'active','hash','{}',?,?)",
+      )
+      .bind(
+        'fixture.example',
+        workspace,
+        listing,
+        'fixture.example',
+        Date.now(),
+        Date.now() + 3600000,
+      )
+      .run();
+    await claimHostname(
+      db,
+      'fixture.example',
+      'sales',
+      workspace,
+      `${workspace}:${listing}:2`,
+    );
+    const read = (path: string, init?: RequestInit) =>
+      edge.fetch(new Request('https://fixture.example' + path, init), e);
+    const page = await read('/', { headers: { Accept: 'text/markdown' } });
+    expect(page.headers.get('Content-Type')).toContain('text/markdown');
+    expect(page.headers.get('Vary')).toContain('Accept');
+    expect(page.headers.get('X-Robots-Tag')).toBeNull();
+    const markdown = await page.text();
+    expect(markdown).toContain('# fixture.example');
+    expect(markdown).toContain('USD 1,200.00');
+    expect(markdown).toContain('https://fixture.example/#listing-action');
+    expect(await (await read('/robots.txt')).text()).toContain(
+      'https://fixture.example/sitemap.xml',
+    );
+    expect(await (await read('/sitemap.xml')).text()).toContain(
+      '<loc>https://fixture.example/</loc>',
+    );
+    expect(await (await read('/llms.txt')).text()).toContain('USD 1,200.00');
+    const json = await (await read('/listing.json')).json();
+    expect(json).toMatchObject({
+      domain: 'fixture.example',
+      listingUrl: 'https://fixture.example/',
+      termsStatus: 'available',
+      askingPrice: { amount: '1200.00', currency: 'USD' },
+      buyerHandoff: {
+        label: 'Make an offer',
+        url: 'https://fixture.example/#listing-action',
+        humanApprovalRequired: true,
+      },
+      route: { type: 'offer' },
+    });
+    expect(JSON.stringify(json)).not.toContain('discard');
+    termsRevision = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    expect(await (await read('/listing.json')).json()).toEqual({
+      domain: 'fixture.example',
+      listingUrl: 'https://fixture.example/',
+      termsStatus: 'unavailable',
+      buyerHandoff: null,
+    });
+    expect(
+      await (await read('/', { headers: { Accept: 'text/markdown' } })).text(),
+    ).not.toContain('USD 1,200.00');
+    termsRevision = revision;
+    mixedVersion = true;
+    expect(await (await read('/listing.json')).json()).toMatchObject({
+      termsStatus: 'unavailable',
+      buyerHandoff: null,
+    });
+    mixedVersion = false;
+    expect(await (await read('/listing.json', { method: 'HEAD' })).text()).toBe(
+      '',
+    );
+    expect(
+      (
+        await read('/.well-known/api-catalog?private=discarded', {
+          headers: { Authorization: 'Bearer discard' },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await read('/mcp/catalog', { method: 'POST' })).status).toBe(404);
+    published = false;
+    expect((await read('/listing.json')).status).toBe(404);
+    expect((await read('/.well-known/api-catalog')).status).toBe(404);
+    expect(publicCatalog).toHaveBeenCalledTimes(1);
   });
   it('a public edge key cannot grant an owner or internal notification admission', async () => {
     const r = new Request('https://fixture.example/sales/inbox');

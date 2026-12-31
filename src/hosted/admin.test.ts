@@ -1,3 +1,8 @@
+import { createHmac } from 'node:crypto';
+import {
+  refreshManagedDomainCount,
+  managedDomainTotal,
+} from './managed-domain-count';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions, Request } from 'miniflare';
 import { build } from 'esbuild';
@@ -8,6 +13,7 @@ import {
   adminSnapshotSchema,
   summarizeAdmin,
   failureCode,
+  failedInRun,
 } from './admin-metrics';
 import { aggregateAdmin, isAdmin } from './admin';
 import gatewayWorker from './gateway';
@@ -178,6 +184,167 @@ afterAll(async () => {
 });
 
 describe('restricted admin with real gateway, coordinator and isolated D1', () => {
+  it('counts a shared holding once and replaces the public total only after a complete refresh', async () => {
+    const now = Date.now();
+    const first = 'private-holding.test';
+    let extra = true;
+    const synthetic = async (request: globalThis.Request) => {
+      const { key } = (await request.json()) as { key: string };
+      const names = extra ? [first, 'other.example'] : [first];
+      return Response.json({
+        fingerprints: names.map((name) =>
+          createHmac('sha256', key).update(name).digest('hex'),
+        ),
+      });
+    };
+    const env = {
+      CONTROL_DB: db,
+      AUTH_PEPPER: 'synthetic-pepper'.repeat(4),
+      WORKSPACES: JSON.stringify([
+        { id: workspace, binding: 'WORKSPACE_0', label: 'First' },
+        { id: other, binding: 'WORKSPACE_1', label: 'Second' },
+      ]),
+      GATEWAY_KEYS: JSON.stringify({ [workspace]: key, [other]: key }),
+      WORKSPACE_0: tenant,
+      WORKSPACE_1: { fetch: synthetic },
+      CANONICAL_ORIGIN: 'https://localhost',
+    } as unknown as HostedEnv;
+    await refreshManagedDomainCount(env, now);
+    expect(await managedDomainTotal(db, now)).toBe(2);
+    const html = await (
+      await gatewayWorker.fetch(
+        new globalThis.Request('https://localhost/'),
+        env,
+      )
+    ).text();
+    expect(html).toContain('2 unique domains managed');
+    expect(html).not.toContain(first);
+    const later = now + 16 * 60_000;
+    await expect(
+      refreshManagedDomainCount(
+        {
+          ...env,
+          WORKSPACE_1: {
+            fetch: async () => new Response(null, { status: 503 }),
+          },
+        } as HostedEnv,
+        later,
+      ),
+    ).rejects.toThrow();
+    expect(await managedDomainTotal(db, later)).toBe(2);
+    extra = false;
+    await refreshManagedDomainCount(env, later);
+    expect(await managedDomainTotal(db, later)).toBe(1);
+    expect(
+      await db
+        .prepare('SELECT COUNT(*) FROM managed_domain_seen')
+        .first('COUNT(*)'),
+    ).toBe(0);
+    expect(await managedDomainTotal(db, later + 61 * 60_000)).toBeNull();
+  });
+
+  it('reconciles overlapping portfolios over multiple ticks and restarts when the eligible roster changes', async () => {
+    const now = Date.now() + 2 * 3600_000;
+    const additional = Array.from({ length: 11 }, () => crypto.randomUUID());
+    const ids = [workspace, other, ...additional];
+    const env = {
+      CONTROL_DB: db,
+      AUTH_PEPPER: key,
+      GATEWAY_KEYS: JSON.stringify(
+        Object.fromEntries(ids.map((id) => [id, key])),
+      ),
+      WORKSPACES: JSON.stringify(
+        ids.map((id, i) => ({
+          id,
+          binding: 'WORKSPACE_' + i,
+          label: 'Fixture',
+        })),
+      ),
+    } as HostedEnv;
+    const portfolios = [
+      Array.from({ length: 990 }, (_, i) => 'owned-' + i + '.test'),
+      Array.from({ length: 683 }, (_, i) => 'owned-' + i + '.test'),
+      Array.from({ length: 160 }, (_, i) => 'separate-' + i + '.test'),
+    ];
+    for (const [index, id] of ids.entries()) {
+      if (index >= 2)
+        await db.batch([
+          db
+            .prepare("INSERT INTO workspaces(id,label) VALUES(?,'Fixture')")
+            .bind(id),
+          db
+            .prepare(
+              "INSERT INTO users(id,email,workspace_id,password_hash,created_at) VALUES(?,?,?,'test',?)",
+            )
+            .bind(id, id + '@example.test', id, now),
+        ]);
+      Reflect.set(env, 'WORKSPACE_' + index, {
+        fetch: async (req: globalThis.Request) => {
+          const { key } = (await req.json()) as { key: string };
+          return Response.json({
+            fingerprints: (portfolios[index] ?? []).map((n) =>
+              createHmac('sha256', key).update(n).digest('hex'),
+            ),
+          });
+        },
+      });
+    }
+    try {
+      await Promise.all([
+        refreshManagedDomainCount(env, now),
+        refreshManagedDomainCount(env, now),
+      ]);
+      expect(await managedDomainTotal(db, now)).toBeNull();
+      await refreshManagedDomainCount(env, now + 120000);
+      expect(await managedDomainTotal(db, now + 120000)).toBe(1150);
+      const later = now + 20 * 60_000;
+      portfolios[0].pop();
+      await refreshManagedDomainCount(env, later);
+      await db
+        .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+        .bind(additional[0])
+        .run();
+      await refreshManagedDomainCount(env, later + 120000);
+      expect(await managedDomainTotal(db, later + 120000)).toBe(989);
+    } finally {
+      for (const id of additional)
+        await db.batch([
+          db.prepare('DELETE FROM users WHERE id=?').bind(id),
+          db.prepare('DELETE FROM workspaces WHERE id=?').bind(id),
+        ]);
+      await db.prepare('DELETE FROM managed_domain_total').run();
+    }
+  });
+
+  it('authorizes only the workspace theme script on script-free operator pages', async () => {
+    const { createHash } = await import('node:crypto');
+    const { workspaceThemeIntegrity, workspaceThemePath } =
+      await import('./workspace-theme');
+    const response = await call('/admin');
+    expect(
+      response.headers
+        .get('Content-Security-Policy')
+        ?.split(';')
+        .map((s) => s.trim())
+        .filter((s) => s.startsWith('script-src')),
+    ).toEqual([`script-src '${workspaceThemeIntegrity}'`]);
+    expect(await response.text()).toContain(
+      `src="${workspaceThemePath}" integrity="${workspaceThemeIntegrity}"`,
+    );
+    const script = await call(workspaceThemePath, null);
+    expect(script.status).toBe(200);
+    expect(
+      'sha256-' +
+        createHash('sha256')
+          .update(await script.text())
+          .digest('base64'),
+    ).toBe(workspaceThemeIntegrity);
+    const publicPage = await call('/security', null);
+    expect(publicPage.headers.get('Content-Security-Policy')).not.toContain(
+      workspaceThemeIntegrity,
+    );
+    expect(await publicPage.text()).not.toContain(workspaceThemePath);
+  });
   it('denies anonymous and normal-user access and requires fresh authentication', async () => {
     expect((await call('/admin', null)).headers.get('location')).toBe(
       '/login?next=%2Fadmin',
@@ -316,8 +483,10 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
     const list = await call('/admin?q=%20ADMIN%40EXAMPLE.TEST%20');
     expect(list.status).toBe(200);
     const html = await list.text();
-    expect(html).toContain('href="/admin/users/admin"');
-    expect(html).not.toContain('href="/admin/users/user"');
+    expect(html).toContain(
+      'href="/admin/users/admin?from=q%3DADMIN%2540EXAMPLE.TEST"',
+    );
+    expect(html).not.toContain('href="/admin/users/user');
 
     const refresh = await call('/admin/refresh', 'admin', 'POST', {
       q: ' ADMIN@EXAMPLE.TEST ',
@@ -325,6 +494,21 @@ describe('restricted admin with real gateway, coordinator and isolated D1', () =
     expect(refresh.status).toBe(303);
     expect(refresh.headers.get('Location')).toBe(
       '/admin?q=ADMIN%40EXAMPLE.TEST&offset=0&refreshed=1&unavailable=0',
+    );
+  });
+  it('refreshes the same accounts shown in the attention filter', async () => {
+    await call('/admin/refresh', 'admin', 'POST', {});
+    const list = await call('/admin?state=attention');
+    const html = await list.text();
+    expect(html).toContain('href="/admin/users/user?from=state%3Dattention"');
+    expect(html).not.toContain('href="/admin/users/admin');
+    const detail = await call('/admin/users/user?from=state%3Dattention');
+    expect(await detail.text()).toContain('href="/admin?state=attention"');
+    const refresh = await call('/admin/refresh', 'admin', 'POST', {
+      state: 'attention',
+    });
+    expect(refresh.headers.get('Location')).toContain(
+      'refreshed=0&unavailable=1&state=attention',
     );
   });
   it('escapes user content, supports search and returns 404 for missing users', async () => {
@@ -553,4 +737,143 @@ it('renders dated portal provenance through the actual admin inventory route', a
       )
       .run();
   }
+});
+
+it('limits analytics to recently verified admins and excludes internal activity', async () => {
+  const { activityAction, activityReport, recordActivity } =
+    await import('./activity');
+  const env = { CONTROL_DB: db, ADMIN_USER_IDS: '["admin"]' } as HostedEnv;
+  expect(activityAction('getRevisions', 200)).toBeUndefined();
+  expect(activityAction('importDomains', 503)).toBe('import_error');
+  expect(activityAction('connectRegistrarAccount', 401)).toBeUndefined();
+  for (const id of ['admin', 'user', 'user'])
+    await recordActivity(env, id, 'open');
+  await recordActivity(env, 'user', 'open', Date.now() - 7 * 86400000);
+  const report = await activityReport(env);
+  expect(report.counts).toMatchObject({
+    daily: 1,
+    weekly: 1,
+    returning_users: 1,
+  });
+  expect(report.actions).toEqual([{ action: 'open', users: 1, hits: 2 }]);
+  expect((await call('/admin/analytics', 'user')).status).toBe(403);
+  expect((await call('/admin/analytics', 'old')).status).toBe(303);
+  const r = await call('/admin/analytics');
+  expect(r.status).toBe(200);
+  expect(r.headers.get('cache-control')).toContain('no-store');
+  const html = await r.text();
+  expect(html).toContain('Usage and operations');
+  expect(html).not.toContain('private-holding.test');
+  expect(html).not.toContain('user@example.test');
+});
+
+it('reads only the signed-in portfolio for health and recovery', async () => {
+  expect((await call('/account/health', null)).status).toBe(303);
+  const own = await call('/account/health');
+  expect(own.status).toBe(200);
+  expect(await own.text()).toContain('private-holding.test');
+  const foreign = await call('/account/health?workspace=' + workspace, 'user');
+  expect(await foreign.text()).not.toContain('private-holding.test');
+});
+
+it('distinguishes never-synced empty holdings, missing observations and failed account syncs', async () => {
+  const { healthPage } = await import('./portfolio-health');
+  const { adminInventorySchema, adminInventoryQuerySchema } =
+    await import('../shared/admin-inventory');
+  const empty = adminInventorySchema.parse({
+    at: Date.now(),
+    available: false,
+    owned: 0,
+    archived: 0,
+    unobservedAccounts: 0,
+    failedAccounts: 0,
+    staleAccounts: 0,
+    priced: 0,
+    unpriced: 0,
+    ambiguous: 0,
+    stalePrices: 0,
+    totals: [],
+    matched: 0,
+    rows: [],
+    query: adminInventoryQuerySchema.parse({}),
+  });
+  expect(healthPage(workspace, empty)).toContain('Resume import');
+  const gap = healthPage(
+    workspace,
+    { ...empty, available: true, owned: 1, priced: 1 },
+    true,
+  );
+  expect(gap).toContain('Your registrar could not quote every renewal');
+  expect(gap).toContain('href="/account/renewal-capture"');
+  expect(
+    healthPage(workspace, { ...empty, available: true, owned: 1, priced: 1 }),
+  ).not.toContain('could not quote every renewal');
+  expect(healthPage(workspace, { ...empty, unobservedAccounts: 1 })).toContain(
+    'Check the connection',
+  );
+  expect(healthPage(workspace, null)).toContain('Inventory unavailable');
+  expect(healthPage(workspace, null)).not.toContain('Resume import');
+});
+
+it('suppresses small samples and deduplicates material weekly changes', async () => {
+  const { declines, checkPortfolioSignals } =
+    await import('./portfolio-signals');
+  expect(
+    declines([{ week: 1, signups: 9, activated: 4, publishers: 1 }]),
+  ).toEqual([]);
+  expect(
+    declines([
+      { week: 1, signups: 12, activated: 6, publishers: 0 },
+      { week: 0, signups: 12, activated: 2, publishers: 0 },
+    ]),
+  ).toHaveLength(1);
+  const now = Date.parse('2026-12-21T00:17:00Z');
+  const env = {
+    CONTROL_DB: db,
+    ADMIN_USER_IDS: '["admin"]',
+    OPS_TELEGRAM_QUEUE: {},
+  } as HostedEnv;
+  await db
+    .prepare('INSERT OR IGNORE INTO ops_telegram_settings(id) VALUES(1)')
+    .run();
+  for (let i = 0; i < 10; i++) {
+    const id = 'weekly' + i;
+    await db.batch([
+      db.prepare('INSERT INTO workspaces(id,label) VALUES(?,?)').bind(id, id),
+      db
+        .prepare('INSERT INTO users VALUES(?,?,?,?,?)')
+        .bind(id, id + '@example.test', id, 'dummy', now - 12 * 86400000),
+    ]);
+  }
+  try {
+    await checkPortfolioSignals(env, now);
+    await checkPortfolioSignals(env, now);
+    expect(
+      await db
+        .prepare(
+          "SELECT count(*) n FROM ops_telegram_events WHERE kind='adoption'",
+        )
+        .first('n'),
+    ).toBe(1);
+  } finally {
+    await db.exec(
+      "DELETE FROM users WHERE id LIKE 'weekly%'; DELETE FROM workspaces WHERE id LIKE 'weekly%';",
+    );
+  }
+});
+
+it('keeps the rejection on the account without reporting failed operations during a hold', () => {
+  const account = {
+    configured: true,
+    enabled: true,
+    sync: {
+      authentication: { state: 'paused' },
+      lastError: 'HTTP 401',
+      lastErrorAt: 300,
+    },
+  } as RegistrarMeta;
+  expect(failedInRun(account, 299)).toBe(true);
+  expect(failedInRun(account, 301)).toBe(false);
+  account.sync.authentication = { state: 'retry', retryAt: 500 };
+  expect(failedInRun(account, 350)).toBe(false);
 });

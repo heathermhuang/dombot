@@ -4,63 +4,13 @@ export const salesListingStyles = `
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(340px, .85fr);
   align-items: start;
-  gap: clamp(24px, 4vw, 56px);
-  margin: clamp(28px, 4vw, 56px) 0;
+  gap: clamp(20px, 3vw, 36px);
+  margin: clamp(20px, 3vw, 36px) 0;
 }
+.draft-source { display:inline-block;margin:16px 0 0;padding:3px 9px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:13px }.draft-source + .listing-layout { margin-top:14px }
 .listing-identity { min-width: 0 }
-.listing-specimen {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  min-height: clamp(280px, 27vw, 362px);
-  padding: clamp(24px, 3.5vw, 48px);
-  background: #193c30;
-  color: #f6f5e9;
-  border-radius: 4px;
-}
-.listing-specimen::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background-image: linear-gradient(to right, #b5d4b010 1px, transparent 1px),
-                    linear-gradient(to bottom, #b5d4b010 1px, transparent 1px);
-  background-size: 32px 32px;
-}
-.listing-globe {
-  position: absolute;
-  z-index: -1;
-  width: 62%;
-  aspect-ratio: 1;
-  top: -42%;
-  right: -13%;
-  border: 1px solid #789783;
-  border-radius: 50%;
-  opacity: .6;
-  transform: rotate(-23deg);
-  background: repeating-linear-gradient(0deg, transparent 0 15%, #789783 15% calc(15% + 1px), transparent calc(15% + 1px) 16%);
-}
-.listing-globe::before, .listing-globe::after {
-  content: '';
-  position: absolute;
-  inset: 0 12%;
-  border: 1px solid #789783;
-  border-radius: 50%;
-}
-.listing-globe::after { inset-inline: 35% }
-.listing-specimen .eyebrow { color: #d3e4c8; margin: 0 0 52px }
-.listing-specimen h1 {
-  font-size: clamp(40px, 5.4vw, 78px);
-  font-weight: 580;
-  line-height: 1.04;
-  letter-spacing: -.06em;
-  margin: 0;
-  text-wrap: initial;
-}
-.listing-specimen .canonical-domain { color: #d3e4c8; margin: 12px 0 0; font-size: 14px }
+.listing-specimen h1 { margin:0; font-size:clamp(32px,4vw,54px); line-height:1.1; letter-spacing:-.045em; overflow-wrap:anywhere }
+.listing-specimen .canonical-domain { margin:6px 0 0; color:var(--muted) }
 .listing-identity .description { font-size: clamp(16px,1.6vw,20px); line-height: 1.55; margin: 24px 0 0; color: var(--ink) }
 .listing-identity .contact-name { margin: 20px 0 0; padding-top: 14px }
 .listing-action {
@@ -78,8 +28,9 @@ export const salesListingStyles = `
 .listing-action .secondary-inquiry { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 6px }
 .listing-action .inquiry-heading { margin-bottom: 20px; padding-bottom: 18px }
 .listing-action .inquiry-heading .eyebrow { margin-bottom: 6px }
-.listing-process { border-top: 1px solid var(--line); padding-top: 22px }
-.listing-process h2 { font-size: 21px; margin: 0 0 18px }
+.listing-action .inquiry-price { display:flex;align-items:baseline;gap:8px;margin-bottom:14px;padding-bottom:12px }.listing-action .inquiry-price .price {font-size:17px;margin:0}.listing-action .inquiry-price .eyebrow {text-transform:none;letter-spacing:0;font-size:14px;margin:0}
+.listing-process { border-top: 1px solid var(--line); padding-top: 12px }
+.listing-process summary { font-weight:600; cursor:pointer; min-height:44px }
 .listing-process ol {
   margin: 0; padding: 0; list-style: none; counter-reset: stage;
   display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 28px;
@@ -94,22 +45,18 @@ export const salesListingStyles = `
 .listing-process p { font-size: 13px; color: var(--muted); margin: 3px 0 0 }
 .listing-process + .published-backlinks { margin-top: 28px }
 @media(min-width:761px) {
-  .listing-with-intake { grid-template-rows: max-content 1fr; row-gap: 32px }
+  .listing-with-intake { grid-template-rows: max-content 1fr; row-gap: 16px }
   .listing-with-intake .listing-action { grid-column: 2; grid-row: 1 / 3 }
   .listing-with-intake .listing-process { grid-column: 1 }
   .listing-with-intake .listing-process ol { grid-template-columns: 1fr; gap: 14px }
 }
 @media(max-width:760px) {
-  .listing-layout { grid-template-columns: minmax(0,1fr); gap: 24px; margin: 22px 0 32px }
-  .listing-specimen { min-height: 170px; padding: 24px }
-  .listing-specimen .eyebrow { margin-bottom: 32px }
-  .listing-specimen h1 { font-size: clamp(34px, 8vw, 56px) }
-  .listing-globe { width: 44%; top: -45% }
+  .listing-layout { grid-template-columns: minmax(0,1fr); gap: 14px; margin: 22px 0 32px }
   .listing-identity .description { margin-top: 16px }
   .listing-action-shortcut {
-    display: flex;
-    justify-content: space-between;
-    margin-top: 14px;
+    display: inline-flex;
+    justify-content: flex-start;
+    margin-top: 12px;
     min-height: 48px;
     text-align: left;
   }

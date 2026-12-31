@@ -1,9 +1,17 @@
+import { scanTarget } from '../agent-readiness/scan-budget';
+import { Accounts } from './accounts';
+import { landingCountPath } from './landing-counts';
+import { agentListingSummary } from '../shared/agent-listing';
 import {
   catalogInstructions,
   catalogMcpInfo,
   catalogMcpPath,
 } from './agent-discovery';
 import { jsonToolResult } from '../shared/mcp-json';
+import {
+  readSaleSignal,
+  saleSignalDomain,
+} from '../agent-readiness/sale-signal';
 import {
   agentConnectPage,
   agentConnectPath,
@@ -14,6 +22,7 @@ import {
 import { partnerListings } from './agent-referrals';
 import { agentOpenApi } from './agent-openapi';
 import { browserCatalog, browserCatalogPath } from './browser-catalog';
+import { a2aPath, answerCatalogMessage } from './agent-a2a';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -34,6 +43,7 @@ import {
   readAgentListing,
   recordAgentEvent,
   searchAgentListings,
+  type LiveAgentListing,
 } from './agent-catalog';
 import {
   agentSearchSchema,
@@ -108,6 +118,10 @@ async function search(
   };
 }
 
+const browserHeaders = {
+  ...catalogHeaders,
+  'Cache-Control': 'no-store, no-transform',
+};
 export const agentRoutes = new Hono<{ Bindings: HostedEnv }>();
 for (const path of [
   '/api/agent',
@@ -124,7 +138,7 @@ for (const path of [
         ? c.html(
             browserCatalog({}, undefined, 'The catalog is unavailable.'),
             404,
-            catalogHeaders,
+            browserHeaders,
           )
         : error(404, 'Catalog unavailable.');
     if (new URL(c.req.url).origin !== c.env.CANONICAL_ORIGIN)
@@ -135,7 +149,7 @@ for (const path of [
         c.req.raw,
         browse
           ? 'browse'
-          : c.req.path.endsWith('/inquiries')
+          : c.req.method === 'POST' && c.req.path.endsWith('/inquiries')
             ? 'submit'
             : 'read',
       ))
@@ -148,7 +162,7 @@ for (const path of [
               'Too many searches. Wait and try again.',
             ),
             429,
-            catalogHeaders,
+            browserHeaders,
           )
         : error(429, 'Rate limit reached. Try again later.');
     await next();
@@ -205,7 +219,7 @@ agentRoutes.get(browserCatalogPath, async (c) => {
     return c.html(
       browserCatalog(filters, undefined, message),
       400,
-      catalogHeaders,
+      browserHeaders,
     );
   }
   try {
@@ -220,7 +234,7 @@ agentRoutes.get(browserCatalogPath, async (c) => {
         partial,
       }),
       200,
-      catalogHeaders,
+      browserHeaders,
     );
   } catch (error) {
     return error instanceof AgentCursorError
@@ -231,7 +245,7 @@ agentRoutes.get(browserCatalogPath, async (c) => {
             'This page link expired or no longer matches your filters. Search again to start at the first page.',
           ),
           400,
-          catalogHeaders,
+          browserHeaders,
         )
       : c.html(
           browserCatalog(
@@ -240,7 +254,7 @@ agentRoutes.get(browserCatalogPath, async (c) => {
             'The catalog is temporarily unavailable. Try again shortly.',
           ),
           503,
-          catalogHeaders,
+          browserHeaders,
         );
   }
 });
@@ -262,6 +276,12 @@ agentRoutes.get('/api/agent', (c) =>
         },
       },
       listing: { method: 'GET', path: '/api/agent/listings/{domain}' },
+      saleSignal: {
+        method: 'GET',
+        url: 'https://scan.domains.domains/api/for-sale',
+        parameters: { domain: 'One exact public domain name.' },
+        source: 'Public DNS. Published amounts are indicative.',
+      },
       mcp: { transport: 'streamable-http', path: catalogMcpPath },
       connect: agentConnectPath,
       openapi: agentOpenApiPath,
@@ -308,6 +328,30 @@ agentRoutes.get('/api/agent/referrals', (c) =>
   partnerListings(c.env, c.req.raw),
 );
 
+// Reuse live publication checks without recording homepage visits as buyer searches.
+// Cache only anonymous, complete pages so repeated visitors share the tenant reads.
+agentRoutes.get(landingCountPath, async (c) => {
+  const cursor = c.req.query('cursor') ?? '';
+  const filter = agentSearchSchema.safeParse({ cursor, limit: 20 });
+  if (!filter.success) return error(400, 'Invalid catalog cursor.');
+  const key = new URL(landingCountPath, c.env.CANONICAL_ORIGIN);
+  if (cursor) key.searchParams.set('cursor', cursor);
+  const cache = typeof caches === 'undefined' ? undefined : caches.default;
+  const cached = await cache?.match(key.href);
+  if (cached) return cached;
+  const page = await searchAgentListings(c.env, filter.data);
+  if (page.partial)
+    return error(503, 'Published count temporarily unavailable.');
+  const response = Response.json(
+    { count: page.matches.length, nextCursor: page.nextCursor },
+    {
+      headers: { 'Cache-Control': 'public, max-age=60' },
+    },
+  );
+  if (cache) await cache.put(key.href, response.clone());
+  return response;
+});
+
 agentRoutes.get('/api/agent/listings', async (c) => {
   const parsed = agentSearchSchema.safeParse(c.req.query());
   if (!parsed.success) return error(400, parsed.error.issues[0].message);
@@ -328,6 +372,33 @@ agentRoutes.get('/api/agent/listings/:domain', async (c) => {
       recordAgentEvent(c.env, [live], 'price', agentSource(c.req.raw, 'API')),
     );
   return c.json(live.listing, 200, readHeaders);
+});
+// A link preview or browser GET must never spend the buyer submission quota.
+agentRoutes.get('/api/agent/listings/:domain/inquiries', async (c) => {
+  const domain = saleDomainSchema.safeParse(c.req.param('domain'));
+  if (!domain.success) return error(404, 'Listing unavailable.');
+  const live = await readAgentListing(c.env, domain.data);
+  const route = live?.listing.route;
+  if (!route || route.type === 'provider-handoff')
+    return error(404, 'Listing unavailable.');
+  if (c.req.header('Accept')?.includes('text/html'))
+    return new Response(null, {
+      status: 303,
+      headers: {
+        ...readHeaders,
+        Location: route.browserUrl + '#inquiry-confirmation',
+        'Referrer-Policy': 'no-referrer',
+      },
+    });
+  return c.json(
+    {
+      browserUrl: route.browserUrl,
+      method: 'POST',
+      buyerVerificationRequired: true,
+    },
+    200,
+    readHeaders,
+  );
 });
 agentRoutes.get('/api/agent/listings/:domain/provider', async (c) => {
   const domain = saleDomainSchema.safeParse(c.req.param('domain'));
@@ -449,6 +520,12 @@ agentRoutes.post(
   },
 );
 
+agentRoutes.post(a2aPath, bodyLimit({ maxSize: 16384 }), (c) =>
+  answerCatalogMessage(c.req.raw, (query) =>
+    search(c.env, query, agentSource(c.req.raw, 'API'), c),
+  ),
+);
+
 agentRoutes.post(catalogMcpPath, bodyLimit({ maxSize: 16384 }), async (c) => {
   if (
     c.req.header('Origin') &&
@@ -518,6 +595,57 @@ agentRoutes.post(catalogMcpPath, bodyLimit({ maxSize: 16384 }), async (c) => {
       return jsonToolResult(live.listing, 0);
     },
   );
+  server.registerTool(
+    'domain_sale_signal',
+    {
+      description:
+        'Look up public DNS sale intent for one exact domain. Results include observed contact routes and indicative prices from DNS.',
+      inputSchema: { domain: z.string().trim().min(1).max(253) },
+      annotations: readOnly,
+    },
+    async ({ domain }) => {
+      let canonical: string;
+      try {
+        canonical = saleSignalDomain(domain);
+      } catch {
+        return {
+          ...jsonToolResult({ error: 'Enter a public domain name.' }, 0),
+          isError: true,
+        };
+      }
+      // The public catalog has its own control database and performs one
+      // DNS request per call. Bound new keys before reserving the target.
+      const limits = new Accounts(c.env.CONTROL_DB, c.env.AUTH_PEPPER);
+      if (
+        !(await limits.rateLimit('agent-catalog:dns:global', 600)) ||
+        !(await limits.rateLimit(
+          'agent-catalog:dns:target:' + scanTarget(canonical),
+          12,
+        ))
+      ) {
+        return {
+          ...jsonToolResult(
+            { error: 'DNS lookup limit reached. Try again later.' },
+            0,
+          ),
+          isError: true,
+        };
+      }
+      const { dns, ...result } = await readSaleSignal(canonical);
+      return jsonToolResult(
+        {
+          ...result,
+          dns: {
+            name: dns.name,
+            dnssecAuthenticated: dns.dnssecAuthenticated,
+            ttl: dns.ttl,
+            ignoredContent: dns.ignoredContent,
+          },
+        },
+        0,
+      );
+    },
+  );
   const transport = new WebStandardStreamableHTTPServerTransport({
     enableJsonResponse: true,
   });
@@ -549,6 +677,21 @@ agentRoutes.delete(
     }),
 );
 
+export function agentListingMarkdown(listing: LiveAgentListing['listing']) {
+  return [
+    '# ' + listing.domain,
+    '',
+    '> Public domain listing with seller-approved terms.',
+    '',
+    agentListingSummary(listing, listing.urls.listing),
+    '## Discovery',
+    '- [Current listing JSON](' + listing.urls.detail + ')',
+    '- [Buyer page](' + listing.urls.listing + ')',
+    '- [Public MCP catalog](' + listing.urls.mcp + ')',
+    '',
+  ].join('\n');
+}
+
 export async function agentDiscovery(
   request: Request,
   env: HostedEnv,
@@ -567,26 +710,7 @@ export async function agentDiscovery(
   if (!live) return error(404, 'Listing unavailable.');
   const { listing } = live;
   return new Response(
-    request.method === 'HEAD'
-      ? null
-      : [
-          '# ' + listing.domain,
-          '',
-          '> Public domain listing with seller-approved terms.',
-          '',
-          '## Listing',
-          '- [Current listing JSON](' + listing.urls.detail + ')',
-          '- [Domain inquiry page](' + listing.urls.listing + ')',
-          '- [Public catalog API](' +
-            new URL('/api/agent', env.CANONICAL_ORIGIN).href +
-            ')',
-          '- [Public MCP catalog](' + listing.urls.mcp + ')',
-          '',
-          'Listing terms last published: ' + listing.lastVerified,
-          'Read the listing JSON for current price status and handoff instructions.',
-          'A person must review the handoff before proceeding.',
-          '',
-        ].join('\n'),
+    request.method === 'HEAD' ? null : agentListingMarkdown(listing),
     {
       headers: { ...readHeaders, 'Content-Type': 'text/plain; charset=utf-8' },
     },
