@@ -98,6 +98,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-406",
+      "date": "2026-12-31",
+      "layer": "saas",
+      "title": "Show mobile app previews, store badges and notification guidance",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #406 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #406",
+          "url": "https://github.com/heathermhuang/dombot/pull/406"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-3aee8293f869e88a3b269b744ac3a5f4745169f0-134",
       "date": "2026-12-29",
       "layer": "saas",
