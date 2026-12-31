@@ -1,4 +1,4 @@
-import { mobileDownloads } from './mobile-downloads';
+import { mobileSection, appleUrl, playUrl } from './mobile-downloads';
 import { landingAStyles } from './landing-a-styles';
 import { landingScriptPath } from './landing-interactions';
 import { landingCountScriptPath, managedCountLabel } from './landing-counts';
@@ -25,6 +25,7 @@ export const landingHeader = (
   <nav class="nav-center" aria-label="Product">
     <a href="${summit ? '/' : ''}#readiness">Connect your AI</a>
     <a href="${summit ? '/' : ''}#features">Workflow</a>
+    <a href="${summit ? '/' : ''}#mobile">Mobile app</a>
     <a href="/security">Security</a>
   </nav>
   <div class="nav-actions"><a href="/login">Sign in</a>${summit ? '' : `<a href="/signup" class="btn">${registrationOpen ? 'Get started' : 'Request access'} ${external}</a>`}</div>
@@ -210,12 +211,13 @@ export function landingContent(
       <p>Bring your domains together across registrars. Check upcoming renewals, compare marketplace listings, and choose which names to publish.</p>
       <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="${demo}">Explore the demo portfolio ${external}</a></div>
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a>${managedCountLabel(managed)}</small>
-      ${mobileDownloads(apple)}
+      <div class="app-shortcut"><a href="#mobile">See the mobile app ↓</a> · <a href="${playUrl}" rel="noreferrer">Google Play ${external}</a>${apple ? ` · <a href="${appleUrl}" rel="noreferrer">App Store ↗</a>` : ''}</div>
     </div>${portfolioClip}
   </section>
   ${portfolioDemo(agentCatalog)}
   ${readiness}
   ${workflow}
+  ${mobileSection(apple)}
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
     <div class="landing-close"><h2>Bring your domains together.</h2><a href="#mcp">See an AI example ↑</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>

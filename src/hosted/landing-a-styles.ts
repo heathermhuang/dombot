@@ -186,6 +186,26 @@ export const landingAStyles = `
 .setup-steps span {color:var(--muted);font-size:14px;line-height:1.45;margin-top:3px;}
 .setup-steps code {display:inline-block;overflow-wrap:anywhere;user-select:all;color:var(--ink);font:600 14px/1.5 var(--mono);margin-top:6px;}
 .listing-check-link {display:inline-flex;align-items:center;min-height:44px;font-size:14px;font-weight:700;text-decoration:underline;text-underline-offset:4px;}
+.app-shortcut {font-size:14px;margin-top:4px;color:var(--muted)}
+.app-shortcut a,.mobile-help {display:inline-flex;align-items:center;min-height:44px;font-weight:650;text-decoration:underline;text-underline-offset:4px}
+.landing-page .mobile-section {display:grid;grid-template-columns:1fr 1.08fr;align-items:center;gap:clamp(32px,6vw,82px);border-top:1px solid var(--line);padding-block:clamp(36px,5vw,70px);scroll-margin-top:12px}
+.mobile-copy,.mobile-section figure {min-width:0}
+.landing-page .mobile-copy h2 {font-size:clamp(36px,4.2vw,60px);line-height:1;letter-spacing:-.06em;font-weight:720}
+.mobile-copy em {display:block;color:var(--orange);font-style:normal}
+.landing-page .mobile-copy p {margin-top:20px;max-width:42ch;line-height:1.5}
+.mobile-copy ul {padding-left:1.2em;margin:18px 0 12px;line-height:1.45}
+.mobile-copy li {margin:8px 0}
+.mobile-copy li::marker {color:var(--orange)}
+.mobile-copy .mobile-help {font-size:14px}
+.mobile-section figure {margin:0}
+.mobile-screens {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(10px,1.5vw,22px)}
+.mobile-screens img {display:block;width:100%;height:auto;border-radius:12px}
+.mobile-section figcaption {margin-top:12px;text-align:center;color:var(--muted);font-size:13px}
+@media(max-width:840px){
+  .landing-page .mobile-section {grid-template-columns:1fr;gap:20px}
+  .mobile-section figure {width:min(100%,540px);justify-self:center}
+}
+@media(max-width:370px){.landing-page .nav-center {column-gap:9px}}
 .workflow { padding: 50px 0 39px; }
 .section-caption { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; }
 .landing-page .workflow h2 { margin: 5px 0 22px; font-size: clamp(31px, 3.4vw, 46px); letter-spacing: -.057em; }

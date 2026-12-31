@@ -16,6 +16,8 @@ import {
 } from './readiness-store';
 import { portfolioReadinessRoutes } from './readiness-routes';
 import { parseAgentReadySetup } from '../agent-readiness/setup-link';
+import { mobileArtwork } from './mobile-artwork';
+import { decodeBase64 } from '../shared/base64.mjs';
 import { appleAvailable } from './mobile-downloads';
 import { mobileNext, mobileRoutes } from './mobile';
 import { drainMobilePush, wakeMobileBuyers } from './mobile-push';
@@ -592,6 +594,7 @@ app.use('*', async (c, next) => {
             ? "; connect-src 'self'"
             : '')
         : '') +
+      (c.req.path === '/support' ? "; img-src 'self'" : '') +
       (c.req.path === '/summit' ? "; img-src 'self'; script-src 'self'" : '') +
       (c.req.path.startsWith('/auth/') ||
       c.req.path.startsWith('/account') ||
@@ -626,6 +629,14 @@ for (const [path, script] of [
   );
 app.get(brandFontPath, (c) => c.body(brandFontBytes, 200, brandFontHeaders));
 app.get('/product/:image', async (c) => {
+  const artwork = Object.values(mobileArtwork).find(
+    (item) => item.path === c.req.path,
+  );
+  if (artwork)
+    return c.body(decodeBase64(artwork.data), 200, {
+      'Content-Type': artwork.type,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    });
   const image = [
     ...Object.values(productImages),
     ...productImageVariants,
