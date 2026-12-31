@@ -34,6 +34,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-404",
+      "date": "2026-12-31",
+      "layer": "saas",
+      "title": "Fix Claude review workflow validation on the hosted fork",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #404 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #404",
+          "url": "https://github.com/heathermhuang/dombot/pull/404"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-3aee8293f869e88a3b269b744ac3a5f4745169f0-134",
       "date": "2026-12-29",
       "layer": "saas",
