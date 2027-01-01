@@ -23,6 +23,8 @@ import { MemoryDocStore } from '../storage/doc-store';
 import { aesGcmCipher, EncryptedDocStore } from '../storage/encrypted';
 import { exportBundle, importBundle } from '../storage/bundle';
 import { getStoredCredentials, setStoredCredentials } from './credentials';
+import { addImportedDomains, getImportedDomains } from './imported-domains';
+import { DomainEventSource } from '../../shared/domain-events';
 import { listAccounts } from './accounts';
 import { configureManagedProxy } from './managed-proxy';
 import { getProxyProfile, listProxyProfiles } from './proxy-profiles';
@@ -41,6 +43,7 @@ import {
   resetRegistrarClients,
   saveRegistrarCredentials,
   syncRegistrar,
+  syncDueAccounts,
   testRegistrarAccount,
 } from './registrars';
 
@@ -443,6 +446,92 @@ describe('host-managed registrar defaults', () => {
   beforeEach(() => {
     configureManagedProxy(proxy.url, proxy.ip);
     transport.mockImplementation(ok);
+  });
+
+  it('connects 101domain and takes over imported names on scheduled sync via the managed route', async () => {
+    const direct = vi.fn();
+    vi.stubGlobal('fetch', direct);
+    addImportedDomains(
+      [{ domainName: 'managed.test' }, { domainName: 'other.test' }],
+      { source: DomainEventSource.Import },
+    );
+    transport.mockImplementation(async (sent, url) => {
+      expect(sent).toEqual(proxy);
+      const dest = new URL(String(url));
+      expect(dest.origin).toBe('https://api.101domain.com');
+      if (dest.pathname !== '/v1/domains')
+        return new Response(null, { status: 404 });
+      return Response.json({
+        status: 'success',
+        data: [
+          {
+            domain_name: 'managed.test',
+            status: 'ACTIVE',
+            registered_at: '2020-01-01',
+            expires_at: '2031-01-01',
+            auto_renew: true,
+          },
+        ],
+        meta: { pagination: { current_page: 1, total_pages: 1, total: 1 } },
+      });
+    });
+    const connection = await connectRegistrarAccount('101domain', {
+      apiKey: 'fake-101-key',
+    });
+    expect(connection).toMatchObject({ success: true });
+    if (!connection.success) throw new Error('expected a saved account');
+    const meta = () =>
+      getRegistrarMetadata().find((a) => a.accountId === connection.account.id);
+    expect(meta()).toMatchObject({
+      proxy: true,
+      proxyManaged: true,
+      proxyEgressIp: proxy.ip,
+    });
+    expect(await syncDueAccounts(60000)).toBe(true);
+    expect(meta()?.sync).toMatchObject({ domainCount: 1, lastError: null });
+    expect(await syncDueAccounts(60000)).toBe(false);
+    expect(Object.keys(getImportedDomains())).toEqual(['other.test']);
+    expect(
+      transport.mock.calls.filter(
+        ([, url]) => new URL(String(url)).pathname === '/v1/domains',
+      ),
+    ).toHaveLength(2);
+    expect(direct).not.toHaveBeenCalled();
+    expect(listProxyProfiles()).toEqual([]);
+    expect(exportBundle({ version: 'test', platform: 'web' })).not.toContain(
+      proxy.url,
+    );
+  });
+
+  it('keeps explicit 101domain routes and does not expose an unconfigured managed route', async () => {
+    const custom = {
+      url: 'https://own:fixture@1.1.1.1:8080/',
+      egressIp: '1.0.0.1',
+    };
+    await saveProxyProfile(custom);
+    transport.mockImplementation(async () =>
+      Response.json({
+        status: 'success',
+        data: [],
+        meta: { pagination: { current_page: 1, total_pages: 1, total: 0 } },
+      }),
+    );
+    const result = await connectRegistrarAccount(
+      '101domain',
+      { apiKey: 'fake-101-key' },
+      'Custom',
+      true,
+    );
+    expect(result.success).toBe(true);
+    expect(transport.mock.calls[0][0]).toEqual({
+      url: custom.url,
+      ip: custom.egressIp,
+    });
+    configureManagedProxy();
+    expect(
+      getRegistrarMetadata().find((a) => a.name === '101domain')
+        ?.managedProxyEgressIp,
+    ).toBeUndefined();
   });
 
   it('connects without a client IP or customer proxy and keeps host credentials out of exports', async () => {

@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 const allowed = new Set([
   'api.namecheap.com:443',
   'api.dynadot.com:443',
+  'api.101domain.com:443',
   'ipv4.icanhazip.com:443',
   'www.cloudflare.com:443',
   'ipinfo.io:443',
