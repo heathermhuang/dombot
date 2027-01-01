@@ -147,13 +147,13 @@ export default function ProxySettings() {
       {settings?.managed && (
         <SettingsCard title="Managed registrar connection">
           <p className="text-sm text-muted-foreground">
-            domains.domains provides a fixed IP for Namecheap and Dynadot
-            automatically. Add{' '}
+            Domains.Domains uses a fixed IP for Namecheap, Dynadot, and
+            101domain. If your registrar restricts API access by IP, add{' '}
             <strong className="font-mono text-foreground">
               {settings.managed.egressIp}
             </strong>{' '}
-            to the API whitelist of each registrar. No proxy setup is needed.
-            The settings below are an optional connection you manage yourself.
+            to its allowlist. The settings below are an optional connection you
+            manage yourself.
           </p>
         </SettingsCard>
       )}

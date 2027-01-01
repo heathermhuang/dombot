@@ -208,6 +208,24 @@ test('direct mode opens only the allowed IPv4 destination and forwards no upstre
     assert.deepEqual(received, bytes);
     assert.deepEqual(Buffer.concat(payloads), bytes);
     good.socket.destroy();
+    for (const target of [
+      'api.101domain.com:80',
+      'api.101domain.com.example:443',
+      'my.101domain.com:443',
+    ]) {
+      const denied = await request(target);
+      assert.equal(denied.response.statusCode, 403);
+      denied.socket.destroy();
+    }
+    assert.equal(connections.length, 1);
+    const registrar = await request('api.101domain.com:443');
+    registrar.socket.destroy();
+    assert.equal(registrar.response.statusCode, 200);
+    assert.deepEqual(connections[1], {
+      host: 'api.101domain.com',
+      port: 443,
+      family: 4,
+    });
     assert.throws(
       () =>
         createRelay({

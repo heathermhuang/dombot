@@ -45,7 +45,7 @@ green tests or a local UI check with deployment or fresh provider qualification.
 
 ## Managed registrar connections
 
-Hosted tenants can provide default Namecheap and Dynadot connections with the Worker secret
+Hosted tenants can provide default Namecheap, Dynadot, and 101domain connections with the Worker secret
 `DOMBOT_MANAGED_PROXY_URL` and the outgoing IPv4 variable
 `DOMBOT_MANAGED_PROXY_IP`. The current SaaS default is the relay droplet,
 `152.42.223.194`; it connects directly to registrars without an external proxy.
@@ -53,12 +53,17 @@ Configure both on every legacy tenant and Workers for Platforms deployment,
 including reserve slots and future provisioning templates. Do not put the URL
 or proxy credentials in source, public variables, customer stores or exports.
 
-With `DOMBOT_AUTH=gateway`, Namecheap and Dynadot use this route automatically unless the
+With `DOMBOT_AUTH=gateway`, Namecheap, Dynadot, and 101domain use this route automatically unless the
 account explicitly selects a customer-owned proxy. Namecheap requests use the outgoing
-IP as `ClientIp`; customers enter their registrar credentials and whitelist
-the displayed IP with each registrar. The managed route applies to connection tests,
+IP as `ClientIp`. For IP-restricted API keys, allow the displayed address. The managed route applies to connection tests,
 sync, scheduled jobs and MCP. Failures never fall back to direct Worker traffic.
 Other registrars and non-hosted installations retain their existing routing.
+
+Deploy the relay with the exact `api.101domain.com:443` destination before enabling
+the 101domain route. Verify an authenticated inventory read on the fixed IP.
+A successful CONNECT confirms only the tunnel. A non-JSON 403 from the provider
+is distinct from an API error such as `INSUFFICIENT_PERMISSIONS`. Keep imports
+until a complete scheduled inventory takes ownership of the matching names.
 
 Before removing an existing customer override, call `testRegistrarAccount` with
 the registrar, account ID, and third argument `true` to check the managed route

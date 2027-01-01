@@ -19,7 +19,9 @@ export function configureManagedProxy(url?: string, ip?: string): void {
 }
 
 export function managedProxyFor(name: RegistrarName): ProxyRoute | null {
-  return name === 'namecheap' || name === 'dynadot' ? managed : null;
+  return name === 'namecheap' || name === 'dynadot' || name === '101domain'
+    ? managed
+    : null;
 }
 
 export function managedProxyInfo(): { egressIp: string } | null {

@@ -61,7 +61,7 @@ beforeEach(() => {
 });
 
 describe('Worker proxy transport lifecycle', () => {
-  it.each(['namecheap', 'dynadot'] as const)(
+  it.each(['namecheap', 'dynadot', '101domain'] as const)(
     'handles a %s network error with a Dynadot circuit record',
     async (provider) => {
       const error = new Error('Synthetic connection failure');
@@ -96,10 +96,12 @@ describe('Worker proxy transport lifecycle', () => {
         proxy,
         provider === 'dynadot'
           ? 'https://api.dynadot.com/restful/v2/domains'
-          : 'https://api.namecheap.com/xml.response',
+          : provider === '101domain'
+            ? 'https://api.101domain.com/v1/domains'
+            : 'https://api.namecheap.com/xml.response',
         {},
       ).catch((failure: unknown) => failure);
-      if (provider === 'namecheap') {
+      if (provider !== 'dynadot') {
         expect(result).toBe(error);
       } else {
         expect(result).toMatchObject({ name: 'RateLimitError' });
@@ -363,36 +365,49 @@ describe('Worker proxy transport lifecycle', () => {
     })(custom, 'https://api.namecheap.com/xml.response', {});
     expect(mock.options[0].proxy).toBe(custom.url);
   });
-  it('uses the host-only HTTPS relay while preserving the original outgoing-IP route', async () => {
-    const relayUrl = 'https://relay:relay-token@relay.example.test:443';
-    const service = {
-      fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body));
-        expect(body.route).toBe('relay');
-        return Response.json(
-          body.action === 'acquire'
-            ? {
-                status: 'granted',
-                token: crypto.randomUUID(),
-                expiresAt: Date.now() + 60000,
-              }
-            : { status: 'released' },
-        );
-      }),
-    };
-    mock.fetch.mockResolvedValue(new Response('done'));
-    const original = { ...proxy };
-    await createWorkerProxyFetch({
-      ip: proxy.ip,
-      tenant: crypto.randomUUID(),
-      service,
-      relayUrl,
-      managedUrl: proxy.url,
-    })(proxy, 'https://api.namecheap.com/xml.response', {});
-    expect(mock.options[0].proxy).toBe(relayUrl);
-    expect(mock.options[0].trust).toEqual({ mode: 'system' });
-    expect(proxy).toEqual(original);
-  });
+  it.each([
+    'https://api.namecheap.com/xml.response',
+    'https://api.101domain.com/v1/domains',
+  ])(
+    'uses the host-only HTTPS relay for %s while preserving the original outgoing-IP route',
+    async (endpoint) => {
+      const relayUrl = 'https://relay:relay-token@relay.example.test:443';
+      const service = {
+        fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body));
+          expect(body.route).toBe('relay');
+          expect(body.provider).toBeUndefined();
+          expect(String(init?.body)).not.toMatch(
+            /relay-token|Bearer|101domain/,
+          );
+          return Response.json(
+            body.action === 'acquire'
+              ? {
+                  status: 'granted',
+                  token: crypto.randomUUID(),
+                  expiresAt: Date.now() + 60000,
+                }
+              : { status: 'released' },
+          );
+        }),
+      };
+      mock.fetch.mockResolvedValue(new Response('done'));
+      const original = { ...proxy };
+      await createWorkerProxyFetch({
+        ip: proxy.ip,
+        tenant: crypto.randomUUID(),
+        service,
+        relayUrl,
+        managedUrl: proxy.url,
+      })(proxy, endpoint, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer fake-credential' },
+      });
+      expect(mock.options[0].proxy).toBe(relayUrl);
+      expect(mock.options[0].trust).toEqual({ mode: 'system' });
+      expect(proxy).toEqual(original);
+    },
+  );
   it('holds the global lease until the body and socket cleanup finish', async () => {
     const events: string[] = [];
     mock.fetch.mockImplementation(async () => {
