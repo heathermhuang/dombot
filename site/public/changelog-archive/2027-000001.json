@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "auto-saas-pr-408",
+      "date": "2027-01-01",
+      "layer": "saas",
+      "title": "Show renewal risks, missing data and alert deadlines across web and mobile",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #408 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #408",
+          "url": "https://github.com/heathermhuang/dombot/pull/408"
+        }
+      ]
+    }
+  ]
+}
