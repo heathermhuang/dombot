@@ -1,3 +1,4 @@
+import { renewalPriceAge } from '../../shared/renewal-price-age';
 import { domainKey } from '../../shared/account-key';
 import { qualifyRenewalDate } from '../../shared/renewal-date';
 // Pure aggregation over the portfolio + renewal pricing, for the Renewals
@@ -26,7 +27,8 @@ export function priceOf(
   d: Domain,
   pricing: Record<string, RenewalPricing>,
 ): RenewalPricing | undefined {
-  return pricing[priceKey(d)];
+  const p = pricing[priceKey(d)];
+  return ['stale', 'unavailable'].includes(renewalPriceAge(p)) ? undefined : p;
 }
 
 /**
@@ -154,7 +156,7 @@ export function summarize(
     if (value != null) {
       counted += 1;
       yearly += value;
-      if (d.autoRenew) yearlyAutoRenew += value;
+      if (renewalMode(d) === 'auto') yearlyAutoRenew += value;
       if (p.currency !== currency) {
         converted += 1;
         convertedFrom.add(p.currency);
@@ -257,6 +259,25 @@ const localCalendarDay = (date: Date) =>
   Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 const renewalCalendarDay = (date: Date) =>
   Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+export function renewalMode(d: Domain) {
+  return d.autoRenewUnknown || typeof d.autoRenew !== 'boolean'
+    ? 'unknown'
+    : d.autoRenew
+      ? 'auto'
+      : 'manual';
+}
+export function reviewWindow(d: Domain, now: Date) {
+  const date = renewalDate(d);
+  if (!date) return 'undated';
+  const days = (renewalCalendarDay(date) - localCalendarDay(now)) / 86400000;
+  return days < 0
+    ? 'past'
+    : days <= 7
+      ? 'week'
+      : days <= 30
+        ? 'month'
+        : 'later';
+}
 const forecastMonth = (date: Date) => date.toISOString().slice(0, 7);
 
 const MONTH_NAMES = [

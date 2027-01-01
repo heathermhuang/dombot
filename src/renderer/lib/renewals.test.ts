@@ -4,6 +4,8 @@ import { ExchangeRates } from '../../shared/exchange-rates';
 import type { Domain, RenewalPricing } from '../../shared/ipc';
 import {
   compactMoney,
+  renewalMode,
+  reviewWindow,
   dueWithin,
   groupBy,
   leavesOut,
@@ -460,5 +462,32 @@ describe('forecast domain drill-down', () => {
     ).toEqual(['renewal.example', 'expiry.example']);
     expect(matchesRenewalMonth(rows[2], '2026-06', now)).toBe(false);
     expect(matchesRenewalMonth(rows[3], '2026-07', now)).toBe(false);
+  });
+});
+
+it('separates manual, unknown and missing dates across review and calendar', () => {
+  const d = domain({ domainName: 'undated.test', autoRenewUnknown: true });
+  expect(renewalMode(d)).toBe('unknown');
+  expect(reviewWindow(d, NOW)).toBe('undated');
+  expect(renewalMode({ ...d, autoRenewUnknown: false })).toBe('manual');
+  expect(
+    reviewWindow({ ...d, expirationDate: new Date('2026-06-22') }, NOW),
+  ).toBe('week');
+  expect(
+    reviewWindow({ ...d, expirationDate: new Date('2026-07-15') }, NOW),
+  ).toBe('month');
+  expect(
+    reviewWindow({ ...d, expirationDate: new Date('2026-06-14') }, NOW),
+  ).toBe('past');
+});
+it('removes stale prices from the scheduled, yearly and monthly budgets but keeps the date', () => {
+  const d = domain({ domainName: 'old.test', expirationDate: NOW });
+  const [k, p] = price(d, 25, 'portal');
+  const pricing = { [k]: { ...p, observedAt: NOW.getTime() - 100 * 86400000 } };
+  expect(dueWithin([d], pricing, 30)).toMatchObject({ count: 1, yearly: 0 });
+  expect(summarize([d], pricing)).toMatchObject({ yearly: 0, unpriced: 1 });
+  expect(upcomingByMonth([d], pricing, 1)[0]).toMatchObject({
+    yearly: 0,
+    priced: 0,
   });
 });

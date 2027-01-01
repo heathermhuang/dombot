@@ -1,3 +1,4 @@
+import { savedSummary } from './reminder-plan';
 import { scheduleLocal } from './local-alerts';
 import * as Store from 'expo-secure-store';
 import * as Browser from 'expo-web-browser';
@@ -21,6 +22,35 @@ export const origin =
     : 'https://domains.domains';
 const callback = 'domains.domains.mobile://complete';
 const base = origin + '/mobile/v1';
+const summaryKey = 'domains-overview';
+export async function readSummary(token: string) {
+  const raw = await Store.getItemAsync(summaryKey, options);
+  if (!raw) return null;
+  const value = JSON.parse(raw);
+  if (
+    value?.session !==
+    (await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, token))
+  )
+    return null;
+  return savedSummary(raw);
+}
+export async function cacheSummary(token: string, p: Portfolio) {
+  const session = await Crypto.digestStringAsync(
+    Crypto.CryptoDigestAlgorithm.SHA256,
+    token,
+  );
+  if (!p.sessionExpires || p.incomplete || (await getToken()) !== token) return;
+  await Store.setItemAsync(
+    summaryKey,
+    JSON.stringify({
+      session,
+      total: p.rows.length,
+      at: Date.now(),
+      expires: p.sessionExpires,
+    }),
+    options,
+  );
+}
 const options = { keychainAccessible: Store.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 export const getToken = () => Store.getItemAsync('domains-session', options);
 export const getGrant = () => Store.getItemAsync('domains-ask', options);
@@ -80,6 +110,7 @@ async function authorize(
   url: string,
   params: Record<string, string>,
   mcp = false,
+  renew = false,
 ) {
   const verifier = random(),
     state = random();
@@ -100,7 +131,11 @@ async function authorize(
     state,
   });
   const result = await Browser.openAuthSessionAsync(
-    url + '?' + query.toString(),
+    renew
+      ? origin +
+          '/account/reauth?next=' +
+          encodeURIComponent('/mobile/v1/authorize?' + query.toString())
+      : url + '?' + query.toString(),
     callback,
   );
   if (result.type !== 'success') throw Error('Connection cancelled.');
@@ -120,8 +155,8 @@ async function authorize(
     throw Error('Sign-in expired. Please try again.');
   return { code, verifier };
 }
-export async function signIn() {
-  const proof = await authorize(base + '/authorize', {});
+export async function signIn(renew = false) {
+  const proof = await authorize(base + '/authorize', {}, false, renew);
   const { token } = await post<{ token: string }>(base + '/exchange', proof);
   await forgetGrant();
   await Store.setItemAsync('domains-session', token, options);
@@ -184,6 +219,7 @@ export async function ask(
 export async function clearSession() {
   await Promise.all([
     scheduleLocal().catch(() => undefined),
+    Store.deleteItemAsync(summaryKey, options).catch(() => undefined),
     Store.deleteItemAsync('domains-session', options),
     forgetGrant(),
     Store.deleteItemAsync('domains-lock', options),

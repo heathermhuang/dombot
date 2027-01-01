@@ -26,3 +26,35 @@ export function localDates(
     .sort((a, b) => a - b)
     .slice(0, 32);
 }
+
+// One generic warning, at 9am local time on the calendar day before expiry.
+export function warningTime(expires: number | undefined, now = Date.now()) {
+  if (!expires || !Number.isFinite(expires)) return null;
+  const t = new Date(expires);
+  t.setDate(t.getDate() - 1);
+  t.setHours(9, 0, 0, 0);
+  return +t > now && +t < expires ? +t : null;
+}
+
+export function savedSummary(
+  raw: string | null,
+  now = Date.now(),
+): { at: number; expires: number; total: number } | null {
+  try {
+    const v = JSON.parse(raw ?? 'null');
+    if (
+      v &&
+      Number.isSafeInteger(v.total) &&
+      v.total >= 0 &&
+      Number.isSafeInteger(v.at) &&
+      v.at <= now &&
+      now - v.at < 86400000 &&
+      Number.isSafeInteger(v.expires) &&
+      v.expires > now
+    )
+      return { total: v.total, at: v.at, expires: v.expires };
+  } catch {
+    /* Invalid summaries never block a fresh read. */
+  }
+  return null;
+}

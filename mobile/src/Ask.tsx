@@ -179,11 +179,16 @@ export function Ask({
               AI can interpret your question and earlier filters. Keep passwords
               and keys out of chat.
             </Label>
-            <Button title="Connect Ask" onPress={() => run('')} busy={busy} />
+
             <Button
-              subtle
               title="Open MCP settings"
               onPress={() => Linking.openURL(origin + '/account/mcp')}
+            />
+            <Button
+              title="Connect Ask"
+              subtle
+              onPress={() => run('')}
+              busy={busy}
             />
           </View>
         )}

@@ -217,7 +217,11 @@ export function landingContent(
       <div class="landing-actions"><a class="btn" href="/signup">${signupLabel} ${arrow}</a><a href="${demo}">Explore the demo portfolio ${external}</a></div>
       <small>${registrationOpen ? 'Free early access. No invitation needed.' : 'By invitation, as accounts become available.'} <a href="#supported-registrars">${registrarLogos.length} supported registrars</a>${managedCountLabel(managed)}</small>
       <div class="app-shortcut"><a href="#mobile">Mobile app ↓</a><a href="${playUrl}" rel="noreferrer">Google Play ${external}</a>${apple ? `<a href="${appleUrl}" rel="noreferrer">App Store ↗</a>` : iosStatus}</div>
-    </div>${portfolioClip}
+    </div><div class="hero-example">${portfolioClip}
+      <a href="#mcp" class="sample-answer"><small>Sample portfolio · See how it works ↘</small>
+      <strong>Which domains need me this month?</strong>
+      <span>Check data.app in 12 days and mail.app in 28. Auto-renew is off for both.</span></a>
+    </div>
   </section>
   ${portfolioDemo(agentCatalog)}
   ${readiness}

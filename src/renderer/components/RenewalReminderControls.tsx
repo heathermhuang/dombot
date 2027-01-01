@@ -218,6 +218,32 @@ export default function RenewalReminderControls() {
     return invalidate;
   }, [load, invalidate]);
   if (!supportsNotifications()) return null;
+  if (!loading && !error && !count && !items.length)
+    return (
+      <section
+        id="renewal-actions"
+        className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border bg-card px-4 py-2 text-sm"
+      >
+        <span className="mr-auto">
+          No open renewal or recovery reminders · Review as of{' '}
+          {new Date(at).toLocaleString()}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => void load().catch((e) => setError(e.message))}
+        >
+          Refresh review
+        </Button>
+        <Link className="underline" to="/">
+          Sync inventory
+        </Link>
+        <Link className="underline" to="/settings?tab=notifications">
+          Email preferences
+        </Link>
+      </section>
+    );
   const decide = async (item: RenewalReviewItem, value: Decision) => {
     setBusy(true);
     setError('');

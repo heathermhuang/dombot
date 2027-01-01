@@ -12,7 +12,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '../components/ui/collapsible';
-import { matchesRenewalMonth } from '../lib/renewals';
+import {
+  PortfolioBrief,
+  reviewGroups,
+  type BriefScope,
+} from '../components/PortfolioBrief';
+import { matchesRenewalMonth, renewalMode } from '../lib/renewals';
 import {
   PARKIO_SETTINGS_PATH,
   PARKIO_STATUS,
@@ -650,22 +655,36 @@ function AutoRenewSwitch({ domain }: { domain: Domain }) {
     );
   };
 
+  if (reason)
+    return (
+      <span
+        className="inline-flex flex-col items-start text-xs"
+        title={reason}
+        aria-label={
+          domain.domainName +
+          ' auto-renew ' +
+          (domain.autoRenew ? 'on' : 'off') +
+          '. ' +
+          reason
+        }
+      >
+        <span>{domain.autoRenew ? 'On' : 'Off'}</span>
+        <span className="text-muted-foreground">Read only</span>
+      </span>
+    );
   return (
     <Switch
       size="sm"
       checked={domain.autoRenew}
       onCheckedChange={onToggle}
       disabled={pending || reason !== null}
-      aria-label="auto-renew"
+      aria-label={domain.domainName + ' auto-renew'}
       data-cell-action
       title={
         reason ??
         `Auto-renew ${domain.autoRenew ? 'on' : 'off'} — click to toggle`
       }
-      // Unsupported ones look the same as the rest (no fade) — the not-allowed
-      // cursor and tooltip carry that. The top margin centers it in a normal
-      // row (a transform would keep its click overlay to the switch).
-      className="mt-0.5 data-[state=unchecked]:bg-flag-off disabled:opacity-100 compact:mt-0 dark:data-[state=unchecked]:bg-flag-off"
+      className="mt-0.5 data-[state=unchecked]:bg-flag-off disabled:opacity-60 compact:mt-0 dark:data-[state=unchecked]:bg-flag-off"
     />
   );
 }
@@ -1427,8 +1446,18 @@ export default function Domains() {
   // current and a free name can be shown as unregistered. Imported names past
   // expiry are asked about in either view: a definite "not registered" moves
   // one to Archive as Deleted before its 90 days are up.
-  // "Now" for the derived states: when the page opened.
-  const [now] = useState(() => Date.now());
+  // Advance calendar filters when a long-running dashboard crosses midnight.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const refreshDay = () =>
+      setNow((before) =>
+        new Date(before).toDateString() === new Date().toDateString()
+          ? before
+          : Date.now(),
+      );
+    const timer = setInterval(refreshDay, 60000);
+    return () => clearInterval(timer);
+  }, []);
   const departedKey = listed
     .filter((d) =>
       d.departed
@@ -2229,7 +2258,7 @@ export default function Domains() {
   const forecastMonth = params.get('renewalMonth');
   const forecastMode = params.get('renewalMode');
   const forecastRegistrar = params.get('renewalRegistrar');
-  const filtered = useMemo(() => {
+  const scopeRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows = shown.filter((d) => {
       if (checksEnabled && (websiteFilters.length || dnsFilters.length)) {
@@ -2250,11 +2279,9 @@ export default function Domains() {
           !standingOfRow(d).archived &&
           !standingOfRow(d).salePending &&
           matchesRenewalMonth(d, forecastMonth, new Date(now)) &&
-          (forecastMode !== 'auto' ||
-            (d.autoRenew === true && !d.autoRenewUnknown)) &&
-          (forecastMode !== 'manual' ||
-            d.autoRenew !== true ||
-            d.autoRenewUnknown) &&
+          (!forecastMode ||
+            forecastMode === 'all' ||
+            renewalMode(d) === forecastMode) &&
           (!forecastRegistrar ||
             forecastRegistrar
               .split(',')
@@ -2390,6 +2417,36 @@ export default function Domains() {
     now,
   ]);
 
+  const [review, setReview] = useState<BriefScope | null>(null);
+  const showBrief =
+    ownedView &&
+    ownedCount > 0 &&
+    !forecastMonth &&
+    !linkedHolding &&
+    !pastExpiryOnly;
+  const groups = useMemo(
+    () =>
+      reviewGroups(
+        showBrief
+          ? scopeRows.filter(
+              (d) =>
+                !standingOfRow(d).archived &&
+                !standingOfRow(d).salePending &&
+                !d.parkio?.missingSince,
+            )
+          : [],
+        pricing,
+        now,
+      ),
+    [scopeRows, showBrief, standingOfRow, pricing, now],
+  );
+  const filtered = useMemo(
+    () => (showBrief && review ? groups.get(review)!.slice() : scopeRows),
+    [showBrief, review, groups, scopeRows],
+  );
+  useEffect(() => {
+    if (!showBrief) setReview(null);
+  }, [showBrief]);
   // The rows on screen (the table pages the same way), for lazy detail loads.
   const { start, end } = paginate(filtered.length, page, pageSize);
   const visible = filtered.slice(start, end);
@@ -2397,6 +2454,7 @@ export default function Domains() {
   const location = useLocation();
   const selectionScope = JSON.stringify([
     location.key,
+    review,
     view,
     archiveView,
     pastExpiryOnly,
@@ -2873,6 +2931,17 @@ export default function Domains() {
           </div>
         </div>
 
+        {showBrief && (
+          <PortfolioBrief
+            groups={groups}
+            scope={review}
+            select={(key) => {
+              setReview(key);
+              setPage(0);
+            }}
+            failed={!!syncTrouble}
+          />
+        )}
         {(archiveView ? archiveCount > 0 : ownedCount > 0) && (
           <DomainsCards
             view={view}
@@ -2973,7 +3042,9 @@ export default function Domains() {
                 ? 'Auto-renew enabled'
                 : forecastMode === 'manual'
                   ? 'Manual renewals'
-                  : 'All renewal settings'}
+                  : forecastMode === 'unknown'
+                    ? 'Auto-renew unknown'
+                    : 'All renewal settings'}
               {forecastRegistrar ? ' · selected registrar source' : ''}. Dates
               and inclusion follow the Renewals forecast.
             </p>

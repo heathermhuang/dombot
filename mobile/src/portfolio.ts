@@ -142,14 +142,12 @@ export const publicSaleLabel = (state: Holding['publicSale']) =>
     unknown: 'Status unavailable',
   })[state ?? 'unknown'];
 
-export function forecast(
-  rows: {
-    name: string;
-    accountId: string | null;
-    price: { currency: string; amount: number; age: string } | null;
-  }[],
-) {
-  const totals = new Map<string, number>();
+type QuoteRow = {
+  name: string;
+  accountId: string | null;
+  price: { currency: string; amount: number; age: string } | null;
+};
+export function ambiguousNames(rows: QuoteRow[]) {
   const byName = new Map<
     string,
     { count: number; accounts: Set<string | null> }
@@ -160,7 +158,7 @@ export function forecast(
     group.accounts.add(accountId);
     byName.set(name, group);
   }
-  const duplicates = new Set(
+  return new Set(
     [...byName]
       .filter(
         ([, group]) =>
@@ -169,14 +167,20 @@ export function forecast(
       )
       .map(([name]) => name),
   );
+}
+
+export function priceExclusion(row: QuoteRow, duplicates?: Set<string>) {
+  if (duplicates?.has(row.name)) return 'Duplicate';
+  if (!row.price || !Number.isFinite(row.price.amount)) return 'No quote';
+  return row.price.age === 'stale' ? 'Outdated' : null;
+}
+export function forecast(rows: QuoteRow[]) {
+  const totals = new Map<string, number>();
+  const duplicates = ambiguousNames(rows);
   let unpriced = 0;
-  for (const { price, name } of rows) {
-    if (
-      duplicates.has(name) ||
-      !price ||
-      !Number.isFinite(price.amount) ||
-      price.age === 'stale'
-    ) {
+  for (const row of rows) {
+    const { price } = row;
+    if (!price || priceExclusion(row, duplicates)) {
       unpriced++;
       continue;
     }
@@ -297,4 +301,67 @@ export function sample(): Portfolio {
       },
     ],
   };
+}
+
+export const gaps = (rows: Holding[]) => rows.filter((r) => !dateOf(r));
+export const emptyView = {
+  when: 'Any',
+  auto: 'Any',
+  listing: 'Any',
+  min: '',
+  currency: 'USD',
+  account: '',
+};
+export type ViewFilter = typeof emptyView;
+export const choices = {
+  when: ['Any', '30 days', '90 days', 'Undated'],
+  auto: ['Any', 'On', 'Off', 'Unknown'],
+  listing: ['Any', 'Listed', 'Unlisted'],
+};
+export function matchesView(r: Holding, v: ViewFilter) {
+  if (v.account && (r.imported || v.account !== r.accountId)) return false;
+  if (
+    v.when === 'Undated'
+      ? !!dateOf(r)
+      : v.when !== 'Any' &&
+        (!r.renewing || daysLeft(r) < 0 || daysLeft(r) > parseInt(v.when))
+  )
+    return false;
+  if (
+    v.auto !== 'Any' &&
+    v.auto !== (r.auto === null ? 'Unknown' : r.auto ? 'On' : 'Off')
+  )
+    return false;
+  if (
+    v.listing !== 'Any' &&
+    (v.listing === 'Listed'
+      ? !isListed(r)
+      : isListed(r) || r.publicSale === 'unknown')
+  )
+    return false;
+  return (
+    !v.min ||
+    (!!r.price &&
+      !priceExclusion(r) &&
+      r.price.currency === v.currency &&
+      r.price.amount >= Number(v.min))
+  );
+}
+export const validView = (v: ViewFilter) =>
+  !!v &&
+  choices.when.includes(v.when) &&
+  choices.auto.includes(v.auto) &&
+  choices.listing.includes(v.listing) &&
+  typeof v.account === 'string' &&
+  typeof v.min === 'string' &&
+  (!v.min || /^\d{1,10}(\.\d{1,4})?$/.test(v.min)) &&
+  typeof v.currency === 'string' &&
+  /^[A-Z]{3}$/.test(v.currency);
+export function restoreViews(value: string | null): ViewFilter[] {
+  try {
+    const data = JSON.parse(value ?? '[]');
+    return Array.isArray(data) ? data.filter(validView).slice(0, 5) : [];
+  } catch {
+    return [];
+  }
 }

@@ -756,7 +756,7 @@ export default function Sales() {
         <EmptyState
           boxed
           title="No sales yet"
-          description="Market sales and private sales you record show up here."
+          description="Start with a private sales page or connect a marketplace. Completed and pending sales will appear here."
         >
           {supportsPublishing() && (
             <div className="flex flex-wrap justify-center gap-2">
@@ -793,7 +793,17 @@ export default function Sales() {
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {supportsPublishing() && <SalesDestinations />}
+      {supportsPublishing() && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <SalesDestinations />
+          {pendingCount > 0 && !pendingOnly && (
+            <Button size="sm" onClick={() => setView(true)}>
+              Review {pendingCount} pending{' '}
+              {pendingCount === 1 ? 'transfer' : 'transfers'}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="-m-1 flex shrink-0 flex-col gap-[13px] p-1 short:gap-[9px]">
         <div className="mb-1 flex min-h-9 items-start justify-between gap-4 short:mb-[7px]">
           <h1 className="mt-1.5 flex min-w-0 items-baseline gap-2.5 text-2xl font-bold leading-none sm:mt-0.5 sm:text-[32px]">
@@ -967,7 +977,7 @@ function SalesDestinations({ empty = false }: { empty?: boolean }) {
       aria-label="Selling workspace"
       className="flex items-center flex-wrap gap-2"
     >
-      <Button asChild size="sm" variant="outline">
+      <Button asChild size="sm">
         <Link to="/public-listings">Manage sales pages</Link>
       </Button>
       <Button asChild size="sm" variant="outline">

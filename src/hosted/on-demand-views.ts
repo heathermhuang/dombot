@@ -168,6 +168,7 @@ export function portfolioStart(
   return workspacePage(
     'Start your portfolio',
     `<style>.onboarding select{font:inherit;width:100%;padding:12px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}.onboarding fieldset{border:0;padding:0;margin:0;min-width:0}.onboarding fieldset[hidden]{display:none}.first-choices{display:flex;align-items:center;gap:12px 24px;flex-wrap:wrap;margin:20px 0 28px}.onboarding details{border-top:1px solid var(--line);padding:14px 0}.onboarding summary{cursor:pointer;font-weight:650}</style><section class="account onboarding"><span class="eyebrow">Your private portfolio</span><h1>Add your first domains.</h1><p>Start with a name you own or paste a list. No registrar password is needed. Your portfolio starts private.</p>
+    <p class="note">After saving, review upcoming renewals and any missing dates. You can connect a registrar later for automatic updates.</p>
     <form data-add-one-domain data-base="${base}" action="${base}/api/importDomains" method="post">
     <label>Domain name<input name="domain" type="text" placeholder="your-domain.com" maxlength="253" autocapitalize="none" spellcheck="false" required></label>
     <button type="submit" disabled>Add one domain</button><p role="status" aria-live="polite"></p>
