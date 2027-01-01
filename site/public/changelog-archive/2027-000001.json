@@ -32,6 +32,22 @@
           "url": "https://github.com/heathermhuang/dombot/pull/408"
         }
       ]
+    },
+    {
+      "id": "auto-saas-pr-409",
+      "date": "2027-01-01",
+      "layer": "saas",
+      "title": "Read mobile portfolio inventory once per opening",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #409 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #409",
+          "url": "https://github.com/heathermhuang/dombot/pull/409"
+        }
+      ]
     }
   ]
 }
