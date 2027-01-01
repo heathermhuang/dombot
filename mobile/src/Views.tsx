@@ -207,7 +207,7 @@ export function Views({
             excluded when you set a minimum.
           </Label>
           {accounts.length > 0 &&
-            options('Registrar account', 'account', [
+            options('Registrar', 'account', [
               { id: '', title: 'All' },
               ...accounts,
             ])}

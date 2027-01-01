@@ -104,14 +104,17 @@ function Field({
     </View>
   );
 }
-const sampleProviders: Provider[] = ['Dynadot', 'GoDaddy', 'Porkbun'].map(
-  (name) => ({
-    id: name.toLowerCase(),
-    name,
-    summary: 'Sample account. No connection will be made.',
-    fields: [],
-  }),
-);
+const sampleProviders: Provider[] = [
+  '101domain',
+  'Dynadot',
+  'GoDaddy',
+  'Porkbun',
+].map((name) => ({
+  id: name.toLowerCase(),
+  name,
+  summary: 'Sample account. No connection will be made.',
+  fields: [],
+}));
 export function Setup({
   token,
   start,

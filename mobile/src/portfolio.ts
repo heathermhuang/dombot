@@ -304,6 +304,43 @@ export function sample(): Portfolio {
 }
 
 export const gaps = (rows: Holding[]) => rows.filter((r) => !dateOf(r));
+export function homeCounts(rows: Holding[]) {
+  return {
+    due: renewalRows(rows, 30).length,
+    undated: gaps(rows).length,
+    listed: listedNames(rows),
+  };
+}
+
+// Keep imported groups separate from registrar account IDs, even when
+// a connected account and an imported row share the same provider.
+function importLabel(row: Holding) {
+  const label = row.label.trim();
+  return /^imported$/i.test(label) ? '' : label;
+}
+function importId(row: Holding) {
+  return 'import:' + importLabel(row).toLowerCase();
+}
+export function importedRegistrars(rows: Holding[]) {
+  const groups = new Map<
+    string,
+    { id: string; title: string; count: number }
+  >();
+  for (const row of rows) {
+    if (!row.imported) continue;
+    const id = importId(row);
+    const label = importLabel(row);
+    const group = groups.get(id);
+    if (group) group.count++;
+    else
+      groups.set(id, {
+        id,
+        count: 1,
+        title: label ? label + ' · Imported' : 'Imported · Registrar unknown',
+      });
+  }
+  return [...groups.values()].sort((a, b) => a.title.localeCompare(b.title));
+}
 export const emptyView = {
   when: 'Any',
   auto: 'Any',
@@ -319,7 +356,8 @@ export const choices = {
   listing: ['Any', 'Listed', 'Unlisted'],
 };
 export function matchesView(r: Holding, v: ViewFilter) {
-  if (v.account && (r.imported || v.account !== r.accountId)) return false;
+  if (v.account && v.account !== (r.imported ? importId(r) : r.accountId))
+    return false;
   if (
     v.when === 'Undated'
       ? !!dateOf(r)

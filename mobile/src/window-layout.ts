@@ -120,7 +120,7 @@ export function verticalTabs(
   // Only place controls inside UIKit's guide. A narrow or unavailable guide
   // falls back to the horizontal tab bar inside the safe area.
   if (
-    w < 48 ||
+    w < 44 ||
     h < 224 ||
     x < 0 ||
     y < 0 ||

@@ -19,6 +19,7 @@ import {
   formatMoney,
   forecast,
   listedNames,
+  importedRegistrars,
 } from './portfolio';
 import { type accountRows, checkedLabel } from './accounts';
 import { Label, Line, Panel, styles, useColors } from './ui';
@@ -27,6 +28,7 @@ import Svg, { Circle, Ellipse, Path } from 'react-native-svg';
 
 export function PortfolioOverview({
   profile,
+  imports,
   accounts,
   filter,
   showAll,
@@ -38,6 +40,7 @@ export function PortfolioOverview({
   add,
 }: {
   profile: Portfolio;
+  imports: ReturnType<typeof importedRegistrars>;
   accounts: ReturnType<typeof accountRows>;
   filter: (id: string) => void;
   showAll: () => void;
@@ -210,6 +213,24 @@ export function PortfolioOverview({
             />
           ))}
         </Panel>
+      )}
+      {!!imports.length && (
+        <>
+          <Label size={18} weight={600}>
+            Imported domains
+          </Label>
+          <Panel>
+            {imports.map((group) => (
+              <Line
+                key={group.id}
+                title={group.title}
+                detail="No automatic sync"
+                end={group.count.toLocaleString()}
+                action={() => filter(group.id)}
+              />
+            ))}
+          </Panel>
+        </>
       )}
     </>
   );

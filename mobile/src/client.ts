@@ -1,3 +1,4 @@
+import { homeCounts } from './portfolio';
 import { savedSummary } from './reminder-plan';
 import { scheduleLocal } from './local-alerts';
 import * as Store from 'expo-secure-store';
@@ -45,6 +46,7 @@ export async function cacheSummary(token: string, p: Portfolio) {
     JSON.stringify({
       session,
       total: p.rows.length,
+      ...(!p.publicSalesIncomplete && { counts: homeCounts(p.rows) }),
       at: Date.now(),
       expires: p.sessionExpires,
     }),

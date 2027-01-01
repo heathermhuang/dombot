@@ -1,4 +1,4 @@
-import type { Reminder } from './portfolio';
+import type { Reminder, homeCounts } from './portfolio';
 
 // One private summary per local day. Never plan past the device session.
 export function localDates(
@@ -39,7 +39,12 @@ export function warningTime(expires: number | undefined, now = Date.now()) {
 export function savedSummary(
   raw: string | null,
   now = Date.now(),
-): { at: number; expires: number; total: number } | null {
+): {
+  at: number;
+  expires: number;
+  total: number;
+  counts?: ReturnType<typeof homeCounts>;
+} | null {
   try {
     const v = JSON.parse(raw ?? 'null');
     if (
@@ -51,8 +56,15 @@ export function savedSummary(
       now - v.at < 86400000 &&
       Number.isSafeInteger(v.expires) &&
       v.expires > now
-    )
-      return { total: v.total, at: v.at, expires: v.expires };
+    ) {
+      const summary = { total: v.total, at: v.at, expires: v.expires };
+      const { due, undated, listed } = v.counts ?? {};
+      return [due, undated, listed].every(
+        (n) => Number.isSafeInteger(n) && n >= 0 && n <= v.total,
+      ) && due + undated <= v.total
+        ? { ...summary, counts: { due, undated, listed } }
+        : summary;
+    }
   } catch {
     /* Invalid summaries never block a fresh read. */
   }
