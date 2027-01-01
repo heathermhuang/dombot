@@ -95,6 +95,15 @@ import {
   HoldingItem,
   Results,
 } from '../src/PortfolioWorkspace';
+import { Views, viewName } from '../src/Views';
+import { cacheSummary, readSummary } from '../src/client';
+import {
+  gaps,
+  ambiguousNames,
+  priceExclusion,
+  emptyView,
+  matchesView,
+} from '../src/portfolio';
 import { Ask } from '../src/Ask';
 
 Notifications.setNotificationHandler({
@@ -141,6 +150,10 @@ export default function Domains() {
       .filter(Boolean)
       .join(' · ');
   const [settings, setSettings] = useState(false);
+  const [preview, setPreview] =
+    useState<Awaited<ReturnType<typeof readSummary>>>(null);
+  const [view, setView] = useState(emptyView);
+  const [sheet, setSheet] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
   const [days, setDays] = useState(30);
@@ -204,6 +217,7 @@ export default function Domains() {
   }
   function reset() {
     current.current = '';
+    setPreview(null);
     drafts.current.clear();
     setAnswer(null);
     setAccountId('');
@@ -213,6 +227,8 @@ export default function Domains() {
     setBiometric(false);
     setConnected(false);
     setQuery('');
+    setView(emptyView);
+    setSheet(false);
     setFilter('All');
     setLocalCount(null);
     void scheduleLocal().catch(() => undefined);
@@ -246,6 +262,7 @@ export default function Domains() {
   ) {
     const live = () => current.current === session;
     let updated = result;
+    let canSchedule = false;
     try {
       const { status, preferences } = await syncAlerts(
         session,
@@ -254,6 +271,7 @@ export default function Domains() {
         run,
       );
       if (!live()) return;
+      canSchedule = status === 'local' || status === 'push';
       setAlertStatus(status);
       setPrefs(preferences);
       if (status === 'blocked') {
@@ -274,9 +292,12 @@ export default function Domains() {
       if (e instanceof ApiError && e.status === 401) throw e;
       setAlertStatus('pending');
       if (run.manual) throw e;
+      canSchedule = !!result.preferences?.renewals;
       // A provider failure must not prevent a portfolio from opening.
     }
-    const count = await scheduleLocal(updated).catch(() => null);
+    const count = await scheduleLocal(canSchedule ? updated : undefined).catch(
+      () => null,
+    );
     if (live()) setLocalCount(count);
   }
   async function load(session: string, refreshToken = false) {
@@ -286,6 +307,8 @@ export default function Domains() {
       zone: zone(),
     });
     if (current.current !== session) return;
+    setPreview(null);
+    void cacheSummary(session, result).catch(() => undefined);
     setProfile(result);
     setPrefs(result.preferences ?? defaultPrefs());
     await applyAlerts(session, result, { refreshToken });
@@ -309,7 +332,16 @@ export default function Domains() {
   async function enter(session: string) {
     current.current = session;
     setToken(session);
-    setConnected(!!(await getGrant()));
+    void readSummary(session)
+      .then((v) => {
+        if (current.current === session) setPreview(v);
+      })
+      .catch(() => undefined);
+    void getGrant()
+      .then((g) => {
+        if (current.current === session) setConnected(!!g);
+      })
+      .catch(() => undefined);
     await load(session, true);
   }
   async function unlock() {
@@ -394,6 +426,18 @@ export default function Domains() {
     });
     return () => listener.remove();
   }, [activeAccount, profile, locked]);
+  const expiry = profile?.sessionExpires;
+  useEffect(() => {
+    if (!expiry || !activeAccount || busy) return;
+    const expire = () => {
+      if (current.current !== activeAccount) return;
+      reset();
+      void clearSession().catch(() => undefined);
+      setError('Phone access expired. Sign in again to restart alerts.');
+    };
+    const timer = setTimeout(expire, Math.max(0, expiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [activeAccount, expiry, busy]);
   const remote = remoteAvailable(profile?.pushPlatforms);
 
   const pending = profile ? attention(profile) : [];
@@ -401,12 +445,56 @@ export default function Domains() {
     () => renewalRows(profile?.rows ?? [], tab === 'Home' ? 30 : days),
     [profile, tab, days],
   );
-  const costs = forecast(due);
+  const costs = useMemo(() => forecast(due), [due]);
+  const duplicates = useMemo(() => ambiguousNames(due), [due]);
+  const undated = useMemo(() => gaps(profile?.rows ?? []), [profile]);
+  const uncertain = !!(
+    undated.length ||
+    profile?.incomplete ||
+    profile?.reviewIncomplete ||
+    accounts.some((a) => a.failed)
+  );
+  const dateReview =
+    undated.length > 0 ? (
+      <Panel>
+        <Line
+          title={undated.length + ' without a renewal or expiry date'}
+          detail="Outside the forecast · Review domains"
+          tone={c.warn}
+          action={() => {
+            setFilter('All');
+            setAccountId('');
+            setQuery('');
+            setView({ ...emptyView, when: 'Undated' });
+            navigate('Domains');
+          }}
+        />
+      </Panel>
+    ) : null;
+  const viewLabel = viewName(view, accounts);
+  const draftView = useMemo(
+    () => ({
+      ...view,
+      account: accountId || view.account,
+      ...(filter === 'Manual'
+        ? { auto: 'Off' }
+        : filter === 'Unknown'
+          ? { auto: 'Unknown' }
+          : filter === 'Due soon'
+            ? { when: '30 days' }
+            : filter === 'Listed'
+              ? { listing: 'Listed' }
+              : {}),
+    }),
+    [view, accountId, filter],
+  );
   const list = useMemo(
     () =>
       (filter === 'Archive' ? (profile?.archive ?? []) : (profile?.rows ?? []))
         .filter((r) => {
           if (selectedAccount && !belongsTo(r, selectedAccount)) return false;
+          if (!matchesView(r, view)) return false;
+          if (filter === 'Unknown' && r.auto !== null) return false;
           if (filter === 'Manual' && r.auto !== false) return false;
           if (filter === 'Listed' && !isListed(r)) return false;
           if (
@@ -420,7 +508,7 @@ export default function Domains() {
             .includes(query.trim().toLowerCase());
         })
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [profile, query, filter, selectedAccount],
+    [profile, query, filter, selectedAccount, view],
   );
 
   const split = layout.split;
@@ -458,6 +546,8 @@ export default function Domains() {
   }
   function showAccount(id: string) {
     setQuery('');
+    setView(emptyView);
+    setSheet(false);
     setFilter('All');
     setAccountId(id);
     navigate('Domains');
@@ -478,6 +568,8 @@ export default function Domains() {
     const records = profile?.rows.filter((row) => row.name === r.domain);
     if (records?.length === 1) open(records[0]);
     else {
+      setView(emptyView);
+      setSheet(false);
       setFilter('All');
       setAccountId('');
       setQuery(r.domain);
@@ -565,7 +657,12 @@ export default function Domains() {
       <Label size={30} weight={700} color="#fff" style={styles.title}>
         {costs.totals
           .map(([currency, amount]) => formatMoney(currency, amount))
-          .join('\n') || (due.length ? 'No estimates' : 'Nothing due')}
+          .join('\n') ||
+          (due.length
+            ? 'No estimates'
+            : uncertain
+              ? 'No confirmed dates'
+              : 'Nothing due')}
       </Label>
       <Label color="#d7eadb" size={14}>
         {due.length} upcoming · {costs.unpriced} excluded from estimate
@@ -593,6 +690,8 @@ export default function Domains() {
             detail={checkedLabel(a.checked, a.failed)}
             action={() => {
               setAccountId(a.id);
+              setView(emptyView);
+              setSheet(false);
               setFilter('All');
               setQuery('');
               navigate('Domains');
@@ -677,7 +776,7 @@ export default function Domains() {
       {profile.incomplete && (
         <Label color={c.warn}>Some holdings could not be refreshed.</Label>
       )}
-      {activeAccount && tab === 'Home' && alertStatus !== 'push' && (
+      {!!activeAccount && tab === 'Home' && !settings && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Notification settings"
@@ -698,9 +797,22 @@ export default function Domains() {
                 pending: busy
                   ? 'Checking notifications…'
                   : 'Check notification setup',
-                local: 'Local reminders only',
+                local:
+                  localCount === null
+                    ? 'Check local reminder setup'
+                    : 'Local reminders',
+                push:
+                  prefs.renewals && prefs.buyers
+                    ? 'Renewal and buyer alerts'
+                    : prefs.renewals
+                      ? 'Renewal alerts'
+                      : 'Buyer alerts',
               }[alertStatus]
             }
+            {(alertStatus === 'push' || alertStatus === 'local') &&
+              (expiry
+                ? ' · Sign in again by ' + new Date(expiry).toLocaleString()
+                : ' · End date unavailable')}
           </Label>
           <ArrowUpRight size={16} color={c.muted} />
         </Pressable>
@@ -788,6 +900,31 @@ export default function Domains() {
                 Times use {zone()}. Alerts hide domain and buyer details. Sign
                 in again when your session expires to keep alerts active.
               </Label>
+              {!!expiry && (
+                <Label color={c.muted} size={14}>
+                  Phone access ends {new Date(expiry).toLocaleString()}.{' '}
+                  {localCount === null && alertStatus === 'push'
+                    ? 'The expiry warning could not be scheduled.'
+                    : ''}
+                </Label>
+              )}
+              <Button
+                title="Renew phone access"
+                subtle
+                busy={busy}
+                onPress={() =>
+                  action(async () => {
+                    const previous = token;
+                    const next = await signIn(true);
+                    reset();
+                    setBiometric(biometric);
+                    await request(previous, { action: 'logout' }).catch(
+                      () => undefined,
+                    );
+                    await enter(next);
+                  })
+                }
+              />
               <Button
                 title="Save alerts"
                 busy={busy}
@@ -889,6 +1026,17 @@ export default function Domains() {
                 detail={row.imported ? 'Added manually' : 'Registrar account'}
               />
             )}
+            {!dateOf(row) && (
+              <Line
+                title="Date needed"
+                detail="This domain is outside forecasts. Check the expiry with your registrar."
+                action={
+                  row.imported && activeAccount
+                    ? () => setup('registrar')
+                    : undefined
+                }
+              />
+            )}
             {row.renewal && row.renewal === row.expires ? (
               <Line title="Renewal and expiry" end={formatDate(row.renewal)} />
             ) : (
@@ -908,7 +1056,9 @@ export default function Domains() {
               title="Annual estimate"
               end={
                 row.price
-                  ? formatMoney(row.price.currency, row.price.amount)
+                  ? row.price.age === 'stale'
+                    ? 'Outdated · Excluded'
+                    : formatMoney(row.price.currency, row.price.amount)
                   : 'Unknown'
               }
               detail={
@@ -1100,7 +1250,12 @@ export default function Domains() {
               <Label weight={700} size={23}>
                 {costs.totals
                   .map(([currency, amount]) => formatMoney(currency, amount))
-                  .join('\n') || (due.length ? 'No estimates' : 'Nothing due')}
+                  .join('\n') ||
+                  (due.length
+                    ? 'No estimates'
+                    : uncertain
+                      ? 'No confirmed dates'
+                      : 'Nothing due')}
               </Label>
               {!!costs.unpriced && (
                 <Label color={c.muted} size={14}>
@@ -1119,6 +1274,7 @@ export default function Domains() {
               {alerts}
             </>
           )}
+          {dateReview}
           <Label weight={600} size={18}>
             Renewal calendar
           </Label>
@@ -1128,6 +1284,7 @@ export default function Domains() {
               split ? (
                 <HoldingItem
                   key={r.key}
+                  excluded={priceExclusion(r, duplicates)}
                   item={r}
                   accountTitle={holdingAccountTitle(r)}
                   selected={r.key === row?.key}
@@ -1136,6 +1293,7 @@ export default function Domains() {
               ) : (
                 <DomainRow
                   key={r.key}
+                  duplicates={duplicates}
                   row={r}
                   accountTitle={holdingAccountTitle(r)}
                   open={open}
@@ -1176,11 +1334,18 @@ export default function Domains() {
         filter={showAccount}
         inbox={() => navigate('Inbox')}
         add={() => setup('registrar')}
-        alerts={alerts}
-        notifications={
-          alertStatus === 'push' ? () => setSettings(true) : undefined
+        alerts={
+          <>
+            {dateReview}
+            {alerts}
+          </>
         }
-        count={pending.length + accounts.filter((a) => a.failed).length}
+
+        count={
+          pending.length +
+          accounts.filter((a) => a.failed).length +
+          undated.length
+        }
         forecastLink={
           !split ? (
             <Line
@@ -1313,6 +1478,7 @@ export default function Domains() {
         </>
       ) : (
         <RenewalOverview
+          uncertain={uncertain}
           due={due}
           days={tab === 'Home' ? 30 : days}
           open={open}
@@ -1474,13 +1640,28 @@ export default function Domains() {
                       ]}
                     >
                       <Brand large />
-                      <Label weight={700} size={39} style={styles.title}>
-                        Your domain portfolio, in one place.
-                      </Label>
-                      <Label color={c.muted} size={18}>
-                        Review upcoming renewals, follow buyer inquiries and ask
-                        about your domains.
-                      </Label>
+                      {preview && preview.expires > Date.now() ? (
+                        <Panel>
+                          <Line
+                            title={preview.total + ' saved domains'}
+                            detail={
+                              'Last loaded ' +
+                              new Date(preview.at).toLocaleString() +
+                              (busy ? ' · Refreshing…' : ' · Unable to refresh')
+                            }
+                          />
+                        </Panel>
+                      ) : (
+                        <>
+                          <Label weight={700} size={39} style={styles.title}>
+                            Your domain portfolio, in one place.
+                          </Label>
+                          <Label color={c.muted} size={18}>
+                            Review upcoming renewals, follow buyer inquiries and
+                            ask about your domains.
+                          </Label>
+                        </>
+                      )}
                       {!split && signInActions()}
                     </ScrollView>
                   }
@@ -1523,6 +1704,8 @@ export default function Domains() {
                         navigate('Home');
                         setAccountId('');
                         setQuery('');
+                        setView(emptyView);
+                        setSheet(false);
                         setFilter('All');
                         void action(async () => {
                           await load(token);
@@ -1639,6 +1822,21 @@ export default function Domains() {
                               }}
                             >
                               {controls}
+                              <Views
+                                key={profile.workspace}
+                                workspace={profile.workspace}
+                                accounts={accounts}
+                                visible={sheet && !covered && !locked}
+                                value={draftView}
+                                close={() => setSheet(false)}
+                                apply={(v) => {
+                                  setFilter('All');
+                                  setSelected('');
+                                  setAccountId('');
+                                  setView(v);
+                                  setSheet(false);
+                                }}
+                              />
                               {selectedAccount && (
                                 <View
                                   style={[
@@ -1749,20 +1947,67 @@ export default function Domains() {
                               </View>
                               {(!typing || filter !== 'All') && (
                                 <View>
-                                  {chips(
-                                    [
-                                      'All',
-                                      'Due soon',
-                                      'Manual',
-                                      'Listed',
-                                      'Archive',
-                                      'Activity',
-                                    ],
-                                    filter,
-                                    (v) => {
-                                      setSelected('');
-                                      setFilter(v);
-                                    },
+                                  <View style={styles.row}>
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      accessibilityLabel="Filter domains"
+                                      onPress={() => {
+                                        Keyboard.dismiss();
+                                        setSheet(true);
+                                      }}
+                                      style={{
+                                        minHeight: 44,
+                                        paddingHorizontal: 10,
+                                        justifyContent: 'center',
+                                        borderRadius: 12,
+                                        backgroundColor: viewLabel
+                                          ? c.accent
+                                          : c.card,
+                                      }}
+                                    >
+                                      <Label
+                                        size={14}
+                                        color={viewLabel ? c.bg : c.accent}
+                                        weight={600}
+                                      >
+                                        Filters
+                                      </Label>
+                                    </Pressable>
+                                    {chips(
+                                      [
+                                        'All',
+                                        'Due soon',
+                                        'Manual',
+                                        'Unknown',
+                                        'Listed',
+                                        'Archive',
+                                        'Activity',
+                                      ],
+                                      filter,
+                                      (v) => {
+                                        setSelected('');
+                                        setView(emptyView);
+                                        setFilter(v);
+                                      },
+                                    )}
+                                  </View>
+                                  {!!viewLabel && (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      accessibilityLabel="Clear filters"
+                                      style={{
+                                        minHeight: 44,
+                                        justifyContent: 'center',
+                                      }}
+                                      onPress={() => {
+                                        setView(emptyView);
+                                        setSelected('');
+                                      }}
+                                    >
+                                      <Label size={14} color={c.accent}>
+                                        {viewLabel} · Clear ×
+                                      </Label>
+                                    </Pressable>
                                   )}
                                 </View>
                               )}
@@ -1885,7 +2130,10 @@ export default function Domains() {
                                           />
                                         </View>
                                       ) : (
-                                        <Label>No matching holdings.</Label>
+                                        <Label>
+                                          No matching holdings. Clear filters or
+                                          change your search.
+                                        </Label>
                                       )
                                     }
                                   />

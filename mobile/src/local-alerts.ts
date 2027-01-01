@@ -1,6 +1,6 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import { localDates } from './reminder-plan';
+import { localDates, warningTime } from './reminder-plan';
 import type { Portfolio } from './portfolio';
 
 let pending = Promise.resolve();
@@ -13,20 +13,30 @@ export function scheduleLocal(profile?: Portfolio) {
         : [];
     const prefix = 'domains-renewal-';
     const wanted = new Map(dates.map((at) => [prefix + at, at]));
+    const warning =
+      profile?.preferences?.renewals ||
+      (profile?.pushEnrolled && profile.preferences?.buyers)
+        ? warningTime(profile.sessionExpires)
+        : null;
+    const warningId = prefix + 'expires-' + warning;
+    if (warning) wanted.set(warningId, warning);
     const scheduled = await Notifications.getAllScheduledNotificationsAsync();
     for (const item of scheduled) {
       if (!item.identifier.startsWith(prefix)) continue;
       if (!wanted.delete(item.identifier))
         await Notifications.cancelScheduledNotificationAsync(item.identifier);
     }
-    if (dates.length && !(await Notifications.getPermissionsAsync()).granted)
+    if (wanted.size && !(await Notifications.getPermissionsAsync()).granted)
       throw Error('Allow notifications in your phone settings.');
     for (const [identifier, date] of wanted) {
       await Notifications.scheduleNotificationAsync({
         identifier,
         content: {
           title: 'Domains',
-          body: 'Review your upcoming renewals.',
+          body:
+            identifier === warningId
+              ? 'Sign in again today to keep phone alerts active.'
+              : 'Review your upcoming renewals.',
           data: { category: 'renewals' },
           sound: 'default',
         },

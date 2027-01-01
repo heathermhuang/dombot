@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Mail,
   Plus,
-  Bell,
   TriangleAlert,
   ArrowRight,
   CalendarClock,
@@ -34,7 +33,7 @@ export function PortfolioOverview({
   forecastLink,
   alerts,
   count,
-  notifications,
+
   inbox,
   add,
 }: {
@@ -45,7 +44,7 @@ export function PortfolioOverview({
   forecastLink: ReactNode;
   alerts: ReactNode;
   count: number;
-  notifications?: () => void;
+
   inbox: () => void;
   add: () => void;
 }) {
@@ -125,19 +124,6 @@ export function PortfolioOverview({
             </Label>
           )}
         </Label>
-        {notifications && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Push notifications on. Notification settings"
-            onPress={notifications}
-            style={[styles.row, { gap: 5, minHeight: 44 }]}
-          >
-            <Bell color={c.accent} size={15} />
-            <Label color={c.accent} size={13}>
-              Alerts on
-            </Label>
-          </Pressable>
-        )}
       </View>
       {!count && !profile.incomplete && !profile.reviewIncomplete && (
         <Label color={c.muted}>No reminders need review.</Label>
@@ -233,11 +219,13 @@ export function RenewalOverview({
   due,
   onRenewals,
   open,
+  uncertain,
   days = 30,
 }: {
   due: Holding[];
   onRenewals: () => void;
   open: (r: Holding) => void;
+  uncertain: boolean;
   days?: number;
 }) {
   const c = useColors();
@@ -283,7 +271,12 @@ export function RenewalOverview({
         <Label size={27} weight={700} style={{ letterSpacing: -0.8 }}>
           {costs.totals
             .map(([unit, amount]) => formatMoney(unit, amount))
-            .join('\n') || (due.length ? 'No estimates' : 'Nothing due')}
+            .join('\n') ||
+            (due.length
+              ? 'No estimates'
+              : uncertain
+                ? 'No confirmed dates'
+                : 'Nothing due')}
         </Label>
         <Label size={14} color={c.muted}>
           {due.length} upcoming
@@ -373,12 +366,14 @@ export function RenewalOverview({
 }
 
 export function HoldingItem({
+  excluded,
   item,
   accountTitle,
   selected,
   open,
 }: {
   item: Holding;
+  excluded?: string | null;
   accountTitle: string;
   selected: boolean;
   open: (r: Holding) => void;
@@ -413,6 +408,11 @@ export function HoldingItem({
             : formatDate(dateOf(item))}
         </Label>
       </View>
+      {!!excluded && (
+        <Label color={c.warn} size={13}>
+          {excluded} · Excluded
+        </Label>
+      )}
       {needsReview && <TriangleAlert color={c.warn} size={17} />}
       <ChevronRight size={17} color={selected ? c.accent : c.muted} />
     </Pressable>

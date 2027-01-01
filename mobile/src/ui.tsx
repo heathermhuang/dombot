@@ -8,7 +8,13 @@ import {
   type TextStyle,
 } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
-import { dateOf, formatDate, formatMoney, type Holding } from './portfolio';
+import {
+  priceExclusion,
+  dateOf,
+  formatDate,
+  formatMoney,
+  type Holding,
+} from './portfolio';
 export const light = {
   bg: '#f5f6f1',
   card: '#ffffff',
@@ -184,11 +190,13 @@ export function Line({
   );
 }
 export function DomainRow({
+  duplicates,
   row,
   accountTitle,
   open,
 }: {
   row: Holding;
+  duplicates?: Set<string>;
   accountTitle: string;
   open: (r: Holding) => void;
 }) {
@@ -203,9 +211,9 @@ export function DomainRow({
           : formatDate(dateOf(row)))
       }
       end={
-        row.price
-          ? '≈ ' + formatMoney(row.price.currency, row.price.amount)
-          : 'No quote'
+        priceExclusion(row, duplicates)
+          ? priceExclusion(row, duplicates) + (duplicates ? ' · Excluded' : '')
+          : '≈ ' + formatMoney(row.price!.currency, row.price!.amount)
       }
       action={() => open(row)}
     />

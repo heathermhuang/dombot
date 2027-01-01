@@ -7,6 +7,7 @@ import { useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import {
   AlarmClock,
+  CircleHelp,
   Building2,
   CalendarClock,
   CalendarDays,
@@ -32,6 +33,8 @@ import {
 } from '../lib/registrar-filter';
 import {
   dueWithin,
+  renewalMode,
+  renewalDate,
   groupBy,
   leavesOut,
   pastRenewalDates,
@@ -190,31 +193,26 @@ export default function Renewals() {
       }}
     />
   );
-  // Every name, only the ones that renew on their own, or only the ones you
-  // renew by hand (auto-renew off, or unknown for a name you added).
-  const [renewing, setRenewing] = useState<'all' | 'auto' | 'manual'>('all');
-  const autoRenews = (d: Domain) => d.autoRenew && !d.autoRenewUnknown;
-  const autoRenewing = useMemo(
-    () => inRegistrar.filter(autoRenews),
-    [inRegistrar],
-  );
-  const manual = useMemo(
-    () => inRegistrar.filter((d) => !autoRenews(d)),
-    [inRegistrar],
-  );
-  const portfolio =
-    renewing === 'auto'
-      ? autoRenewing
-      : renewing === 'manual'
-        ? manual
-        : inRegistrar;
+  const [renewing, setRenewing] = useState<
+    'all' | 'auto' | 'manual' | 'unknown'
+  >('all');
+  const groups = useMemo(() => {
+    const result: { auto: Domain[]; manual: Domain[]; unknown: Domain[] } = {
+      auto: [],
+      manual: [],
+      unknown: [],
+    };
+    for (const row of inRegistrar) result[renewalMode(row)].push(row);
+    return result;
+  }, [inRegistrar]);
+  const portfolio = renewing === 'all' ? inRegistrar : groups[renewing];
+  const missing = portfolio.filter((d) => !renewalDate(d)).length;
   const renewSwitch = (
     <ToolbarSwitch
       fillOnPhone
       label="Which renewals to count"
-      // Three don't fit a phone with their counts, and Auto-renew needs
-      // more than a third.
-      className="max-sm:[&_.tabular-nums]:hidden max-sm:[&_[role=radio]]:flex-auto max-sm:[&_[role=radio]]:whitespace-nowrap"
+      // A two-by-two grid keeps all four controls clear of the registrar selector.
+      className="max-sm:grid max-sm:grid-cols-2 max-sm:h-auto max-sm:[&_[role=radio]]:h-11 max-sm:[&_[role=radio]_svg]:hidden max-sm:[&_.tabular-nums]:hidden max-sm:[&_[role=radio]]:flex-auto max-sm:[&_[role=radio]]:whitespace-nowrap"
       options={[
         {
           id: 'all',
@@ -228,22 +226,29 @@ export default function Renewals() {
           id: 'auto',
           label: 'Auto-renew',
           icon: RotateCw,
-          count: autoRenewing.length,
+          count: groups.auto.length,
           active: renewing === 'auto',
           onClick: () => setRenewing('auto'),
         },
         {
           id: 'manual',
-          // Just Manual on a phone, where three share the width.
           label: (
             <>
               Manual<span className="max-sm:hidden"> renew</span>
             </>
           ),
           icon: ManualIcon,
-          count: manual.length,
+          count: groups.manual.length,
           active: renewing === 'manual',
           onClick: () => setRenewing('manual'),
+        },
+        {
+          id: 'unknown',
+          label: 'Unknown',
+          icon: CircleHelp,
+          count: groups.unknown.length,
+          active: renewing === 'unknown',
+          onClick: () => setRenewing('unknown'),
         },
       ]}
     />
@@ -384,7 +389,9 @@ export default function Renewals() {
             ? 'Auto-renew'
             : renewing === 'manual'
               ? 'Manual renew'
-              : 'All'
+              : renewing === 'unknown'
+                ? 'Unknown auto-renew'
+                : 'All'
         }
       />
 
@@ -447,20 +454,41 @@ export default function Renewals() {
         />
       </StatCardRow>
 
-      <p className="text-sm text-muted-foreground">
-        Annualized cost is the current yearly rate for priced holdings, not a
-        confirmed charge or the scheduled 12-month total. The forecast excludes
-        missing/past dates and dates outside its window. Planning uses a
-        registrar renewal date when known, otherwise reported expiry.
-        {pastDates.length > 0 &&
-          ` ${pastDates.length} past planning date${pastDates.length === 1 ? '' : 's'} need verification and are excluded from upcoming totals.`}
-        {unverifiedDates > 0 &&
-          ` ${unverifiedDates} unverified legacy Gandi date${unverifiedDates === 1 ? '' : 's'} ignored; reported expiry is used for planning.`}
-      </p>
+      {(missing > 0 || pastDates.length > 0 || summary.unpriced > 0) && (
+        <p
+          className="rounded-lg border bg-card px-4 py-3 text-sm"
+          role="status"
+        >
+          <strong>Check your estimate</strong> ·{' '}
+          {[
+            missing > 0 && missing + ' without dates',
+            pastDates.length > 0 && pastDates.length + ' past dates',
+            summary.unpriced > 0 && summary.unpriced + ' without usable prices',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          . These gaps affect scheduled totals.
+        </p>
+      )}
+      <details className="text-sm text-muted-foreground">
+        <summary className="cursor-pointer font-medium">
+          How estimates are calculated
+        </summary>
+        <p className="mt-2 max-w-prose">
+          Annualized cost is the current yearly rate for priced holdings, not a
+          confirmed charge or the scheduled 12-month total. The forecast
+          excludes missing/past dates and dates outside its window. Planning
+          uses a registrar renewal date when known, otherwise reported expiry.
+          {pastDates.length > 0 &&
+            ` ${pastDates.length} past planning date${pastDates.length === 1 ? '' : 's'} need verification and are excluded from upcoming totals.`}
+          {unverifiedDates > 0 &&
+            ` ${unverifiedDates} unverified legacy Gandi date${unverifiedDates === 1 ? '' : 's'} ignored; reported expiry is used for planning.`}
+        </p>
+      </details>
 
       <details className="rounded-md border bg-card p-3">
         <summary className="cursor-pointer font-medium">
-          Price coverage: {summary.priced} of {summary.total} have saved prices
+          Price coverage: {summary.priced} of {summary.total} have usable prices
           {summary.unpriced ? ` · ${summary.unpriced} unavailable` : ''}
         </summary>
         <RenewalCoverage rows={portfolio} pricing={pricing} />

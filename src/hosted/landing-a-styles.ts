@@ -43,6 +43,13 @@ export const landingAStyles = `
 }
 .landing-intro em,.summit-copy em,.ready-copy em {font-style:normal;color:var(--orange);}
 .hero-copy > p,.summit-lead {max-width:34ch;margin-top:20px!important;font-size:clamp(17px,1.4vw,22px);line-height:1.38;color:var(--ink);}
+.hero-example {display:grid;justify-items:center;gap:12px;min-width:0}
+.hero-example .portfolio-clip {max-width:340px;justify-self:center}
+.landing-page .sample-answer {display:grid;gap:6px;max-width:390px;border-left:3px solid var(--orange);padding:4px 0 4px 18px;font-size:16px;line-height:1.4;color:var(--ink);text-decoration:none}
+.sample-answer small {font-weight:700;color:var(--orange)}
+.sample-answer strong {font-size:19px;letter-spacing:-.02em}
+.sample-answer:hover strong {text-decoration:underline}
+@media(max-width:760px){.sample-answer{order:-1}}
 .portfolio-clip {display:block;width:100%;height:auto;max-width:430px;justify-self:end;}
 .landing-actions,.summit-action {display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin:22px 0 8px;font-weight:700;}
 .landing-actions a:not(.btn),.summit-action a:not(.btn),.summit-more a {text-decoration:underline;text-underline-offset:4px;}
