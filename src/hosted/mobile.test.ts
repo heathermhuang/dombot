@@ -344,6 +344,9 @@ beforeAll(async () => {
         expect(args[1].enabled).toBe(true);
         return Response.json({ result: { status: 'unknown' } });
       }
+      // The existing fixture emulates the previous tenant engine.
+      if (path === '/api/mobile-portfolio')
+        return Response.json({ error: 'Unknown method' }, { status: 404 });
       if (path === '/api/getImportedDomains')
         return Response.json({ result: getImportedDomains() });
       if (path === '/api/hydrateFromCache')
