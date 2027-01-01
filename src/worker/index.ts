@@ -662,6 +662,48 @@ app.post(
       method?: unknown;
       args?: unknown;
     } | null;
+    // Fixed owner read for the phone gateway. The public method grammar
+    // excludes hyphens. Keep all six reads inside this one stateful turn.
+    if (route === 'mobile-portfolio') {
+      if (
+        c.env.DOMBOT_AUTH !== 'gateway' ||
+        new URL(c.req.url).pathname !== '/api/mobile-portfolio'
+      )
+        return c.json({ error: 'Unknown method' }, 404);
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        Object.keys(body).length !== 0
+      )
+        return c.json({ error: 'Unexpected arguments' }, 400);
+      const { portfolio, pricing } = await invoke(
+        'hydrateFromCache',
+        webApi.hydrateFromCache,
+        [],
+      );
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({
+        snapshot: { portfolio, pricing, detail: {} },
+        imports: await invoke(
+          'getImportedDomains',
+          webApi.getImportedDomains,
+          [],
+        ),
+        accounts: await invoke(
+          'getRegistrarMetadata',
+          webApi.getRegistrarMetadata,
+          [],
+        ),
+        events: await invoke('getDomainEvents', webApi.getDomainEvents, []),
+        sales: await invoke('getMarketSales', webApi.getMarketSales, []),
+        listings: await invoke(
+          'getMarketListings',
+          webApi.getMarketListings,
+          [],
+        ),
+      });
+    }
     const args = Array.isArray(body?.args) ? (body!.args as unknown[]) : [];
     const name = (wrapped ? body?.method : route) as ApiMethodName;
     if (typeof name !== 'string' || !Object.hasOwn(webApi, name))

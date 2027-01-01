@@ -87,3 +87,30 @@ export async function workspaceKey(
   if (!row) throw Error('Workspace gateway key unavailable');
   return openPlatformKey(env.AUTH_PEPPER, id, row.gateway_key_box);
 }
+
+/** Resolve an enabled deployment and its workspace-bound key in the same
+ * database read. Neither the service nor the opened key survives the request. */
+export async function workspaceConnection(env: HostedEnv, id: string) {
+  const legacy = workspaceSchema
+    .parse(JSON.parse(env.WORKSPACES))
+    .find((w) => w.id === id);
+  if (legacy)
+    return {
+      service: workspaceService(env, legacy.binding),
+      key: gatewayKey(env, id),
+    };
+  if (
+    env.PLATFORM_ENABLED !== 'true' ||
+    !env.DISPATCHER ||
+    !z.string().uuid().safeParse(id).success
+  )
+    return null;
+  const row = await env.CONTROL_DB.prepare(
+    'SELECT p.gateway_key_box FROM platform_workspaces p JOIN workspaces w ON w.id=p.workspace_id WHERE p.workspace_id=?1 AND p.qualified_at>0 AND w.enabled=1',
+  )
+    .bind(id)
+    .first<{ gateway_key_box: string }>();
+  if (!row) return null;
+  const key = await openPlatformKey(env.AUTH_PEPPER, id, row.gateway_key_box);
+  return { service: workspaceService(env, 'PLATFORM:' + id), key };
+}

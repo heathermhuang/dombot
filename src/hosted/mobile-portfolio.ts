@@ -8,7 +8,7 @@ import {
   CONNECTION_RESULT_CONTRACT,
   CONNECTION_RESULT_HEADER,
 } from '../shared/connection-contract';
-import { workspaceKey, workspaceService, workspaceFor } from './workspaces';
+import { workspaceConnection } from './workspaces';
 import { PROOF_HEADER, signGatewayRequest } from '../shared/gateway-proof';
 import { livePortfolioInventory } from '../shared/portfolio-inventory';
 import {
@@ -60,10 +60,9 @@ export class MobileReadError extends Error {
 
 export async function portfolioReader(env: HostedEnv, owner: Owner) {
   const id = owner.workspace_id;
-  const workspace = await workspaceFor(env, id);
-  if (!workspace) return null;
-  const service = workspaceService(env, workspace.binding);
-  const key = await workspaceKey(env, id);
+  const connection = await workspaceConnection(env, id);
+  if (!connection) return null;
+  const { service, key } = connection;
   // Only fixed operations below are exposed to the device.
   async function read<T>(
     path: string,
@@ -171,8 +170,38 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       return { items, incomplete: true };
     }
   }
-  async function holdings() {
-    // Tenant calls share the same storage context. Read them sequentially.
+  type Inventory = {
+    snapshot: CachedSnapshot;
+    imports: Record<string, ImportedDomain>;
+    accounts: RegistrarMeta[];
+    events: DomainEvent[];
+    sales: MarketSale[];
+    listings: MarketListing[];
+  };
+  async function inventory(): Promise<Inventory> {
+    try {
+      const data = await read<Inventory>('/api/mobile-portfolio', {});
+      if (
+        !data?.snapshot?.pricing ||
+        !Object.hasOwn(data.snapshot, 'portfolio') ||
+        !data.imports ||
+        !Array.isArray(data.accounts) ||
+        !Array.isArray(data.events) ||
+        !Array.isArray(data.sales) ||
+        !Array.isArray(data.listings)
+      )
+        throw new MobileReadError(503);
+      return data;
+    } catch (error) {
+      // Only the previous engine's explicit unsupported-method response
+      // permits the legacy sequence during a rolling deployment.
+      if (!(
+        error instanceof MobileReadError &&
+        error.status === 404 &&
+        error.message === 'Unknown method'
+      ))
+        throw error;
+    }
     const snapshot = await rpc<CachedSnapshot>('hydrateFromCache');
     const imports =
       await rpc<Record<string, ImportedDomain>>('getImportedDomains');
@@ -180,14 +209,21 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
     const events = await rpc<DomainEvent[]>('getDomainEvents');
     const sales = await rpc<MarketSale[]>('getMarketSales');
     const listings = await rpc<MarketListing[]>('getMarketListings');
+    return { snapshot, imports, accounts, events, sales, listings };
+  }
+  async function holdings() {
+    const { snapshot, imports, accounts, events, sales, listings } =
+      await inventory();
     const publicPages = await salePages();
     let routes: Record<string, string> | undefined;
-    if (await hasSqliteTable(env.CONTROL_DB, 'public_domain_routes')) {
-      // The directory locates the current anonymous route and the tenant owns
-      // the current publication. Require agreement before calling it live.
-      const listingIds = publicPages.items
-        .filter((item) => item.published)
-        .map((item) => item.draft.id);
+    const listingIds = publicPages.items
+      .filter((item) => item.published)
+      .map((item) => item.draft.id);
+    // With no published pages there is no public route to reconcile.
+    if (
+      listingIds.length &&
+      (await hasSqliteTable(env.CONTROL_DB, 'public_domain_routes'))
+    ) {
       const located = await env.CONTROL_DB.prepare(
         "SELECT listing_id,revision FROM public_domain_routes WHERE workspace_id=? AND state='active' AND listing_id IN (SELECT value FROM json_each(?))",
       )
