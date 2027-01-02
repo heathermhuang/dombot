@@ -1,3 +1,4 @@
+import { inPortfolioScope, portfolioScope } from './portfolio-access';
 import { hasSqliteTable } from '../shared/sqlite-schema';
 import { randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -108,11 +109,8 @@ export function portfolioDomainsReady(env: HostedEnv) {
 }
 export function portfolioWorkspaceAllowed(env: HostedEnv, workspace: string) {
   try {
-    const list = z
-      .array(z.union([z.literal('*'), z.string().uuid()]))
-      .max(1000)
-      .parse(JSON.parse(env.PORTFOLIO_HOST_WORKSPACES ?? '[]'));
-    return list.includes('*') || list.includes(workspace);
+    const list = portfolioScope(env.PORTFOLIO_HOST_WORKSPACES);
+    return inPortfolioScope(list, workspace);
   } catch {
     return false;
   }

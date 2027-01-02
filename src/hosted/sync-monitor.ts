@@ -22,7 +22,6 @@ import {
   type SyncEvent,
 } from '../shared/sync-monitor';
 
-export const SYNC_ALERT_RECIPIENT = 'heathermhuang@gmail.com';
 const MAX_USERS = 25;
 const responseSchema = z.union([
   z.object({
@@ -392,13 +391,23 @@ export async function deliverSyncAlerts(env: HostedEnv): Promise<void> {
     env.EMAIL_FROM !== 'accounts@mail.domains.domains'
   )
     throw Error('Sync alert email unavailable');
-  const allowed = await env.CONTROL_DB.prepare(
-    'SELECT u.id FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE lower(u.email)=? AND w.enabled=1',
-  )
-    .bind(SYNC_ALERT_RECIPIENT)
-    .first<{ id: string }>();
   const admins: unknown = JSON.parse(env.ADMIN_USER_IDS ?? '[]');
-  if (!allowed || !Array.isArray(admins) || !admins.includes(allowed.id))
+  if (
+    !Array.isArray(admins) ||
+    !admins.length ||
+    !admins.every((id) => typeof id === 'string')
+  )
+    throw Error('Sync administrator unavailable');
+  const recipient =
+    env.SYNC_ALERT_ADMIN_ID ?? (admins.length === 1 ? admins[0] : undefined);
+  if (!recipient || !admins.includes(recipient))
+    throw Error('Select an enabled administrator for sync alerts');
+  const allowed = await env.CONTROL_DB.prepare(
+    'SELECT u.email FROM users u JOIN workspaces w ON w.id=u.workspace_id WHERE u.id=? AND w.enabled=1',
+  )
+    .bind(recipient)
+    .first<{ email: string }>();
+  if (!allowed?.email)
     throw Error('Sync alert recipient is not the enabled administrator');
 
   // One atomic fleet-wide reservation, including concurrent collectors and
@@ -449,7 +458,7 @@ export async function deliverSyncAlerts(env: HostedEnv): Promise<void> {
   try {
     result = await env.EMAIL.send({
       from: { email: env.EMAIL_FROM, name: 'domains.domains system alerts' },
-      to: SYNC_ALERT_RECIPIENT,
+      to: allowed.email,
       ...renderEmail({
         subject: '[domains.domains] ' + title,
         preheader: 'Recorded sync incidents need operator review.',
@@ -520,7 +529,7 @@ export async function monitorDynadotSync(env: HostedEnv): Promise<void> {
             observe(
               env,
               row,
-              Boolean(env.OPS_TELEGRAM_QUEUE) &&
+              (Boolean(env.OPS_TELEGRAM_QUEUE) && scheduleScope.has('*')) ||
                 scheduleScope.has(row.workspace_id),
             ),
           ),

@@ -108,3 +108,14 @@ it.each(['legacy', 'reserved'])(
     await expect(newReplyAddress(env, platform)).rejects.toThrow();
   },
 );
+
+it('applies fleet eligibility to fresh accounts while retaining collision and activation checks', async () => {
+  const env = environment();
+  env.SALES_RELAY_WORKSPACES = '["*"]';
+  expect(await relayWorkspaceForPrefix(env, 'aaaaaaaa')).toBe(platform);
+  await db
+    .prepare('UPDATE workspaces SET enabled=0 WHERE id=?')
+    .bind(platform)
+    .run();
+  expect(await relayWorkspaceForPrefix(env, 'aaaaaaaa')).toBeNull();
+});

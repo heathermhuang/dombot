@@ -270,6 +270,7 @@ it('runs a bounded enrollment even with an empty standard queue and records unsu
         failed: 0,
         watch: {
           ...watch,
+          total: 7,
           checked: 7,
           unsupported: 7,
           due: false,
@@ -291,6 +292,7 @@ it('protects price changes and sends one private notice per incident transition'
   const watch = {
     due: false,
     oldest: now,
+    total: 7,
     checked: 7,
     unsupported: 7,
     errors: 0,
@@ -331,9 +333,9 @@ it('protects price changes and sends one private notice per incident transition'
   const changes = notices.filter((x) => x.kind === 'quote-change');
   expect(changes).toHaveLength(1);
   expect(changes[0].detail).not.toContain('private.app');
-  expect(await quoteMessage(configured, changes[0])).toContain(
-    'USD 15.30 → 16.20',
-  );
+  const message = await quoteMessage(configured, changes[0]);
+  expect(message).toContain('renewal quote changed');
+  expect(message).not.toMatch(/private\.app|USD|15\.30|16\.20/);
   expect(watchDeadline(watch, now + 720 * hour - 100)).toEqual(
     now + 720 * hour,
   );

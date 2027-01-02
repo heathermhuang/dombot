@@ -183,7 +183,7 @@ it('refuses malformed prices, missing names, other terms and non-USD fees', () =
   for (const change of [
     { currency: 'CAD ($)' },
     { term: '2 years' },
-    { rows: a.rows.slice(1) },
+    { rows: [] },
     { rows: [...a.rows, a.rows[0]] },
   ])
     expect(portalBatch.safeParse({ ...a, ...change }).success).toBe(false);
@@ -228,4 +228,16 @@ it('retains the source timestamp after a collector delay', async () => {
   expect((await saved()).every((q) => q.observedAt === batch.observedAt)).toBe(
     true,
   );
+});
+
+it('validates other annual portfolios without changing the signed enrollment', async () => {
+  const b = make();
+  for (const n of [1, 6, 8, 17]) {
+    const rows = Array.from({ length: n }, (_, i) => ({
+      ...b.rows[0],
+      domain: 'new' + i + '.com',
+    }));
+    expect(portalBatch.safeParse({ ...b, rows }).success).toBe(true);
+    expect(await refreshPortalQuotes(env, { ...b, rows })).toBeNull();
+  }
 });

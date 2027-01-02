@@ -5,7 +5,7 @@ import { escapeHtml } from '../shared/html-escape';
 import { Accounts } from './accounts';
 import { readSessionCookie } from './account-session';
 import { recipientEmailHash } from './verified-recipient';
-import { bangkokReport, listingCheck } from './landing';
+import { listingCheck } from './landing';
 import { page } from './views';
 import { portfolioSetupPath } from './setup-reminder-store';
 
@@ -49,7 +49,7 @@ export function summitLanding(source: Source, now: number) {
       ${now < opensAt ? '<p class="summit-status">Claims open December 5.</p>' : ''}
       <div class="summit-action">${claim}<a${open ? '' : ' class="btn offer-btn"'} href="${listingCheck}">${checkLabel}</a></div>
       <p class="summit-terms">${terms}</p>
-    </div><aside class="summit-print summit-report"><h2>bangkok.vc</h2><p>See the seller page, the advertised price and how a buyer can contact the seller.</p><a href="${bangkokReport}">Open the bangkok.vc listing report →</a></aside></div></section>
+    </div><aside class="summit-print summit-report"><h2>Check your own listing</h2><p>See the seller page, the advertised price and how a buyer can contact the seller.</p><a href="${listingCheck}">Check a listing →</a></aside></div></section>
     <section class="container summit-more"><a href="/">Explore Domains.Domains →</a>${closed ? '<a href="/app">Open your portfolio →</a>' : '<a href="/#readiness">Connect your AI to your portfolio →</a>'}</section>`,
     undefined,
     undefined,

@@ -21,7 +21,7 @@ describe('hosted public landing', () => {
     expect(html).toContain('href="/connect-agent"');
     expect(html).toContain('href="/catalog">Browse domains</a>');
     expect(home(false, true, false)).not.toContain('href="/catalog"');
-    expect(html).toContain('href="/domains"');
+    expect(html).not.toContain('href="/domains"');
     expect(html).toContain('href="/security"');
     expect(html).toContain('href="/support">Support</a>');
     expect(html).not.toMatch(/<(form|input)\b/i);

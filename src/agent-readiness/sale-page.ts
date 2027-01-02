@@ -388,12 +388,12 @@ export function salePage({ domain, report, expected, owner, error }: Screen) {
     ${report ? '' : '<p>Check where buyers land, which price is published, and how they can contact the seller.</p>'}
     <form id="domain-search" method="get" action="/listing-check" data-scan-form>
       <label for="report-domain">Domain name or Domains.Domains listing link</label>
-      <div class="report-search"><input id="report-domain" name="domain" required maxlength="300" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="015.io" value="${escape(domain)}"${error ? ' aria-describedby="domain-error"' : ''}>
+      <div class="report-search"><input id="report-domain" name="domain" required maxlength="300" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="example.com" value="${escape(domain)}"${error ? ' aria-describedby="domain-error"' : ''}>
       <button type="submit"><span data-scan-label>Check domain</span> <span aria-hidden="true">→</span></button></div>
       ${error ? `<p id="domain-error" role="alert">${escape(error)}</p>` : ''}
       <p class="report-progress" role="status"></p>
     </form>
-    ${report ? '' : '<a href="/listing-check?domain=015.io">See a real report for 015.io →</a> · <a href="/">Check a website instead</a>'}
+    ${report ? '' : '<a href="https://domains.domains/catalog">Browse published listings →</a> · <a href="/">Check a website instead</a>'}
   </section>
 </main>
 <footer class="public-footer"><a href="${hostedOrigin}/source">Source · AGPL</a>

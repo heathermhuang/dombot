@@ -1,3 +1,4 @@
+import { ExpiryReview } from './ExpiryReview';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Sparkles } from 'lucide-react';
@@ -250,6 +251,9 @@ export function PortfolioBrief({
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {webAuthMode() === 'gateway' && (
+          <ExpiryReview rows={groups.get('Missing dates')!} />
+        )}
         <Button asChild size="sm">
           <Link to="/renewals">Review renewals</Link>
         </Button>

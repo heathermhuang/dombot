@@ -44,7 +44,7 @@ const articles = [
       'Use the published link to contact the seller, make an offer, or open the provider’s purchase page.',
     content: (origin: string) => `
 <p>Enter the domain name to open its public listing and follow the seller’s chosen action. Depending on the listing, you can send an inquiry, make an offer, share a brief for review, or continue to the selected purchase provider.</p>
-<p>For an inquiry or offer, follow the listing’s email confirmation instructions to open the private conversation. For another example, <a href="${origin}/015.io?from=agent">open the 015.io seller page</a>.</p>`,
+<p>For an inquiry or offer, follow the listing’s email confirmation instructions to open the private conversation. <a href="${origin}/catalog">Browse published listings</a>.</p>`,
   },
 ];
 
@@ -62,8 +62,8 @@ export function buyerHelpPage(
   const article = articles.find((entry) => entry.path === path);
   const lookup = `<form class="buyer-lookup" method="get" action="${buyerLookupPath}">
 <label for="buyer-domain">Domain name</label>
-${invalidDomain !== undefined ? '<p role="alert" id="buyer-domain-error">Enter a domain name such as 015.io, without a link or path.</p>' : ''}
-<input id="buyer-domain" name="domain" type="text" required maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="015.io" value="${escapeHtml(invalidDomain?.slice(0, 253) ?? '')}"${invalidDomain !== undefined ? ' aria-invalid="true" aria-describedby="buyer-domain-error"' : ''}>
+${invalidDomain !== undefined ? '<p role="alert" id="buyer-domain-error">Enter a domain name such as example.com, without a link or path.</p>' : ''}
+<input id="buyer-domain" name="domain" type="text" required maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="example.com" value="${escapeHtml(invalidDomain?.slice(0, 253) ?? '')}"${invalidDomain !== undefined ? ' aria-invalid="true" aria-describedby="buyer-domain-error"' : ''}>
 <button>Open listing</button></form>`;
   return page(
     article?.title ?? 'Buyer help',

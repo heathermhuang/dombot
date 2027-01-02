@@ -1,3 +1,4 @@
+import { noIndexListingDomains } from './listing-discovery-policy';
 // One bounded comparison per completed UTC week. Small samples and raw
 // catalog requests alone are insufficient evidence of a demand incident.
 const day = 86400000;
@@ -53,10 +54,14 @@ export async function checkPortfolioSignals(env: HostedEnv, now: number) {
  ), periods(week,lo,hi) AS (VALUES(0,?2-604800000,?2),(1,?2-1209600000,?2-604800000))
  SELECT week,count(u.id) signups,
  count(*) FILTER(WHERE EXISTS(SELECT 1 FROM ops_telegram_events d WHERE d.user_id=u.id AND d.kind='domains' AND d.at<u.created_at+172800000)) activated,
- (SELECT count(distinct a.workspace_id) FROM agent_catalog_events a JOIN eligible s ON s.workspace_id=a.workspace_id WHERE a.event IN ('offer','broker','provider') AND a.occurred_at>=lo AND a.occurred_at<hi AND a.domain NOT IN ('sales-pilot.alternative.domains','working.io')) publishers
+ (SELECT count(distinct a.workspace_id) FROM agent_catalog_events a JOIN eligible s ON s.workspace_id=a.workspace_id WHERE a.event IN ('offer','broker','provider') AND a.occurred_at>=lo AND a.occurred_at<hi AND a.domain NOT IN (SELECT value FROM json_each(?3))) publishers
  FROM periods LEFT JOIN eligible u ON u.created_at>=lo AND u.created_at<hi GROUP BY week,lo,hi`,
     )
-    .bind(env.ADMIN_USER_IDS ?? '[]', end)
+    .bind(
+      env.ADMIN_USER_IDS ?? '[]',
+      end,
+      JSON.stringify(noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS)),
+    )
     .all<{
       week: number;
       signups: number;

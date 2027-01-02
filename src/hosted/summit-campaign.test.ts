@@ -90,7 +90,7 @@ it('returns to the attributed claim after auth, grants once, and preserves the r
     'href="https://scan.domains.domains/listing-check"',
   );
   expect(offerPage).toContain(
-    'href="https://scan.domains.domains/listing-check?domain=bangkok.vc"',
+    'href="https://scan.domains.domains/listing-check"',
   );
   expect(offerPage).not.toContain('data-demo-controls hidden');
   expect(summitReturn('/summit/redeem/banner')).toBe(true);

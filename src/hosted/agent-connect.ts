@@ -44,7 +44,7 @@ export function agentConnectPage(origin: string) {
 <p>Connect to the public catalog without an account. Check the current asking price or see how the seller takes inquiries.</p>
 <p><a href="/catalog">Browse domains</a> · <a href="/help/find-a-domain">Look up a domain in your browser</a> · <a href="/account/mcp">Connect your private portfolio</a></p>
 <div class="agent-url"><label for="catalog-url">Public MCP URL</label>${copy('catalog-url', 'public MCP URL', mcp)}</div>
-<p>Try asking “Check bangkok.vc. Does this domain have a current asking price? Show me how to contact the seller if I need a quote.”</p>
+<p>Try asking “Find a short name for a design studio. Does this domain have a current asking price? Show me how to contact the seller if I need a quote.”</p>
 <h2>Choose your assistant</h2><details><summary id="claude">Claude</summary><p>In Customize → Connectors, choose Add custom connector. Name it Domains.Domains and paste the MCP URL. No sign in to Domains.Domains is required. Team and Enterprise members can ask an owner to add the connector.</p><a class="docs" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude connector instructions</a></details>
 <details><summary id="chatgpt">ChatGPT</summary><p>On ChatGPT web, use a workspace that allows custom MCP servers. Go to Plugins → + → Add custom MCP server. Enter Domains.Domains and the MCP URL, choose <strong>No authentication</strong>, and create and install the plugin. In a new Work chat, select the plugin with @.</p><a class="docs" href="https://developers.openai.com/plugins/quickstart">ChatGPT plugin instructions</a></details>
 <details><summary id="cursor">Cursor</summary><a class="button" href="${e(cursor.href)}">Install in Cursor</a></details>
@@ -53,7 +53,7 @@ export function agentConnectPage(origin: string) {
 <div><label for="claude-command">Claude Code</label>${copy('claude-command', 'Claude Code command', `claude mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 <div><label for="gemini-command">Gemini CLI</label>${copy('gemini-command', 'Gemini CLI command', `gemini mcp add --transport http domains-domains-catalog ${mcp}`)}</div>
 </div></details>
-<section aria-labelledby="try-catalog"><h2 id="try-catalog">When a seller invites inquiries</h2><p>Try “Where can I ask about 015.io?” Open the <a href="/015.io?from=agent">seller page</a> to confirm the contact route.</p><p>Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
+<section aria-labelledby="try-catalog"><h2 id="try-catalog">When a seller invites inquiries</h2><p>Choose a published name in the <a href="/catalog">public catalog</a> to confirm how to contact the seller.</p><p>Developers can use the <a href="${agentOpenApiPath}">OpenAPI contract</a>.</p></section>
 </div><script src="${agentCopyScriptPath}" defer></script>`,
     undefined,
     { href: '/help', label: 'Buyer help' },

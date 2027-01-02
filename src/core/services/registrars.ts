@@ -509,7 +509,7 @@ export async function enrolledDynadotPricing(
     if (account.registrar !== 'dynadot') continue;
     const id = account.id,
       portal = portalObservations(id);
-    if (portal.length !== 7) continue;
+    if (!portal.length) continue;
     const names = portal.map((r) => r.domain);
     const route = registrarRouteSnapshot(account),
       proxy = route.proxy;

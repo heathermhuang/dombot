@@ -31,7 +31,7 @@ export function catalogAgentCard(origin: string) {
         description:
           'Send a domain name or a short keyword query to find published listings and their asking terms.',
         tags: ['domains', 'catalog', 'search'],
-        examples: ['working.io', 'design studio'],
+        examples: ['short names for a studio', 'design studio'],
       },
     ],
   };

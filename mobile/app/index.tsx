@@ -1,3 +1,4 @@
+import { ExpiryReview } from '../src/ExpiryReview';
 import { useKeyboardVisible } from '../src/useKeyboardVisible';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -81,7 +82,7 @@ import {
   zone,
 } from '../src/client';
 import { InboxList, Conversation, type Draft } from '../src/Inbox';
-import { ManageDomain, RegistryExpiry } from '../src/ManageDomain';
+import { ManageDomain } from '../src/ManageDomain';
 import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
 import { Brand } from '../src/Brand';
 import { defaultsFor, type AlertStatus } from '../src/alert-preferences';
@@ -493,6 +494,18 @@ export default function Domains() {
     profile?.reviewIncomplete ||
     accounts.some((a) => a.failed)
   );
+  const expiryReview = (rows: Holding[]) =>
+    activeAccount && profile?.setupAccess && profile.managementAccess ? (
+      <ExpiryReview
+        key={profile.workspace}
+        rows={rows}
+        token={activeAccount}
+        covered={covered}
+        busy={busy}
+        run={action}
+        refresh={() => load(activeAccount)}
+      />
+    ) : null;
   const dateReview =
     undated.length > 0 ? (
       <Panel>
@@ -508,6 +521,7 @@ export default function Domains() {
             navigate('Domains');
           }}
         />
+        {expiryReview(undated)}
       </Panel>
     ) : null;
   const viewLabel = viewName(view, sources);
@@ -1105,14 +1119,7 @@ export default function Domains() {
               activeAccount &&
               profile.setupAccess &&
               profile.managementAccess ? (
-                <RegistryExpiry
-                  key={row.key}
-                  row={row}
-                  token={activeAccount}
-                  run={action}
-                  busy={busy}
-                  refresh={() => load(activeAccount)}
-                />
+                expiryReview([row])
               ) : (
                 <Line
                   title="Date needed"
@@ -2147,6 +2154,9 @@ export default function Domains() {
                                   )}
                                 </View>
                               )}
+                              {view.when === 'Undated' &&
+                                !typing &&
+                                expiryReview(list)}
                               {filter === 'Activity' ? (
                                 <FlatList
                                   data={scopedActivity(

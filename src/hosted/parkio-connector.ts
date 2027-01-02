@@ -1,3 +1,4 @@
+import { inPortfolioScope, portfolioScope } from './portfolio-access';
 import { sha256Hex } from '../shared/sha256';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -22,16 +23,13 @@ const settingsPath = (user?: SessionUser) =>
   user ? '/w/' + user.workspace_id + '/#' + PARKIO_SETTINGS_PATH : '/app';
 export function parkioEnabled(env: HostedEnv, workspace: string) {
   try {
-    const ids = z
-      .array(z.string())
-      .max(501)
-      .parse(JSON.parse(env.PARKIO_CONNECTOR_WORKSPACES ?? '[]'));
+    const ids = portfolioScope(env.PARKIO_CONNECTOR_WORKSPACES);
     return (
       env.PARKIO_CONNECTOR_ENABLED === 'true' &&
       !!env.PARKIO_LOGIN &&
       !!env.PARKIO_BROWSER &&
       (env.PARKIO_LOGIN_SECRET?.length ?? 0) >= 32 &&
-      (ids.includes('*') || ids.includes(workspace))
+      inPortfolioScope(ids, workspace)
     );
   } catch {
     return false;

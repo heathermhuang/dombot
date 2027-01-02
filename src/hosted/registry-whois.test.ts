@@ -52,7 +52,13 @@ it('returns only the matched date and sends only the requested name over a fixed
   }));
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json({ services: [] })),
+    vi.fn(async (url: string) =>
+      url.includes('/root/db/')
+        ? new Response(
+            '<div>WHOIS Server</div><div class="col-4">whois.nic.im</div>',
+          )
+        : Response.json({ services: [] }),
+    ),
   );
   expect(await (await lookupDomain('one.im')).json()).toEqual({
     status: 'found',
@@ -72,19 +78,21 @@ it('requires an independent matching date for ISNIC soft expiration', async () =
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) =>
-      url.includes('iana.org')
-        ? Response.json({
-            services: [[['is'], ['https://rdap.isnic.is/rdap/']]],
-          })
-        : Response.json({
-            ldhName: 'one.is',
-            events: [
-              {
-                eventAction: 'soft expiration',
-                eventDate: '2027-10-21T00:00:00Z',
-              },
-            ],
-          }),
+      url.includes('/root/db/')
+        ? new Response('<div>WHOIS Server</div><div>whois.isnic.is</div>')
+        : url.includes('iana.org')
+          ? Response.json({
+              services: [[['is'], ['https://rdap.isnic.is/rdap/']]],
+            })
+          : Response.json({
+              ldhName: 'one.is',
+              events: [
+                {
+                  eventAction: 'soft expiration',
+                  eventDate: '2027-10-21T00:00:00Z',
+                },
+              ],
+            }),
     ),
   );
   for (const day of [20, 21]) {
@@ -101,4 +109,35 @@ it('requires an independent matching date for ISNIC soft expiration', async () =
       day === 21 ? '2027-10-21' : undefined,
     );
   }
+});
+
+it('discovers other suffixes from IANA and ignores malformed or ambiguous servers', async () => {
+  const { whoisServer } = await import('./registry-whois');
+  const signal = new AbortController().signal;
+  const io = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response('<div>WHOIS Server</div><div>whois.nic.zz</div>'),
+    )
+    .mockResolvedValueOnce(
+      new Response('<div>WHOIS Server</div><div>127.0.0.1</div>'),
+    )
+    .mockResolvedValueOnce(
+      new Response(
+        '<div>WHOIS Server</div><div>one.yy</div><div>WHOIS Server</div><div>two.yy</div>',
+      ),
+    );
+  vi.stubGlobal('fetch', io);
+  expect(await whoisServer('zz', signal)).toBe('whois.nic.zz');
+  expect(await whoisServer('xx', signal)).toBeUndefined();
+  expect(await whoisServer('yy', signal)).toBeUndefined();
+  expect(await whoisServer('anything.invalid/', signal)).toBeUndefined();
+  expect(io.mock.calls.map((c) => c[0])).toEqual(
+    ['zz', 'xx', 'yy'].map(
+      (s) => 'https://www.iana.org/domains/root/db/' + s + '.html',
+    ),
+  );
+  expect(
+    whoisExpiry('demo.zz', 'Domain: demo.zz\nRegistry Expiry Date: 2028-04-12'),
+  ).toBe('2028-04-12');
 });

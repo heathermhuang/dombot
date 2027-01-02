@@ -43,8 +43,8 @@ export async function recordQuoteAlerts(
             ? 'Automatic quote check failed'
             : w.unsupported
               ? 'The API does not support all enrolled extensions. Saved prices retained.'
-              : w.checked === 7 && !w.due
-                ? 'All seven API quotes current'
+              : !!w.total && w.checked === w.total && !w.due
+                ? 'All enrolled API quotes current'
                 : null;
   const add = (id: string, kind: string, value: string) =>
     db
@@ -56,7 +56,7 @@ export async function recordQuoteAlerts(
   if (
     detail &&
     detail !== previous &&
-    (previous || detail !== 'All seven API quotes current')
+    (previous || detail !== 'All enrolled API quotes current')
   ) {
     writes.push(add(prefix + now, 'quote-health', detail));
   }
@@ -71,14 +71,9 @@ export async function recordQuoteAlerts(
         .first()
     )
       continue;
-    // Keep the name and the individual prices out of plaintext control records.
+    // Operations needs a health signal only. Details stay with the owner.
     const message =
-      'Dynadot annual renewal ' +
-      c.domain +
-      ' · USD ' +
-      (c.before / 100).toFixed(2) +
-      ' → ' +
-      (c.after / 100).toFixed(2);
+      'A monitored renewal quote changed. Review the current quote in the authenticated portfolio.';
     writes.push(
       add(
         id,

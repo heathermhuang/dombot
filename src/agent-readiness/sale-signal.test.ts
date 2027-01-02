@@ -167,7 +167,7 @@ describe('public sale scanner', () => {
     expect(html).toContain(
       'id="domain-search" method="get" action="/listing-check"',
     );
-    expect(html).toContain('href="/listing-check?domain=015.io"');
+    expect(html).toContain('href="https://domains.domains/catalog"');
   });
   it('explains that a working hosted listing and a broken DNS destination are different', async () => {
     const send = reportFixture(false);

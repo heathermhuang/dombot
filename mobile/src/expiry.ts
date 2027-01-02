@@ -1,6 +1,6 @@
 export type RegistryReply = {
   status: 'found' | 'notFound' | 'unavailable' | 'unsupported';
-  source?: 'WHOIS';
+  source?: 'WHOIS' | 'RDAP';
   row: { domain: string; expirationDate?: string };
 };
 

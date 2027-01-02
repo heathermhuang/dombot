@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { timingSafeEqualStrings } from '../shared/sha256';
 
 const day = 86_400_000;
-const eventPrefix = 'proxy-expiry:1e7b59dc:managed-relay:';
+const eventPrefix = 'proxy-expiry:managed-relay:';
 const tokenFormat = /^[a-f0-9]{64}$/;
 const report = z
   .object({ expiresAt: z.number().int().nonnegative().safe() })
@@ -40,7 +40,7 @@ export async function receiveRelayCertificate(
     return respond({ ok: false }, 400);
 
   const ids = [7, 1].map((lead) => `${eventPrefix}${expiresAt}:${lead}d`);
-  const detail = `The managed fixed-IP relay for the four Dynadot accounts was verified with a TLS certificate expiring ${time.format(expiresAt)} SGT. Confirm the relay has renewed its certificate ahead of that deadline.`;
+  const detail = `The managed registrar relay was verified with a TLS certificate expiring ${time.format(expiresAt)} SGT. Confirm the relay has renewed its certificate ahead of that deadline.`;
   const reminders = [7, 1].flatMap((lead, index) => {
     if (lead === 7 && expiresAt - now <= day) return [];
     const due = Math.max(now, expiresAt - lead * day);
@@ -53,7 +53,7 @@ export async function receiveRelayCertificate(
   // Keep prior delivery evidence and never discard a message the queue has leased.
   await env.CONTROL_DB.batch([
     env.CONTROL_DB.prepare(
-      "DELETE FROM ops_telegram_events WHERE id LIKE ? AND kind='ops' AND delivered IS NULL AND lease IS NULL AND id NOT IN (?,?)",
+      "DELETE FROM ops_telegram_events WHERE (id LIKE ? OR id GLOB 'proxy-expiry:????????:managed-relay:*') AND kind='ops' AND delivered IS NULL AND lease IS NULL AND id NOT IN (?,?)",
     ).bind(`${eventPrefix}%`, ...ids),
     ...reminders,
   ]);

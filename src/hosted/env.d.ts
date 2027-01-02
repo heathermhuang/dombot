@@ -69,6 +69,7 @@ interface HostedEnv {
   RENEWAL_PRICING_ENABLED?: string;
   RENEWAL_PRICING_WORKSPACES?: string;
   ADMIN_USER_IDS?: string;
+  SYNC_ALERT_ADMIN_ID?: string;
   PLATFORM_ENABLED?: string;
   DISPATCHER?: DispatchNamespace;
   EMAIL_CAMPAIGN_ID?: string;

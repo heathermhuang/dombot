@@ -187,6 +187,7 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
     }
   }
   type Inventory = {
+    salesEnabled?: boolean;
     snapshot: CachedSnapshot;
     imports: Record<string, ImportedDomain>;
     accounts: RegistrarMeta[];
@@ -228,8 +229,15 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
     return { snapshot, imports, accounts, events, sales, listings };
   }
   async function holdings() {
-    const { snapshot, imports, accounts, events, sales, listings } =
-      await inventory();
+    const {
+      snapshot,
+      imports,
+      accounts,
+      events,
+      sales,
+      listings,
+      salesEnabled,
+    } = await inventory();
     const publicPages = await salePages();
     let routes: Record<string, string> | undefined;
     const listingIds = publicPages.items
@@ -288,16 +296,19 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
       await rpc('lookupRegistrations', [refreshNames, { maxQueries: 8 }]);
     }
     return {
-      portfolio: projectHoldings(
-        snapshot,
-        imports,
-        accounts,
-        events,
-        sales,
-        listings,
-        registration,
-        { ...publicPages, routes },
-      ),
+      portfolio: {
+        ...(salesEnabled !== undefined ? { salesEnabled } : {}),
+        ...projectHoldings(
+          snapshot,
+          imports,
+          accounts,
+          events,
+          sales,
+          listings,
+          registration,
+          { ...publicPages, routes },
+        ),
+      },
       refreshRegistration: refreshNames.length
         ? refreshRegistration
         : undefined,

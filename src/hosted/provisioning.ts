@@ -14,6 +14,7 @@ export interface ProvisioningEnv
   extends ProvisioningBindings, ProvisioningCredentials {
   OPS_TELEGRAM_QUEUE?: Queue<{ id: string }>;
   TENANT_SECRETS_JSON: string;
+  SALES_TURNSTILE_SECRET?: string;
   /** Operator-approved one-allocation plan; unset outside a recovery window. */
   RECOVERY_PLAN_SHA256?: string;
 }
@@ -133,7 +134,7 @@ export async function provisionPortfolio(
   const names = template.bindings.map((b) => b.name);
   if (
     new Set(names).size !== names.length ||
-    names.some((n) => reserved.has(n)) ||
+    names.some((n) => reserved.has(n) || n === 'SALES_TURNSTILE_SECRET') ||
     !template.bindings.some(
       (b) => b.type === 'service' && b.name === 'DOMBOT_PUBLIC_DIRECTORY',
     )
@@ -169,6 +170,26 @@ export async function provisionPortfolio(
     )
   )
     throw Error('Unsafe tenant secrets');
+  if (
+    template.bindings.some(
+      (b) =>
+        b.name === 'SALES_INQUIRIES_ENABLED' &&
+        b.type === 'plain_text' &&
+        b.text === 'true',
+    )
+  ) {
+    if (
+      !env.SALES_TURNSTILE_SECRET ||
+      !template.bindings.some(
+        (b) =>
+          b.name === 'SALES_TURNSTILE_SITEKEY' &&
+          b.type === 'plain_text' &&
+          b.text,
+      )
+    )
+      throw Error('Sales verification unavailable');
+    secrets.SALES_TURNSTILE_SECRET = env.SALES_TURNSTILE_SECRET;
+  }
   let state = await journal.get();
   if (!state) {
     state = {

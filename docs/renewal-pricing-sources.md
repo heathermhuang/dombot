@@ -12,7 +12,7 @@ An old engine ignores the separate portal namespace during rollback, and no perm
 
 ## Opted-in Dynadot checks
 
-An opted-in hosted portfolio can recheck its seven saved annual USD portal quotes through the existing central pricing scheduler. DYNADOT_PORTAL_SCOPE must match the immutable workspace, registrar account, API key and managed route fingerprint, and sorted name set. All seven names must still be held, unexpired and backed by recent inventory. Removing the binding disables the check. Losing the enrollment or clearing the saved observations requires review.
+An opted-in hosted portfolio can recheck its saved annual USD portal quotes through the existing central pricing scheduler. DYNADOT_PORTAL_SCOPE must match the immutable workspace, registrar account, API key and managed route fingerprint, and sorted name set. All enrolled names must still be held, unexpired and backed by recent inventory. Removing the binding disables the check. Losing the enrollment or clearing the saved observations requires review.
 
 The worker uses signed, read-only REST search. It never submits a renewal. Every step uses the existing central pricing budget and shared Dynadot queue. An explicit unsupported-extension response stops further searches for that extension for twelve hours. No timestamp or price is refreshed by an unsuccessful request. A matching domain, taken status, USD currency and one-year term are required before writing an API observation. Manual prices keep precedence. Provider errors back off independently of the last successful observation.
 

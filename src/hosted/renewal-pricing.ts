@@ -1,3 +1,4 @@
+import { portfolioScope } from './portfolio-access';
 import {
   notifyRenewalReview,
   recordQuoteAlerts,
@@ -64,12 +65,10 @@ async function pricingRequest(
  * of truth, and all provider calls still enter the shared Dynadot lane. */
 export async function continueRenewalPricing(env: HostedEnv): Promise<void> {
   if (env.RENEWAL_PRICING_ENABLED !== 'true') return;
-  const scope = env.RENEWAL_PRICING_WORKSPACES;
-  if (
-    scope !== undefined &&
-    !z.array(z.string().uuid()).parse(JSON.parse(scope)).length
-  )
-    return;
+  const raw = env.RENEWAL_PRICING_WORKSPACES;
+  const ids = portfolioScope(raw);
+  if (raw !== undefined && !ids.length) return;
+  const scope = ids.includes('*') ? undefined : raw;
   const started = Date.now();
   const monitored = `LEFT JOIN sync_monitor_accounts a ON a.workspace_id=w.id
   LEFT JOIN sync_monitor_checks m ON m.workspace_id=w.id`;

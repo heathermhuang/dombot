@@ -1,3 +1,4 @@
+import { portalName, maxPortalRows } from '../../shared/dynadot-portal';
 import { encodeBase64 } from '../../shared/base64.mjs';
 import { sha256Hex } from '../../shared/sha256';
 import { type ProxyRoute } from '../../shared/proxy';
@@ -9,7 +10,7 @@ import { dynadotRetryAfter } from '../../shared/dynadot-rate-limit';
 const hour = 3_600_000;
 const origin = 'https://api.dynadot.com';
 export const validWatchName = (name: string) =>
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(app|page)$/.test(name);
+  portalName.safeParse(name).success;
 
 export async function matchesWatch(
   scope: string,
@@ -21,8 +22,9 @@ export async function matchesWatch(
 ) {
   if (
     !workspace ||
-    names.length !== 7 ||
-    new Set(names).size !== 7 ||
+    !names.length ||
+    names.length > maxPortalRows ||
+    new Set(names).size !== names.length ||
     !names.every(validWatchName)
   )
     return false;
@@ -183,6 +185,7 @@ export function watchStatus(
     due: next <= now,
     next,
     oldest,
+    total: names.length,
     checked: rows.filter(Boolean).length,
     unsupported: rows.filter((x) => x?.kind === 'unsupported').length,
     errors: rows.filter(
@@ -219,7 +222,7 @@ export function advanceWatch(
       target !== name &&
       result.kind !== 'auth' &&
       (result.kind !== 'unsupported' ||
-        target.split('.')[1] !== name.split('.')[1])
+        target.slice(target.indexOf('.')) !== name.slice(name.indexOf('.')))
     )
       continue;
     results[target] = {

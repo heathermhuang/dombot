@@ -136,7 +136,10 @@ async function saleApi(request: Request, url: URL, env: ScanEnv) {
     if (!value || value.length > 253) throw new Error('Invalid domain');
     domain = saleSignalDomain(value);
   } catch {
-    return json({ error: 'Enter a public domain name, such as 015.io.' }, 400);
+    return json(
+      { error: 'Enter a public domain name, such as example.com.' },
+      400,
+    );
   }
   if (!(await admitted(request, env))) return json({ error: rateMessage }, 429);
   return meteredScan(

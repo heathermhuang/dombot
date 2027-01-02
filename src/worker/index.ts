@@ -1,3 +1,4 @@
+import { reviewExpiries } from '../core/services/expiry-review';
 import { transactionPolicy } from '../shared/transaction-policy';
 import {
   startBulk,
@@ -664,6 +665,18 @@ app.post(
     } | null;
     // Fixed owner read for the phone gateway. The public method grammar
     // excludes hyphens. Keep all six reads inside this one stateful turn.
+    if (route === 'registry-expiries') {
+      if (
+        c.env.DOMBOT_AUTH !== 'gateway' ||
+        new URL(c.req.url).pathname !== '/api/registry-expiries'
+      )
+        return c.json({ error: 'Unknown method' }, 404);
+      const result = reviewExpiries(body);
+      c.header('Cache-Control', 'private, no-store');
+      return result
+        ? c.json(result)
+        : c.json({ error: 'Review the current selection again.' }, 409);
+    }
     if (route === 'mobile-portfolio') {
       if (
         c.env.DOMBOT_AUTH !== 'gateway' ||
@@ -684,6 +697,7 @@ app.post(
       );
       c.header('Cache-Control', 'private, no-store');
       return c.json({
+        salesEnabled: c.env.DOMBOT_SALES_V1 === 'true',
         snapshot: { portfolio, pricing, detail: {} },
         imports: await invoke(
           'getImportedDomains',
