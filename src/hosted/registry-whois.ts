@@ -5,7 +5,7 @@ import { parsePurchaseDate } from '../shared/money';
 // the public suffix, never the owner's inventory. No referrals or IP literals.
 const servers = new Map<string, { hostname?: string; until: number }>();
 export async function whoisServer(suffix: string, signal: AbortSignal) {
-  if (!/^(?:[a-z]{2}|xn--[a-z0-9-]{1,57})$/.test(suffix)) return;
+  if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,57})$/.test(suffix)) return;
   const known = servers.get(suffix);
   if (known && known.until > Date.now()) return known.hostname;
   const res = await fetch(
@@ -95,30 +95,95 @@ export function whoisExpiry(domain: string, text: string) {
     return [...dates][0];
 }
 
-export async function lookupWhoisExpiry(domain: string, signal: AbortSignal) {
+export async function lookupWhoisExpiry(
+  domain: string,
+  signal: AbortSignal,
+  rdapOutage = false,
+) {
   if (!/^[a-z0-9.-]{1,253}$/.test(domain)) return;
-  const hostname = await whoisServer(domain.split('.').at(-1)!, signal);
+  const suffix = domain.split('.').at(-1)!;
+  if (!rdapOutage && !/^(?:[a-z]{2}|xn--[a-z0-9-]{1,57})$/.test(suffix)) return;
+  const hostname = await whoisServer(suffix, signal);
   if (!hostname) return;
+  // NIC.IM provides both a socket and a web form. Use the form only
+  // when the transport fails, never to override a registry response.
+  if (hostname === 'whois.nic.im' && domain.endsWith('.im')) {
+    signal.throwIfAborted();
+    try {
+      return await socketExpiry(hostname, domain, AbortSignal.timeout(2400));
+    } catch {
+      signal.throwIfAborted();
+      return imWebExpiry(domain, signal);
+    }
+  }
+  return socketExpiry(hostname, domain, signal);
+}
+
+async function imWebExpiry(domain: string, signal: AbortSignal) {
+  const url = new URL('https://www.nic.im/public/whois.mth');
+  url.searchParams.set('domainname', domain);
+  const response = await fetch(url.href, { signal, redirect: 'manual' });
+  if (
+    !response.ok ||
+    response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !==
+      'text/html'
+  ) {
+    await response.body?.cancel();
+    return;
+  }
+  const html = await readBoundedUtf8(response.body, 128000);
+  const names = [
+    ...html.matchAll(
+      /<input type="text" name="domainname" value="([a-z0-9.-]+)">/gi,
+    ),
+  ];
+  if (names.length !== 1 || names[0][1].toLowerCase() !== domain) return;
+  const dates = [
+    ...html.matchAll(
+      /<th colspan="2">Domain Details<\/th><\/tr><tr><th>Expiry Date<\/th><td>([^<]{1,32})<\/td>/gi,
+    ),
+  ];
+  if (dates.length !== 1 || html.split('<th>Expiry Date</th>').length !== 2)
+    return;
+  return parseDay('im', dates[0][1].trim());
+}
+
+async function socketExpiry(
+  hostname: string,
+  domain: string,
+  signal: AbortSignal,
+) {
   const { connect } = await import('cloudflare:sockets');
   signal.throwIfAborted();
   const socket = connect({ hostname, port: 43 });
   const close = () => {
     void socket.close().catch(() => undefined);
   };
-  signal.addEventListener('abort', close, { once: true });
+  // Closing a connecting socket need not immediately settle its promises.
+  let abort!: () => void;
+  const deadline = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
   try {
-    await socket.opened;
+    await Promise.race([socket.opened, deadline]);
     const writer = socket.writable.getWriter();
     try {
-      await writer.write(new TextEncoder().encode(domain + '\r\n'));
+      await Promise.race([
+        writer.write(new TextEncoder().encode(domain + '\r\n')),
+        deadline,
+      ]);
     } finally {
       writer.releaseLock();
     }
-    const body = await readBoundedUtf8(socket.readable, 65536);
+    const body = await Promise.race([
+      readBoundedUtf8(socket.readable, 65536),
+      deadline,
+    ]);
     signal.throwIfAborted();
     return whoisExpiry(domain, body);
   } finally {
-    signal.removeEventListener('abort', close);
+    signal.removeEventListener('abort', abort);
     close();
   }
 }
