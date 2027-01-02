@@ -1,5 +1,5 @@
 import { registryNotFound } from '../shared/rdap-not-found';
-import { lookupWhoisExpiry } from './registry-whois';
+import { lookupWhoisExpiry, whoisServer } from './registry-whois';
 import { z } from 'zod';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { isDomainKey, toAscii } from '../shared/domain-name';
@@ -164,6 +164,14 @@ export async function lookupDomain(raw: string) {
         : missing(reason);
     };
     if (!base) return await whois('unsupported');
+    // CentralNic serves a registry WHOIS record for many of its zones.
+    // Choose one published service before querying the name. Never retry
+    // a refusal over a second protocol or follow registrar referrals.
+    if (
+      new URL(base).origin === 'https://rdap.centralnic.com' &&
+      (await whoisServer(suffix, signal).catch(() => undefined))
+    )
+      return await whois('unavailable');
     const r = await fetch(
       new URL('domain/' + encodeURIComponent(domain), base).href,
       {
