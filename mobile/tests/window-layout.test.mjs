@@ -186,3 +186,43 @@ test('Duo system guide leaves 44 point hit targets and no extra column', () => {
   assert.equal(bar.top + bar.height, 644);
   assert.equal(workspaceLayout(382, 644, guide).width, 382);
 });
+
+test('a fractional guide or smaller system bar retains five full size targets', () => {
+  const safe = { left: 0, top: 0, bottom: 34, right: 84 };
+  const frame = windowFor(382, 644, {
+    regular: false,
+    edge: 'right',
+    barX: 394,
+    barY: 174,
+    barHeight: 470,
+  });
+  for (const barWidth of [44, 47.667, 48]) {
+    const bar = verticalTabs({ ...frame, barWidth }, safe, 466, 678);
+    assert.ok(bar && bar.width >= 44 && bar.width <= barWidth);
+    assert.ok(bar.left >= 382 && bar.top + bar.height <= 644);
+  }
+  assert.equal(
+    verticalTabs({ ...frame, barWidth: 43 }, safe, 466, 678),
+    undefined,
+  );
+});
+
+test('short Duo guide still has five 44pt targets inside the frame after border and padding', () => {
+  const safe = { left: 0, top: 0, bottom: 34, right: 84 };
+  const guide = windowFor(382, 644, {
+    edge: 'right',
+    barX: 394,
+    barY: 174,
+    barWidth: 48,
+    barHeight: 224,
+  });
+  const bar = verticalTabs(guide, safe, 466, 678);
+  assert.ok(bar && (bar.height - 4) / 5 >= 44);
+  assert.ok(bar.top >= 174 && bar.top + bar.height <= 398);
+  for (const key of ['barWidth', 'barX', 'height', 'barY', 'barHeight']) {
+    assert.equal(
+      verticalTabs({ ...guide, [key]: NaN }, safe, 466, 678),
+      undefined,
+    );
+  }
+});

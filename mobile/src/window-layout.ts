@@ -120,7 +120,21 @@ export function verticalTabs(
   // Only place controls inside UIKit's guide. A narrow or unavailable guide
   // falls back to the horizontal tab bar inside the safe area.
   if (
-    w < 48 ||
+    ![
+      geometry.width,
+      geometry.height,
+      x,
+      y,
+      w,
+      h,
+      width,
+      height,
+      safe.left,
+      safe.right,
+      safe.top,
+      safe.bottom,
+    ].every(Number.isFinite) ||
+    w < 44 ||
     h < 224 ||
     x < 0 ||
     y < 0 ||
@@ -134,12 +148,14 @@ export function verticalTabs(
       : x + w > safe.left + 1
   )
     return;
-  const item = Math.min(60, Math.floor(h / 5));
+  // Four points are reserved for the outer border and padding. Rounding
+  // each tab down first makes a 224-point guide too small.
+  const barHeight = Math.min(300, h);
   const size = Math.min(w, 64);
   return {
     left: x + (w - size) / 2,
-    top: y + h - item * 5,
+    top: y + h - barHeight,
     width: size,
-    height: item * 5,
+    height: barHeight,
   };
 }

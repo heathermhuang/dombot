@@ -422,9 +422,15 @@ export function mobileRoutes() {
         await reader.recheck(action.registrar, action.accountId);
         return c.json({ ok: true });
       }
-      const { portfolio, refreshRegistration } = await reader.holdings();
+      // The device and workspace are authorized above. Only inventory is
+      // required. Reconcile the optional reads against it before responding.
+      const [{ portfolio, refreshRegistration }, reminders, inquiries] =
+        await Promise.all([
+          reader.holdings(),
+          reader.reminders(action.zone).catch(() => null),
+          reader.inquiries().catch(() => null),
+        ]);
       await observeActivity(c, device.id, 'open');
-      const reminders = await reader.reminders(action.zone).catch(() => null);
       const held = new Set(portfolio.rows.map((row) => row.name));
       // Reminder/decision reads are a separate projection. When current
       // public evidence removed an imported holding, omit any old reminder
@@ -437,7 +443,6 @@ export function mobileRoutes() {
           )
           .map((row) => row.name),
       );
-      const inquiries = await reader.inquiries().catch(() => null);
       if (refreshRegistration) {
         try {
           c.executionCtx.waitUntil(

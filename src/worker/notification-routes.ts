@@ -68,13 +68,16 @@ export function createNotificationRoutes(
       .min(0)
       .max(1000000)
       .parse(c.req.query('offset') ?? 0);
+    // The signed mobile request consumes the entire bounded review queue.
+    // Web pagination and requests for any other limit keep the original size.
+    const limit = c.req.query('limit') === '1000' ? 1000 : 20;
     const at = Date.now();
     const items = currentRenewalCandidates(timeZone, at),
       saved = decisionRecords();
     return c.json({
       at,
       count: items.length,
-      items: items.slice(offset, offset + 20).map((i) => ({
+      items: items.slice(offset, offset + limit).map((i) => ({
         key: i.key,
         cycle: `${i.row.domain}|${i.row.date}`,
         ...i.row,

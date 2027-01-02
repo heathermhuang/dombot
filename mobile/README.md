@@ -21,6 +21,14 @@ Use the [Duo simulator in Device Hub](https://developer.apple.com/documentation/
 5. Verify the screenshot dimensions and the active tab on both displays. The orientation reported by the automation driver can differ from what the app actually renders.
 6. Record the runtime and which poses were exercised. A JavaScript preview or a fixed-size native fixture can test geometry and state but cannot verify system bar placement during a hinge transition.
 
+### Cover display and returning sessions
+
+- On Domains, drag the quick filters all the way to Activity and back to All. The full end button must remain inside the content margin and Filters must stay still. Check the actual button frame. XCTest can tap a partially clipped button.
+- In a local gateway fixture, mix imported and connected holdings with the same registrar. Check that Home and the registrar filter both show the imported group, that it opens only its own holdings and that it has no account sync action. Tap Listed and Activity and verify both stay within that registrar. Scroll back to All and check the imported total. Save and restore the filter, then clear it and check the full total.
+- Include a fixture with hundreds of reminders. Verify the first five on Home, expand to the next page, and check registrar accounts stay reachable. Renewal totals include the complete selection even though the calendar renders 25 more rows at a time. Check the reminder request against a legacy tenant as well as the current engine. The gateway reads at most 1,000 items and shows an incomplete review warning above the cap.
+- After one complete read, delay the fixture response on restart. Before the response, verify the dated, read-only Home counts, with no domain names, messages or account actions. Older clients saved only the total. Confirm the full workspace replaces the preview and a revoked session clears it.
+- Exercise a cold start, background return and a presentation that temporarily changes the system bar guide. A missing initial measurement or an empty guide should trigger remeasurement without resetting the active tab. The horizontal fallback must remain available when there is no usable side guide.
+
 ## Hosted beta
 
 Apply the control migrations through `0053_mobile_management.sql` before enabling `MOBILE_ENABLED=true` on the existing Domains.Domains gateway. The phone exchanges a single-use approval with S256 PKCE and stores the resulting device credential in SecureStore. The device expires with its authorizing session, currently at most seven days. Logging out of that web session removes its phone registrations. The phone shows verified inquiries, replies and spam controls in Inbox. Devices approved before build 2 need a one-time reconnection to use conversations. Devices approved before build 4 need a fresh approval to add holdings and connect registrars. Account deletion and MCP settings still use the authenticated website.

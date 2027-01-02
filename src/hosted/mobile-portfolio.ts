@@ -121,13 +121,29 @@ export async function portfolioReader(env: HostedEnv, owner: Owner) {
   }
   async function reminders(zone: string) {
     const all: Reminder[] = [];
-    for (let offset = 0; offset < 1000; offset += 20) {
+    // Older tenants ignore the limit and still return twenty rows.
+    // Advance by the actual page length without repeating the first page.
+    const limit = 1000;
+    for (
+      let pageNumber = 0;
+      pageNumber < 50 && all.length < limit;
+      pageNumber++
+    ) {
       const page = await read<{ items: Reminder[]; count: number }>(
         '/notifications/decisions?timeZone=' +
           encodeURIComponent(zone) +
           '&offset=' +
-          offset,
+          all.length +
+          '&limit=' +
+          (limit - all.length),
       );
+      if (
+        !Array.isArray(page.items) ||
+        !Number.isSafeInteger(page.count) ||
+        page.count < 0 ||
+        page.items.length > limit - all.length
+      )
+        throw new MobileReadError(503);
       all.push(...page.items);
       if (all.length >= page.count) return { items: all, more: false };
       if (!page.items.length) throw new MobileReadError(503);

@@ -86,3 +86,108 @@ test('only a recent unexpired aggregate is available on startup', () => {
   ])
     assert.equal(savedSummary(JSON.stringify(bad), now), null);
 });
+
+test('imported registrars stay selectable without creating connected accounts', async () => {
+  const { importedRegistrars } = await import('../src/portfolio.ts');
+  const connected = {
+    ...a,
+    registrar: '101domain',
+    accountId: '101domain',
+    label: '101domain',
+  };
+  const imported = { ...connected, imported: true };
+  const rows = [
+    connected,
+    imported,
+    { ...imported, label: ' 101Domain ' },
+    { ...imported, label: 'Imported', registrar: '' },
+  ];
+  const groups = importedRegistrars(rows);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].title, '101domain · Imported');
+  assert.equal(groups[0].count, 2);
+  const view = { ...emptyView, account: groups[0].id };
+  assert.deepEqual(
+    rows.map((r) => matchesView(r, view)),
+    [false, true, true, false],
+  );
+  assert.deepEqual(
+    rows.map((r) => matchesView(r, { ...emptyView, account: '101domain' })),
+    [true, false, false, false],
+  );
+  assert.deepEqual(restoreViews(JSON.stringify([view])), [view]);
+  assert.equal(groups[1].title, 'Imported · Registrar unknown');
+});
+
+test('a saved Home overview only restores validated counts for a large portfolio', async () => {
+  const { homeCounts } = await import('../src/portfolio.ts');
+  const rows = Array.from({ length: 995 }, (_, i) => ({
+    ...a,
+    name: 'test' + i + '.invalid',
+    expires: i < 11 ? null : a.expires,
+  }));
+  const counts = homeCounts(rows);
+  assert.deepEqual(counts, { due: 984, undated: 11, listed: 0 });
+  const value = { at: 1000, expires: 3000, total: 995, counts };
+  assert.deepEqual(
+    savedSummary(JSON.stringify({ ...value, rows }), 2000),
+    value,
+  );
+  assert.equal(
+    savedSummary(
+      JSON.stringify({ ...value, counts: { ...counts, due: 996 } }),
+      2000,
+    ).counts,
+    undefined,
+  );
+  assert.equal(savedSummary(JSON.stringify(value), 3000), null);
+});
+
+test('quick filters keep imported or connected registrar scope, including activity', async () => {
+  const { quickView, scopedActivity } = await import('../src/portfolio.ts');
+  const rows = [
+    {
+      ...a,
+      name: 'one.invalid',
+      imported: true,
+      label: '101domain',
+      accountId: '101domain',
+    },
+    {
+      ...b,
+      name: 'two.invalid',
+      imported: false,
+      accountId: '101domain',
+      label: '101domain',
+    },
+  ];
+  const activity = [
+    { domain: 'one.invalid', accountId: null },
+    { domain: 'two.invalid', accountId: '101domain' },
+    { domain: 'one.invalid', accountId: 'other' },
+  ];
+  for (const [account, index] of [
+    ['import:101domain', 0],
+    ['101domain', 1],
+  ]) {
+    const view = quickView({ ...emptyView, account, when: 'Undated' });
+    assert.deepEqual(view, { ...emptyView, account });
+    assert.deepEqual(
+      rows.filter((row) => matchesView(row, view)),
+      [rows[index]],
+    );
+    assert.deepEqual(scopedActivity({ rows, activity }, account), [
+      activity[index],
+    ]);
+  }
+  assert.deepEqual(scopedActivity({ rows, activity }, ''), activity);
+  assert.deepEqual(scopedActivity({ rows, activity }, 'missing'), []);
+});
+
+test('Home keeps renewal counts when the public listing read is incomplete', async () => {
+  const { homeCounts } = await import('../src/portfolio.ts');
+  const counts = homeCounts([a, { ...b, expires: null }], true);
+  assert.deepEqual(counts, { due: 1, undated: 1 });
+  const value = { total: 2, at: 100, expires: 300, counts };
+  assert.deepEqual(savedSummary(JSON.stringify(value), 200), value);
+});

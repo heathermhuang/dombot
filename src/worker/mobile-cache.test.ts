@@ -40,6 +40,7 @@ it('reads a fixed portfolio snapshot under one owner admission, with no caller-s
       d1Databases: ['DB'],
       bindings: {
         DOMBOT_AUTH: 'gateway',
+        DOMBOT_NOTIFICATION_V1: 'true',
         DOMBOT_GATEWAY_SECRET: key,
         DOMBOT_WORKSPACE_ID: workspace,
         DOMBOT_SECRET: Buffer.from(
@@ -127,6 +128,51 @@ it('reads a fixed portfolio snapshot under one owner admission, with no caller-s
       'importDomains',
     );
     expect(saved.status).toBe(200);
+    const expires = new Date(Date.now() + 10 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const due = Array.from({ length: 43 }, (_, i) => ({
+      line: i + 1,
+      domain: 'due' + i + '.example',
+      registration: { expirationDate: expires, autoRenew: false },
+    }));
+    const added = await send(
+      owner,
+      workspace,
+      { args: [due, { importId: 'mobile-test-upcoming-holdings' }] },
+      undefined,
+      'importDomains',
+    );
+    expect(added.status).toBe(200);
+    const decisions = async (query: string, subject: string | null = owner) => {
+      const url =
+        'https://workspace.internal/notifications/decisions?timeZone=UTC' +
+        query;
+      const headers = {
+        [PROOF_HEADER]: await signGatewayRequest(
+          key,
+          workspace,
+          subject,
+          new Request(url),
+        ),
+      };
+      return mf.dispatchFetch(url, { headers });
+    };
+    expect((await decisions('&limit=1000', null)).status).toBe(403);
+    const web = await decisions('');
+    expect(web.status).toBe(200);
+    const first = await web.json<{ items: unknown[]; count: number }>();
+    expect(first.items).toHaveLength(20);
+    expect(
+      (await (await decisions('&limit=1001')).json<{ items: unknown[] }>())
+        .items,
+    ).toHaveLength(20);
+    const batch = await decisions('&limit=1000');
+    expect(batch.headers.get('x-test-loads')).toBe('1');
+    const all = await batch.json<{ items: unknown[]; count: number }>();
+    expect(all.count).toBeGreaterThanOrEqual(43);
+    expect(all.items).toHaveLength(all.count);
+    expect(all.items.slice(0, 20)).toEqual(first.items);
     const combined = await send(owner);
     const legacy = await send(
       owner,
@@ -137,6 +183,7 @@ it('reads a fixed portfolio snapshot under one owner admission, with no caller-s
     );
     const { result } = await legacy.json<{ result: Record<string, unknown> }>();
     expect(Object.keys(result).sort()).toEqual([
+      ...due.map((row) => row.domain).sort(),
       'manual.example',
       'undated.example',
     ]);

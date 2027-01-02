@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
+  AppState,
   Platform,
   View,
   StyleSheet,
@@ -43,8 +44,29 @@ export function useWorkspace() {
     height: height - safe.top - safe.bottom,
   };
   const layout = workspaceLayout(size.width, size.height, native, fontScale);
+  const bar = verticalTabs(native, safe, width, height);
+  const [measurement, setMeasurement] = useState(0);
+  const sideReserved = Math.max(safe.left, safe.right) >= 44;
+  // UIKit can publish an empty guide before the window settles. Ask only
+  // the invisible observer to measure again, keeping navigation state intact.
+  const needsGuide = !!WindowView && sideReserved && !bar;
+  useEffect(() => {
+    if (!needsGuide) return;
+    const measureAgain = () => setMeasurement((n) => n + 1);
+    const timers = [150, 750, 2000].map((delay) =>
+      setTimeout(measureAgain, delay),
+    );
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') measureAgain();
+    });
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      subscription.remove();
+    };
+  }, [needsGuide, width, height, safe.left, safe.right, safe.top, safe.bottom]);
   const sensor = WindowView ? (
     <WindowView
+      key={measurement}
       style={StyleSheet.absoluteFill}
       pointerEvents="none"
       onWindowChange={(event) => setNative(event.nativeEvent)}
@@ -54,7 +76,7 @@ export function useWorkspace() {
     layout,
     sensor,
     measure,
-    bar: verticalTabs(native, safe, width, height),
+    bar,
   };
 }
 

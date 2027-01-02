@@ -74,6 +74,7 @@ const managedRows = ['primary', 'secondary'].map((accountId) => ({
   autoRenew: false,
   nameservers: ['ns1.fixture.net'],
 }));
+let portfolioRead: ((path: string) => Promise<void>) | undefined;
 let managementFixture = false;
 let registration = true;
 let registrationRead:
@@ -190,6 +191,7 @@ beforeAll(async () => {
         }).fetch(request);
       }
       if (proof.owner !== owner) return new Response('Denied', { status: 403 });
+      await portfolioRead?.(path);
       if (path === '/notifications/decisions')
         return Response.json({ items: [item], count: 1 });
       if (path === '/sales/inbox')
@@ -526,11 +528,38 @@ it('connects the phone, reads inventory and invokes the actual scoped MCP tool, 
   expect(response.status).toBe(200);
   const { token } = (await response.json()) as { token: string };
   expect((await post('/exchange', { code, verifier })).status).toBe(401);
-  const view = await post(
-    '/request',
-    { action: 'portfolio', zone: 'UTC' },
-    token,
-  );
+  // Hold the first tenant read until the other independent reads have started.
+  const paths = new Set<string>();
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  portfolioRead = async (path) => {
+    paths.add(path);
+    if (
+      [
+        '/api/mobile-portfolio',
+        '/notifications/decisions',
+        '/sales/inbox',
+      ].every((p) => paths.has(p))
+    )
+      release();
+    await ready;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const view = await Promise.race([
+    post('/request', { action: 'portfolio', zone: 'UTC' }, token),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(Error('Independent portfolio reads were serialized')),
+        2000,
+      );
+    }),
+  ]).finally(() => {
+    clearTimeout(timer);
+    portfolioRead = undefined;
+    release();
+  });
   expect(await view.json()).toMatchObject({
     workspace: id,
     rows: [{ name, auto: false }],
@@ -839,6 +868,7 @@ it('requires approval for setup, previews and applies imports, and never returns
   const catalog = await (await call({ action: 'setupCatalog' })).json();
   expect(catalog).toMatchObject({
     providers: expect.arrayContaining([
+      expect.objectContaining({ id: '101domain', name: '101domain' }),
       expect.objectContaining({
         id: 'dynadot',
         links: expect.arrayContaining([

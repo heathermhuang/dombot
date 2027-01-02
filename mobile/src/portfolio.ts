@@ -122,11 +122,19 @@ export function daysLeft(row: Holding, now = today()) {
     : Infinity;
 }
 export function renewalRows(rows: Holding[], window: number, now = today()) {
+  // Each source supplies ISO days. Parse once per holding and sort the
+  // matching dates lexically rather than parsing again in every comparison.
   return rows
-    .filter(
-      (r) => r.renewing && daysLeft(r, now) >= 0 && daysLeft(r, now) <= window,
-    )
-    .sort((a, b) => daysLeft(a, now) - daysLeft(b, now));
+    .filter((row) => {
+      if (!row.renewing) return false;
+      const days = daysLeft(row, now);
+      return days >= 0 && days <= window;
+    })
+    .sort((a, b) => {
+      const x = dateOf(a)!,
+        y = dateOf(b)!;
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
 }
 export const isListed = (row: Holding) =>
   row.publicSale === 'live' || row.markets.length > 0;
@@ -304,6 +312,53 @@ export function sample(): Portfolio {
 }
 
 export const gaps = (rows: Holding[]) => rows.filter((r) => !dateOf(r));
+export function homeCounts(rows: Holding[], publicSalesIncomplete = false) {
+  const now = today();
+  let due = 0,
+    undated = 0;
+  for (const row of rows) {
+    if (!dateOf(row)) undated++;
+    else if (row.renewing) {
+      const days = daysLeft(row, now);
+      if (days >= 0 && days <= 30) due++;
+    }
+  }
+  return {
+    due,
+    undated,
+    ...(!publicSalesIncomplete && { listed: listedNames(rows) }),
+  };
+}
+
+// Keep imported groups separate from registrar account IDs, even when
+// a connected account and an imported row share the same provider.
+function importLabel(row: Holding) {
+  const label = row.label.trim();
+  return /^imported$/i.test(label) ? '' : label;
+}
+function importId(row: Holding) {
+  return 'import:' + importLabel(row).toLowerCase();
+}
+export function importedRegistrars(rows: Holding[]) {
+  const groups = new Map<
+    string,
+    { id: string; title: string; count: number }
+  >();
+  for (const row of rows) {
+    if (!row.imported) continue;
+    const id = importId(row);
+    const label = importLabel(row);
+    const group = groups.get(id);
+    if (group) group.count++;
+    else
+      groups.set(id, {
+        id,
+        count: 1,
+        title: label ? label + ' · Imported' : 'Imported · Registrar unknown',
+      });
+  }
+  return [...groups.values()].sort((a, b) => a.title.localeCompare(b.title));
+}
 export const emptyView = {
   when: 'Any',
   auto: 'Any',
@@ -313,13 +368,35 @@ export const emptyView = {
   account: '',
 };
 export type ViewFilter = typeof emptyView;
+// Quick filters replace other criteria, but keep the selected registrar
+// until its visible Clear control is used.
+export function quickView(view: ViewFilter) {
+  return { ...emptyView, account: view.account };
+}
+export function scopedActivity(profile: Portfolio, source: string) {
+  const events = profile.activity ?? [];
+  if (!source) return events;
+  if (!source.startsWith('import:'))
+    return events.filter((e) => e.accountId === source);
+  const imported = new Map(
+    [...profile.rows, ...(profile.archive ?? [])]
+      .filter((r) => r.imported && importId(r) === source)
+      .map((r) => [r.name, r.accountId]),
+  );
+  return events.filter(
+    (e) =>
+      imported.has(e.domain) &&
+      (!e.accountId || e.accountId === imported.get(e.domain)),
+  );
+}
 export const choices = {
   when: ['Any', '30 days', '90 days', 'Undated'],
   auto: ['Any', 'On', 'Off', 'Unknown'],
   listing: ['Any', 'Listed', 'Unlisted'],
 };
 export function matchesView(r: Holding, v: ViewFilter) {
-  if (v.account && (r.imported || v.account !== r.accountId)) return false;
+  if (v.account && v.account !== (r.imported ? importId(r) : r.accountId))
+    return false;
   if (
     v.when === 'Undated'
       ? !!dateOf(r)
