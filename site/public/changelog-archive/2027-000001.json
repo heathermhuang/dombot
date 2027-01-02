@@ -66,6 +66,22 @@
       ]
     },
     {
+      "id": "auto-saas-pr-413",
+      "date": "2027-01-02",
+      "layer": "saas",
+      "title": "Recover registry expiry dates during transport outages",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #413 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #413",
+          "url": "https://github.com/heathermhuang/dombot/pull/413"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-0f5da40f51fc00843f780687ceb00c8faca54d46-139",
       "date": "2027-01-01",
       "layer": "saas",
