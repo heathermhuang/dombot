@@ -104,6 +104,8 @@ import {
   priceExclusion,
   emptyView,
   matchesView,
+  quickView,
+  scopedActivity,
 } from '../src/portfolio';
 import { Ask } from '../src/Ask';
 
@@ -139,10 +141,11 @@ export default function Domains() {
   const [selected, setSelected] = useState('');
   const [conversation, setConversation] = useState<Inquiry | null>(null);
   const drafts = useRef(new Map<string, Draft>());
+  const [view, setView] = useState(emptyView);
   const [accountId, setAccountId] = useState('');
   const accounts = useMemo(
     () => (profile ? accountRows(profile) : []),
-    [profile],
+    [profile?.rows, profile?.accounts],
   );
   const imports = useMemo(
     () => importedRegistrars(profile?.rows ?? []),
@@ -150,6 +153,12 @@ export default function Domains() {
   );
   const sources = useMemo(() => [...accounts, ...imports], [accounts, imports]);
   const selectedAccount = accounts.find((a) => a.id === accountId);
+  useEffect(() => {
+    if (profile && accountId && !selectedAccount) {
+      setView((v) => ({ ...v, account: accountId }));
+      setAccountId('');
+    }
+  }, [profile, accountId, selectedAccount]);
   const holdingAccountTitle = (holding: Holding) =>
     accounts.find((account) => belongsTo(holding, account))?.title ??
     [holding.label, holding.account !== holding.label ? holding.account : '']
@@ -167,10 +176,11 @@ export default function Domains() {
     );
     return () => clearTimeout(timer);
   }, [preview]);
-  const [view, setView] = useState(emptyView);
   const [sheet, setSheet] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('All');
+  const [alertLimit, setAlertLimit] = useState(5);
+  const [renewalLimit, setRenewalLimit] = useState(25);
   const [days, setDays] = useState(30);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
@@ -224,6 +234,8 @@ export default function Domains() {
     setAdding(false);
     setConversation(null);
     setTab(destination);
+    setAlertLimit(destination === 'Home' ? 5 : 20);
+    setRenewalLimit(25);
     setSettings(false);
     setSelected('');
     setNotice('');
@@ -405,13 +417,22 @@ export default function Domains() {
     return () => listener.remove();
   }, []);
   useEffect(() => {
+    // Dismissing a permission prompt only transitions through inactive.
+    // Refresh once on a real background return, not again after sign-in.
+    let backgrounded = AppState.currentState === 'background';
     const subscription = AppState.addEventListener('change', (state) => {
       setCovered(state !== 'active');
-      if (state === 'background' && biometric) setLocked(true);
-      if (state === 'active' && !biometric && activeAccount)
-        void action(async () => {
-          await load(activeAccount);
-        });
+      if (state === 'background') {
+        backgrounded = true;
+        if (biometric) setLocked(true);
+      }
+      if (state === 'active' && backgrounded) {
+        backgrounded = false;
+        if (!biometric && activeAccount)
+          void action(async () => {
+            await load(activeAccount);
+          });
+      }
     });
     return () => subscription.remove();
   }, [biometric, activeAccount]);
@@ -455,14 +476,17 @@ export default function Domains() {
   }, [activeAccount, expiry, busy]);
   const remote = remoteAvailable(profile?.pushPlatforms);
 
-  const pending = profile ? attention(profile) : [];
+  const pending = useMemo(
+    () => (profile ? attention(profile) : []),
+    [profile?.reminders],
+  );
   const due = useMemo(
     () => renewalRows(profile?.rows ?? [], tab === 'Home' ? 30 : days),
-    [profile, tab, days],
+    [profile?.rows, tab, days],
   );
   const costs = useMemo(() => forecast(due), [due]);
   const duplicates = useMemo(() => ambiguousNames(due), [due]);
-  const undated = useMemo(() => gaps(profile?.rows ?? []), [profile]);
+  const undated = useMemo(() => gaps(profile?.rows ?? []), [profile?.rows]);
   const uncertain = !!(
     undated.length ||
     profile?.incomplete ||
@@ -487,6 +511,11 @@ export default function Domains() {
       </Panel>
     ) : null;
   const viewLabel = viewName(view, sources);
+  const chipScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  useEffect(() => {
+    if (filter === 'All')
+      chipScroll.current?.scrollTo({ x: 0, animated: false });
+  }, [filter]);
   const draftView = useMemo(
     () => ({
       ...view,
@@ -505,14 +534,17 @@ export default function Domains() {
   );
   const list = useMemo(
     () =>
-      tab !== 'Domains'
+      tab !== 'Domains' || filter === 'Activity'
         ? []
         : (filter === 'Archive'
             ? (profile?.archive ?? [])
             : (profile?.rows ?? [])
           )
             .filter((r) => {
-              if (selectedAccount && !belongsTo(r, selectedAccount))
+              if (
+                accountId &&
+                (!selectedAccount || !belongsTo(r, selectedAccount))
+              )
                 return false;
               if (!matchesView(r, view)) return false;
               if (filter === 'Unknown' && r.auto !== null) return false;
@@ -529,7 +561,16 @@ export default function Domains() {
                 .includes(query.trim().toLowerCase());
             })
             .sort((a, b) => a.name.localeCompare(b.name)),
-    [tab, profile, query, filter, selectedAccount, view],
+    [
+      tab,
+      profile?.rows,
+      profile?.archive,
+      query,
+      filter,
+      accountId,
+      selectedAccount,
+      view,
+    ],
   );
 
   const split = layout.split;
@@ -696,7 +737,7 @@ export default function Domains() {
       )}
     </View>
   );
-  const alerts = (
+  const alerts = (tab === 'Home' || tab === 'Renewals' || tab === 'Inbox') && (
     <>
       {profile?.reviewIncomplete && (
         <Label color={c.warn}>
@@ -721,7 +762,7 @@ export default function Domains() {
           />
         ))}
       <Panel>
-        {pending.map((r) => (
+        {pending.slice(0, alertLimit).map((r) => (
           <Line
             key={r.key}
             title={r.domain}
@@ -742,6 +783,13 @@ export default function Domains() {
             action={() => openReminder(r)}
           />
         ))}
+        {pending.length > alertLimit && (
+          <Line
+            title="Show more reminders"
+            end={String(pending.length - alertLimit) + ' more'}
+            action={() => setAlertLimit((n) => n + 20)}
+          />
+        )}
       </Panel>
     </>
   );
@@ -751,7 +799,9 @@ export default function Domains() {
     choose: (v: string) => void,
   ) => (
     <ScrollView
+      ref={tab === 'Domains' ? chipScroll : undefined}
       horizontal
+      keyboardShouldPersistTaps="handled"
       style={{ flexGrow: 0, flexShrink: 1, minWidth: 0 }}
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={{ gap: 8, paddingRight: 4 }}
@@ -1262,6 +1312,7 @@ export default function Domains() {
         <>
           {chips(['30 days', '90 days', '365 days'], days + ' days', (v) => {
             setSelected('');
+            setRenewalLimit(25);
             setDays(parseInt(v));
           })}
           {split ? (
@@ -1302,25 +1353,34 @@ export default function Domains() {
           </Label>
 
           <Panel>
-            {due.map((r) =>
-              split ? (
-                <HoldingItem
-                  key={r.key}
-                  excluded={priceExclusion(r, duplicates)}
-                  item={r}
-                  accountTitle={holdingAccountTitle(r)}
-                  selected={r.key === row?.key}
-                  open={open}
-                />
-              ) : (
-                <DomainRow
-                  key={r.key}
-                  duplicates={duplicates}
-                  row={r}
-                  accountTitle={holdingAccountTitle(r)}
-                  open={open}
-                />
-              ),
+            {due
+              .slice(0, renewalLimit)
+              .map((r) =>
+                split ? (
+                  <HoldingItem
+                    key={r.key}
+                    excluded={priceExclusion(r, duplicates)}
+                    item={r}
+                    accountTitle={holdingAccountTitle(r)}
+                    selected={r.key === row?.key}
+                    open={open}
+                  />
+                ) : (
+                  <DomainRow
+                    key={r.key}
+                    duplicates={duplicates}
+                    row={r}
+                    accountTitle={holdingAccountTitle(r)}
+                    open={open}
+                  />
+                ),
+              )}
+            {due.length > renewalLimit && (
+              <Line
+                title="Show more renewals"
+                end={String(due.length - renewalLimit) + ' more'}
+                action={() => setRenewalLimit((n) => n + 25)}
+              />
             )}
           </Panel>
           {split && !!due.length && alerts}
@@ -1703,10 +1763,12 @@ export default function Domains() {
                                 title="Missing dates"
                                 end={String(saved.counts.undated)}
                               />
-                              <Line
-                                title="Listed"
-                                end={String(saved.counts.listed)}
-                              />
+                              {saved.counts.listed !== undefined && (
+                                <Line
+                                  title="Listed"
+                                  end={String(saved.counts.listed)}
+                                />
+                              )}
                             </Panel>
                           )}
                           <Label color={c.muted}>
@@ -2050,7 +2112,7 @@ export default function Domains() {
                                       filter,
                                       (v) => {
                                         setSelected('');
-                                        setView(emptyView);
+                                        setView(quickView);
                                         setFilter(v);
                                       },
                                     )}
@@ -2077,14 +2139,13 @@ export default function Domains() {
                               )}
                               {filter === 'Activity' ? (
                                 <FlatList
-                                  data={(profile.activity ?? []).filter(
-                                    (event) =>
-                                      (!selectedAccount ||
-                                        event.accountId ===
-                                          selectedAccount.id) &&
-                                      event.domain.includes(
-                                        query.trim().toLowerCase(),
-                                      ),
+                                  data={scopedActivity(
+                                    profile,
+                                    accountId || view.account,
+                                  ).filter((event) =>
+                                    event.domain.includes(
+                                      query.trim().toLowerCase(),
+                                    ),
                                   )}
                                   keyExtractor={(event) => event.id}
                                   refreshing={pulling}

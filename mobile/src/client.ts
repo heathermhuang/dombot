@@ -46,7 +46,7 @@ export async function cacheSummary(token: string, p: Portfolio) {
     JSON.stringify({
       session,
       total: p.rows.length,
-      ...(!p.publicSalesIncomplete && { counts: homeCounts(p.rows) }),
+      counts: homeCounts(p.rows, p.publicSalesIncomplete),
       at: Date.now(),
       expires: p.sessionExpires,
     }),

@@ -122,11 +122,19 @@ export function daysLeft(row: Holding, now = today()) {
     : Infinity;
 }
 export function renewalRows(rows: Holding[], window: number, now = today()) {
+  // Each source supplies ISO days. Parse once per holding and sort the
+  // matching dates lexically rather than parsing again in every comparison.
   return rows
-    .filter(
-      (r) => r.renewing && daysLeft(r, now) >= 0 && daysLeft(r, now) <= window,
-    )
-    .sort((a, b) => daysLeft(a, now) - daysLeft(b, now));
+    .filter((row) => {
+      if (!row.renewing) return false;
+      const days = daysLeft(row, now);
+      return days >= 0 && days <= window;
+    })
+    .sort((a, b) => {
+      const x = dateOf(a)!,
+        y = dateOf(b)!;
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
 }
 export const isListed = (row: Holding) =>
   row.publicSale === 'live' || row.markets.length > 0;
@@ -304,11 +312,21 @@ export function sample(): Portfolio {
 }
 
 export const gaps = (rows: Holding[]) => rows.filter((r) => !dateOf(r));
-export function homeCounts(rows: Holding[]) {
+export function homeCounts(rows: Holding[], publicSalesIncomplete = false) {
+  const now = today();
+  let due = 0,
+    undated = 0;
+  for (const row of rows) {
+    if (!dateOf(row)) undated++;
+    else if (row.renewing) {
+      const days = daysLeft(row, now);
+      if (days >= 0 && days <= 30) due++;
+    }
+  }
   return {
-    due: renewalRows(rows, 30).length,
-    undated: gaps(rows).length,
-    listed: listedNames(rows),
+    due,
+    undated,
+    ...(!publicSalesIncomplete && { listed: listedNames(rows) }),
   };
 }
 
@@ -350,6 +368,27 @@ export const emptyView = {
   account: '',
 };
 export type ViewFilter = typeof emptyView;
+// Quick filters replace other criteria, but keep the selected registrar
+// until its visible Clear control is used.
+export function quickView(view: ViewFilter) {
+  return { ...emptyView, account: view.account };
+}
+export function scopedActivity(profile: Portfolio, source: string) {
+  const events = profile.activity ?? [];
+  if (!source) return events;
+  if (!source.startsWith('import:'))
+    return events.filter((e) => e.accountId === source);
+  const imported = new Map(
+    [...profile.rows, ...(profile.archive ?? [])]
+      .filter((r) => r.imported && importId(r) === source)
+      .map((r) => [r.name, r.accountId]),
+  );
+  return events.filter(
+    (e) =>
+      imported.has(e.domain) &&
+      (!e.accountId || e.accountId === imported.get(e.domain)),
+  );
+}
 export const choices = {
   when: ['Any', '30 days', '90 days', 'Undated'],
   auto: ['Any', 'On', 'Off', 'Unknown'],

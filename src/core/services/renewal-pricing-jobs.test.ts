@@ -54,6 +54,8 @@ beforeEach(async () => {
     const provider = createRegistrar(name, credentials);
     provider.listDomains = async () => listedDomains;
     provider.getDomain = async () => domains[0];
+    // Quote-age tests must not fall through to the provider or public DNS.
+    provider.getNameservers = async () => ['ns1.example.invalid'];
     provider.getPricing = pricing;
     return provider;
   });

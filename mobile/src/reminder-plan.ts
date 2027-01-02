@@ -59,10 +59,16 @@ export function savedSummary(
     ) {
       const summary = { total: v.total, at: v.at, expires: v.expires };
       const { due, undated, listed } = v.counts ?? {};
-      return [due, undated, listed].every(
-        (n) => Number.isSafeInteger(n) && n >= 0 && n <= v.total,
-      ) && due + undated <= v.total
-        ? { ...summary, counts: { due, undated, listed } }
+      const valid = (n: number) =>
+        Number.isSafeInteger(n) && n >= 0 && n <= v.total;
+      return valid(due) &&
+        valid(undated) &&
+        due + undated <= v.total &&
+        (listed === undefined || valid(listed))
+        ? {
+            ...summary,
+            counts: { due, undated, ...(listed !== undefined && { listed }) },
+          }
         : summary;
     }
   } catch {

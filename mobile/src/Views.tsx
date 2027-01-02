@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Keyboard,
   Modal,
   ScrollView,
   View,
@@ -106,6 +107,7 @@ export function Views({
             accessibilityState={{ selected: draft[field] === id }}
             onPress={() => set({ ...draft, [field]: id })}
             style={{
+              maxWidth: '100%',
               borderRadius: 20,
               justifyContent: 'center',
               paddingHorizontal: 13,
@@ -134,6 +136,10 @@ export function Views({
     >
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
         <ScrollView
+          automaticallyAdjustKeyboardInsets
+          keyboardDismissMode={
+            Platform.OS === 'ios' ? 'interactive' : 'on-drag'
+          }
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 20, gap: 18 }}
         >
@@ -235,7 +241,10 @@ export function Views({
           <Button
             title="Show domains"
             disabled={!valid}
-            onPress={() => apply(draft)}
+            onPress={() => {
+              Keyboard.dismiss();
+              apply(draft);
+            }}
           />
         </View>
       </SafeAreaView>

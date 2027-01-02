@@ -53,7 +53,9 @@ export function useWorkspace() {
   useEffect(() => {
     if (!needsGuide) return;
     const measureAgain = () => setMeasurement((n) => n + 1);
-    const timers = [150, 750].map((delay) => setTimeout(measureAgain, delay));
+    const timers = [150, 750, 2000].map((delay) =>
+      setTimeout(measureAgain, delay),
+    );
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') measureAgain();
     });

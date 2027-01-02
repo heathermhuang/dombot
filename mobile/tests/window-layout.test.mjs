@@ -206,3 +206,23 @@ test('a fractional guide or smaller system bar retains five full size targets', 
     undefined,
   );
 });
+
+test('short Duo guide still has five 44pt targets inside the frame after border and padding', () => {
+  const safe = { left: 0, top: 0, bottom: 34, right: 84 };
+  const guide = windowFor(382, 644, {
+    edge: 'right',
+    barX: 394,
+    barY: 174,
+    barWidth: 48,
+    barHeight: 224,
+  });
+  const bar = verticalTabs(guide, safe, 466, 678);
+  assert.ok(bar && (bar.height - 4) / 5 >= 44);
+  assert.ok(bar.top >= 174 && bar.top + bar.height <= 398);
+  for (const key of ['barWidth', 'barX', 'height', 'barY', 'barHeight']) {
+    assert.equal(
+      verticalTabs({ ...guide, [key]: NaN }, safe, 466, 678),
+      undefined,
+    );
+  }
+});

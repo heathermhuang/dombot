@@ -142,3 +142,52 @@ test('a saved Home overview only restores validated counts for a large portfolio
   );
   assert.equal(savedSummary(JSON.stringify(value), 3000), null);
 });
+
+test('quick filters keep imported or connected registrar scope, including activity', async () => {
+  const { quickView, scopedActivity } = await import('../src/portfolio.ts');
+  const rows = [
+    {
+      ...a,
+      name: 'one.invalid',
+      imported: true,
+      label: '101domain',
+      accountId: '101domain',
+    },
+    {
+      ...b,
+      name: 'two.invalid',
+      imported: false,
+      accountId: '101domain',
+      label: '101domain',
+    },
+  ];
+  const activity = [
+    { domain: 'one.invalid', accountId: null },
+    { domain: 'two.invalid', accountId: '101domain' },
+    { domain: 'one.invalid', accountId: 'other' },
+  ];
+  for (const [account, index] of [
+    ['import:101domain', 0],
+    ['101domain', 1],
+  ]) {
+    const view = quickView({ ...emptyView, account, when: 'Undated' });
+    assert.deepEqual(view, { ...emptyView, account });
+    assert.deepEqual(
+      rows.filter((row) => matchesView(row, view)),
+      [rows[index]],
+    );
+    assert.deepEqual(scopedActivity({ rows, activity }, account), [
+      activity[index],
+    ]);
+  }
+  assert.deepEqual(scopedActivity({ rows, activity }, ''), activity);
+  assert.deepEqual(scopedActivity({ rows, activity }, 'missing'), []);
+});
+
+test('Home keeps renewal counts when the public listing read is incomplete', async () => {
+  const { homeCounts } = await import('../src/portfolio.ts');
+  const counts = homeCounts([a, { ...b, expires: null }], true);
+  assert.deepEqual(counts, { due: 1, undated: 1 });
+  const value = { total: 2, at: 100, expires: 300, counts };
+  assert.deepEqual(savedSummary(JSON.stringify(value), 200), value);
+});

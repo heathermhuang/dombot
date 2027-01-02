@@ -37,6 +37,20 @@ async function fixture(mode: 'new' | 'previous' | 'denied' | 'invalid') {
         expect(proof?.owner).toBe(owner);
         const path = new URL(req.url).pathname;
         paths.push(path);
+        if (path === '/notifications/decisions') {
+          const query = new URL(req.url).searchParams;
+          const offset = Number(query.get('offset'));
+          const limit =
+            mode === 'previous' || query.get('limit') !== '1000' ? 20 : 1000;
+          const count = mode === 'invalid' ? 1001 : 995;
+          return Response.json({
+            count,
+            items: Array.from(
+              { length: Math.min(count - offset, limit) },
+              (_, i) => ({ key: String(i + offset) }),
+            ),
+          });
+        }
         if (path === '/api/mobile-portfolio') {
           if (mode === 'previous')
             return Response.json({ error: 'Unknown method' }, { status: 404 });
@@ -59,7 +73,11 @@ async function fixture(mode: 'new' | 'previous' | 'denied' | 'invalid') {
     },
   } as unknown as HostedEnv;
   const reader = await portfolioReader(env, { id: owner, workspace_id: id });
-  return { paths, read: () => reader!.holdings() };
+  return {
+    paths,
+    reminders: () => reader!.reminders('Asia/Singapore'),
+    read: () => reader!.holdings(),
+  };
 }
 it('uses one snapshot instead of six reads while preserving old deployment compatibility', async () => {
   const current = await fixture('new'),
@@ -134,4 +152,22 @@ it('resolves the enabled deployment in one read, without bypassing qualification
   } finally {
     db.close();
   }
+});
+
+it('reads 995 reminders at once and preserves order with a legacy twenty-row tenant', async () => {
+  const current = await fixture('new'),
+    legacy = await fixture('previous');
+  const data = await current.reminders();
+  expect(data.items).toHaveLength(995);
+  expect(data.more).toBe(false);
+  expect(await legacy.reminders()).toEqual(data);
+  expect(legacy.paths).toHaveLength(50);
+  expect(current.paths).toHaveLength(1);
+});
+it('keeps the existing mobile cap for larger reminder queues', async () => {
+  const current = await fixture('invalid');
+  const data = await current.reminders();
+  expect(data.items).toHaveLength(1000);
+  expect(data.more).toBe(true);
+  expect(current.paths).toHaveLength(1);
 });
