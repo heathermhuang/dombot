@@ -192,7 +192,17 @@ describe('verified registration creation recovery', () => {
     const send = mockFetch();
     vi.stubGlobal('fetch', send);
     const [first] = await recoverCreationDates([bad]);
-    send.mockImplementation(async () => new Response('', { status: 404 }));
+    send.mockImplementation(
+      async () => new Response('<html>Not Found</html>', { status: 404 }),
+    );
+    const [unavailable] = await recoverCreationDates([first], true);
+    expect(unavailable.createdDate).toEqual(first.createdDate);
+    send.mockImplementation(async () =>
+      Response.json(
+        { errorCode: 404, rdapConformance: ['rdap_level_0'] },
+        { status: 404 },
+      ),
+    );
     const [gone] = await recoverCreationDates([first], true);
     expect(gone.createdDate).toBeNull();
     expect(gone).not.toHaveProperty('createdDateSource');

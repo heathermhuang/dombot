@@ -1,3 +1,5 @@
+import { expiryReview } from './expiry-review';
+import { expiryReviewRequest } from '../shared/expiry-review';
 import { observeActivity, retainWork } from './activity';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -39,6 +41,12 @@ export const mobileNext = (path: unknown): path is string =>
 const lead = z.string().uuid();
 const cursor = z.string().min(1).max(2048).optional();
 const body = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('registryExpiries'),
+      review: expiryReviewRequest,
+    })
+    .strict(),
   z.object({ action: z.literal('portfolio'), zone }).strict(),
   z
     .object({
@@ -262,6 +270,7 @@ export function mobileRoutes() {
       block: 12,
       ask: 20,
       sync: 4,
+      registryExpiries: 20,
       portfolio: 90,
       decision: 60,
       push: 15,
@@ -361,6 +370,14 @@ export function mobileRoutes() {
     try {
       const reader = await portfolioReader(c.env, device);
       if (!reader) throw new MobileReadError(503);
+      if (action.action === 'registryExpiries') {
+        if (!managementAccess || device.setup_access !== 1)
+          return c.json(
+            { error: 'Reconnect this phone to review registry dates.' },
+            403,
+          );
+        return expiryReview(c.env, device, action.review, reader);
+      }
       if (action.action === 'manage') {
         if (!managementAccess)
           return c.json(

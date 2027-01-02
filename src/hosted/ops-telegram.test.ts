@@ -223,7 +223,7 @@ it('updates relay expiry warnings on renewal and keeps past delivery evidence', 
   const day = 86_400_000;
   const token = 'a'.repeat(64);
   const certificateEnv = { ...env, OPS_RELAY_CERTIFICATE_REPORT_TOKEN: token };
-  const prefix = 'proxy-expiry:1e7b59dc:managed-relay:';
+  const prefix = 'proxy-expiry:managed-relay:';
   const request = (value: unknown, credential = token) =>
     new Request('https://fixture.invalid/internal/ops/relay-certificate', {
       method: 'POST',

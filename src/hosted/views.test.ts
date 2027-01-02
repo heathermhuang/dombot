@@ -153,12 +153,13 @@ describe('public website brand and product clarity', () => {
     expect(home(true, true)).not.toContain('by invitation');
     expect(home(true)).not.toContain('Create free account');
   });
-  it('shows the portfolio examples and keeps the real access and collection paths', () => {
+  it('labels synthetic portfolio examples and preserves access without featuring a single seller', () => {
     const html = home(true);
     expect(html).toContain('aria-label="Domain inventory"');
     expect(html).toContain('https://domains.domains/mcp');
     expect(html).toContain('See supported registrars');
-    expect(html).not.toContain('.example');
+    expect(html).toContain('Sample portfolio');
+    expect(html).toContain('fern.example');
     expect(html).toContain('href="https://demo.dombot.ai/"');
     expect(html).toContain('Domain inventory');
     expect(html).toContain('Portfolio assistant');
@@ -166,7 +167,8 @@ describe('public website brand and product clarity', () => {
     expect(main).not.toMatch(/>[^<]*(?:dombot|upstream|original demo)/i);
     expect(html).toContain('href="/signup"');
     expect(html).toContain('href="/login"');
-    expect(html).toContain('href="/domains"');
+    expect(html).not.toContain('href="/domains"');
+    expect(home(true, true, true)).toContain('href="/catalog"');
     expect(html).toContain('By invitation, as accounts become available.');
     expect(home(false)).not.toContain('href="/domains"');
   });

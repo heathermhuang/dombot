@@ -239,7 +239,7 @@ export function homepageMarkdown(
   origin: string,
   registrationOpen: boolean,
   catalog: boolean,
-  hasPortfolio: boolean,
+  _hasPortfolio: boolean,
   managed: number | null = null,
 ) {
   const help = helpSearchAvailable(env, origin);
@@ -289,5 +289,5 @@ ${
 - [Capability manifest](${ardPath})
 `
     : ''
-}${hasPortfolio ? '\n[Founder’s public portfolio](/domains)\n' : ''}`;
+}`;
 }

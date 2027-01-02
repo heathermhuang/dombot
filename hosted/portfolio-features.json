@@ -1,0 +1,25 @@
+{
+  "tenant": {
+    "DOMBOT_SALES_V1": "true",
+    "DOMBOT_OWNER_SITE_V2": "true",
+    "DOMBOT_OWNER_SITE_V3": "true",
+    "DOMBOT_COMPOSITE_PUBLISH": "true",
+    "DOMBOT_PARKIO_ENABLED": "true",
+    "SALES_DNS_CONTROL_ENABLED": "true",
+    "SALES_INQUIRIES_ENABLED": "true",
+    "SALES_MAIL_ENABLED": "true",
+    "SALES_PRIVACY_REVIEWED": "true"
+  },
+  "gateway": {
+    "PARKIO_CONNECTOR_ENABLED": "true",
+    "PARKIO_CONNECTOR_WORKSPACES": "[\"*\"]",
+    "PARKIO_PILOT_ENABLED": "false",
+    "SALES_DOMAIN_CONTROL_ENABLED": "true",
+    "SALES_DOMAIN_CONTROL_WORKSPACES": "[\"*\"]",
+    "SALES_RELAY_ENABLED": "true",
+    "SALES_RELAY_WORKSPACES": "[\"*\"]",
+    "REGISTRAR_SCHEDULE_WATCH_WORKSPACES": "[\"*\"]",
+    "RENEWAL_PRICING_ENABLED": "true",
+    "RENEWAL_PRICING_WORKSPACES": "[\"*\"]"
+  }
+}

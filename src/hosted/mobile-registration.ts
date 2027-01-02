@@ -1,3 +1,5 @@
+import { registryNotFound } from '../shared/rdap-not-found';
+import { lookupWhoisExpiry } from './registry-whois';
 import { z } from 'zod';
 import { readBoundedUtf8 } from '../shared/bounded-utf8';
 import { isDomainKey, toAscii } from '../shared/domain-name';
@@ -145,8 +147,18 @@ export async function lookupDomain(raw: string) {
     Response.json({ status, row: { domain } });
   try {
     const signal = AbortSignal.timeout(8500);
-    const base = await registry(domain.split('.').at(-1)!, signal);
-    if (!base) return missing('unsupported');
+    const suffix = domain.split('.').at(-1)!;
+    const base = await registry(suffix, signal);
+    if (!base) {
+      const expirationDate = await lookupWhoisExpiry(domain, signal);
+      return expirationDate
+        ? Response.json({
+            status: 'found',
+            source: 'WHOIS',
+            row: { domain, expirationDate },
+          })
+        : missing('unsupported');
+    }
     const r = await fetch(
       new URL('domain/' + encodeURIComponent(domain), base).href,
       {
@@ -156,10 +168,36 @@ export async function lookupDomain(raw: string) {
       },
     );
     if (!r.ok) {
-      await r.body?.cancel();
-      return missing(r.status === 404 ? 'notFound' : 'unavailable');
+      if (r.status === 404 && (await registryNotFound(r)))
+        return missing('notFound');
+      if (!r.bodyUsed) await r.body?.cancel();
+      return missing('unavailable');
     }
-    const row = publicFields(domain, await json(r));
+    const doc = await json(r);
+    const row = publicFields(domain, doc);
+    // ISNIC reports a soft expiration. Use it only when its WHOIS service
+    // independently supplies the same expiry for this exact name.
+    if (
+      suffix === 'is' &&
+      !row.expirationDate &&
+      !doc.events?.some(
+        (e: { eventAction: string }) =>
+          e.eventAction.toLowerCase() === 'expiration',
+      )
+    ) {
+      const soft = dateOf(doc.events ?? [], 'soft expiration');
+      if (soft && (!row.createdDate || soft > row.createdDate)) {
+        const confirmed = await lookupWhoisExpiry(domain, signal).catch(
+          () => undefined,
+        );
+        if (confirmed === soft)
+          return Response.json({
+            status: 'found',
+            source: 'WHOIS',
+            row: { ...row, expirationDate: confirmed },
+          });
+      }
+    }
     return Response.json({ status: 'found', row });
   } catch {
     return missing('unavailable');

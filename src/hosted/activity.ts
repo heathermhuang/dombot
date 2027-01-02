@@ -1,3 +1,4 @@
+import { noIndexListingDomains } from './listing-discovery-policy';
 const dayMs = 86400000;
 const methods = new Map([
   ['getAppInfo', 'open'],
@@ -154,9 +155,14 @@ export async function activityReport(env: HostedEnv, now = Date.now()) {
  count(distinct CASE WHEN substr(id,1,8)='receipt:' THEN id ELSE substr(id,1,36) END) requests,
  count(*) results,count(distinct domain) names,
  count(distinct CASE WHEN event='query' AND length(trim(query))>0 THEN substr(id,1,36) END) searched FROM agent_catalog_events WHERE occurred_at>=?
- AND domain NOT IN ('working.io','sales-pilot.alternative.domains') GROUP BY 1,2 ORDER BY 1,2`,
+ AND domain NOT IN (SELECT value FROM json_each(?)) GROUP BY 1,2 ORDER BY 1,2`,
       )
-      .bind((today - 6) * dayMs),
+      .bind(
+        (today - 6) * dayMs,
+        JSON.stringify(
+          noIndexListingDomains(env.PUBLIC_LISTING_NOINDEX_DOMAINS),
+        ),
+      ),
     read(
       `SELECT CASE WHEN length(detail)=2 THEN detail ELSE 'Unknown' END country,count(*) n FROM eligible u JOIN ops_telegram_events e ON e.user_id=u.id AND e.kind='signup' WHERE joined>=?2-29 GROUP BY 1 ORDER BY 2 DESC LIMIT 12`,
     ),

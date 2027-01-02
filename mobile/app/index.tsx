@@ -1,3 +1,4 @@
+import { ExpiryReview } from '../src/ExpiryReview';
 import { useKeyboardVisible } from '../src/useKeyboardVisible';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -493,6 +494,18 @@ export default function Domains() {
     profile?.reviewIncomplete ||
     accounts.some((a) => a.failed)
   );
+  const expiryReview = (rows: Holding[]) =>
+    activeAccount && profile?.setupAccess && profile.managementAccess ? (
+      <ExpiryReview
+        key={profile.workspace}
+        rows={rows}
+        token={activeAccount}
+        covered={covered}
+        busy={busy}
+        run={action}
+        refresh={() => load(activeAccount)}
+      />
+    ) : null;
   const dateReview =
     undated.length > 0 ? (
       <Panel>
@@ -508,6 +521,7 @@ export default function Domains() {
             navigate('Domains');
           }}
         />
+        {expiryReview(undated)}
       </Panel>
     ) : null;
   const viewLabel = viewName(view, sources);
@@ -1098,17 +1112,20 @@ export default function Domains() {
                 detail={row.imported ? 'Added manually' : 'Registrar account'}
               />
             )}
-            {!dateOf(row) && (
-              <Line
-                title="Date needed"
-                detail="This domain is outside forecasts. Check the expiry with your registrar."
-                action={
-                  row.imported && activeAccount
-                    ? () => setup('registrar')
-                    : undefined
-                }
-              />
-            )}
+            {!dateOf(row) &&
+              (row.imported &&
+              !row.archive &&
+              row.registrar !== 'parkio' &&
+              activeAccount &&
+              profile.setupAccess &&
+              profile.managementAccess ? (
+                expiryReview([row])
+              ) : (
+                <Line
+                  title="Date needed"
+                  detail="This domain is outside forecasts. Check the expiry with your registrar."
+                />
+              ))}
             {row.renewal && row.renewal === row.expires ? (
               <Line title="Renewal and expiry" end={formatDate(row.renewal)} />
             ) : (
@@ -2137,6 +2154,9 @@ export default function Domains() {
                                   )}
                                 </View>
                               )}
+                              {view.when === 'Undated' &&
+                                !typing &&
+                                expiryReview(list)}
                               {filter === 'Activity' ? (
                                 <FlatList
                                   data={scopedActivity(

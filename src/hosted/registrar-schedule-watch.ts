@@ -9,7 +9,9 @@ const snapshot = z.object({
   observed: status,
   reported: status,
 });
-const workspaceIds = z.array(z.string().uuid()).max(25);
+const workspaceIds = z
+  .array(z.union([z.literal('*'), z.string().uuid()]))
+  .max(1000);
 const health = z.object({
   workspace: z.string(),
   alarmAt: time.nullable(),

@@ -1,3 +1,4 @@
+import { inPortfolioScope, portfolioScope } from './portfolio-access';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { canonicalDomain } from '../shared/publication';
@@ -32,10 +33,7 @@ class ListingUnavailable extends Error {
 }
 export function domainControlWorkspaces(env: HostedEnv): string[] {
   if (env.SALES_DOMAIN_CONTROL_ENABLED !== 'true') return [];
-  return z
-    .array(z.string().uuid())
-    .max(32)
-    .parse(JSON.parse(env.SALES_DOMAIN_CONTROL_WORKSPACES ?? '[]'));
+  return portfolioScope(env.SALES_DOMAIN_CONTROL_WORKSPACES);
 }
 const proofName = (domain: string) => `_domains-inquiry.${domain}`;
 const proofId = (value: string) =>
@@ -97,7 +95,7 @@ export class SalesDomainControl {
   }
   view(row: Control | null, workspace: string) {
     return {
-      enabled: domainControlWorkspaces(this.env).includes(workspace),
+      enabled: inPortfolioScope(domainControlWorkspaces(this.env), workspace),
       status:
         row?.status === 'verified' && row.expires_at <= Date.now()
           ? 'expired'
@@ -110,7 +108,7 @@ export class SalesDomainControl {
     };
   }
   async plan(workspace: string, listing: string, domain: string) {
-    if (!domainControlWorkspaces(this.env).includes(workspace))
+    if (!inPortfolioScope(domainControlWorkspaces(this.env), workspace))
       throw Error('DNS verification is not enabled for this account.');
     domain = canonicalDomain(domain);
     const old = await this.read(workspace, listing);
@@ -152,7 +150,7 @@ export class SalesDomainControl {
     return this.view(row, workspace);
   }
   async check(row: Control) {
-    if (!domainControlWorkspaces(this.env).includes(row.workspace_id))
+    if (!inPortfolioScope(domainControlWorkspaces(this.env), row.workspace_id))
       throw Error('DNS verification is not enabled for this account.');
     const dns = await salesDns(proofName(row.domain), 'TXT', this.fetcher),
       now = Date.now();
@@ -306,9 +304,9 @@ export async function refreshDomainControls(
   if (!allowed.length) return;
   const now = Date.now(),
     rows = await env.CONTROL_DB.prepare(
-      "SELECT c.* FROM sales_domain_controls c JOIN workspaces w ON w.id=c.workspace_id WHERE c.workspace_id IN (SELECT value FROM json_each(?)) AND c.status IN ('verified','verifying','recovering','lost') AND c.next_check_at<=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests r WHERE r.workspace_id=w.id) ORDER BY c.next_check_at LIMIT 20",
+      "SELECT c.* FROM sales_domain_controls c JOIN workspaces w ON w.id=c.workspace_id WHERE (?1=1 OR c.workspace_id IN (SELECT value FROM json_each(?2))) AND c.status IN ('verified','verifying','recovering','lost') AND c.next_check_at<=? AND w.enabled=1 AND NOT EXISTS(SELECT 1 FROM closure_requests r WHERE r.workspace_id=w.id) ORDER BY c.next_check_at LIMIT 20",
     )
-      .bind(JSON.stringify(allowed), now)
+      .bind(allowed.includes('*') ? 1 : 0, JSON.stringify(allowed), now)
       .all<Control>();
   const controller = new SalesDomainControl(env, fetcher);
   for (const row of rows.results) {

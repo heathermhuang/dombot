@@ -68,7 +68,7 @@ test('handled reminders leave the queue and past expiry overrides auto-renew', (
   p.reminders[2].stage = 'past-expiry';
   assert.deepEqual(
     attention(p).map((r) => r.domain),
-    ['mail.app', 'sdk.io'],
+    ['post-demo.app', 'tools-demo.io'],
   );
 });
 

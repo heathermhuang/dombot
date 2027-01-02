@@ -16,10 +16,7 @@ export default {
         headers: { Allow: 'GET, HEAD' },
       });
     if (url.pathname === '/domains' || url.pathname === '/domains/')
-      return Response.redirect(
-        'https://alternative.domains/' + url.search,
-        308,
-      );
+      return Response.redirect(url.origin + '/' + url.search, 308);
     if (url.pathname === '/') url.pathname = '/index.html';
     else if (!url.pathname.startsWith('/public-portfolio/'))
       return new Response('Not found', { status: 404 });

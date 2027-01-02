@@ -66,6 +66,7 @@ export type Portfolio = {
   }[];
   publicSalesIncomplete?: boolean;
   managementAccess?: boolean;
+  salesEnabled?: boolean;
   accounts: {
     id: string;
     registrar: string;
@@ -233,11 +234,11 @@ export function sample(): Portfolio {
       .toISOString()
       .slice(0, 10);
   const rows = [
-    'data.app',
-    'mail.app',
-    'sdk.io',
-    'working.io',
-    'alternative.domains',
+    'fern-demo.app',
+    'post-demo.app',
+    'tools-demo.io',
+    'studio-demo.io',
+    'atlas-demo.domains',
     'paper.app',
     'atlas.co',
     'woodland.org',
@@ -303,7 +304,7 @@ export function sample(): Portfolio {
     inquiries: [
       {
         id: 'demo',
-        domain: 'sdk.io',
+        domain: rows[2].name,
         status: 'new',
         updatedAt: Date.now() - 3600000,
       },

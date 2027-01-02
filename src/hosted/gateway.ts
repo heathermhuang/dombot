@@ -1,3 +1,4 @@
+import { expiryReview } from './expiry-review';
 import { admitTransaction, transactionRoutes } from './owner-transactions';
 import { tianhuInternal } from './tianhu';
 import { checkPortfolioSignals } from './portfolio-signals';
@@ -259,7 +260,11 @@ import {
   signGatewayRequest,
   verifyGatewayRequest,
 } from '../shared/gateway-proof';
-import { canonicalRedirect, portfolioAlias } from './launch';
+import {
+  canonicalRedirect,
+  portfolioAlias,
+  legacyPortfolioUrl,
+} from './launch';
 import { workspaceKey, workspaceFor, workspaceService } from './workspaces';
 import { salesPublicPath } from '../shared/sales-admission';
 import { drainSales, drainSalesWorkspace } from './sales-notifications';
@@ -668,10 +673,7 @@ app.get('/', async (c) => {
   const origin = new URL(c.req.url).origin;
   const catalog =
     agentCatalogEnabled(c.env) && origin === c.env.CANONICAL_ORIGIN;
-  const hasPortfolio = Boolean(
-    c.env.PUBLIC_PORTFOLIO_ORIGIN === 'https://alternative.domains' ||
-    portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH),
-  );
+  const hasPortfolio = false;
   const registrationOpen = registrationReady(c.env);
   const managed =
     origin === c.env.CANONICAL_ORIGIN
@@ -772,10 +774,10 @@ app.get('/changelog', async (c) => {
   );
 });
 app.get('/domains', (c) => {
+  // Retain the deployment's old public bookmark without promoting one seller.
   const path =
-    c.env.PUBLIC_PORTFOLIO_ORIGIN === 'https://alternative.domains'
-      ? 'https://alternative.domains/'
-      : portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH);
+    legacyPortfolioUrl(c.env.PUBLIC_PORTFOLIO_ORIGIN) ??
+    portfolioAlias(c.env.PUBLIC_PORTFOLIO_PATH);
   return path
     ? c.redirect(path + new URL(c.req.url).search, 302)
     : c.notFound();
@@ -2362,6 +2364,16 @@ app.all('/w/:workspace/*', async (c) => {
       !state.staleAccounts
     )
       return c.redirect('/account/health', 303);
+  }
+  if (path === '/registry-expiries') {
+    if (
+      c.req.method !== 'POST' ||
+      !sameOrigin(c.req.raw) ||
+      !user ||
+      user.workspace_id !== id
+    )
+      return c.json({ error: 'Owner session required.' }, 403);
+    return expiryReview(c.env, user, await c.req.json().catch(() => null));
   }
   // The old pre-allocation URL must still reach the editor after setup.
   if (path === '/import' && c.req.method === 'GET' && user?.workspace_id === id)

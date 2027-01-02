@@ -13,9 +13,9 @@ import {
   deliverSyncAlerts,
   ingestSyncEvent,
   monitorDynadotSync,
-  SYNC_ALERT_RECIPIENT,
 } from './sync-monitor';
 import type { SyncEvent } from '../shared/sync-monitor';
+const SYNC_ALERT_RECIPIENT = 'admin@fixture.example';
 let mf: Miniflare, db: D1Database, env: HostedEnv;
 const workspace = '11111111-1111-4111-8111-111111111111';
 const send = vi.fn(async (message: EmailMessageBuilder) => {

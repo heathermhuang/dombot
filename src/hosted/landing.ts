@@ -10,14 +10,14 @@ import { landingCountScriptPath, managedCountLabel } from './landing-counts';
 import { registrarLogos } from './registrar-logos';
 
 export const listingCheck = 'https://scan.domains.domains/listing-check';
-export const bangkokReport = listingCheck + '?domain=bangkok.vc';
+
 const demo = 'https://demo.dombot.ai/';
 const arrow = '<span aria-hidden="true">→</span>';
 const external = '<span aria-hidden="true">↗</span>';
 const portfolio = [
-  { name: 'data.app', registrar: 'Dynadot', days: 12, autoRenew: false },
-  { name: 'mail.app', registrar: 'Cloudflare', days: 28, autoRenew: false },
-  { name: 'sdk.io', registrar: 'Spaceship', days: 21, autoRenew: true },
+  { name: 'fern.example', registrar: 'Dynadot', days: 12, autoRenew: false },
+  { name: 'post.example', registrar: 'Cloudflare', days: 28, autoRenew: false },
+  { name: 'tools.example', registrar: 'Spaceship', days: 21, autoRenew: true },
 ];
 
 export const landingStyles = landingAStyles;
@@ -44,9 +44,9 @@ const renewalScene = {
   label: 'Upcoming renewals',
   title: 'Domain inventory',
   question: 'Which domains renew in the next 30 days with auto-renew off?',
-  result: 'Renew data.app first',
+  result: 'Renew fern.example first',
   detail:
-    'It expires in 12 days, then mail.app in 28. Auto-renew is off for both.',
+    'It expires in 12 days, then post.example in 28. Auto-renew is off for both.',
   play: 'Play renewal check',
   evidence: `<table class="portfolio-table" aria-label="Domain inventory">
     <thead><tr><th scope="col">Domain</th><th scope="col" class="registrar">Registrar</th><th scope="col">Expires in</th><th scope="col">Auto-renew</th></tr></thead>
@@ -68,8 +68,8 @@ const renewalScene = {
 const marketplaceScene = {
   id: 'marketplaces',
   label: 'Before you share a listing',
-  title: 'sdk.io across marketplaces',
-  question: 'A buyer asked about sdk.io. Which link should I send them?',
+  title: 'tools.example across marketplaces',
+  question: 'A buyer asked about tools.example. Which link should I send them?',
   result: 'Send the Afternic listing',
   detail: 'It’s active and has Buy Now. Atom is still pending.',
   play: 'Play listing check',
@@ -86,13 +86,14 @@ const draftScene = {
   id: 'draft',
   label: 'Give a domain its own page',
   title: 'Proposed listing page',
-  question: 'Can sdk.io have its own page and still send buyers to Afternic?',
-  result: 'Here’s a draft for sdk.io',
+  question:
+    'Can tools.example have its own page and still send buyers to Afternic?',
+  result: 'Here’s a draft for tools.example',
   detail:
     'It points buyers to Afternic. Verify domain control before publishing.',
   play: 'Play draft proposal',
   evidence: `<div class="demo-listing matched" data-demo-match>
-    <div class="demo-listing-title"><strong>sdk.io</strong><span>Unsaved proposal</span></div>
+    <div class="demo-listing-title"><strong>tools.example</strong><span>Unsaved proposal</span></div>
     <dl>
       <div><dt>Where buyers go</dt><dd>Afternic listing</dd></div>
       <div><dt>Domain control</dt><dd>Review required</dd></div>
@@ -191,7 +192,7 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
       <h3>Review renewals.</h3><p>Review upcoming expiries, available renewal costs and auto-renew settings across registrars.</p>
     </article>
     <article id="inquiries">
-      <div class="miniart listingart" aria-hidden="true"><div class="sample-listing"><small>Domain listing</small><b>sdk.io</b><span>Get in touch ${external}</span></div></div>
+      <div class="miniart listingart" aria-hidden="true"><div class="sample-listing"><small>Domain listing</small><b>tools.example</b><span>Get in touch ${external}</span></div></div>
       <h3>Publish a seller page.</h3><p>Prepare a description, choose a price or invite inquiries, then review and publish.</p><a class="listing-check-link" href="${listingCheck}">Check a public listing ${external}</a>
     </article>
   </div>
@@ -202,7 +203,7 @@ const workflow = `<section class="container workflow" id="features" aria-labelle
 
 /** Public, server-rendered landing. The demo and report are illustrative. */
 export function landingContent(
-  hasPortfolio: boolean,
+  _hasPortfolio: boolean,
   registrationOpen = false,
   agentCatalog = false,
   managed: number | null = null,
@@ -220,7 +221,7 @@ export function landingContent(
     </div><div class="hero-example">${portfolioClip}
       <a href="#mcp" class="sample-answer"><small>Sample portfolio · See how it works ↘</small>
       <strong>Which domains need me this month?</strong>
-      <span>Check data.app in 12 days and mail.app in 28. Auto-renew is off for both.</span></a>
+      <span>Check fern.example in 12 days and post.example in 28. Auto-renew is off for both.</span></a>
     </div>
   </section>
   ${portfolioDemo(agentCatalog)}
@@ -230,7 +231,7 @@ export function landingContent(
   <section class="container landing-end">
     <div class="security-summary"><div><h2>Your portfolio has its own database.</h2><p>Registrar credentials are encrypted at rest.</p></div><a href="/security">Explore security ${arrow}</a></div>
     <div class="landing-close"><h2>Bring your domains together.</h2><a href="#mcp">See an AI example ↑</a><a href="/signup" class="btn">${registrationOpen ? 'Create free account' : 'Request free access'} ${arrow}</a></div>
-    ${agentCatalog || hasPortfolio ? `<div class="landing-links">${agentCatalog ? '<a href="/catalog">Browse domains</a><a href="/connect-agent">Connect your agent to the public catalog<span data-published-count></span> →</a><a href="/help">Buyer help</a>' : ''}${hasPortfolio ? '<a href="/domains">Founder’s public portfolio ↗</a>' : ''}</div>` : ''}
+    ${agentCatalog ? `<div class="landing-links">${agentCatalog ? '<a href="/catalog">Browse domains</a><a href="/connect-agent">Connect your agent to the public catalog<span data-published-count></span> →</a><a href="/help">Buyer help</a>' : ''}</div>` : ''}
   </section>
   ${agentCatalog ? `<script src="${landingCountScriptPath}" defer></script>` : ''}
   <script src="${landingScriptPath}" defer></script>`;

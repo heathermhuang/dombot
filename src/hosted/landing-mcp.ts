@@ -47,12 +47,12 @@ export const landingMcpContent = `<section class="mcp-section" id="mcp" aria-lab
           <p class="mcp-speaker">Your agent</p>
           <p>Three domains need attention across three registrars:</p>
           <ul class="mcp-result-list">
-            <li><strong>data.app</strong><span>Spaceship · in 12 days</span></li>
-            <li><strong>mail.app</strong><span>Namecheap · in 28 days</span></li>
-            <li><strong>sdk.io</strong><span>GoDaddy · in 46 days</span></li>
+            <li><strong>fern.example</strong><span>Spaceship · in 12 days</span></li>
+            <li><strong>post.example</strong><span>Namecheap · in 28 days</span></li>
+            <li><strong>tools.example</strong><span>GoDaddy · in 46 days</span></li>
           </ul>
-          <p class="mcp-followup">You: “Turn on auto-renew for data.app.”</p>
-          <details class="mcp-trace"><summary>MCP tool · domain_set_autorenew</summary><pre><code>{ "domain": "data.app",
+          <p class="mcp-followup">You: “Turn on auto-renew for fern.example.”</p>
+          <details class="mcp-trace"><summary>MCP tool · domain_set_autorenew</summary><pre><code>{ "domain": "fern.example",
   "registrar": "spaceship", "enabled": true }</code></pre></details>
           <p class="mcp-outcome">Auto-renew enabled. Your portfolio reflects the change, too.</p>
         </article>
@@ -60,29 +60,29 @@ export const landingMcpContent = `<section class="mcp-section" id="mcp" aria-lab
           <p class="mcp-speaker">You</p>
           <p class="mcp-prompt">“What should I budget for the domains expiring in the next 60 days?”</p>
           <details class="mcp-trace"><summary>MCP tool · portfolio_query</summary><pre><code>{ "expiringWithinDays": 60 }</code></pre></details>
-          <details class="mcp-trace"><summary>MCP tool · domain_renewal_price × 3</summary><pre><code>{ "domain": "data.app", "registrar": "spaceship" }
-{ "domain": "mail.app", "registrar": "namecheap" }
-{ "domain": "sdk.io", "registrar": "godaddy" }</code></pre></details>
+          <details class="mcp-trace"><summary>MCP tool · domain_renewal_price × 3</summary><pre><code>{ "domain": "fern.example", "registrar": "spaceship" }
+{ "domain": "post.example", "registrar": "namecheap" }
+{ "domain": "tools.example", "registrar": "godaddy" }</code></pre></details>
           <p class="mcp-speaker">Your agent</p>
           <p>Allow <strong>$85.50 USD</strong> for these three annual renewals:</p>
           <ul class="mcp-result-list">
-            <li><strong>data.app</strong><span>Spaceship · $15.00</span></li>
-            <li><strong>mail.app</strong><span>Namecheap · $17.00</span></li>
-            <li><strong>sdk.io</strong><span>GoDaddy · $53.50</span></li>
+            <li><strong>fern.example</strong><span>Spaceship · $15.00</span></li>
+            <li><strong>post.example</strong><span>Namecheap · $17.00</span></li>
+            <li><strong>tools.example</strong><span>GoDaddy · $53.50</span></li>
           </ul>
           <p class="mcp-outcome">One answer across three accounts. No spreadsheet required.</p>
           <p class="mcp-result-note">Renewal estimates, not guaranteed quotes. Actual charges depend on your registrar.</p>
         </article>
         <article id="mcp-dns" class="mcp-example" aria-label="DNS inspection example" hidden>
           <p class="mcp-speaker">You</p>
-          <p class="mcp-prompt">“Do data.app and sdk.io point to the same web server?”</p>
-          <details class="mcp-trace"><summary>MCP tool · domain_dns_get × 2</summary><pre><code>{ "domain": "data.app", "registrar": "spaceship" }
-{ "domain": "sdk.io", "registrar": "godaddy" }</code></pre></details>
+          <p class="mcp-prompt">“Do fern.example and tools.example point to the same web server?”</p>
+          <details class="mcp-trace"><summary>MCP tool · domain_dns_get × 2</summary><pre><code>{ "domain": "fern.example", "registrar": "spaceship" }
+{ "domain": "tools.example", "registrar": "godaddy" }</code></pre></details>
           <p class="mcp-speaker">Your agent</p>
           <p>Yes. Both root domains have the same A record:</p>
           <ul class="mcp-result-list">
-            <li><strong>data.app</strong><span>A · 192.0.2.10</span></li>
-            <li><strong>sdk.io</strong><span>A · 192.0.2.10</span></li>
+            <li><strong>fern.example</strong><span>A · 192.0.2.10</span></li>
+            <li><strong>tools.example</strong><span>A · 192.0.2.10</span></li>
           </ul>
           <p class="mcp-outcome">DNS compared across registrars. No records changed.</p>
           <p class="mcp-result-note">DNS tools depend on the registrar’s supported capabilities.</p>

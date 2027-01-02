@@ -1,3 +1,4 @@
+import { inPortfolioScope, portfolioScope } from './portfolio-access';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { workspaceFor, workspaceSchema } from './workspaces';
@@ -20,11 +21,12 @@ export function relayDisplayName(name: string): string {
 export async function relayWorkspaceForPrefix(env: HostedEnv, prefix: string) {
   if (env.SALES_RELAY_ENABLED !== 'true' || !/^[a-f0-9]{8}$/.test(prefix))
     return null;
-  const allowed = z
-    .array(z.string().uuid())
-    .max(32)
-    .parse(JSON.parse(env.SALES_RELAY_WORKSPACES ?? '[]'));
-  if (!allowed.some((id) => id.slice(0, 8) === prefix)) return null;
+  const allowed = portfolioScope(env.SALES_RELAY_WORKSPACES);
+  if (
+    !allowed.includes('*') &&
+    !allowed.some((id) => id.slice(0, 8) === prefix)
+  )
+    return null;
   const legacy = workspaceSchema.parse(JSON.parse(env.WORKSPACES));
   const ids = new Set(
     legacy.filter((w) => w.id.slice(0, 8) === prefix).map((w) => w.id),
@@ -39,17 +41,14 @@ export async function relayWorkspaceForPrefix(env: HostedEnv, prefix: string) {
   }
   if (ids.size !== 1) return null;
   const [id] = ids;
-  if (!allowed.includes(id)) return null;
+  if (!inPortfolioScope(allowed, id)) return null;
   return (await workspaceFor(env, id)) ? id : null;
 }
 
 export async function relaySettings(env: HostedEnv, workspace: string) {
   if (env.SALES_RELAY_ENABLED !== 'true') return null;
-  const allowed = z
-    .array(z.string().uuid())
-    .max(32)
-    .parse(JSON.parse(env.SALES_RELAY_WORKSPACES ?? '[]'));
-  if (!allowed.includes(workspace)) return null;
+  const allowed = portfolioScope(env.SALES_RELAY_WORKSPACES);
+  if (!inPortfolioScope(allowed, workspace)) return null;
   const address = z.string().email().parse(env.SALES_RELAY_ADDRESS);
   const [local, domain] = address.toLowerCase().split('@');
   if (!/^[a-z0-9_-]{1,5}$/.test(local))

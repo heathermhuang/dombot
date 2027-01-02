@@ -41,3 +41,19 @@ export function canonicalRedirect(
     },
   });
 }
+
+export function legacyPortfolioUrl(config?: string) {
+  if (!config) return null;
+  try {
+    const u = new URL(config);
+    return u.origin === config &&
+      u.protocol === 'https:' &&
+      !u.port &&
+      !u.username &&
+      !u.password
+      ? u.href
+      : null;
+  } catch {
+    return null;
+  }
+}

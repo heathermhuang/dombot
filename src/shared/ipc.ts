@@ -245,6 +245,8 @@ export interface RegistrationQuote {
  * name is free.
  */
 export interface RegistrationLookup {
+  /** Negative cache entries written after validating the RDAP error body. */
+  registryNotFound?: true;
   /** Set only after matching a registry response to the exact requested name. */
   domainName?: string;
   rdapUrl?: string;

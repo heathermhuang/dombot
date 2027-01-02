@@ -1,3 +1,4 @@
+import { registryNotFound } from '../../shared/rdap-not-found';
 import { rdapAuthorities, readRdapJson } from './rdap-authority';
 import { qualifyCreationDate } from '../../shared/creation-date';
 import type { Domain, RegistrationLookup } from '../../shared/ipc';
@@ -28,8 +29,14 @@ const CONCURRENCY = 4;
 const TIMEOUT_MS = 10_000;
 const REDIRECTOR = 'rdap.org';
 
+function validated(row: RegistrationLookup | undefined) {
+  // Older negative entries could have come from an HTML error page.
+  return row?.registered === false && row.registryNotFound !== true
+    ? undefined
+    : row;
+}
 function exactEvidenceFor(name: string) {
-  const stored = creationEvidence.get(name);
+  const stored = validated(creationEvidence.get(name));
   return hasExactRegistrationEvidence(stored, name) ? stored : undefined;
 }
 
@@ -50,7 +57,7 @@ interface RdapDoc {
 }
 
 function observationFor(name: string, authoritative: boolean) {
-  const current = store.get(name);
+  const current = validated(store.get(name));
   if (!authoritative) return current;
   const exact = exactEvidenceFor(name);
   const usable = hasExactRegistrationEvidence(current, name)
@@ -163,11 +170,11 @@ async function queryRdap(
   }
   const checkedAt = new Date().toISOString();
   const exact = authority ? { domainName: name, rdapUrl: url } : {};
-  // Only the registry's own 404 means the name is free; the redirector's is
-  // unknown.
   if (response.status === 404 && (authority || !fromRedirector(response))) {
+    if (!(await registryNotFound(response))) return null;
     return {
       ...exact,
+      registryNotFound: true,
       registered: false,
       registrar: null,
       registrarIanaId: null,
@@ -303,7 +310,9 @@ export async function lookupRegistrations(
     }
     const row = await queryRdap(key, authority);
     if (!row) return;
-    if (preferRegistrationObservation(key, store.get(key), row) === row)
+    if (
+      preferRegistrationObservation(key, validated(store.get(key)), row) === row
+    )
       await store.set(key, row);
     if (options.authoritative) {
       if (
@@ -312,7 +321,7 @@ export async function lookupRegistrations(
         await creationEvidence.set(key, row);
       out[key] = withMappedRegistrar(exactEvidenceFor(key) ?? row);
     } else {
-      out[key] = withMappedRegistrar(store.get(key) ?? row);
+      out[key] = withMappedRegistrar(validated(store.get(key)) ?? row);
     }
   });
   return out;
@@ -322,7 +331,7 @@ export async function lookupRegistrations(
 export function cachedRegistrationLookup(
   name: string,
 ): RegistrationLookup | undefined {
-  const row = store.get(toAscii(name));
+  const row = validated(store.get(toAscii(name)));
   if (typeof row?.registered === 'boolean') return withMappedRegistrar(row);
 }
 
@@ -331,7 +340,10 @@ export function rememberRegistrationLookups(
   rows: Record<string, RegistrationLookup>,
 ): void {
   void store.setMany(
-    Object.entries(rows).map(([name, row]) => [toAscii(name), row]),
+    Object.entries(rows).map(([name, row]) => [
+      toAscii(name),
+      row.registered ? row : { ...row, registryNotFound: true as const },
+    ]),
   );
 }
 
@@ -369,6 +381,6 @@ export function cachedRegistryCreation(
 export function registryCreationMissing(domain: string): boolean {
   if (!creationEvidence.loaded) return false;
   const key = toAscii(domain),
-    row = creationEvidence.get(key);
+    row = validated(creationEvidence.get(key));
   return row?.domainName === key && row.registered === false;
 }

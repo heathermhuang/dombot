@@ -107,10 +107,12 @@ it('reads a fixed portfolio snapshot under one owner admission, with no caller-s
       'imports',
       'listings',
       'sales',
+      'salesEnabled',
       'snapshot',
     ]);
     expect(data.snapshot).toEqual({ portfolio: null, pricing: {}, detail: {} });
     expect(data.imports).toEqual({});
+    expect(data.salesEnabled).toBe(false);
     expect(JSON.stringify(data)).not.toContain(key);
     const rows = [
       {
@@ -128,6 +130,37 @@ it('reads a fixed portfolio snapshot under one owner admission, with no caller-s
       'importDomains',
     );
     expect(saved.status).toBe(200);
+    const checkExpiry = (payload: object, subject: string | null = owner) =>
+      send(subject, workspace, payload, undefined, 'registry-expiries');
+    const review = {
+      mode: 'check',
+      names: ['manual.example', 'undated.example', 'absent.example'],
+    };
+    expect((await checkExpiry(review, null)).status).toBe(401);
+    const reviewed = await (
+      await checkExpiry(review)
+    ).json<{ eligible: { domain: string; addedAt: number }[] }>();
+    expect(reviewed.eligible.map((e) => e.domain)).toEqual(['undated.example']);
+    const item = { ...reviewed.eligible[0], date: '2090-03-05' };
+    expect(
+      (
+        await checkExpiry({
+          mode: 'save',
+          items: [item, { ...item, domain: 'absent.example' }],
+        })
+      ).status,
+    ).toBe(409);
+    expect((await checkExpiry({ mode: 'save', items: [item] })).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await checkExpiry({
+          mode: 'save',
+          items: [{ ...item, date: '2090-03-06' }],
+        })
+      ).status,
+    ).toBe(409);
     const expires = new Date(Date.now() + 10 * 86400000)
       .toISOString()
       .slice(0, 10);

@@ -457,10 +457,19 @@ export function ManageDomain({
               )}
               {!row.archive && (
                 <>
-                  <Line
-                    title="Listing settings"
-                    action={() => !busy && openSection('listing', readListing)}
-                  />
+                  {profile.salesEnabled === false ? (
+                    <Line
+                      title="Listing settings"
+                      detail="Publishing is currently unavailable. Your domain remains private."
+                    />
+                  ) : (
+                    <Line
+                      title="Listing settings"
+                      action={() =>
+                        !busy && openSection('listing', readListing)
+                      }
+                    />
+                  )}
                   {section === 'listing' &&
                     (listing ? (
                       <ListingForm
