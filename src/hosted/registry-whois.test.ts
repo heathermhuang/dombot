@@ -141,3 +141,99 @@ it('discovers other suffixes from IANA and ignores malformed or ambiguous server
     whoisExpiry('demo.zz', 'Domain: demo.zz\nRegistry Expiry Date: 2028-04-12'),
   ).toBe('2028-04-12');
 });
+
+it('checks the registry web form after a socket failure and refuses a different, ambiguous or incomplete result', async () => {
+  vi.resetModules();
+  const { lookupWhoisExpiry: lookup } = await import('./registry-whois');
+  const form = '<input type="text" name="domainname" value="sample.im">';
+  const details =
+    '<th colspan="2">Domain Details</th></tr><tr><th>Expiry Date</th><td>24/09/2029 12:00:00</td>';
+  let html = form + details;
+  mock.connect.mockImplementation(() => {
+    throw new Error('Not reachable');
+  });
+  const web = vi.fn(async (url: string, init: RequestInit) => {
+    expect(init.redirect).toBe('manual');
+    if (url === 'https://www.iana.org/domains/root/db/im.html')
+      return new Response('<div>WHOIS Server</div><div>whois.nic.im</div>');
+    expect(url).toBe(
+      'https://www.nic.im/public/whois.mth?domainname=sample.im',
+    );
+    return new Response(html, {
+      headers: { 'content-type': 'text/html; charset=UTF-8' },
+    });
+  });
+  vi.stubGlobal('fetch', web);
+  const signal = new AbortController().signal;
+  expect(await lookup('sample.im', signal)).toBe('2029-09-24');
+  for (const other of [
+    form,
+    details,
+    form + details + details,
+    form.replace('sample', 'other') + details,
+    form + details.replace('24/09', '31/09'),
+  ]) {
+    html = other;
+    expect(await lookup('sample.im', signal)).toBeUndefined();
+  }
+});
+
+it('uses a directory WHOIS server for RDAP outages only, never for denials or negative results', async () => {
+  vi.resetModules();
+  const { lookupDomain: lookup } = await import('./mobile-registration');
+  let status = 503;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === 'https://data.iana.org/rdap/dns.json')
+      return Response.json({
+        services: [[['museum'], ['https://rdap.example.org/museum/']]],
+      });
+    if (url === 'https://www.iana.org/domains/root/db/museum.html')
+      return new Response(
+        '<div>WHOIS Server</div><div>whois.example.org</div>',
+      );
+    expect(url).toBe('https://rdap.example.org/museum/domain/sample.museum');
+    if (status === 0) throw Error('network');
+    return new Response(null, { status });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  mock.connect.mockImplementation(() => ({
+    opened: Promise.resolve(),
+    close: async () => {},
+    writable: new WritableStream(),
+    readable: new Response(
+      'Domain Name: sample.museum\nRegistry Expiry Date: 2029-03-04T11:00:00.0Z',
+    ).body,
+  }));
+  for (status of [301, 403, 404, 429]) {
+    expect((await (await lookup('sample.museum')).json()).status).toBe(
+      'unavailable',
+    );
+  }
+  expect(mock.connect).not.toHaveBeenCalled();
+  for (status of [503, 0]) {
+    expect(await (await lookup('sample.museum')).json()).toEqual({
+      status: 'found',
+      source: 'WHOIS',
+      row: { domain: 'sample.museum', expirationDate: '2029-03-04' },
+    });
+  }
+});
+it('stops waiting for a WHOIS connection at the deadline and closes it', async () => {
+  vi.resetModules();
+  const { lookupWhoisExpiry: lookup } = await import('./registry-whois');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response('<div>WHOIS Server</div><div>whois.example.org</div>'),
+    ),
+  );
+  const control = new AbortController();
+  const close = vi.fn(async () => {});
+  mock.connect.mockImplementation(() => {
+    queueMicrotask(() => control.abort());
+    return { opened: new Promise(() => {}), close };
+  });
+  await expect(lookup('sample.zz', control.signal)).rejects.toThrow();
+  expect(close).toHaveBeenCalledOnce();
+});

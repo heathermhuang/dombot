@@ -149,28 +149,36 @@ export async function lookupDomain(raw: string) {
     const signal = AbortSignal.timeout(8500);
     const suffix = domain.split('.').at(-1)!;
     const base = await registry(suffix, signal);
-    if (!base) {
-      const expirationDate = await lookupWhoisExpiry(domain, signal);
+    const whois = async (reason: 'unsupported' | 'unavailable') => {
+      const expirationDate = await lookupWhoisExpiry(
+        domain,
+        signal,
+        reason === 'unavailable',
+      );
       return expirationDate
         ? Response.json({
             status: 'found',
             source: 'WHOIS',
             row: { domain, expirationDate },
           })
-        : missing('unsupported');
-    }
+        : missing(reason);
+    };
+    if (!base) return await whois('unsupported');
     const r = await fetch(
       new URL('domain/' + encodeURIComponent(domain), base).href,
       {
         redirect: 'manual',
-        signal,
+        signal: AbortSignal.timeout(4800),
         headers: { Accept: 'application/rdap+json, application/json' },
       },
-    );
+    ).catch(() => undefined);
+    if (!r) return await whois('unavailable');
     if (!r.ok) {
       if (r.status === 404 && (await registryNotFound(r)))
         return missing('notFound');
       if (!r.bodyUsed) await r.body?.cancel();
+      if ([502, 503, 504].includes(r.status) && !r.headers.has('retry-after'))
+        return await whois('unavailable');
       return missing('unavailable');
     }
     const doc = await json(r);
