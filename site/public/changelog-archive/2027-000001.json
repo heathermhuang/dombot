@@ -2,6 +2,22 @@
   "version": 1,
   "entries": [
     {
+      "id": "auto-saas-pr-411",
+      "date": "2027-01-02",
+      "layer": "saas",
+      "title": "Restore Duo tabs, keep registrar filters and batch mobile reminder reads",
+      "status": "Merged SaaS source · Deployment tracked separately",
+      "changes": [
+        "Source change #411 was merged. The linked review records its details, validation and rollout scope."
+      ],
+      "links": [
+        {
+          "label": "Change #411",
+          "url": "https://github.com/heathermhuang/dombot/pull/411"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-gateway-0f5da40f51fc00843f780687ceb00c8faca54d46-139",
       "date": "2027-01-01",
       "layer": "saas",
