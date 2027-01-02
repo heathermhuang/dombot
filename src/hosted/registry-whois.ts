@@ -98,11 +98,12 @@ export function whoisExpiry(domain: string, text: string) {
 export async function lookupWhoisExpiry(
   domain: string,
   signal: AbortSignal,
-  rdapOutage = false,
+  hasRdapService = false,
 ) {
   if (!/^[a-z0-9.-]{1,253}$/.test(domain)) return;
   const suffix = domain.split('.').at(-1)!;
-  if (!rdapOutage && !/^(?:[a-z]{2}|xn--[a-z0-9-]{1,57})$/.test(suffix)) return;
+  if (!hasRdapService && !/^(?:[a-z]{2}|xn--[a-z0-9-]{1,57})$/.test(suffix))
+    return;
   const hostname = await whoisServer(suffix, signal);
   if (!hostname) return;
   // NIC.IM provides both a socket and a web form. Use the form only

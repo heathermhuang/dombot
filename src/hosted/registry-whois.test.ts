@@ -237,3 +237,65 @@ it('stops waiting for a WHOIS connection at the deadline and closes it', async (
   await expect(lookup('sample.zz', control.signal)).rejects.toThrow();
   expect(close).toHaveBeenCalledOnce();
 });
+
+it('uses the published WHOIS service for each CentralNic zone, without retrying refusals or using a holding list', async () => {
+  vi.resetModules();
+  const { lookupDomain: lookup } = await import('./mobile-registration');
+  const suffixes = ['studio', 'design', 'museum'];
+  const io = vi.fn(async (url: string) => {
+    if (url === 'https://data.iana.org/rdap/dns.json')
+      return Response.json({
+        services: suffixes.map((s) => [
+          [s],
+          ['https://rdap.centralnic.com/' + s + '/'],
+        ]),
+      });
+    const found = suffixes.find(
+      (s) => url === 'https://www.iana.org/domains/root/db/' + s + '.html',
+    );
+    if (!found) throw Error('unexpected request');
+    return new Response(
+      '<div>WHOIS Server</div><div>whois.nic.' + found + '</div>',
+    );
+  });
+  vi.stubGlobal('fetch', io);
+  for (const suffix of suffixes) {
+    const domain = 'registry-sample.' + suffix;
+    const write = vi.fn();
+    mock.connect.mockReturnValueOnce({
+      opened: Promise.resolve(),
+      close: async () => {},
+      writable: new WritableStream({ write }),
+      readable: new Response(
+        suffix === 'museum'
+          ? 'Query limit exceeded'
+          : 'Domain Name: ' +
+              domain +
+              '\r\nRegistry Expiry Date: 2031-03-21T20:00:00.0Z\r\n',
+      ).body,
+    });
+    const actual = await (await lookup(domain)).json();
+    expect(actual).toEqual(
+      suffix === 'museum'
+        ? { status: 'unavailable', row: { domain } }
+        : {
+            status: 'found',
+            source: 'WHOIS',
+            row: { domain, expirationDate: '2031-03-21' },
+          },
+    );
+    expect(mock.connect).toHaveBeenLastCalledWith({
+      hostname: 'whois.nic.' + suffix,
+      port: 43,
+    });
+    expect(new TextDecoder().decode(write.mock.calls[0][0])).toEqual(
+      domain + '\r\n',
+    );
+  }
+  expect(io.mock.calls.map((c) => c[0])).toEqual([
+    'https://data.iana.org/rdap/dns.json',
+    ...suffixes.map(
+      (s) => 'https://www.iana.org/domains/root/db/' + s + '.html',
+    ),
+  ]);
+});
