@@ -50,6 +50,22 @@
       ]
     },
     {
+      "id": "auto-saas-gateway-fd1de0448df72ed24f76a70fd823173b29fb537a-144",
+      "date": "2027-01-02",
+      "layer": "saas",
+      "title": "Hosted service update observed: Use IANA-listed WHOIS for CentralNic registry expiry checks",
+      "status": "Gateway deployment observed · Tenant engine rollouts are separate",
+      "changes": [
+        "The public service reports this source revision. This date records the observation, not an inferred deployment time or a fleet-wide tenant rollout."
+      ],
+      "links": [
+        {
+          "label": "Observed service source",
+          "url": "https://github.com/heathermhuang/dombot/commit/fd1de0448df72ed24f76a70fd823173b29fb537a"
+        }
+      ]
+    },
+    {
       "id": "auto-saas-pr-411",
       "date": "2027-01-02",
       "layer": "saas",
