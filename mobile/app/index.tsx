@@ -81,7 +81,7 @@ import {
   zone,
 } from '../src/client';
 import { InboxList, Conversation, type Draft } from '../src/Inbox';
-import { ManageDomain } from '../src/ManageDomain';
+import { ManageDomain, RegistryExpiry } from '../src/ManageDomain';
 import { accountRows, belongsTo, checkedLabel } from '../src/accounts';
 import { Brand } from '../src/Brand';
 import { defaultsFor, type AlertStatus } from '../src/alert-preferences';
@@ -1098,17 +1098,27 @@ export default function Domains() {
                 detail={row.imported ? 'Added manually' : 'Registrar account'}
               />
             )}
-            {!dateOf(row) && (
-              <Line
-                title="Date needed"
-                detail="This domain is outside forecasts. Check the expiry with your registrar."
-                action={
-                  row.imported && activeAccount
-                    ? () => setup('registrar')
-                    : undefined
-                }
-              />
-            )}
+            {!dateOf(row) &&
+              (row.imported &&
+              !row.archive &&
+              row.registrar !== 'parkio' &&
+              activeAccount &&
+              profile.setupAccess &&
+              profile.managementAccess ? (
+                <RegistryExpiry
+                  key={row.key}
+                  row={row}
+                  token={activeAccount}
+                  run={action}
+                  busy={busy}
+                  refresh={() => load(activeAccount)}
+                />
+              ) : (
+                <Line
+                  title="Date needed"
+                  detail="This domain is outside forecasts. Check the expiry with your registrar."
+                />
+              ))}
             {row.renewal && row.renewal === row.expires ? (
               <Line title="Renewal and expiry" end={formatDate(row.renewal)} />
             ) : (

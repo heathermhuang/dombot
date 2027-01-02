@@ -888,7 +888,7 @@ function RegistrationReview({
       ) : status === 'found' ? (
         <>
           <Label size={14} weight={600} color={c.accent}>
-            Public registry · RDAP
+            Public registry
           </Label>
           <Panel>
             <Line
@@ -924,7 +924,7 @@ function RegistrationReview({
               notFound:
                 'The registry returned no matching record. Check the spelling or track only the name.',
               unsupported:
-                'This extension has no public RDAP service listed. You can still track the name.',
+                'No supported public registry record was available. You can still track the name.',
               unavailable:
                 'The registry didn’t return a usable record. Retry or track the name without dates.',
             }[status]

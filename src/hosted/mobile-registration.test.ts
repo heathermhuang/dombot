@@ -95,7 +95,13 @@ it('caches only the bootstrap, does not forward session headers and handles part
     status: 'found',
     row: { domain: userDomain, expirationDate: '2028-12-31' },
   });
-  answer = () => new Response(null, { status: 404 });
+  answer = () => new Response('<html>404</html>', { status: 404 });
+  expect(await run()).toMatchObject({ status: 'unavailable' });
+  answer = () =>
+    Response.json(
+      { errorCode: 404, rdapConformance: ['rdap_level_0'] },
+      { status: 404 },
+    );
   expect(await run()).toEqual({
     status: 'notFound',
     row: { domain: userDomain },
@@ -108,5 +114,5 @@ it('caches only the bootstrap, does not forward session headers and handles part
   answer = () => Response.json({ ...sample, ldhName: 'wrong.net' });
   expect(await run()).toMatchObject({ status: 'unavailable' });
   expect(await run('missing.example')).toMatchObject({ status: 'unsupported' });
-  expect(fetcher).toHaveBeenCalledTimes(6);
+  expect(fetcher).toHaveBeenCalledTimes(7);
 });

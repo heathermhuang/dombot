@@ -22,7 +22,12 @@ const registered = {
 
 /** A response as if rdap.org had redirected to the registry's own server. */
 function fromRegistry(body: string, status: number): Response {
-  const response = new Response(body, { status });
+  const response = new Response(body, {
+    status,
+    headers: {
+      'Content-Type': body.startsWith('{') ? 'application/json' : 'text/html',
+    },
+  });
   Object.defineProperty(response, 'redirected', { value: true });
   return response;
 }
@@ -40,7 +45,11 @@ afterEach(() => {
 describe('lookupRegistrations', () => {
   it("reads registrar and dates, and treats the registry's 404 as unregistered", async () => {
     const fetchMock = vi.fn(async (url: string) => {
-      if (String(url).includes('free-name')) return fromRegistry('', 404);
+      if (String(url).includes('free-name'))
+        return fromRegistry(
+          '{"errorCode":404,"rdapConformance":["rdap_level_0"]}',
+          404,
+        );
       return new Response(JSON.stringify(registered), { status: 200 });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -168,7 +177,12 @@ it('keeps the newer observation when an older response body finishes later', asy
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(old)
-      .mockResolvedValueOnce(fromRegistry('', 404));
+      .mockResolvedValueOnce(
+        fromRegistry(
+          '{"errorCode":404,"rdapConformance":["rdap_level_0"]}',
+          404,
+        ),
+      );
     vi.stubGlobal('fetch', fetchMock);
     const slow = lookupRegistrations(['overlap.com'], { refresh: true });
     await reading;
@@ -236,4 +250,33 @@ it('reads cached registration evidence by normalized name without fetching', asy
   expect(cachedRegistrationLookup('HELD.COM')).toEqual(fetched['held.com']);
   expect(cachedRegistrationLookup('unknown.com')).toBeUndefined();
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  '<html>HTTP Status 404 – Not Found</html>',
+  '',
+  '{"message":"Not Found"}',
+])('does not archive a domain on a generic registry error %s', async (body) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => fromRegistry(body, 404)),
+  );
+  expect(await lookupRegistrations(['example.ng'])).toEqual({});
+  expect(cachedRegistrationLookup('example.ng')).toBeUndefined();
+});
+it('discards unverified negatives cached before registry error validation', async () => {
+  const raw = new MemoryDocStore();
+  await raw.put('rdap-lookups', 'example.ng', {
+    registered: false,
+    checkedAt: new Date().toISOString(),
+    expires: null,
+    created: null,
+    registrar: null,
+  });
+  configureStore(raw);
+  await hydrateStores();
+  expect(cachedRegistrationLookup('example.ng')).toBeUndefined();
+  expect(await lookupRegistrations(['example.ng'], { maxQueries: 0 })).toEqual(
+    {},
+  );
 });

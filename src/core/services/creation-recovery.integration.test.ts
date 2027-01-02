@@ -38,7 +38,11 @@ beforeEach(async () => {
         });
       if (url === 'https://registry.example/rdap/domain/' + name) {
         registryCalls++;
-        if (registryMissing) return new Response('', { status: 404 });
+        if (registryMissing)
+          return Response.json(
+            { errorCode: 404, rdapConformance: ['rdap_level_0'] },
+            { status: 404 },
+          );
         return Response.json({
           ldhName: name,
           events: [
@@ -177,5 +181,7 @@ it('repairs an already cached partial without pretending its controls or quote w
   expect(getCachedDetail()[key].createdDate).toBeNull();
   expect(getCachedDetail()[key]).not.toHaveProperty('createdDateSource');
   expect(getMergedPortfolio().domains[0].createdDate).toBeNull();
-  expect(getMergedPortfolio().domains[0]).not.toHaveProperty('createdDateSource');
+  expect(getMergedPortfolio().domains[0]).not.toHaveProperty(
+    'createdDateSource',
+  );
 });

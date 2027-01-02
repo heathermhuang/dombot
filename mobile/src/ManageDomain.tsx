@@ -1,8 +1,10 @@
+import { suggestedExpiry, type RegistryReply } from './expiry';
 import { useRef, useState } from 'react';
 import { Alert, Clipboard, Linking, TextInput, View } from 'react-native';
 import { approveDomainChange, origin, request } from './client';
 import {
   formatDate,
+  today,
   publicSaleLabel,
   type Holding,
   type Portfolio,
@@ -157,6 +159,98 @@ function Field({
         }}
       />
     </View>
+  );
+}
+
+export function RegistryExpiry({
+  row,
+  token,
+  run,
+  busy,
+  refresh,
+}: {
+  row: Holding;
+  token: string;
+  run: Run;
+  busy: boolean;
+  refresh: () => Promise<unknown>;
+}) {
+  const [proposal, setProposal] =
+    useState<ReturnType<typeof suggestedExpiry>>();
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState('');
+  async function lookup() {
+    setChecking(true);
+    setMessage('');
+    try {
+      const result = await request<RegistryReply>(token, {
+        action: 'lookupDomain',
+        domain: row.name,
+      });
+      const found = suggestedExpiry(row.name, result, today());
+      if (!found)
+        setMessage(
+          result.status === 'unavailable'
+            ? 'Registry unavailable. Try again later.'
+            : 'No current expiry published. Check with your registrar.',
+        );
+      setProposal(found);
+    } finally {
+      setChecking(false);
+    }
+  }
+  async function save() {
+    if (!proposal) return;
+    const target = { action: 'manage', key: row.key, name: row.name };
+    const { imported } = await request<Details>(token, {
+      ...target,
+      command: { kind: 'load' },
+    });
+    if (
+      !imported ||
+      imported.expirationDate ||
+      proposal.date < today() ||
+      (imported.createdDate && proposal.date <= imported.createdDate)
+    ) {
+      setProposal(undefined);
+      await refresh();
+      throw Error('Holding changed. Review its current details.');
+    }
+    await request(token, {
+      ...target,
+      command: {
+        kind: 'imported',
+        fields: { ...imported, expirationDate: proposal.date },
+      },
+    });
+    setProposal(undefined);
+    setMessage('Expiry saved. Refresh to see the latest dates.');
+    await refresh();
+  }
+  return proposal ? (
+    <>
+      <Line
+        title={proposal.source + ' expiry · ' + formatDate(proposal.date)}
+        detail="Your registrar may bill earlier. Saving updates the renewal forecast."
+      />
+      <Line
+        title="Save expiry date"
+        action={busy ? undefined : () => run(save)}
+      />
+      <Line
+        title="Cancel"
+        action={busy ? undefined : () => setProposal(undefined)}
+      />
+    </>
+  ) : (
+    <Line
+      title={checking ? 'Checking registry…' : 'Check registry expiry'}
+      detail={
+        message ||
+        'Send only this domain to the public registry. Review the date before saving.'
+      }
+      action={busy ? undefined : () => run(lookup)}
+    />
   );
 }
 
