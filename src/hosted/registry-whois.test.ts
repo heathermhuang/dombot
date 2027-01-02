@@ -53,7 +53,7 @@ it('returns only the matched date and sends only the requested name over a fixed
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) =>
-      url.includes('/root/db/')
+      url === 'https://www.iana.org/domains/root/db/im.html'
         ? new Response(
             '<div>WHOIS Server</div><div class="col-4">whois.nic.im</div>',
           )
@@ -78,9 +78,9 @@ it('requires an independent matching date for ISNIC soft expiration', async () =
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) =>
-      url.includes('/root/db/')
+      url === 'https://www.iana.org/domains/root/db/is.html'
         ? new Response('<div>WHOIS Server</div><div>whois.isnic.is</div>')
-        : url.includes('iana.org')
+        : url === 'https://data.iana.org/rdap/dns.json'
           ? Response.json({
               services: [[['is'], ['https://rdap.isnic.is/rdap/']]],
             })
